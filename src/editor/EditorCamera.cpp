@@ -1,0 +1,118 @@
+#include "EditorCamera.h"
+
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cmath>
+
+#include <glm/gtc/matrix_transform.hpp>
+
+void EditorCamera::update(
+    GLFWwindow* window,
+    bool viewport_hovered,
+    float delta_time,
+    float mouse_wheel_delta,
+    bool focus_requested,
+    const glm::vec3* focus_position) {
+    if (!viewport_hovered || window == nullptr) {
+        has_last_cursor_ = false;
+        return;
+    }
+
+    double cursor_x = 0.0;
+    double cursor_y = 0.0;
+    glfwGetCursorPos(window, &cursor_x, &cursor_y);
+
+    bool right_mouse_down =
+        glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+
+    if (focus_requested && focus_position != nullptr) {
+        position_ = *focus_position - forward() * 4.0f;
+        update_target();
+    }
+
+    if (right_mouse_down) {
+        if (has_last_cursor_) {
+            double delta_x = cursor_x - last_cursor_x_;
+            double delta_y = cursor_y - last_cursor_y_;
+            yaw_ += static_cast<float>(delta_x) * 0.006f;
+            pitch_ -= static_cast<float>(delta_y) * 0.006f;
+            pitch_ = std::clamp(pitch_, -1.45f, 1.45f);
+        }
+
+        last_cursor_x_ = cursor_x;
+        last_cursor_y_ = cursor_y;
+        has_last_cursor_ = true;
+    } else {
+        has_last_cursor_ = false;
+    }
+
+    glm::vec3 view_forward = forward();
+    glm::vec3 right = glm::normalize(glm::cross(
+        view_forward,
+        glm::vec3(0.0f, 1.0f, 0.0f)));
+    glm::vec3 view_up = glm::normalize(glm::cross(right, view_forward));
+
+    if (right_mouse_down && mouse_wheel_delta != 0.0f) {
+        fly_speed_ *= std::pow(1.18f, mouse_wheel_delta);
+        fly_speed_ = std::clamp(fly_speed_, 0.1f, 80.0f);
+    } else if (mouse_wheel_delta != 0.0f) {
+        position_ += view_forward * mouse_wheel_delta * std::max(fly_speed_, 1.0f) * 0.35f;
+    }
+
+    float move_speed = fly_speed_ * delta_time;
+    if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+        glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS) {
+        move_speed *= 3.0f;
+    }
+
+    if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) {
+        position_ += view_forward * move_speed;
+    }
+    if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) {
+        position_ -= view_forward * move_speed;
+    }
+    if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS) {
+        position_ += right * move_speed;
+    }
+    if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) {
+        position_ -= right * move_speed;
+    }
+    if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS) {
+        position_ += view_up * move_speed;
+    }
+    if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS) {
+        position_ -= view_up * move_speed;
+    }
+
+    update_target();
+}
+
+glm::mat4 EditorCamera::view_matrix() const {
+    return glm::lookAt(position_, target_, up_);
+}
+
+glm::mat4 EditorCamera::projection_matrix(float aspect_ratio) const {
+    glm::mat4 projection = glm::perspective(
+        glm::radians(field_of_view_degrees_),
+        aspect_ratio,
+        near_plane_,
+        far_plane_);
+
+    projection[1][1] *= -1.0f;
+    return projection;
+}
+
+glm::vec3 EditorCamera::forward() const {
+    glm::vec3 value{
+        std::sin(yaw_) * std::cos(pitch_),
+        std::sin(pitch_),
+        -std::cos(yaw_) * std::cos(pitch_)
+    };
+
+    return glm::normalize(value);
+}
+
+void EditorCamera::update_target() {
+    target_ = position_ + forward();
+}

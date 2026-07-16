@@ -1,0 +1,42 @@
+#pragma once
+
+#include <glm/glm.hpp>
+
+struct GLFWwindow;
+
+class EditorCamera {
+public:
+    void update(
+        GLFWwindow* window,
+        bool viewport_hovered,
+        float delta_time,
+        float mouse_wheel_delta,
+        bool focus_requested,
+        const glm::vec3* focus_position);
+
+    glm::mat4 view_matrix() const;
+    glm::mat4 projection_matrix(float aspect_ratio) const;
+    const glm::vec3& position() const { return position_; }
+    float fly_speed() const { return fly_speed_; }
+
+private:
+    glm::vec3 forward() const;
+    void update_target();
+
+private:
+    glm::vec3 position_{0.0f, 0.0f, 3.0f};
+    glm::vec3 target_{0.0f, 0.0f, 0.0f};
+    glm::vec3 up_{0.0f, 1.0f, 0.0f};
+
+    float yaw_ = 0.0f;
+    float pitch_ = 0.0f;
+    float distance_ = 3.0f;
+    float fly_speed_ = 2.5f;
+    float field_of_view_degrees_ = 45.0f;
+    float near_plane_ = 0.1f;
+    float far_plane_ = 100.0f;
+
+    double last_cursor_x_ = 0.0;
+    double last_cursor_y_ = 0.0;
+    bool has_last_cursor_ = false;
+};

@@ -1,0 +1,688 @@
+#include "EditorLayer.h"
+
+#include "../scene/RenderObject.h"
+#include "../scene/Scene.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <array>
+#include <cstdio>
+#include <filesystem>
+#include <glm/gtc/type_ptr.hpp>
+#include <ImGuizmo.h>
+
+namespace {
+
+const std::filesystem::path kDefaultScenePath = "assets/scenes/default.nscene";
+
+glm::quat rotation_quat_from_matrix(const glm::mat4& matrix) {
+    glm::vec3 column_x = glm::vec3(matrix[0]);
+    glm::vec3 column_y = glm::vec3(matrix[1]);
+    glm::vec3 column_z = glm::vec3(matrix[2]);
+
+    if (glm::length(column_x) > 0.0f) {
+        column_x = glm::normalize(column_x);
+    }
+    if (glm::length(column_y) > 0.0f) {
+        column_y = glm::normalize(column_y);
+    }
+    if (glm::length(column_z) > 0.0f) {
+        column_z = glm::normalize(column_z);
+    }
+
+    glm::mat3 rotation_matrix{};
+    rotation_matrix[0] = column_x;
+    rotation_matrix[1] = column_y;
+    rotation_matrix[2] = column_z;
+    return glm::normalize(glm::quat_cast(rotation_matrix));
+}
+
+} // namespace
+
+void EditorLayer::set_scene(Scene* scene) {
+    scene_ = scene;
+    selected_object_index_ = 0;
+}
+
+void EditorLayer::set_scene_texture(ImTextureID texture_id) {
+    scene_texture_id_ = texture_id;
+}
+
+void EditorLayer::set_game_texture(ImTextureID texture_id) {
+    game_texture_id_ = texture_id;
+}
+
+void EditorLayer::set_scene_camera_matrices(
+    const glm::mat4& view,
+    const glm::mat4& projection) {
+    scene_view_matrix_ = view;
+    scene_projection_matrix_ = projection;
+}
+
+void EditorLayer::draw() {
+    draw_main_menu_bar();
+    draw_dockspace();
+    draw_toolbar();
+    draw_viewport();
+    draw_game_view();
+    draw_hierarchy();
+    draw_inspector();
+    draw_project();
+    draw_console();
+}
+
+void EditorLayer::draw_main_menu_bar() {
+    if (ImGui::BeginMainMenuBar()) {
+        if (ImGui::BeginMenu("File")) {
+            ImGui::MenuItem("New Scene", "Ctrl+N");
+            if (ImGui::MenuItem("Open Scene", "Ctrl+O")) {
+                load_default_scene();
+            }
+            if (ImGui::MenuItem("Save Scene", "Ctrl+S")) {
+                save_default_scene();
+            }
+            ImGui::Separator();
+            ImGui::MenuItem("Exit");
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("Edit")) {
+            ImGui::MenuItem("Undo", "Ctrl+Z");
+            ImGui::MenuItem("Redo", "Ctrl+Y");
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("View")) {
+            ImGui::MenuItem("Viewport");
+            ImGui::MenuItem("Hierarchy");
+            ImGui::MenuItem("Inspector");
+            ImGui::MenuItem("Console");
+            ImGui::EndMenu();
+        }
+
+        ImGui::EndMainMenuBar();
+    }
+}
+
+void EditorLayer::setup_default_dock_layout(unsigned int dockspace_id) {
+    ImGui::DockBuilderRemoveNode(dockspace_id);
+    ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodeSize(dockspace_id, ImGui::GetMainViewport()->WorkSize);
+
+    ImGuiID center_id = dockspace_id;
+    ImGuiID left_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Left, 0.20f, nullptr, &center_id);
+    ImGuiID right_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Right, 0.24f, nullptr, &center_id);
+    ImGuiID bottom_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Down, 0.26f, nullptr, &center_id);
+    ImGuiID project_id = bottom_id;
+    ImGuiID console_id = ImGui::DockBuilderSplitNode(project_id, ImGuiDir_Right, 0.50f, nullptr, &project_id);
+
+    ImGui::DockBuilderDockWindow("Hierarchy", left_id);
+    ImGui::DockBuilderDockWindow("Inspector", right_id);
+    ImGui::DockBuilderDockWindow("Scene", center_id);
+    ImGui::DockBuilderDockWindow("Game", center_id);
+    ImGui::DockBuilderDockWindow("Project", project_id);
+    ImGui::DockBuilderDockWindow("Console", console_id);
+    ImGui::DockBuilderFinish(dockspace_id);
+}
+
+void EditorLayer::draw_dockspace() {
+    ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::SetNextWindowViewport(viewport->ID);
+
+    ImGuiWindowFlags window_flags =
+        ImGuiWindowFlags_MenuBar |
+        ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoTitleBar |
+        ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoBringToFrontOnFocus |
+        ImGuiWindowFlags_NoNavFocus;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin("EditorDockSpace", nullptr, window_flags);
+    ImGui::PopStyleVar(2);
+
+    ImGuiID dockspace_id = ImGui::GetID("NexusEditorDockSpace");
+    ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f));
+
+    if (!dock_layout_initialized_) {
+        setup_default_dock_layout(dockspace_id);
+        dock_layout_initialized_ = true;
+    }
+
+    ImGui::End();
+}
+
+void EditorLayer::draw_toolbar() {
+    ImGui::Begin("Toolbar", nullptr,
+        ImGuiWindowFlags_NoTitleBar |
+        ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse);
+
+    ImGui::Button("Play");
+    ImGui::SameLine();
+    ImGui::Button("Pause");
+    ImGui::SameLine();
+    ImGui::Button("Step");
+    ImGui::SameLine();
+    ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
+    ImGui::SameLine();
+    if (ImGui::Selectable("Move", gizmo_operation_ == ImGuizmo::TRANSLATE, 0, ImVec2(52.0f, 0.0f))) {
+        gizmo_operation_ = ImGuizmo::TRANSLATE;
+    }
+    ImGui::SameLine();
+    if (ImGui::Selectable("Rotate", gizmo_operation_ == ImGuizmo::ROTATE, 0, ImVec2(62.0f, 0.0f))) {
+        gizmo_operation_ = ImGuizmo::ROTATE;
+    }
+    ImGui::SameLine();
+    if (ImGui::Selectable("Scale", gizmo_operation_ == ImGuizmo::SCALE, 0, ImVec2(52.0f, 0.0f))) {
+        gizmo_operation_ = ImGuizmo::SCALE;
+    }
+    ImGui::SameLine();
+    ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
+    ImGui::SameLine();
+    if (ImGui::Selectable("Local", gizmo_mode_ == ImGuizmo::LOCAL, 0, ImVec2(52.0f, 0.0f))) {
+        gizmo_mode_ = ImGuizmo::LOCAL;
+    }
+    ImGui::SameLine();
+    if (ImGui::Selectable("World", gizmo_mode_ == ImGuizmo::WORLD, 0, ImVec2(56.0f, 0.0f))) {
+        gizmo_mode_ = ImGuizmo::WORLD;
+    }
+
+    ImGui::End();
+}
+
+void EditorLayer::draw_viewport() {
+    scene_viewport_mouse_wheel_delta_ = 0.0f;
+    scene_focus_requested_ = false;
+
+    ImGui::Begin("Scene");
+    ImGui::TextUnformatted("Scene");
+    ImGui::Separator();
+
+    ImVec2 available = ImGui::GetContentRegionAvail();
+    scene_viewport_size_ = available;
+    scene_viewport_hovered_ = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+
+    if (available.x <= 1.0f || available.y <= 1.0f) {
+        ImGui::End();
+        return;
+    }
+
+    if (scene_texture_id_ == ImTextureID_Invalid) {
+        ImGui::TextDisabled("Scene render target is not ready");
+        ImGui::End();
+        return;
+    }
+
+    ImGui::Image(scene_texture_id_, available, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
+    scene_viewport_min_ = ImGui::GetItemRectMin();
+    scene_viewport_hovered_ =
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+
+    if (scene_viewport_hovered_ && !ImGuizmo::IsUsingAny()) {
+        ImGuiIO& io = ImGui::GetIO();
+        scene_viewport_mouse_wheel_delta_ = io.MouseWheel;
+        scene_focus_requested_ = ImGui::IsKeyPressed(ImGuiKey_F, false);
+    }
+
+    draw_transform_gizmo();
+
+    ImGui::End();
+}
+
+std::optional<glm::vec3> EditorLayer::scene_focus_position() const {
+    if (scene_ == nullptr) {
+        return std::nullopt;
+    }
+
+    if (selected_object_index_ == -2) {
+        return scene_->game_camera().transform.position;
+    }
+
+    if (selected_object_index_ == -3) {
+        return scene_->directional_light().transform.position;
+    }
+
+    if (selected_object_index_ < 0) {
+        return std::nullopt;
+    }
+
+    const RenderObject* selected_object =
+        scene_->render_object_at(static_cast<size_t>(selected_object_index_));
+    if (selected_object == nullptr) {
+        return std::nullopt;
+    }
+
+    return selected_object->transform.position;
+}
+
+void EditorLayer::draw_game_view() {
+    ImGui::Begin("Game");
+    ImGui::TextUnformatted("Game");
+    ImGui::Separator();
+
+    ImVec2 available = ImGui::GetContentRegionAvail();
+    game_viewport_size_ = available;
+
+    if (available.x <= 1.0f || available.y <= 1.0f) {
+        ImGui::End();
+        return;
+    }
+
+    if (game_texture_id_ == ImTextureID_Invalid) {
+        ImGui::TextDisabled("Game render target is not ready");
+        ImGui::End();
+        return;
+    }
+
+    ImGui::Image(game_texture_id_, available, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
+    ImGui::End();
+}
+
+void EditorLayer::draw_hierarchy() {
+    ImGui::Begin("Hierarchy");
+    ImGui::TextUnformatted("Scene");
+    ImGui::Separator();
+
+    if (scene_ == nullptr) {
+        ImGui::TextDisabled("No scene loaded");
+        ImGui::End();
+        return;
+    }
+
+    const bool camera_selected = selected_object_index_ == -2;
+    if (ImGui::Selectable(scene_->game_camera().name.c_str(), camera_selected)) {
+        selected_object_index_ = -2;
+    }
+
+    const bool light_selected = selected_object_index_ == -3;
+    if (ImGui::Selectable(scene_->directional_light().name.c_str(), light_selected)) {
+        selected_object_index_ = -3;
+    }
+
+    ImGui::Separator();
+
+    const size_t object_count = scene_->render_object_count();
+    if (object_count > 0) {
+        if (selected_object_index_ == -1 ||
+            selected_object_index_ >= static_cast<int>(object_count)) {
+            selected_object_index_ = 0;
+        }
+    } else {
+        selected_object_index_ = -1;
+        ImGui::TextDisabled("Scene is empty");
+    }
+
+    bool deleted_object = false;
+    for (size_t index = 0; index < object_count; ++index) {
+        const RenderObject* object = scene_->render_object_at(index);
+        if (object == nullptr) {
+            continue;
+        }
+
+        const bool is_selected = selected_object_index_ == static_cast<int>(index);
+        const char* display_name = object->name.empty() ? "Unnamed Object" : object->name.c_str();
+
+        ImGui::PushID(static_cast<int>(index));
+        if (ImGui::Selectable(display_name, is_selected)) {
+            selected_object_index_ = static_cast<int>(index);
+        }
+
+        if (ImGui::BeginPopupContextItem("ObjectContextMenu")) {
+            selected_object_index_ = static_cast<int>(index);
+
+            if (ImGui::MenuItem("Duplicate")) {
+                duplicate_selected_object();
+            }
+
+            if (ImGui::MenuItem("Delete")) {
+                delete_selected_object();
+                deleted_object = true;
+            }
+
+            ImGui::EndPopup();
+        }
+
+        ImGui::PopID();
+
+        if (deleted_object) {
+            break;
+        }
+    }
+
+    if (ImGui::BeginPopupContextWindow(
+        "HierarchyContextMenu",
+        ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+        if (ImGui::BeginMenu("Create")) {
+            if (ImGui::MenuItem("Cube")) {
+                create_primitive_object(PrimitiveMeshType::Cube);
+            }
+
+            if (ImGui::MenuItem("Quad")) {
+                create_primitive_object(PrimitiveMeshType::Quad);
+            }
+
+            ImGui::EndMenu();
+        }
+
+        ImGui::Separator();
+
+        const bool has_selection = selected_object_index_ >= 0 &&
+            selected_object_index_ < static_cast<int>(scene_->render_object_count());
+
+        if (ImGui::MenuItem("Duplicate", nullptr, false, has_selection)) {
+            duplicate_selected_object();
+        }
+
+        if (ImGui::MenuItem("Delete", nullptr, false, has_selection)) {
+            delete_selected_object();
+        }
+
+        ImGui::EndPopup();
+    }
+
+    ImGui::End();
+}
+
+void EditorLayer::draw_inspector() {
+    ImGui::Begin("Inspector");
+
+    if (scene_ != nullptr && selected_object_index_ == -2) {
+        CameraObject& camera = scene_->game_camera();
+        ImGui::Text("Selected: %s", camera.name.c_str());
+        ImGui::Separator();
+
+        std::array<char, 128> name_buffer{};
+        std::snprintf(name_buffer.data(), name_buffer.size(), "%s", camera.name.c_str());
+        if (ImGui::InputText("Name", name_buffer.data(), name_buffer.size())) {
+            camera.name = name_buffer.data();
+        }
+
+        float position[3] = {
+            camera.transform.position.x,
+            camera.transform.position.y,
+            camera.transform.position.z
+        };
+        glm::vec3 camera_rotation_degrees = camera.transform.euler_degrees();
+        float rotation[3] = {
+            camera_rotation_degrees.x,
+            camera_rotation_degrees.y,
+            camera_rotation_degrees.z
+        };
+
+        ImGui::TextUnformatted("Camera Transform");
+        if (ImGui::DragFloat3("Position", position, 0.01f)) {
+            camera.transform.position = glm::vec3(position[0], position[1], position[2]);
+        }
+        if (ImGui::DragFloat3("Rotation", rotation, 0.1f)) {
+            camera.transform.set_euler_degrees(glm::vec3(rotation[0], rotation[1], rotation[2]));
+        }
+
+        ImGui::TextUnformatted("Camera");
+        ImGui::DragFloat("FOV", &camera.field_of_view_degrees, 0.1f, 1.0f, 179.0f);
+        ImGui::DragFloat("Near", &camera.near_plane, 0.01f, 0.001f, 10.0f);
+        ImGui::DragFloat("Far", &camera.far_plane, 1.0f, 10.0f, 10000.0f);
+        ImGui::End();
+        return;
+    }
+
+    if (scene_ != nullptr && selected_object_index_ == -3) {
+        LightObject& light = scene_->directional_light();
+        ImGui::Text("Selected: %s", light.name.c_str());
+        ImGui::Separator();
+
+        std::array<char, 128> name_buffer{};
+        std::snprintf(name_buffer.data(), name_buffer.size(), "%s", light.name.c_str());
+        if (ImGui::InputText("Name", name_buffer.data(), name_buffer.size())) {
+            light.name = name_buffer.data();
+        }
+
+        glm::vec3 light_rotation_degrees = light.transform.euler_degrees();
+        float rotation[3] = {
+            light_rotation_degrees.x,
+            light_rotation_degrees.y,
+            light_rotation_degrees.z
+        };
+        float color[3] = {
+            light.color.r,
+            light.color.g,
+            light.color.b
+        };
+
+        ImGui::TextUnformatted("Directional Light");
+        if (ImGui::DragFloat3("Rotation", rotation, 0.1f)) {
+            light.transform.set_euler_degrees(glm::vec3(rotation[0], rotation[1], rotation[2]));
+        }
+        if (ImGui::ColorEdit3("Color", color)) {
+            light.color = glm::vec3(color[0], color[1], color[2]);
+        }
+        ImGui::DragFloat("Intensity", &light.intensity, 0.05f, 0.0f, 100.0f);
+
+        ImGui::TextDisabled("Lighting data is stored in Scene. Shader lighting will use this in the material pass.");
+        ImGui::End();
+        return;
+    }
+
+    RenderObject* selected_object = nullptr;
+    if (scene_ != nullptr && selected_object_index_ >= 0) {
+        selected_object = scene_->render_object_at(static_cast<size_t>(selected_object_index_));
+    }
+
+    if (selected_object == nullptr) {
+        ImGui::TextUnformatted("No object selected");
+        ImGui::End();
+        return;
+    }
+
+    ImGui::Text("Selected: %s",
+        selected_object->name.empty() ? "Unnamed Object" : selected_object->name.c_str());
+    ImGui::Separator();
+
+    std::array<char, 128> name_buffer{};
+    std::snprintf(name_buffer.data(), name_buffer.size(), "%s", selected_object->name.c_str());
+    if (ImGui::InputText("Name", name_buffer.data(), name_buffer.size())) {
+        selected_object->name = name_buffer.data();
+    }
+
+    float position[3] = {
+        selected_object->transform.position.x,
+        selected_object->transform.position.y,
+        selected_object->transform.position.z
+    };
+    glm::vec3 object_rotation_degrees = selected_object->transform.euler_degrees();
+    float rotation[3] = {
+        object_rotation_degrees.x,
+        object_rotation_degrees.y,
+        object_rotation_degrees.z
+    };
+    float scale[3] = {
+        selected_object->transform.scale.x,
+        selected_object->transform.scale.y,
+        selected_object->transform.scale.z
+    };
+
+    ImGui::TextUnformatted("Transform");
+    if (ImGui::DragFloat3("Position", position, 0.01f)) {
+        selected_object->transform.position = glm::vec3(
+            position[0],
+            position[1],
+            position[2]);
+    }
+
+    if (ImGui::DragFloat3("Rotation", rotation, 0.1f)) {
+        selected_object->transform.set_euler_degrees(glm::vec3(
+            rotation[0],
+            rotation[1],
+            rotation[2]));
+    }
+
+    if (ImGui::DragFloat3("Scale", scale, 0.01f)) {
+        selected_object->transform.scale = glm::vec3(
+            scale[0],
+            scale[1],
+            scale[2]);
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("Material");
+
+    float base_color[3] = {
+        selected_object->material.base_color.r,
+        selected_object->material.base_color.g,
+        selected_object->material.base_color.b
+    };
+    if (ImGui::ColorEdit3("Base Color", base_color)) {
+        selected_object->material.base_color = glm::vec3(
+            base_color[0],
+            base_color[1],
+            base_color[2]);
+    }
+
+    ImGui::SliderFloat("Roughness", &selected_object->material.roughness, 0.0f, 1.0f);
+    ImGui::SliderFloat("Metallic", &selected_object->material.metallic, 0.0f, 1.0f);
+
+    std::array<char, 256> texture_slot_buffer{};
+    std::snprintf(
+        texture_slot_buffer.data(),
+        texture_slot_buffer.size(),
+        "%s",
+        selected_object->material.texture_slot.c_str());
+    if (ImGui::InputText(
+        "Texture Slot",
+        texture_slot_buffer.data(),
+        texture_slot_buffer.size())) {
+        selected_object->material.texture_slot = texture_slot_buffer.data();
+    }
+    ImGui::TextDisabled("Texture slot is reserved for the future texture asset system.");
+
+    ImGui::End();
+}
+
+void EditorLayer::draw_transform_gizmo() {
+    if (scene_ == nullptr || selected_object_index_ < 0) {
+        return;
+    }
+
+    RenderObject* selected_object =
+        scene_->render_object_at(static_cast<size_t>(selected_object_index_));
+    if (selected_object == nullptr) {
+        return;
+    }
+
+    ImGuizmo::SetOrthographic(false);
+    ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
+    ImGuizmo::SetRect(
+        scene_viewport_min_.x,
+        scene_viewport_min_.y,
+        scene_viewport_size_.x,
+        scene_viewport_size_.y);
+
+    glm::mat4 model_matrix = selected_object->transform.matrix();
+    glm::mat4 delta_matrix = glm::mat4(1.0f);
+    glm::mat4 gizmo_projection_matrix = scene_projection_matrix_;
+    gizmo_projection_matrix[1][1] *= -1.0f;
+
+    if (ImGuizmo::Manipulate(
+        glm::value_ptr(scene_view_matrix_),
+        glm::value_ptr(gizmo_projection_matrix),
+        gizmo_operation_,
+        gizmo_mode_,
+        glm::value_ptr(model_matrix),
+        glm::value_ptr(delta_matrix))) {
+        float translation[3]{};
+        float rotation_degrees[3]{};
+        float scale[3]{};
+        ImGuizmo::DecomposeMatrixToComponents(
+            glm::value_ptr(model_matrix),
+            translation,
+            rotation_degrees,
+            scale);
+
+        if (gizmo_operation_ == ImGuizmo::TRANSLATE) {
+            selected_object->transform.position = glm::vec3(
+                translation[0],
+                translation[1],
+                translation[2]);
+        } else if (gizmo_operation_ == ImGuizmo::ROTATE) {
+            glm::quat delta_rotation = rotation_quat_from_matrix(delta_matrix);
+            if (gizmo_mode_ == ImGuizmo::LOCAL) {
+                selected_object->transform.set_rotation(
+                    selected_object->transform.rotation * delta_rotation);
+            } else {
+                selected_object->transform.set_rotation(
+                    delta_rotation * selected_object->transform.rotation);
+            }
+        } else if (gizmo_operation_ == ImGuizmo::SCALE) {
+            selected_object->transform.scale = glm::vec3(
+                scale[0],
+                scale[1],
+                scale[2]);
+        }
+    }
+}
+
+void EditorLayer::draw_project() {
+    project_panel_.draw();
+}
+
+void EditorLayer::draw_console() {
+    console_.draw();
+}
+
+void EditorLayer::create_primitive_object(PrimitiveMeshType type) {
+    if (scene_ == nullptr) {
+        return;
+    }
+
+    selected_object_index_ = static_cast<int>(scene_->create_primitive_object(type));
+}
+
+void EditorLayer::duplicate_selected_object() {
+    if (scene_ == nullptr || selected_object_index_ < 0) {
+        return;
+    }
+
+    selected_object_index_ = static_cast<int>(
+        scene_->duplicate_render_object(static_cast<size_t>(selected_object_index_)));
+}
+
+void EditorLayer::delete_selected_object() {
+    if (scene_ == nullptr || selected_object_index_ < 0) {
+        return;
+    }
+
+    if (!scene_->remove_render_object(static_cast<size_t>(selected_object_index_))) {
+        return;
+    }
+
+    const size_t object_count = scene_->render_object_count();
+    if (object_count == 0) {
+        selected_object_index_ = -1;
+    } else if (selected_object_index_ >= static_cast<int>(object_count)) {
+        selected_object_index_ = static_cast<int>(object_count - 1);
+    }
+}
+
+void EditorLayer::save_default_scene() {
+    if (scene_ == nullptr) {
+        return;
+    }
+
+    scene_->save_to_file(kDefaultScenePath);
+}
+
+void EditorLayer::load_default_scene() {
+    if (scene_ == nullptr) {
+        return;
+    }
+
+    if (scene_->load_from_file(kDefaultScenePath)) {
+        selected_object_index_ = scene_->render_object_count() > 0 ? 0 : -1;
+    }
+}

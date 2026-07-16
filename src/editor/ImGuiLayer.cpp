@@ -1,0 +1,259 @@
+#include "ImGuiLayer.h"
+
+#include "../core/Log.h"
+#include "../scene/Scene.h"
+
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+#include <ImGuizmo.h>
+
+#include <cstdint>
+#include <iterator>
+#include <stdexcept>
+
+namespace {
+
+void check_imgui_vk_result(VkResult result) {
+    if (result != VK_SUCCESS) {
+        NEXUS_ERROR("ImGui Vulkan backend call failed: {}", vk_result_to_string(result));
+    }
+}
+
+} // namespace
+
+void ImGuiLayer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain) {
+    window_ = window;
+    context_ = context;
+    swapchain_ = swapchain;
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    context_initialized_ = true;
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+
+    ImGui::StyleColorsDark();
+    ImGui_ImplGlfw_InitForVulkan(window_, true);
+
+    init_vulkan_backend();
+    NEXUS_INFO("ImGui layer initialized successfully");
+}
+
+void ImGuiLayer::cleanup() {
+    clear_scene_texture();
+    clear_game_texture();
+    shutdown_vulkan_backend();
+
+    if (context_initialized_) {
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+        context_initialized_ = false;
+    }
+
+    window_ = nullptr;
+    context_ = nullptr;
+    swapchain_ = nullptr;
+}
+
+void ImGuiLayer::set_scene(Scene* scene) {
+    editor_layer_.set_scene(scene);
+}
+
+void ImGuiLayer::set_scene_camera_matrices(
+    const glm::mat4& view,
+    const glm::mat4& projection) {
+    editor_layer_.set_scene_camera_matrices(view, projection);
+}
+
+void ImGuiLayer::set_scene_texture(
+    VkSampler sampler,
+    VkImageView image_view,
+    VkImageLayout image_layout) {
+    clear_scene_texture();
+
+    if (!vulkan_backend_initialized_ ||
+        sampler == VK_NULL_HANDLE ||
+        image_view == VK_NULL_HANDLE) {
+        editor_layer_.set_scene_texture(ImTextureID_Invalid);
+        return;
+    }
+
+    scene_texture_descriptor_ =
+        ImGui_ImplVulkan_AddTexture(sampler, image_view, image_layout);
+    editor_layer_.set_scene_texture(
+        static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(scene_texture_descriptor_)));
+}
+
+void ImGuiLayer::clear_scene_texture() {
+    if (scene_texture_descriptor_ != VK_NULL_HANDLE && vulkan_backend_initialized_) {
+        ImGui_ImplVulkan_RemoveTexture(scene_texture_descriptor_);
+    }
+
+    scene_texture_descriptor_ = VK_NULL_HANDLE;
+    editor_layer_.set_scene_texture(ImTextureID_Invalid);
+}
+
+void ImGuiLayer::set_game_texture(
+    VkSampler sampler,
+    VkImageView image_view,
+    VkImageLayout image_layout) {
+    clear_game_texture();
+
+    if (!vulkan_backend_initialized_ ||
+        sampler == VK_NULL_HANDLE ||
+        image_view == VK_NULL_HANDLE) {
+        editor_layer_.set_game_texture(ImTextureID_Invalid);
+        return;
+    }
+
+    game_texture_descriptor_ =
+        ImGui_ImplVulkan_AddTexture(sampler, image_view, image_layout);
+    editor_layer_.set_game_texture(
+        static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(game_texture_descriptor_)));
+}
+
+void ImGuiLayer::clear_game_texture() {
+    if (game_texture_descriptor_ != VK_NULL_HANDLE && vulkan_backend_initialized_) {
+        ImGui_ImplVulkan_RemoveTexture(game_texture_descriptor_);
+    }
+
+    game_texture_descriptor_ = VK_NULL_HANDLE;
+    editor_layer_.set_game_texture(ImTextureID_Invalid);
+}
+
+void ImGuiLayer::recreate_vulkan_backend() {
+    clear_scene_texture();
+    clear_game_texture();
+    shutdown_vulkan_backend();
+    init_vulkan_backend();
+}
+
+void ImGuiLayer::on_swapchain_recreated() {
+    if (vulkan_backend_initialized_) {
+        ImGui_ImplVulkan_SetMinImageCount(2);
+
+        ImGui_ImplVulkan_PipelineInfo pipeline_info{};
+        pipeline_info.RenderPass = swapchain_->render_pass();
+        pipeline_info.Subpass = 0;
+        pipeline_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+        ImGui_ImplVulkan_CreateMainPipeline(&pipeline_info);
+    }
+}
+
+void ImGuiLayer::shutdown_vulkan_backend() {
+    clear_scene_texture();
+    clear_game_texture();
+
+    if (vulkan_backend_initialized_) {
+        ImGui_ImplVulkan_Shutdown();
+        vulkan_backend_initialized_ = false;
+    }
+
+    if (descriptor_pool_ != VK_NULL_HANDLE && context_ != nullptr) {
+        vkDestroyDescriptorPool(context_->device(), descriptor_pool_, nullptr);
+        descriptor_pool_ = VK_NULL_HANDLE;
+    }
+}
+
+void ImGuiLayer::begin_frame() {
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+    ImGuizmo::BeginFrame();
+
+    editor_layer_.draw();
+}
+
+void ImGuiLayer::end_frame() {
+    ImGui::Render();
+}
+
+void ImGuiLayer::render(VkCommandBuffer command_buffer) {
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), command_buffer);
+}
+
+ImVec2 ImGuiLayer::scene_viewport_size() const {
+    return editor_layer_.scene_viewport_size();
+}
+
+ImVec2 ImGuiLayer::game_viewport_size() const {
+    return editor_layer_.game_viewport_size();
+}
+
+bool ImGuiLayer::is_scene_viewport_hovered() const {
+    return editor_layer_.is_scene_viewport_hovered();
+}
+
+float ImGuiLayer::scene_viewport_mouse_wheel_delta() const {
+    return editor_layer_.scene_viewport_mouse_wheel_delta();
+}
+
+bool ImGuiLayer::scene_focus_requested() const {
+    return editor_layer_.scene_focus_requested();
+}
+
+std::optional<glm::vec3> ImGuiLayer::scene_focus_position() const {
+    return editor_layer_.scene_focus_position();
+}
+
+void ImGuiLayer::create_descriptor_pool() {
+    VkDescriptorPoolSize pool_sizes[] = {
+        {VK_DESCRIPTOR_TYPE_SAMPLER, 1000},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1000},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1000},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1000},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1000},
+        {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1000},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1000},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1000},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1000},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1000},
+        {VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1000}
+    };
+
+    VkDescriptorPoolCreateInfo pool_info{};
+    pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    pool_info.maxSets = 1000 * static_cast<uint32_t>(std::size(pool_sizes));
+    pool_info.poolSizeCount = static_cast<uint32_t>(std::size(pool_sizes));
+    pool_info.pPoolSizes = pool_sizes;
+
+    check_vk(vkCreateDescriptorPool(
+        context_->device(),
+        &pool_info,
+        nullptr,
+        &descriptor_pool_),
+        "Failed to create ImGui descriptor pool");
+}
+
+void ImGuiLayer::init_vulkan_backend() {
+    create_descriptor_pool();
+
+    QueueFamilyIndices queue_family_indices =
+        context_->find_queue_families(context_->physical_device());
+
+    ImGui_ImplVulkan_InitInfo init_info{};
+    init_info.ApiVersion = VK_API_VERSION_1_2;
+    init_info.Instance = context_->instance();
+    init_info.PhysicalDevice = context_->physical_device();
+    init_info.Device = context_->device();
+    init_info.QueueFamily = queue_family_indices.graphics_family.value();
+    init_info.Queue = context_->graphics_queue();
+    init_info.DescriptorPool = descriptor_pool_;
+    init_info.MinImageCount = 2;
+    init_info.ImageCount = static_cast<uint32_t>(swapchain_->framebuffers().size());
+    init_info.PipelineInfoMain.RenderPass = swapchain_->render_pass();
+    init_info.PipelineInfoMain.Subpass = 0;
+    init_info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    init_info.CheckVkResultFn = check_imgui_vk_result;
+
+    if (!ImGui_ImplVulkan_Init(&init_info)) {
+        throw std::runtime_error("Failed to initialize ImGui Vulkan backend");
+    }
+
+    ImGui_ImplVulkan_SetMinImageCount(init_info.MinImageCount);
+    vulkan_backend_initialized_ = true;
+}

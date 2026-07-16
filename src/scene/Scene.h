@@ -1,0 +1,61 @@
+#pragma once
+
+#include "CameraObject.h"
+#include "LightObject.h"
+#include "RenderObject.h"
+#include "../VulkanCommon.h"
+
+#include <cstddef>
+#include <filesystem>
+#include <memory>
+#include <vector>
+
+class Scene {
+public:
+    // Temporary startup content for the renderer prototype.
+    // Later this should move to a project loader or editor scene builder.
+    void create_default_scene(VkPhysicalDevice physical_device, VkDevice device);
+    void cleanup();
+    void update(float time);
+
+    std::vector<RenderObject>& render_objects();
+    const std::vector<RenderObject>& render_objects() const;
+    CameraObject& game_camera();
+    const CameraObject& game_camera() const;
+    LightObject& directional_light();
+    const LightObject& directional_light() const;
+
+    size_t render_object_count() const;
+    RenderObject* render_object_at(size_t index);
+    const RenderObject* render_object_at(size_t index) const;
+
+    size_t create_primitive_object(PrimitiveMeshType type);
+    size_t duplicate_render_object(size_t index);
+    bool remove_render_object(size_t index);
+    bool save_to_file(const std::filesystem::path& path) const;
+    bool load_from_file(const std::filesystem::path& path);
+
+    void clear();
+    void reserve_render_objects(size_t count);
+    void add_render_object(RenderObject object);
+
+private:
+    RenderObject create_render_object(
+        PrimitiveMeshType type,
+        const std::string& name) const;
+    CameraObject create_default_game_camera() const;
+    std::shared_ptr<MeshAsset> create_mesh_asset(
+        PrimitiveMeshType type,
+        const std::string& name) const;
+    PrimitiveMeshType primitive_type_from_string(const std::string& value) const;
+    std::string primitive_type_to_string(PrimitiveMeshType type) const;
+    std::string make_unique_name(const std::string& base_name) const;
+    void destroy_render_object(RenderObject& object) const;
+
+private:
+    VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
+    VkDevice device_ = VK_NULL_HANDLE;
+    CameraObject game_camera_;
+    LightObject directional_light_;
+    std::vector<RenderObject> render_objects_;
+};

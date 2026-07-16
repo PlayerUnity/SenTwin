@@ -1,0 +1,42 @@
+#pragma once
+
+#include "VulkanCommon.h"
+#include "VulkanContext.h"
+
+class VulkanOffscreenRenderTarget {
+public:
+    void init(VulkanContext* context, uint32_t width, uint32_t height);
+    void cleanup();
+    void recreate(uint32_t width, uint32_t height);
+
+    VkExtent2D extent() const { return extent_; }
+    VkFormat color_format() const { return color_format_; }
+    VkRenderPass render_pass() const { return render_pass_; }
+    VkFramebuffer framebuffer() const { return framebuffer_; }
+    VkImageView color_image_view() const { return color_image_view_; }
+    VkSampler sampler() const { return sampler_; }
+
+private:
+    void create_render_pass();
+    void create_color_resources();
+    void create_depth_resources();
+    void create_sampler();
+    void create_framebuffer();
+    VkFormat find_depth_format() const;
+
+private:
+    VulkanContext* context_ = nullptr;
+    VkExtent2D extent_{};
+    VkFormat color_format_ = VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
+
+    VkRenderPass render_pass_ = VK_NULL_HANDLE;
+    VkImage color_image_ = VK_NULL_HANDLE;
+    VkDeviceMemory color_image_memory_ = VK_NULL_HANDLE;
+    VkImageView color_image_view_ = VK_NULL_HANDLE;
+    VkImage depth_image_ = VK_NULL_HANDLE;
+    VkDeviceMemory depth_image_memory_ = VK_NULL_HANDLE;
+    VkImageView depth_image_view_ = VK_NULL_HANDLE;
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkFramebuffer framebuffer_ = VK_NULL_HANDLE;
+};
