@@ -68,6 +68,15 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/ImGuiLayer.cpp
 )
 
+set(NEXUS_ASSET_SOURCES
+    src/assets/AssetHandle.h
+    src/assets/AssetManager.h
+    src/assets/AssetManager.cpp
+    src/assets/AssetUuid.h
+    src/assets/AssetUuid.cpp
+    src/assets/MaterialAsset.h
+)
+
 set(NEXUS_SCENE_SOURCES
     src/scene/CameraObject.h
     src/scene/CameraObject.cpp
@@ -120,6 +129,7 @@ add_executable(NexusEditor
     src/main.cpp
     ${NEXUS_CORE_SOURCES}
     ${NEXUS_EDITOR_SOURCES}
+    ${NEXUS_ASSET_SOURCES}
     ${NEXUS_SCENE_SOURCES}
     ${NEXUS_VULKAN_SOURCES}
     ${NEXUS_PLATFORM_SOURCES}

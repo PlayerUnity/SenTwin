@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../assets/AssetHandle.h"
 #include "../PrimitiveMeshFactory.h"
 #include "../VulkanCommon.h"
 #include "../VulkanMesh.h"
@@ -9,9 +10,11 @@
 
 class MeshAsset {
 public:
+    MeshAsset(std::string id, std::string name, PrimitiveMeshType primitive_type);
     MeshAsset(std::string name, PrimitiveMeshType primitive_type);
     ~MeshAsset();
 
+    const AssetHandle& handle() const { return handle_; }
     const std::string& name() const { return name_; }
     PrimitiveMeshType primitive_type() const { return primitive_type_; }
     VulkanMesh* vulkan_mesh() const { return mesh_.get(); }
@@ -20,11 +23,13 @@ public:
     void destroy_gpu_resources();
 
 private:
+    AssetHandle handle_;
     std::string name_;
     PrimitiveMeshType primitive_type_ = PrimitiveMeshType::Cube;
     std::unique_ptr<VulkanMesh> mesh_;
 };
 
 struct MeshRef {
+    AssetHandle handle;
     std::shared_ptr<MeshAsset> asset;
 };

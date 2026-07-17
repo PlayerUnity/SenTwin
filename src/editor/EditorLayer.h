@@ -22,9 +22,12 @@ public:
     ImVec2 scene_viewport_size() const { return scene_viewport_size_; }
     ImVec2 game_viewport_size() const { return game_viewport_size_; }
     bool is_scene_viewport_hovered() const { return scene_viewport_hovered_; }
+    bool is_scene_camera_input_blocked() const { return scene_camera_input_blocked_; }
     float scene_viewport_mouse_wheel_delta() const { return scene_viewport_mouse_wheel_delta_; }
     bool scene_focus_requested() const { return scene_focus_requested_; }
     std::optional<glm::vec3> scene_focus_position() const;
+    bool editor_grid_visible() const { return editor_grid_visible_; }
+    float editor_grid_base_size() const { return editor_grid_base_size_; }
 
 private:
     void draw_main_menu_bar();
@@ -35,7 +38,9 @@ private:
     void draw_game_view();
     void draw_hierarchy();
     void draw_inspector();
+    void draw_selected_object_highlight();
     void draw_transform_gizmo();
+    void draw_view_gizmo();
     void draw_project();
     void draw_console();
     void create_primitive_object(PrimitiveMeshType type);
@@ -60,8 +65,11 @@ private:
     ImVec2 scene_viewport_size_{0.0f, 0.0f};
     ImVec2 game_viewport_size_{0.0f, 0.0f};
     bool scene_viewport_hovered_ = false;
+    bool scene_camera_input_blocked_ = false;
     float scene_viewport_mouse_wheel_delta_ = 0.0f;
     bool scene_focus_requested_ = false;
+    bool editor_grid_visible_ = true;
+    float editor_grid_base_size_ = 1.0f;
     int selected_object_index_ = 0;
     bool dock_layout_initialized_ = false;
 };

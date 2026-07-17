@@ -7,8 +7,10 @@
 #include <imgui_internal.h>
 
 #include <array>
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <glm/gtc/type_ptr.hpp>
 #include <ImGuizmo.h>
 
@@ -193,6 +195,13 @@ void EditorLayer::draw_toolbar() {
     if (ImGui::Selectable("World", gizmo_mode_ == ImGuizmo::WORLD, 0, ImVec2(56.0f, 0.0f))) {
         gizmo_mode_ = ImGuizmo::WORLD;
     }
+    ImGui::SameLine();
+    ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
+    ImGui::SameLine();
+    ImGui::Checkbox("Grid", &editor_grid_visible_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(96.0f);
+    ImGui::DragFloat("Grid Size", &editor_grid_base_size_, 0.05f, 0.1f, 100.0f, "%.2f");
 
     ImGui::End();
 }
@@ -200,6 +209,7 @@ void EditorLayer::draw_toolbar() {
 void EditorLayer::draw_viewport() {
     scene_viewport_mouse_wheel_delta_ = 0.0f;
     scene_focus_requested_ = false;
+    scene_camera_input_blocked_ = false;
 
     ImGui::Begin("Scene");
     ImGui::TextUnformatted("Scene");
@@ -225,13 +235,29 @@ void EditorLayer::draw_viewport() {
     scene_viewport_hovered_ =
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 
-    if (scene_viewport_hovered_ && !ImGuizmo::IsUsingAny()) {
+    scene_camera_input_blocked_ = ImGuizmo::IsUsingAny();
+    if (scene_viewport_hovered_ && !scene_camera_input_blocked_) {
         ImGuiIO& io = ImGui::GetIO();
         scene_viewport_mouse_wheel_delta_ = io.MouseWheel;
         scene_focus_requested_ = ImGui::IsKeyPressed(ImGuiKey_F, false);
+
+        if (!io.WantTextInput && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+            if (ImGui::IsKeyPressed(ImGuiKey_W, false)) {
+                gizmo_operation_ = ImGuizmo::TRANSLATE;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_E, false)) {
+                gizmo_operation_ = ImGuizmo::ROTATE;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
+                gizmo_operation_ = ImGuizmo::SCALE;
+            }
+        }
     }
 
+    draw_selected_object_highlight();
     draw_transform_gizmo();
+    draw_view_gizmo();
+    scene_camera_input_blocked_ = ImGuizmo::IsUsingAny();
 
     ImGui::End();
 }
@@ -542,10 +568,24 @@ void EditorLayer::draw_inspector() {
             base_color[0],
             base_color[1],
             base_color[2]);
+        if (selected_object->material_ref.asset) {
+            selected_object->material_ref.asset->material.base_color =
+                selected_object->material.base_color;
+        }
     }
 
-    ImGui::SliderFloat("Roughness", &selected_object->material.roughness, 0.0f, 1.0f);
-    ImGui::SliderFloat("Metallic", &selected_object->material.metallic, 0.0f, 1.0f);
+    if (ImGui::SliderFloat("Roughness", &selected_object->material.roughness, 0.0f, 1.0f)) {
+        if (selected_object->material_ref.asset) {
+            selected_object->material_ref.asset->material.roughness =
+                selected_object->material.roughness;
+        }
+    }
+    if (ImGui::SliderFloat("Metallic", &selected_object->material.metallic, 0.0f, 1.0f)) {
+        if (selected_object->material_ref.asset) {
+            selected_object->material_ref.asset->material.metallic =
+                selected_object->material.metallic;
+        }
+    }
 
     std::array<char, 256> texture_slot_buffer{};
     std::snprintf(
@@ -558,6 +598,10 @@ void EditorLayer::draw_inspector() {
         texture_slot_buffer.data(),
         texture_slot_buffer.size())) {
         selected_object->material.texture_slot = texture_slot_buffer.data();
+        if (selected_object->material_ref.asset) {
+            selected_object->material_ref.asset->material.texture_slot =
+                selected_object->material.texture_slot;
+        }
     }
     ImGui::TextDisabled("Texture slot is reserved for the future texture asset system.");
 
@@ -624,6 +668,158 @@ void EditorLayer::draw_transform_gizmo() {
                 scale[1],
                 scale[2]);
         }
+    }
+}
+
+void EditorLayer::draw_selected_object_highlight() {
+    if (scene_ == nullptr || selected_object_index_ < 0) {
+        return;
+    }
+
+    const RenderObject* selected_object =
+        scene_->render_object_at(static_cast<size_t>(selected_object_index_));
+    if (selected_object == nullptr) {
+        return;
+    }
+
+    const glm::mat4 model = selected_object->transform.matrix();
+    const glm::mat4 view_projection = scene_projection_matrix_ * scene_view_matrix_;
+    const std::array<glm::vec3, 8> corners{{
+        {-0.5f, -0.5f, -0.5f},
+        {0.5f, -0.5f, -0.5f},
+        {-0.5f, 0.5f, -0.5f},
+        {0.5f, 0.5f, -0.5f},
+        {-0.5f, -0.5f, 0.5f},
+        {0.5f, -0.5f, 0.5f},
+        {-0.5f, 0.5f, 0.5f},
+        {0.5f, 0.5f, 0.5f}
+    }};
+
+    float min_x = std::numeric_limits<float>::max();
+    float min_y = std::numeric_limits<float>::max();
+    float max_x = std::numeric_limits<float>::lowest();
+    float max_y = std::numeric_limits<float>::lowest();
+    bool has_visible_corner = false;
+
+    for (const glm::vec3& corner : corners) {
+        glm::vec4 clip = view_projection * model * glm::vec4(corner, 1.0f);
+        if (clip.w <= 0.001f) {
+            continue;
+        }
+
+        glm::vec3 ndc = glm::vec3(clip) / clip.w;
+        if (ndc.z < 0.0f || ndc.z > 1.0f) {
+            continue;
+        }
+
+        const float screen_x =
+            scene_viewport_min_.x + (ndc.x * 0.5f + 0.5f) * scene_viewport_size_.x;
+        const float screen_y =
+            scene_viewport_min_.y + (ndc.y * 0.5f + 0.5f) * scene_viewport_size_.y;
+
+        min_x = std::min(min_x, screen_x);
+        min_y = std::min(min_y, screen_y);
+        max_x = std::max(max_x, screen_x);
+        max_y = std::max(max_y, screen_y);
+        has_visible_corner = true;
+    }
+
+    if (!has_visible_corner) {
+        return;
+    }
+
+    const float padding = 4.0f;
+    min_x = std::max(min_x - padding, scene_viewport_min_.x);
+    min_y = std::max(min_y - padding, scene_viewport_min_.y);
+    max_x = std::min(max_x + padding, scene_viewport_min_.x + scene_viewport_size_.x);
+    max_y = std::min(max_y + padding, scene_viewport_min_.y + scene_viewport_size_.y);
+
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    draw_list->AddRect(
+        ImVec2(min_x, min_y),
+        ImVec2(max_x, max_y),
+        IM_COL32(255, 210, 70, 230),
+        0.0f,
+        0,
+        2.0f);
+    draw_list->AddRect(
+        ImVec2(min_x - 1.0f, min_y - 1.0f),
+        ImVec2(max_x + 1.0f, max_y + 1.0f),
+        IM_COL32(20, 20, 20, 150),
+        0.0f,
+        0,
+        1.0f);
+}
+
+void EditorLayer::draw_view_gizmo() {
+    if (scene_viewport_size_.x <= 1.0f || scene_viewport_size_.y <= 1.0f) {
+        return;
+    }
+
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    const float radius = 42.0f;
+    const float padding = 18.0f;
+    const ImVec2 center{
+        scene_viewport_min_.x + scene_viewport_size_.x - radius - padding,
+        scene_viewport_min_.y + radius + padding
+    };
+
+    draw_list->AddCircleFilled(
+        center,
+        radius,
+        IM_COL32(18, 22, 30, 160),
+        32);
+    draw_list->AddCircle(
+        center,
+        radius,
+        IM_COL32(90, 100, 115, 180),
+        32,
+        1.0f);
+
+    struct AxisDrawData {
+        const char* label;
+        glm::vec3 direction;
+        ImU32 color;
+        float depth;
+    };
+
+    std::array<AxisDrawData, 3> axes{{
+        {"X", glm::vec3(1.0f, 0.0f, 0.0f), IM_COL32(230, 70, 70, 255), 0.0f},
+        {"Y", glm::vec3(0.0f, 1.0f, 0.0f), IM_COL32(80, 210, 100, 255), 0.0f},
+        {"Z", glm::vec3(0.0f, 0.0f, 1.0f), IM_COL32(90, 140, 255, 255), 0.0f}
+    }};
+
+    const glm::mat3 view_rotation = glm::mat3(scene_view_matrix_);
+    for (AxisDrawData& axis : axes) {
+        axis.direction = view_rotation * axis.direction;
+        axis.depth = axis.direction.z;
+    }
+
+    std::sort(
+        axes.begin(),
+        axes.end(),
+        [](const AxisDrawData& left, const AxisDrawData& right) {
+            return left.depth < right.depth;
+        });
+
+    for (const AxisDrawData& axis : axes) {
+        const ImVec2 end{
+            center.x + axis.direction.x * 28.0f,
+            center.y - axis.direction.y * 28.0f
+        };
+
+        const int alpha = axis.depth > 0.0f ? 255 : 130;
+        const ImU32 axis_color = (axis.color & IM_COL32(255, 255, 255, 0)) |
+            IM_COL32(0, 0, 0, alpha);
+
+        draw_list->AddLine(center, end, axis_color, axis.depth > 0.0f ? 2.5f : 1.5f);
+        draw_list->AddCircleFilled(end, 8.0f, axis_color, 16);
+
+        const ImVec2 text_size = ImGui::CalcTextSize(axis.label);
+        draw_list->AddText(
+            ImVec2(end.x - text_size.x * 0.5f, end.y - text_size.y * 0.5f),
+            IM_COL32(255, 255, 255, alpha),
+            axis.label);
     }
 }
 

@@ -51,7 +51,6 @@ void EditorCamera::update(
     glm::vec3 right = glm::normalize(glm::cross(
         view_forward,
         glm::vec3(0.0f, 1.0f, 0.0f)));
-    glm::vec3 view_up = glm::normalize(glm::cross(right, view_forward));
 
     if (right_mouse_down && mouse_wheel_delta != 0.0f) {
         fly_speed_ *= std::pow(1.18f, mouse_wheel_delta);
@@ -66,23 +65,19 @@ void EditorCamera::update(
         move_speed *= 3.0f;
     }
 
-    if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) {
-        position_ += view_forward * move_speed;
-    }
-    if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) {
-        position_ -= view_forward * move_speed;
-    }
-    if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS) {
-        position_ += right * move_speed;
-    }
-    if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) {
-        position_ -= right * move_speed;
-    }
-    if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS) {
-        position_ += view_up * move_speed;
-    }
-    if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS) {
-        position_ -= view_up * move_speed;
+    if (right_mouse_down) {
+        if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) {
+            position_ += view_forward * move_speed;
+        }
+        if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) {
+            position_ -= view_forward * move_speed;
+        }
+        if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS) {
+            position_ += right * move_speed;
+        }
+        if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) {
+            position_ -= right * move_speed;
+        }
     }
 
     update_target();

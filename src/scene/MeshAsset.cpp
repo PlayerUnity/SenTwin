@@ -2,8 +2,14 @@
 
 #include <utility>
 
+MeshAsset::MeshAsset(std::string id, std::string name, PrimitiveMeshType primitive_type)
+    : handle_{std::move(id)},
+      name_(std::move(name)),
+      primitive_type_(primitive_type) {}
+
 MeshAsset::MeshAsset(std::string name, PrimitiveMeshType primitive_type)
-    : name_(std::move(name)),
+    : handle_{},
+      name_(std::move(name)),
       primitive_type_(primitive_type) {}
 
 MeshAsset::~MeshAsset() {

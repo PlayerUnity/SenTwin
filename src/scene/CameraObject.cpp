@@ -3,7 +3,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 glm::mat4 CameraObject::view_matrix() const {
-    glm::mat4 rotation = glm::mat4_cast(transform.rotation);
+    glm::mat4 rotation = glm::mat4_cast(glm::conjugate(transform.rotation));
 
     glm::vec3 forward = glm::normalize(glm::vec3(rotation * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
     glm::vec3 up = glm::normalize(glm::vec3(rotation * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f)));

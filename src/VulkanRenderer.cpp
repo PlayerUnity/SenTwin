@@ -12,6 +12,7 @@
 #include <optional>
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 namespace {
 
@@ -62,10 +63,10 @@ MeshData create_editor_grid_mesh_data() {
         const glm::vec3& d,
         const glm::vec3& color) {
         const uint16_t base = static_cast<uint16_t>(mesh.vertices.size());
-        mesh.vertices.push_back({{a.x, a.y, a.z}, {color.r, color.g, color.b}});
-        mesh.vertices.push_back({{b.x, b.y, b.z}, {color.r, color.g, color.b}});
-        mesh.vertices.push_back({{c.x, c.y, c.z}, {color.r, color.g, color.b}});
-        mesh.vertices.push_back({{d.x, d.y, d.z}, {color.r, color.g, color.b}});
+        mesh.vertices.push_back({{a.x, a.y, a.z}, {color.r, color.g, color.b}, {0.0f, 1.0f, 0.0f}});
+        mesh.vertices.push_back({{b.x, b.y, b.z}, {color.r, color.g, color.b}, {0.0f, 1.0f, 0.0f}});
+        mesh.vertices.push_back({{c.x, c.y, c.z}, {color.r, color.g, color.b}, {0.0f, 1.0f, 0.0f}});
+        mesh.vertices.push_back({{d.x, d.y, d.z}, {color.r, color.g, color.b}, {0.0f, 1.0f, 0.0f}});
 
         mesh.indices.insert(mesh.indices.end(), {
             static_cast<uint16_t>(base + 0),
@@ -112,21 +113,22 @@ MeshData create_editor_grid_mesh_data() {
     return mesh;
 }
 
-float choose_editor_grid_cell_size(float camera_height) {
+float choose_editor_grid_cell_size(float camera_height, float base_size) {
+    const float base = std::max(base_size, 0.1f);
     const float height = std::abs(camera_height);
     if (height >= 80.0f) {
-        return 100.0f;
+        return base * 100.0f;
     }
 
     if (height >= 8.0f) {
-        return 10.0f;
+        return base * 10.0f;
     }
 
-    return 1.0f;
+    return base;
 }
 
-glm::mat4 editor_grid_model_matrix(const glm::vec3& camera_position) {
-    const float cell_size = choose_editor_grid_cell_size(camera_position.y);
+glm::mat4 editor_grid_model_matrix(const glm::vec3& camera_position, float base_size) {
+    const float cell_size = choose_editor_grid_cell_size(camera_position.y, base_size);
     const float center_x = std::floor(camera_position.x / cell_size) * cell_size;
     const float center_z = std::floor(camera_position.z / cell_size) * cell_size;
 
@@ -295,12 +297,16 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     last_frame_time_ = current_time;
 
     std::optional<glm::vec3> focus_position = imgui_layer_.scene_focus_position();
+    const bool scene_camera_input_enabled =
+        imgui_layer_.is_scene_viewport_hovered() &&
+        !imgui_layer_.is_scene_camera_input_blocked();
+
     editor_camera_.update(
         window_,
-        imgui_layer_.is_scene_viewport_hovered(),
+        scene_camera_input_enabled,
         delta_time,
-        imgui_layer_.scene_viewport_mouse_wheel_delta(),
-        imgui_layer_.scene_focus_requested(),
+        scene_camera_input_enabled ? imgui_layer_.scene_viewport_mouse_wheel_delta() : 0.0f,
+        scene_camera_input_enabled && imgui_layer_.scene_focus_requested(),
         focus_position ? &(*focus_position) : nullptr);
 
     VkExtent2D scene_extent = offscreen_render_target_.extent();
@@ -503,7 +509,8 @@ void VulkanRenderer::create_descriptor_set_layout() {
     uniform_layout_binding.binding = 0;
     uniform_layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     uniform_layout_binding.descriptorCount = 1;
-    uniform_layout_binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    uniform_layout_binding.stageFlags =
+        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layout_info{};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -556,7 +563,7 @@ void VulkanRenderer::create_graphics_pipeline() {
     binding_description.stride = sizeof(Vertex);
     binding_description.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    VkVertexInputAttributeDescription attribute_descriptions[2]{};
+    VkVertexInputAttributeDescription attribute_descriptions[3]{};
     attribute_descriptions[0].binding = 0;
     attribute_descriptions[0].location = 0;
     attribute_descriptions[0].format = VK_FORMAT_R32G32B32_SFLOAT;
@@ -567,11 +574,16 @@ void VulkanRenderer::create_graphics_pipeline() {
     attribute_descriptions[1].format = VK_FORMAT_R32G32B32_SFLOAT;
     attribute_descriptions[1].offset = offsetof(Vertex, color);
 
+    attribute_descriptions[2].binding = 0;
+    attribute_descriptions[2].location = 2;
+    attribute_descriptions[2].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attribute_descriptions[2].offset = offsetof(Vertex, normal);
+
     VkPipelineVertexInputStateCreateInfo vertex_input{};
     vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vertex_input.vertexBindingDescriptionCount = 1;
     vertex_input.pVertexBindingDescriptions = &binding_description;
-    vertex_input.vertexAttributeDescriptionCount = 2;
+    vertex_input.vertexAttributeDescriptionCount = static_cast<uint32_t>(std::size(attribute_descriptions));
     vertex_input.pVertexAttributeDescriptions = attribute_descriptions;
 
     VkPipelineInputAssemblyStateCreateInfo input_assembly{};
@@ -856,6 +868,11 @@ void VulkanRenderer::update_uniform_buffer(uint32_t image_index) {
 }
 
 void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
+    const LightObject& directional_light = scene_.directional_light();
+    glm::vec3 light_direction = glm::normalize(
+        directional_light.transform.rotation * glm::vec3(0.0f, 0.0f, -1.0f));
+    glm::vec3 light_color = directional_light.color * directional_light.intensity;
+
     VkExtent2D scene_extent = offscreen_render_target_.extent();
     float scene_aspect_ratio =
         static_cast<float>(scene_extent.width) / static_cast<float>(scene_extent.height);
@@ -863,6 +880,8 @@ void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
     UniformBufferObject scene_ubo{};
     scene_ubo.view = editor_camera_.view_matrix();
     scene_ubo.projection = editor_camera_.projection_matrix(scene_aspect_ratio);
+    scene_ubo.light_direction = glm::vec4(light_direction, 0.0f);
+    scene_ubo.light_color = glm::vec4(light_color, 1.0f);
     std::memcpy(uniform_buffers_mapped_[image_index], &scene_ubo, sizeof(scene_ubo));
 
     VkExtent2D game_extent = game_render_target_.extent();
@@ -873,6 +892,8 @@ void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
     UniformBufferObject game_ubo{};
     game_ubo.view = game_camera.view_matrix();
     game_ubo.projection = game_camera.projection_matrix(game_aspect_ratio);
+    game_ubo.light_direction = glm::vec4(light_direction, 0.0f);
+    game_ubo.light_color = glm::vec4(light_color, 1.0f);
     std::memcpy(game_uniform_buffers_mapped_[image_index], &game_ubo, sizeof(game_ubo));
 }
 
@@ -1017,7 +1038,7 @@ void VulkanRenderer::record_scene_view_pass(
         image_index,
         offscreen_render_target_,
         descriptor_sets_[image_index],
-        true);
+        imgui_layer_.editor_grid_visible());
 }
 
 void VulkanRenderer::record_game_view_pass(
@@ -1087,7 +1108,11 @@ void VulkanRenderer::record_scene_objects_pass(
 
     if (draw_editor_grid && editor_grid_mesh_) {
         PushConstantObject push_constant{};
-        push_constant.model = editor_grid_model_matrix(editor_camera_.position());
+        push_constant.model = editor_grid_model_matrix(
+            editor_camera_.position(),
+            imgui_layer_.editor_grid_base_size());
+        push_constant.normal_matrix = glm::transpose(glm::inverse(push_constant.model));
+        push_constant.base_color = glm::vec4(1.0f);
 
         vkCmdPushConstants(
             command_buffer,
@@ -1109,6 +1134,11 @@ void VulkanRenderer::record_scene_objects_pass(
 
         PushConstantObject push_constant{};
         push_constant.model = object.transform.matrix();
+        push_constant.normal_matrix = glm::transpose(glm::inverse(push_constant.model));
+        const Material& material = object.material_ref.asset
+            ? object.material_ref.asset->material
+            : object.material;
+        push_constant.base_color = glm::vec4(material.base_color, 1.0f);
 
         vkCmdPushConstants(
             command_buffer,

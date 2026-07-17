@@ -35,6 +35,7 @@ glm::vec3 json_to_vec3(const nlohmann::json& value, const glm::vec3& fallback) {
 void Scene::create_default_scene(VkPhysicalDevice physical_device, VkDevice device) {
     physical_device_ = physical_device;
     device_ = device;
+    asset_manager_.init(physical_device_, device_);
 
     clear();
     game_camera_ = create_default_game_camera();
@@ -58,6 +59,7 @@ void Scene::create_default_scene(VkPhysicalDevice physical_device, VkDevice devi
 
 void Scene::cleanup() {
     clear();
+    asset_manager_.cleanup();
     physical_device_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
 }
@@ -148,6 +150,10 @@ size_t Scene::duplicate_render_object(size_t index) {
         make_unique_name(source->name + " Copy"));
     object.transform = source->transform;
     object.transform.position.x += 0.25f;
+    object.material = source->material;
+    if (object.material_ref.asset) {
+        object.material_ref.asset->material = object.material;
+    }
     add_render_object(std::move(object));
 
     const size_t new_index = render_objects_.size() - 1;
@@ -206,9 +212,11 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
             if (object.mesh.asset) {
                 object_json["mesh"] = primitive_type_to_string(object.mesh.asset->primitive_type());
                 object_json["mesh_asset"] = object.mesh.asset->name();
+                object_json["mesh_asset_uuid"] = object.mesh.handle.uuid;
             } else {
                 object_json["mesh"] = "None";
                 object_json["mesh_asset"] = "";
+                object_json["mesh_asset_uuid"] = "";
             }
             object_json["transform"] = {
                 {"position", vec3_to_json(object.transform.position)},
@@ -219,7 +227,9 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                 {"base_color", vec3_to_json(object.material.base_color)},
                 {"roughness", object.material.roughness},
                 {"metallic", object.material.metallic},
-                {"texture_slot", object.material.texture_slot}
+                {"texture_slot", object.material.texture_slot},
+                {"material_asset_uuid", object.material_ref.handle.uuid},
+                {"material_asset", object.material_ref.asset ? object.material_ref.asset->name : ""}
             };
 
             root["objects"].push_back(object_json);
@@ -336,6 +346,15 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 object.material.texture_slot = material_json.value("texture_slot", "");
             }
 
+            if (object.material_ref.asset) {
+                object.material_ref.handle = object.material_ref.asset->handle;
+                object.material_ref.asset->material = object.material;
+            } else {
+                object.material_ref.asset =
+                    asset_manager_.create_material_asset(name + " Material", object.material);
+                object.material_ref.handle = object.material_ref.asset->handle;
+            }
+
             loaded_objects.push_back(std::move(object));
         }
 
@@ -374,14 +393,17 @@ void Scene::add_render_object(RenderObject object) {
 
 RenderObject Scene::create_render_object(
     PrimitiveMeshType type,
-    const std::string& name) const {
+    const std::string& name) {
     if (physical_device_ == VK_NULL_HANDLE || device_ == VK_NULL_HANDLE) {
         throw std::runtime_error("Scene cannot create render object before Vulkan device is set");
     }
 
     RenderObject object{};
     object.name = name;
-    object.mesh.asset = create_mesh_asset(type, name + " Mesh");
+    object.mesh.asset = asset_manager_.get_or_create_primitive_mesh(type);
+    object.mesh.handle = object.mesh.asset->handle();
+    object.material_ref.asset = asset_manager_.create_material_asset(name + " Material", object.material);
+    object.material_ref.handle = object.material_ref.asset->handle;
 
     return object;
 }
@@ -396,14 +418,6 @@ CameraObject Scene::create_default_game_camera() const {
     camera.near_plane = 0.1f;
     camera.far_plane = 100.0f;
     return camera;
-}
-
-std::shared_ptr<MeshAsset> Scene::create_mesh_asset(
-    PrimitiveMeshType type,
-    const std::string& name) const {
-    auto asset = std::make_shared<MeshAsset>(name, type);
-    asset->create_gpu_resources(physical_device_, device_);
-    return asset;
 }
 
 PrimitiveMeshType Scene::primitive_type_from_string(const std::string& value) const {
@@ -452,7 +466,9 @@ std::string Scene::make_unique_name(const std::string& base_name) const {
 
 void Scene::destroy_render_object(RenderObject& object) const {
     if (object.mesh.asset) {
-        object.mesh.asset->destroy_gpu_resources();
         object.mesh.asset.reset();
     }
+    object.mesh.handle = AssetHandle{};
+    object.material_ref.asset.reset();
+    object.material_ref.handle = AssetHandle{};
 }

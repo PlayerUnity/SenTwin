@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../assets/AssetManager.h"
 #include "CameraObject.h"
 #include "LightObject.h"
 #include "RenderObject.h"
@@ -42,11 +43,8 @@ public:
 private:
     RenderObject create_render_object(
         PrimitiveMeshType type,
-        const std::string& name) const;
+        const std::string& name);
     CameraObject create_default_game_camera() const;
-    std::shared_ptr<MeshAsset> create_mesh_asset(
-        PrimitiveMeshType type,
-        const std::string& name) const;
     PrimitiveMeshType primitive_type_from_string(const std::string& value) const;
     std::string primitive_type_to_string(PrimitiveMeshType type) const;
     std::string make_unique_name(const std::string& base_name) const;
@@ -55,6 +53,7 @@ private:
 private:
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
+    AssetManager asset_manager_;
     CameraObject game_camera_;
     LightObject directional_light_;
     std::vector<RenderObject> render_objects_;

@@ -39,9 +39,12 @@ public:
     ImVec2 scene_viewport_size() const;
     ImVec2 game_viewport_size() const;
     bool is_scene_viewport_hovered() const;
+    bool is_scene_camera_input_blocked() const;
     float scene_viewport_mouse_wheel_delta() const;
     bool scene_focus_requested() const;
     std::optional<glm::vec3> scene_focus_position() const;
+    bool editor_grid_visible() const;
+    float editor_grid_base_size() const;
 
 private:
     void create_descriptor_pool();

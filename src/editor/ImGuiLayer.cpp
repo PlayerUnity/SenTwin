@@ -187,6 +187,10 @@ bool ImGuiLayer::is_scene_viewport_hovered() const {
     return editor_layer_.is_scene_viewport_hovered();
 }
 
+bool ImGuiLayer::is_scene_camera_input_blocked() const {
+    return editor_layer_.is_scene_camera_input_blocked();
+}
+
 float ImGuiLayer::scene_viewport_mouse_wheel_delta() const {
     return editor_layer_.scene_viewport_mouse_wheel_delta();
 }
@@ -197,6 +201,14 @@ bool ImGuiLayer::scene_focus_requested() const {
 
 std::optional<glm::vec3> ImGuiLayer::scene_focus_position() const {
     return editor_layer_.scene_focus_position();
+}
+
+bool ImGuiLayer::editor_grid_visible() const {
+    return editor_layer_.editor_grid_visible();
+}
+
+float ImGuiLayer::editor_grid_base_size() const {
+    return editor_layer_.editor_grid_base_size();
 }
 
 void ImGuiLayer::create_descriptor_pool() {

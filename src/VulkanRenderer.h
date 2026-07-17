@@ -14,10 +14,14 @@
 struct UniformBufferObject {
     glm::mat4 view;
     glm::mat4 projection;
+    glm::vec4 light_direction;
+    glm::vec4 light_color;
 };
 
 struct PushConstantObject {
     glm::mat4 model;
+    glm::mat4 normal_matrix;
+    glm::vec4 base_color;
 };
 
 class VulkanRenderer {
