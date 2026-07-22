@@ -1,0 +1,563 @@
+# Nexus Engine 统一模型导入与资源 Artifact 技术方案
+
+状态：已确定  
+更新时间：2026-07-22
+
+## 1. 技术结论
+
+Nexus Engine 采用 Assimp 作为统一模型导入方案，主要覆盖 FBX，并兼容 OBJ、glTF 和 GLB。
+
+- 不接入 tinygltf，不建设 glTF 专用导入链路。
+- Assimp 只存在于编辑器和离线资源导入阶段。
+- Scene、AssetManager、Runtime Asset Loader、Renderer 和 RHI 不得包含或暴露 Assimp 类型。
+- 运行时不解析 FBX、OBJ、glTF 或 GLB，只读取 Nexus 自有 Artifact。
+- 数字孪生和工业模型默认保留节点名称、父子层级和局部变换。
+- 不默认启用破坏层级语义的预变换、场景扁平化或全局 Mesh 合并。
+
+Assimp 官方定位是将多种源格式统一解析为内存场景，并提供三角化、法线/切线生成、重复顶点合并等后处理能力。这与 Nexus 的“统一导入前端”需求匹配，但 Assimp 的内存结构不是 Nexus 的运行时资源格式。
+
+## 2. 完整资源流程
+
+```text
+FBX / OBJ / glTF / GLB
+        |
+        v
+IMeshImporter
+        |
+        v
+AssimpMeshImporter
+        |
+        v
+Nexus CPU Asset
+  ModelAsset / MeshAsset / MaterialAsset / TextureAsset
+  SkeletonAsset / AnimationAsset
+        |
+        v
+资源校验与预处理
+        |
+        v
+Nexus Artifact
+  .nmodel / .nmesh / .nmaterial / .ntexture
+  .nskeleton / .nanimation
+        |
+        v
+Runtime Asset Loader
+        |
+        v
+GpuMesh / GpuBuffer / GpuTexture / GpuMaterial
+        |
+        v
+Renderer / Vulkan RHI
+```
+
+## 3. 模块边界
+
+建议目录：
+
+```text
+src/assets/
+  model/
+    ModelAsset.h
+    ModelNode.h
+    MeshAsset.h
+    SubMesh.h
+    SkeletonAsset.h
+    AnimationAsset.h
+  material/
+    MaterialAsset.h
+  texture/
+    TextureAsset.h
+  import/
+    IMeshImporter.h
+    ImportTypes.h
+    AssimpMeshImporter.h
+    AssimpMeshImporter.cpp
+  artifact/
+    ArtifactHeader.h
+    ModelArtifactWriter.h/.cpp
+    MeshArtifactWriter.h/.cpp
+    ModelArtifactReader.h/.cpp
+    MeshArtifactReader.h/.cpp
+src/render/
+  gpu/
+    GpuMesh.h
+    GpuBuffer.h
+    GpuTexture.h
+    GpuMaterial.h
+```
+
+依赖方向必须保持：
+
+```text
+AssimpMeshImporter -> Assimp + Nexus CPU Asset
+Artifact Writer    -> Nexus CPU Asset
+Runtime Loader     -> Artifact Reader + Nexus CPU Asset
+GPU Upload         -> Nexus CPU Asset + RHI
+Renderer           -> GPU Resource + Scene Ref
+```
+
+禁止的依赖：
+
+```text
+Scene / Renderer / RHI -> Assimp
+Runtime Asset Loader   -> Assimp
+ModelAsset / MeshAsset -> aiScene / aiMesh / aiMaterial
+AssimpMeshImporter     -> VulkanBuffer / VulkanImage / VkDevice
+```
+
+## 4. IMeshImporter 设计
+
+`IMeshImporter` 是源模型导入接口。名称沿用当前要求，但返回的是完整 Model 导入结果，不仅是单个 Mesh。
+
+```cpp
+enum class ModelSourceFormat {
+    Unknown,
+    Fbx,
+    Obj,
+    Gltf,
+    Glb
+};
+
+enum class ImportSeverity {
+    Info,
+    Warning,
+    Error
+};
+
+struct ImportMessage {
+    ImportSeverity severity;
+    std::string code;
+    std::string message;
+    std::string source_object;
+};
+
+struct MeshImportSettings {
+    bool preserve_node_hierarchy = true;
+    bool triangulate = true;
+    bool join_identical_vertices = true;
+    bool generate_missing_normals = true;
+    bool generate_missing_tangents = true;
+    bool import_vertex_colors = true;
+    bool import_materials = true;
+    bool import_textures = true;
+    bool import_skeleton = true;
+    bool import_animations = true;
+    bool calculate_bounds = true;
+    bool improve_vertex_cache_locality = true;
+    bool validate_data_structure = true;
+    bool split_large_meshes = false;
+    uint32_t max_vertices_per_mesh = 0;
+    uint32_t max_indices_per_mesh = 0;
+    float source_unit_scale = 0.0f; // 0 表示自动读取源文件元数据
+};
+
+struct ImportStatistics {
+    uint64_t source_file_bytes = 0;
+    uint32_t node_count = 0;
+    uint32_t mesh_count = 0;
+    uint32_t submesh_count = 0;
+    uint64_t vertex_count = 0;
+    uint64_t index_count = 0;
+    uint32_t material_count = 0;
+    uint32_t texture_count = 0;
+    uint32_t bone_count = 0;
+    uint32_t animation_count = 0;
+    double parse_milliseconds = 0.0;
+    double convert_milliseconds = 0.0;
+};
+
+struct ModelImportResult {
+    bool success = false;
+    ModelSourceFormat source_format = ModelSourceFormat::Unknown;
+    std::shared_ptr<ModelAsset> model;
+    std::vector<std::shared_ptr<MeshAsset>> meshes;
+    std::vector<std::shared_ptr<MaterialAsset>> materials;
+    std::vector<std::shared_ptr<TextureAsset>> textures;
+    std::shared_ptr<SkeletonAsset> skeleton;
+    std::vector<std::shared_ptr<AnimationAsset>> animations;
+    std::vector<ImportMessage> messages;
+    ImportStatistics statistics;
+};
+
+class IMeshImporter {
+public:
+    virtual ~IMeshImporter() = default;
+
+    virtual const char* name() const = 0;
+    virtual bool supports_extension(std::string_view extension) const = 0;
+    virtual ModelSourceFormat detect_format(
+        const std::filesystem::path& source_path) const = 0;
+    virtual ModelImportResult import(
+        const std::filesystem::path& source_path,
+        const MeshImportSettings& settings) = 0;
+};
+```
+
+约束：
+
+- 不返回 `aiScene*`，不允许上层管理 Assimp 生命周期。
+- 所有错误和警告进入 `ImportMessage`，同时可通过 Nexus 日志输出。
+- `success == false` 时不得留下半注册资源；导入结果先在临时上下文中构建，校验通过后再提交给 AssetManager。
+- 格式判断优先使用扩展名；Assimp 的签名检测仅作为补充。
+
+## 5. Nexus CPU Asset
+
+### 5.1 ModelAsset 与 ModelNode
+
+```cpp
+struct ModelNode {
+    std::string name;
+    int32_t parent_index = -1;
+    std::vector<uint32_t> children;
+    glm::mat4 local_transform{1.0f};
+    std::vector<AssetHandle> mesh_refs;
+    std::string source_node_path;
+    Aabb local_bounds;
+    Aabb hierarchy_bounds;
+};
+
+struct ModelAsset {
+    AssetHandle handle;
+    std::string name;
+    std::filesystem::path source_path;
+    uint32_t root_node = 0;
+    std::vector<ModelNode> nodes;
+    std::vector<AssetHandle> mesh_refs;
+    std::vector<AssetHandle> material_refs;
+    AssetHandle skeleton_ref;
+    std::vector<AssetHandle> animation_refs;
+    Aabb bounds;
+};
+```
+
+节点使用稳定数组索引，避免 Artifact 中保存裸指针。`source_node_path` 用于数字孪生业务对象绑定、重新导入匹配和诊断。
+
+### 5.2 MeshAsset 与 SubMesh
+
+```cpp
+struct MeshVertexStreams {
+    std::vector<glm::vec3> positions;
+    std::vector<glm::vec3> normals;
+    std::vector<glm::vec4> tangents;
+    std::vector<glm::vec2> texcoord0;
+    std::vector<glm::vec2> texcoord1;
+    std::vector<glm::vec4> colors0;
+    std::vector<glm::uvec4> bone_indices;
+    std::vector<glm::vec4> bone_weights;
+};
+
+struct SubMesh {
+    uint32_t first_index = 0;
+    uint32_t index_count = 0;
+    int32_t base_vertex = 0;
+    AssetHandle material_ref;
+    Aabb bounds;
+};
+
+struct MeshAsset {
+    AssetHandle handle;
+    std::string name;
+    MeshVertexStreams vertices;
+    std::vector<uint32_t> indices;
+    std::vector<SubMesh> submeshes;
+    Aabb bounds;
+};
+```
+
+索引统一使用 `uint32_t`。Artifact Writer 可在满足范围时选择 16 位压缩，但 CPU 规范结构不应受当前 Primitive 原型的 `uint16_t` 限制。
+
+### 5.3 MaterialAsset
+
+第一阶段沿用当前金属度/粗糙度模型并扩展纹理引用：
+
+```cpp
+struct MaterialAsset {
+    AssetHandle handle;
+    std::string name;
+    glm::vec4 base_color{1.0f};
+    float metallic = 0.0f;
+    float roughness = 0.5f;
+    glm::vec3 emissive{0.0f};
+    float normal_scale = 1.0f;
+    AlphaMode alpha_mode = AlphaMode::Opaque;
+    float alpha_cutoff = 0.5f;
+    bool double_sided = false;
+    AssetHandle base_color_texture;
+    AssetHandle normal_texture;
+    AssetHandle metallic_roughness_texture;
+    AssetHandle occlusion_texture;
+    AssetHandle emissive_texture;
+};
+```
+
+Assimp 材质映射按语义处理，不能假设所有格式都提供完整 PBR 参数。导入器先读取 Assimp
+已经归一化的 PBR 语义，再按源格式执行回退；源格式专用键不得泄漏到 `MaterialAsset`。
+
+#### 5.3.1 统一属性映射
+
+| 读取优先级 | Assimp/源语义 | Nexus 字段 | 默认值与转换规则 |
+|---|---|---|---|
+| 1 | PBR Base Color | `base_color` | 缺失时回退 Diffuse；仍缺失使用 `(1, 1, 1, 1)` |
+| 2 | Diffuse Color | `base_color.rgb` | 仅作传统材质回退，不覆盖已读取的 Base Color |
+| 1 | Opacity / Base Color Alpha | `base_color.a` | 两者同时存在时相乘并限制到 `[0, 1]` |
+| 1 | Metalness Factor | `metallic` | 缺失使用 `0.0`；传统 Specular 不直接等价为金属度 |
+| 1 | Roughness Factor | `roughness` | 缺失时尝试由 Shininess 转换，否则使用 `0.5` |
+| 2 | Shininess | `roughness` | 仅传统材质回退，使用 `sqrt(2 / (shininess + 2))` 并限制到 `[0.04, 1]` |
+| 1 | Emissive Color | `emissive` | 缺失使用 `(0, 0, 0)`；若存在 Emissive Intensity 则相乘 |
+| 1 | Normal Scale / Bump Scale | `normal_scale` | 缺失使用 `1.0`；Height 回退为 Normal 时沿用 Bump Scale |
+| 1 | Occlusion Strength | `occlusion_strength` | 缺失使用 `1.0` |
+| 1 | Alpha Mode | `alpha_mode` | glTF 精确映射；其他格式按透明度与贴图启发式判断并记录信息 |
+| 1 | Alpha Cutoff | `alpha_cutoff` | `Mask` 时读取，缺失使用 `0.5` |
+| 1 | Two Sided | `double_sided` | 缺失使用 `false`；不得通过关闭背面剔除修改 Mesh 数据 |
+| - | Specular Color / IOR | 暂不写入 | 当前仅支持 Metallic-Roughness；保留导入警告和源元数据供后续扩展 |
+
+冲突处理遵循“显式 PBR 属性 > 格式标准属性 > 传统材质回退 > Nexus 默认值”。任何回退只填补
+缺失字段，不覆盖高优先级数据。所有非无损转换都写入 `ImportMessage`，包含材质名、源语义和采用的规则。
+
+#### 5.3.2 统一纹理映射
+
+| Assimp/源纹理语义 | Nexus `MaterialTextureSemantic` | 颜色空间 | 通道映射 |
+|---|---|---|---|
+| Base Color / Diffuse | `BaseColor` | sRGB | RGBA 原样读取 |
+| Normal Camera / Normals | `Normal` | Linear | RGB 原样读取；优先于 Height/Bump |
+| Height / Bump | `Height`，可派生 `Normal` | Linear | 单通道读取；派生法线时记录转换 |
+| Metalness | `Metallic` | Linear | 优先 R；仅单通道图可接受灰度复制 |
+| Diffuse Roughness | `Roughness` | Linear | 优先 R；仅单通道图可接受灰度复制 |
+| glTF Metallic-Roughness | `MetallicRoughness` | Linear | R=`One`、G=`Green`、B=`Blue`、A=`One`，即 G=roughness、B=metallic |
+| Ambient Occlusion / Lightmap | `Occlusion` | Linear | glTF 使用 R；其他格式优先 R 并记录来源 |
+| Emissive | `Emissive` | sRGB | RGB 原样读取 |
+| Opacity | 合并到 `BaseColor` Alpha 或独立预处理输入 | Linear | 优先 R；Artifact 阶段合并 Alpha，不新增运行时语义 |
+
+每个 `MaterialTextureBinding` 同时保存 `texcoord_set`、UV 变换、Sampler、`strength` 和
+`TextureChannelMapping`。同一纹理文件以不同颜色空间或用途使用时生成不同的 `TextureAsset`
+导入实例，不能复用错误的 sRGB/Linear 解码结果。路径解析规则为：嵌入纹理标识优先，外部纹理
+相对模型文件目录，其次才使用用户配置的搜索目录；禁止依赖进程工作目录。
+
+当源文件提供独立 Metallic 与 Roughness 纹理时，CPU 阶段保留两个 Binding；Artifact 预处理
+可以打包为 G=roughness、B=metallic。不得同时在最终 `MaterialAsset` 中保留独立纹理和
+`MetallicRoughness` Binding。若两个语义来自同一张图，必须依据源格式声明通道，不能按文件名猜测。
+
+#### 5.3.3 源格式差异
+
+| 语义 | FBX | OBJ/MTL | glTF/GLB |
+|---|---|---|---|
+| 工作流 | 常见 Lambert/Phong，也可能包含 DCC 厂商 PBR 扩展 | 传统 Phong | 标准 Metallic-Roughness |
+| Base Color | 优先 PBR Base Color，否则 Diffuse | `Kd` | `baseColorFactor` |
+| Base Color Texture | PBR Base Color，否则 Diffuse 通道 | `map_Kd` | `baseColorTexture` |
+| Metallic | 仅在显式 PBR 属性存在时读取；不由 Specular 猜测 | 默认 `0.0` | `metallicFactor` |
+| Roughness | 显式 Roughness；否则由 Shininess 回退 | 由 `Ns` 转换 | `roughnessFactor` |
+| Metallic/Roughness Texture | 读取显式语义，独立通道优先保留 | MTL 非标准扩展仅在 Assimp 明确解析时读取 | `metallicRoughnessTexture`：G=roughness、B=metallic |
+| Normal/Height | Normal 优先；Bump/Height 仅作回退 | `norm` 优先，`map_Bump`/`bump` 作为 Height | `normalTexture`，并读取 `scale` |
+| Occlusion | Ambient/AO 仅在语义明确时读取 | `map_ao` 等非标准扩展只在明确解析时读取 | `occlusionTexture`：R，并读取 `strength` |
+| Emissive | Emissive Color/Texture | `Ke` / `map_Ke`（若解析器支持） | `emissiveFactor` / `emissiveTexture` |
+| Alpha | Opacity、Transparent Color 和贴图组合，启发式判定 Blend | `d` 或 `Tr`，`map_d` | `alphaMode`、`alphaCutoff` 精确映射 |
+| Double Sided | 读取 Two Sided 属性；缺失为 false | MTL 无标准字段，默认 false | `doubleSided` |
+| UV | 保留 Assimp 返回的 UV channel 和变换 | 通常 UV0；保留贴图变换（若可得） | 精确保留 `texCoord` 与 `KHR_texture_transform`（若 Assimp 暴露） |
+
+FBX 和 OBJ/MTL 的透明度、法线与 PBR 扩展在不同导出器之间差异较大。导入器必须记录实际命中的
+属性、贴图语义和回退路径；不支持的厂商属性保留为导入警告，不能静默伪造高置信度 PBR 参数。
+glTF/GLB 按规范语义映射，不应用 FBX/OBJ 的文件名猜测或 Shininess 回退覆盖其显式值。
+
+#### 5.3.4 Alpha 判定与降级
+
+| 条件 | `alpha_mode` | 处理 |
+|---|---|---|
+| glTF `OPAQUE` / `MASK` / `BLEND` | 精确对应 | `MASK` 同时读取 cutoff |
+| 非 glTF：Opacity 或颜色 Alpha `< 1` | `Blend` | 记录启发式判定信息 |
+| 非 glTF：存在 Opacity Texture | `Blend` | Artifact 阶段合入 Base Color Alpha |
+| 无任何透明语义 | `Opaque` | Base Color Alpha 规范化为 `1` |
+| Renderer 暂不支持某模式 | 保留原模式 | 使用最接近的运行时降级并记录警告，不修改资产语义 |
+
+缺失纹理时保留材质因子并跳过对应 Binding；无法解析的纹理、无效 UV 集或不支持的嵌入格式均记为
+`Warning`。材质本身仍可成功导入，运行时使用因子和默认纹理。只有材质结构损坏或必需数据无法验证时
+才将该材质标为导入失败。
+
+### 5.4 TextureAsset
+
+```cpp
+struct TextureAsset {
+    AssetHandle handle;
+    std::string name;
+    std::filesystem::path source_path;
+    TextureUsage usage = TextureUsage::Color;
+    ColorSpace color_space = ColorSpace::Srgb;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t mip_count = 1;
+    PixelFormat format = PixelFormat::Rgba8;
+    std::vector<std::byte> pixels;
+};
+```
+
+外部纹理路径相对源模型目录解析；嵌入纹理提取为独立 TextureAsset。颜色纹理使用 sRGB，法线、金属度、粗糙度和遮蔽纹理使用线性空间。
+
+### 5.5 SkeletonAsset 与 AnimationAsset
+
+- Skeleton 保存骨骼名称、父索引、逆绑定矩阵和与 ModelNode 的映射。
+- Animation 保存时长、ticks-per-second、节点/骨骼通道及平移、旋转、缩放关键帧。
+- 骨骼名称匹配需要记录完整节点路径，避免工业模型中重复名称造成歧义。
+- 动画与静态模型导入可以分阶段实现，但接口和 Artifact 引用必须先预留。
+
+## 6. 坐标系、单位与后处理
+
+Nexus 规范空间暂定为：
+
+- 右手坐标系。
+- Y 轴向上。
+- 长度单位为米。
+- 正面绕序为逆时针；当前 Vulkan Rasterizer 使用 CCW。
+- Vulkan 投影 Y 翻转属于相机/渲染层，不写入模型顶点。
+
+导入器必须显式读取并记录源单位。FBX 的 `UnitScaleFactor` 等元数据需要进入转换过程和导入报告，不能仅依赖格式默认值。
+
+默认 Assimp 后处理建议：
+
+- `aiProcess_Triangulate`
+- `aiProcess_JoinIdenticalVertices`
+- `aiProcess_SortByPType`
+- `aiProcess_ValidateDataStructure`
+- `aiProcess_ImproveCacheLocality`
+- 缺失时使用 `aiProcess_GenSmoothNormals`
+- 具备 UV 和法线时使用 `aiProcess_CalcTangentSpace`
+- 需要统一单位时使用明确配置的全局缩放流程
+
+默认禁止：
+
+- `aiProcess_PreTransformVertices`：会把节点变换烘焙进顶点并破坏层级用途。
+- `aiProcess_OptimizeGraph`：可能重写节点结构。
+- `aiProcess_OptimizeMeshes`：可能按材质等条件合并 Mesh，工业模型默认关闭。
+- 无条件 `MakeLeftHanded` / `FlipWindingOrder`：只允许由明确坐标转换策略启用。
+
+所有后处理开关必须写入 Import Settings Hash，保证重新导入可追踪。
+
+## 7. CPU 与 GPU 分层迁移
+
+当前 `src/scene/MeshAsset` 是过渡实现：它同时描述 Primitive 类型并直接持有 `VulkanMesh`。该结构违反目标分层，但不能在 Assimp 接入时直接删除。
+
+分三步迁移：
+
+1. 新增纯 CPU `assets/model/MeshAsset`、`ModelAsset` 和 `SubMesh`，不包含 Vulkan 头文件。
+2. 将当前 `VulkanMesh` 演进为 `GpuMesh`，由 GPU Upload/Renderer 管理。
+3. PrimitiveMeshFactory 也输出新的 CPU MeshAsset，再走统一 GPU 上传路径；完成后删除旧的混合型 `scene/MeshAsset`。
+
+迁移期间应避免两个同名 `MeshAsset` 长期并存。实际落代码时可先将旧类型改名为 `PrimitiveMeshResource`，再引入正式 CPU `MeshAsset`。
+
+## 8. Nexus Artifact
+
+Artifact v1 的完整二进制布局、版本策略、依赖模型、校验规则和运行时状态机见
+[`docs/artifact-format.md`](artifact-format.md)。本节保留总体约束。
+
+### 8.1 通用头
+
+每个 Artifact 包含：
+
+```text
+magic
+asset_type
+format_version
+engine_version
+uuid
+source_uuid / source_path
+source_content_hash
+import_settings_hash
+payload_size
+dependency_count
+dependencies[]
+```
+
+要求：
+
+- 明确字节序和字段宽度。
+- 版本不兼容时拒绝猜测读取。
+- Artifact 写入采用临时文件 + 原子替换。
+- UUID 在重新导入时保持稳定。
+- Source Hash 或 Import Settings Hash 变化时标记需要重导入。
+- Artifact 中只保存 UUID/相对 Artifact 路径，不保存开发机绝对路径。
+
+### 8.2 文件职责
+
+| 扩展名 | 内容 |
+|---|---|
+| `.nmodel` | 节点层级、局部变换、资源引用、整体 Bounds |
+| `.nmesh` | 顶点流、索引、SubMesh、材质引用、Bounds |
+| `.nmaterial` | PBR 参数和 TextureAsset 引用 |
+| `.ntexture` | 处理后纹理、Mip、格式、色彩空间 |
+| `.nskeleton` | 骨骼层级和逆绑定矩阵 |
+| `.nanimation` | 动画 Clip 和关键帧通道 |
+
+当前 `.nmat` 保留为编辑器可修改的材质源资源，由 AssetCompiler 生成运行时 `.nmaterial`，避免破坏
+现有 Material 工作流。Scene 和其他 Artifact 仅保存 Material UUID。
+
+## 9. 大模型预留
+
+工业与数字孪生模型不得在导入时默认扁平化。建议在保持逻辑节点树的同时，建立独立空间分块数据：
+
+- ModelNode 保留业务层级和稳定路径。
+- Render Chunk 保存可流式加载的 Mesh/SubMesh 集合。
+- 节点到 Render Chunk 使用多对多映射，不用物理合并替代逻辑层级。
+- 每个 Node、Mesh、SubMesh、Chunk 都保存 Bounds。
+- Artifact 允许按 Chunk 分文件，支持异步 IO 和分阶段 GPU 上传。
+- GPU 上传使用预算队列，避免一次导入导致显存峰值。
+- LOD、实例化、纹理压缩和卸载策略由预处理阶段生成元数据。
+- 业务绑定使用 ModelNode UUID/稳定 Source Path，不直接绑定数组下标。
+- 后续视锥裁剪先以 Node/Chunk Bounds 做粗粒度，再以 SubMesh Bounds 做细粒度。
+
+## 10. 构建与部署边界
+
+最终 CMake 应拆出至少两个目标：
+
+```text
+NexusAssetCore       # CPU Asset、Artifact Reader/Writer，无 Assimp/Vulkan
+NexusAssimpImporter  # 链接 assimp，只供 Editor/AssetCompiler 使用
+NexusRuntime         # Artifact Reader、AssetManager、RHI，不链接 assimp
+NexusEditor          # 使用 NexusAssimpImporter
+```
+
+Windows 与麒麟 Linux 均通过 vcpkg/CMake `find_package(assimp CONFIG REQUIRED)` 接入。Assimp 不应作为运行时发布包的必要动态依赖；优先将导入器放入编辑器或独立 AssetCompiler 交付物。
+
+当前 Windows 开发环境已经通过 vcpkg 安装 Assimp，并实现独立 `NexusAssimpImporter` 静态目标。
+麒麟 Linux 构建仍需在对应 triplet 中安装并验证 Assimp；发布 Runtime 时不得携带不需要的导入依赖。
+
+## 11. 实施顺序
+
+1. 新建 ImportTypes 和 `IMeshImporter`，不依赖 Assimp。
+2. 新建纯 CPU ModelAsset、ModelNode、MeshAsset、SubMesh 和 Aabb。
+3. 安装 Assimp 并新建独立 `NexusAssimpImporter` 目标。
+4. 实现静态几何与节点树导入：FBX 优先，随后验证 OBJ、glTF、GLB。
+5. 实现材质与 TextureAsset 映射。
+6. 实现 `.nmodel / .nmesh` Artifact Writer/Reader。
+7. 建立 Runtime Asset Loader，并让 Scene 只引用 Model/Mesh/Material UUID。
+8. 将 VulkanMesh 迁移为 GpuMesh，建立统一上传路径。
+9. 实现骨骼、蒙皮和动画 Artifact。
+10. 加入大模型分块、异步加载、LOD 和资源卸载。
+
+## 12. 验收标准
+
+- 同一接口成功识别并导入 FBX、OBJ、glTF、GLB。
+- 上层代码不存在 `aiScene`、`aiMesh` 等 Assimp 类型。
+- 导入器销毁后 Nexus CPU Asset 仍完整有效。
+- 导入过程不创建任何 Vulkan 对象。
+- FBX 节点名称、父子关系和局部变换得到保留。
+- 缺失法线/切线可按设置生成，所有面被三角化。
+- Material 和 Texture 依赖使用 AssetHandle。
+- Scene 保存资源 UUID，不保存源模型内部数据。
+- 第二次启动可仅通过 Nexus Artifact 恢复资源，不读取源 FBX。
+- Missing Asset 有明确日志和默认资源回退策略。
+- 大模型导入不会默认启用破坏节点层级的合并选项。
+
+## 13. 风险与验证样本
+
+需要建立固定测试资产集：
+
+- FBX：厘米/米单位、Y-up/Z-up、嵌入纹理、多材质、多节点、重复节点名、骨骼动画。
+- OBJ：多 object/group、MTL、缺失法线、非三角面、外部纹理。
+- glTF：外部 bin/纹理、PBR 材质、多 UV。
+- GLB：嵌入纹理、动画、蒙皮。
+- 工业大模型：深节点树、大量小 Mesh、超大单 Mesh、重复实例。
+
+重点风险：FBX 单位元数据差异、坐标变换重复应用、材质语义不一致、嵌入纹理命名、重复节点名、超大索引范围和导入峰值内存。所有转换都必须进入 Import Report，禁止静默修正。
+
+## 14. 参考
+
+- Assimp 官方仓库与能力说明：https://github.com/assimp/assimp
+- Assimp 官方文档：https://assimp-docs.readthedocs.io/

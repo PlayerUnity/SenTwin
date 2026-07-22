@@ -1,13 +1,24 @@
 #include "AssetManager.h"
 
 #include "AssetUuid.h"
+#include "MaterialAssetSerializer.h"
+#include "registry/AssetRegistryScanner.h"
+#include "registry/ArtifactRegistryScanner.h"
 #include "../core/Log.h"
 
 #include <stdexcept>
 
+namespace {
+
+constexpr const char* kDefaultMaterialUuid = "material:default";
+
+} // namespace
+
 void AssetManager::init(VkPhysicalDevice physical_device, VkDevice device) {
     physical_device_ = physical_device;
     device_ = device;
+    default_material_asset();
+    reload_material_assets();
 }
 
 void AssetManager::cleanup() {
@@ -24,6 +35,9 @@ void AssetManager::cleanup() {
 
     primitive_meshes_.clear();
     material_assets_.clear();
+    asset_registry_.clear();
+    artifact_registry_.clear();
+    last_asset_registry_changes_.clear();
     physical_device_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
 }
@@ -49,6 +63,20 @@ std::shared_ptr<MeshAsset> AssetManager::get_or_create_primitive_mesh(PrimitiveM
     return mesh;
 }
 
+std::shared_ptr<MeshAsset> AssetManager::mesh_asset(const std::string& id) {
+    for (PrimitiveMeshType type : {
+             PrimitiveMeshType::Triangle,
+             PrimitiveMeshType::Quad,
+             PrimitiveMeshType::Cube}) {
+        if (primitive_mesh_id(type) == id) {
+            return get_or_create_primitive_mesh(type);
+        }
+    }
+
+    NEXUS_WARN("MeshAsset not found: {}", id);
+    return nullptr;
+}
+
 std::shared_ptr<MaterialAsset> AssetManager::create_material_asset(
     const std::string& name,
     const Material& material) {
@@ -64,13 +92,157 @@ std::shared_ptr<MaterialAsset> AssetManager::create_material_asset(
     return asset;
 }
 
-std::shared_ptr<MaterialAsset> AssetManager::material_asset(const std::string& id) const {
-    auto found = material_assets_.find(id);
-    if (found == material_assets_.end()) {
+std::shared_ptr<MaterialAsset> AssetManager::register_material_asset(
+    const MaterialAsset& asset) {
+    if (asset.handle.uuid.empty()) {
+        NEXUS_ERROR("Cannot register MaterialAsset with an empty uuid");
         return nullptr;
     }
+    if (asset.handle.uuid == kDefaultMaterialUuid) {
+        NEXUS_WARN("Material uuid '{}' is reserved for the built-in Default Material",
+            kDefaultMaterialUuid);
+        return default_material_asset();
+    }
 
-    return found->second;
+    auto found = material_assets_.find(asset.handle.uuid);
+    if (found != material_assets_.end() && found->second) {
+        *found->second = asset;
+        return found->second;
+    }
+
+    auto registered_asset = std::make_shared<MaterialAsset>(asset);
+    material_assets_[asset.handle.uuid] = registered_asset;
+    return registered_asset;
+}
+
+std::shared_ptr<MaterialAsset> AssetManager::material_asset(const std::string& id) {
+    auto found = material_assets_.find(id);
+    if (found != material_assets_.end()) {
+        return found->second;
+    }
+
+    reload_material_assets();
+    found = material_assets_.find(id);
+    if (found != material_assets_.end()) {
+        return found->second;
+    }
+
+    NEXUS_WARN("MaterialAsset not found: {}", id);
+    return nullptr;
+}
+
+std::shared_ptr<MaterialAsset> AssetManager::loaded_material_asset(
+    const std::string& id) const {
+    const auto found = material_assets_.find(id);
+    return found == material_assets_.end() ? nullptr : found->second;
+}
+
+std::shared_ptr<MaterialAsset> AssetManager::default_material_asset() {
+    auto found = material_assets_.find(kDefaultMaterialUuid);
+    if (found != material_assets_.end() && found->second) {
+        return found->second;
+    }
+
+    auto asset = std::make_shared<MaterialAsset>();
+    asset->handle.uuid = kDefaultMaterialUuid;
+    asset->name = "Default Material";
+    asset->material = Material{};
+    material_assets_[asset->handle.uuid] = asset;
+    return asset;
+}
+
+void AssetManager::reload_material_assets() {
+    std::shared_ptr<MaterialAsset> default_asset = default_material_asset();
+    material_assets_.clear();
+    material_assets_[default_asset->handle.uuid] = std::move(default_asset);
+    const std::filesystem::path asset_root = "assets";
+    refresh_asset_registry(asset_root);
+    refresh_artifact_registry("Library/Artifacts");
+    load_registered_material_assets(asset_root);
+}
+
+const nexus::assets::AssetRegistry& AssetManager::asset_registry() const {
+    return asset_registry_;
+}
+
+const nexus::assets::AssetRegistry& AssetManager::artifact_registry() const {
+    return artifact_registry_;
+}
+
+const std::vector<nexus::assets::AssetRegistryChange>&
+AssetManager::last_asset_registry_changes() const {
+    return last_asset_registry_changes_;
+}
+
+void AssetManager::refresh_asset_registry(const std::filesystem::path& asset_root) {
+    nexus::assets::AssetRegistryScanResult scan =
+        nexus::assets::scan_asset_registry(asset_root);
+    for (const nexus::assets::AssetRegistryScanIssue& issue : scan.issues) {
+        NEXUS_WARN("{} '{}': {}", issue.code, issue.path.string(), issue.message);
+    }
+    last_asset_registry_changes_ =
+        nexus::assets::diff_asset_registries(asset_registry_, scan.registry);
+    for (const nexus::assets::AssetRegistryChange& change : last_asset_registry_changes_) {
+        const std::string previous_path = change.previous
+            ? change.previous->relative_path.generic_string()
+            : std::string{};
+        const std::string current_path = change.current
+            ? change.current->relative_path.generic_string()
+            : std::string{};
+        NEXUS_INFO(
+            "Asset Registry {}: uuid='{}', previous='{}', current='{}'{}",
+            nexus::assets::asset_registry_change_type_name(change.type),
+            change.uuid(),
+            previous_path,
+            current_path,
+            change.type == nexus::assets::AssetRegistryChangeType::Moved &&
+                    change.content_modified
+                ? ", content modified"
+                : "");
+    }
+    asset_registry_ = std::move(scan.registry);
+    NEXUS_INFO(
+        "Asset Registry scanned '{}': {} files, {} Material candidates, {} registered, {} issues",
+        asset_root.string(),
+        scan.visited_file_count,
+        scan.candidate_asset_count,
+        scan.registered_asset_count,
+        scan.issues.size());
+}
+
+void AssetManager::refresh_artifact_registry(
+    const std::filesystem::path& artifact_root) {
+    nexus::assets::AssetRegistryScanResult scan =
+        nexus::assets::scan_artifact_registry(artifact_root);
+    for (const nexus::assets::AssetRegistryScanIssue& issue : scan.issues) {
+        NEXUS_WARN("{} '{}': {}", issue.code, issue.path.string(), issue.message);
+    }
+    artifact_registry_ = std::move(scan.registry);
+    NEXUS_INFO(
+        "Artifact Registry scanned '{}': {} files, {} candidates, {} registered, {} issues",
+        artifact_root.string(),
+        scan.visited_file_count,
+        scan.candidate_asset_count,
+        scan.registered_asset_count,
+        scan.issues.size());
+}
+
+void AssetManager::load_registered_material_assets(
+    const std::filesystem::path& asset_root) {
+    for (const nexus::assets::AssetRegistryEntry& entry : asset_registry_.entries()) {
+        if (entry.type != nexus::assets::AssetType::Material) {
+            continue;
+        }
+        const std::filesystem::path path = asset_root / entry.relative_path;
+        MaterialAsset loaded_asset{};
+        std::string load_error;
+        if (!MaterialAssetSerializer::load(path, loaded_asset, &load_error)) {
+            NEXUS_WARN("Skipped invalid Material asset '{}': {}",
+                path.string(), load_error);
+            continue;
+        }
+        register_material_asset(loaded_asset);
+    }
 }
 
 std::string AssetManager::primitive_mesh_name(PrimitiveMeshType type) const {

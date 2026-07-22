@@ -33,8 +33,12 @@ public:
     size_t create_primitive_object(PrimitiveMeshType type);
     size_t duplicate_render_object(size_t index);
     bool remove_render_object(size_t index);
+    bool assign_material_asset(size_t index, const MaterialAsset& material_asset);
     bool save_to_file(const std::filesystem::path& path) const;
     bool load_from_file(const std::filesystem::path& path);
+    void refresh_material_references();
+    AssetManager& asset_manager();
+    const AssetManager& asset_manager() const;
 
     void clear();
     void reserve_render_objects(size_t count);

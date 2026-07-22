@@ -1,0 +1,5 @@
+// GLFW looks for this named resource when creating a Win32 window.
+GLFW_ICON ICON "@NEXUS_ICON_PATH@"
+
+// A numeric icon resource also gives the executable an icon in Explorer.
+101 ICON "@NEXUS_ICON_PATH@"

@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.24)
 
 project(NexusEngine LANGUAGES CXX)
 
+include(CTest)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -12,6 +14,8 @@ find_package(spdlog CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(imguizmo CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(assimp CONFIG REQUIRED)
+find_path(STB_INCLUDE_DIR stb_image.h REQUIRED)
 
 find_program(GLSLANG_VALIDATOR
     NAMES glslangValidator
@@ -70,11 +74,42 @@ set(NEXUS_EDITOR_SOURCES
 
 set(NEXUS_ASSET_SOURCES
     src/assets/AssetHandle.h
+    src/assets/core/AssetBounds.h
+    src/assets/core/AssetBounds.cpp
+    src/assets/core/AssetCoordinateSystem.h
+    src/assets/core/AssetRef.h
+    src/assets/artifact/ArtifactHeader.h
+    src/assets/artifact/ArtifactHeader.cpp
+    src/assets/registry/AssetRegistryEntry.h
+    src/assets/registry/AssetRegistryEntry.cpp
+    src/assets/registry/AssetRegistry.h
+    src/assets/registry/AssetRegistry.cpp
+    src/assets/registry/AssetRegistryScanner.h
+    src/assets/registry/AssetRegistryScanner.cpp
+    src/assets/registry/AssetRegistryDiff.h
+    src/assets/registry/AssetRegistryDiff.cpp
+    src/assets/registry/ArtifactRegistryScanner.h
+    src/assets/registry/ArtifactRegistryScanner.cpp
+    src/assets/model/MeshVertexStreams.h
+    src/assets/model/MeshVertexStreams.cpp
+    src/assets/model/ModelMeshAsset.h
+    src/assets/model/ModelMeshAsset.cpp
+    src/assets/model/ModelAsset.h
+    src/assets/model/ModelAsset.cpp
+    src/assets/texture/TextureAsset.h
+    src/assets/texture/TextureAsset.cpp
+    src/assets/material/CpuMaterialAsset.h
+    src/assets/material/CpuMaterialAsset.cpp
+    src/assets/import/ImportTypes.h
+    src/assets/import/ImportTypes.cpp
+    src/assets/import/IMeshImporter.h
     src/assets/AssetManager.h
     src/assets/AssetManager.cpp
     src/assets/AssetUuid.h
     src/assets/AssetUuid.cpp
     src/assets/MaterialAsset.h
+    src/assets/MaterialAssetSerializer.h
+    src/assets/MaterialAssetSerializer.cpp
 )
 
 set(NEXUS_SCENE_SOURCES
@@ -117,6 +152,22 @@ set(NEXUS_PLATFORM_SOURCES
     src/platform/window/GlfwWindow.cpp
 )
 
+if(WIN32)
+    file(TO_NATIVE_PATH
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/icons/nexus.ico"
+        NEXUS_ICON_NATIVE_PATH
+    )
+    string(REPLACE "\\" "\\\\" NEXUS_ICON_PATH "${NEXUS_ICON_NATIVE_PATH}")
+    configure_file(
+        src/platform/window/NexusEditor.rc.in
+        "${CMAKE_CURRENT_BINARY_DIR}/NexusEditor.rc"
+        @ONLY
+    )
+    list(APPEND NEXUS_PLATFORM_SOURCES
+        "${CMAKE_CURRENT_BINARY_DIR}/NexusEditor.rc"
+    )
+endif()
+
 set(NEXUS_RHI_SOURCES
     src/rhi/RhiRenderer.h
     src/rhi/null/NullRhiRenderer.h
@@ -124,6 +175,13 @@ set(NEXUS_RHI_SOURCES
     src/rhi/vulkan/VulkanRhiRenderer.h
     src/rhi/vulkan/VulkanRhiRenderer.cpp
 )
+
+add_library(NexusAssimpImporter STATIC
+    src/assets/import/AssimpMeshImporter.h
+    src/assets/import/AssimpMeshImporter.cpp
+)
+target_include_directories(NexusAssimpImporter PRIVATE ${STB_INCLUDE_DIR})
+target_link_libraries(NexusAssimpImporter PRIVATE assimp::assimp glm::glm)
 
 add_executable(NexusEditor
     src/main.cpp
@@ -145,6 +203,7 @@ target_link_libraries(NexusEditor
         imgui::imgui
         imguizmo::imguizmo
         nlohmann_json::nlohmann_json
+        NexusAssimpImporter
 )
 
 add_dependencies(NexusEditor CompileShaders)
@@ -153,3 +212,31 @@ target_compile_definitions(NexusEditor
     PRIVATE
         NEXUS_SHADER_DIR="${SHADER_BINARY_DIR}"
 )
+
+if(BUILD_TESTING)
+    add_executable(NexusAssetRegistryTests
+        tests/assets/AssetRegistryTests.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/registry/AssetRegistry.cpp
+        src/assets/registry/AssetRegistryScanner.cpp
+        src/assets/registry/AssetRegistryDiff.cpp
+        src/assets/registry/ArtifactRegistryScanner.cpp
+        src/assets/artifact/ArtifactHeader.cpp
+        src/assets/MaterialAssetSerializer.cpp
+    )
+    target_link_libraries(NexusAssetRegistryTests PRIVATE nlohmann_json::nlohmann_json glm::glm)
+    add_test(NAME NexusAssetRegistryTests COMMAND NexusAssetRegistryTests)
+
+    add_executable(NexusAssetImportTests
+        tests/assets/AssimpMeshImporterTests.cpp
+        src/assets/core/AssetBounds.cpp
+        src/assets/model/MeshVertexStreams.cpp
+        src/assets/model/ModelMeshAsset.cpp
+        src/assets/model/ModelAsset.cpp
+        src/assets/texture/TextureAsset.cpp
+        src/assets/material/CpuMaterialAsset.cpp
+        src/assets/import/ImportTypes.cpp
+    )
+    target_link_libraries(NexusAssetImportTests PRIVATE NexusAssimpImporter glm::glm)
+    add_test(NAME NexusAssetImportTests COMMAND NexusAssetImportTests)
+endif()

@@ -87,7 +87,7 @@ void VulkanContext::create_surface() {
 
     NEXUS_INFO("Vulkan surface created successfully");
 }
-
+ 
 void VulkanContext::print_available_gpus() {
     uint32_t device_count = 0;
     check_vk(vkEnumeratePhysicalDevices(instance_, &device_count, nullptr),

@@ -1,5 +1,7 @@
+#define IMGUI_DEFINE_MATH_OPERATORS
 #include "EditorLayer.h"
 
+#include "../core/Log.h"
 #include "../scene/RenderObject.h"
 #include "../scene/Scene.h"
 
@@ -17,6 +19,93 @@
 namespace {
 
 const std::filesystem::path kDefaultScenePath = "assets/scenes/default.nscene";
+constexpr float kMainToolbarHeight = 24.0f;
+
+enum class EditorIcon {
+    Play,
+    Pause,
+    Step,
+    Move,
+    Rotate,
+    Scale,
+    Grid
+};
+
+bool draw_icon_button(
+    const char* id,
+    EditorIcon icon,
+    bool selected,
+    const char* tooltip,
+    const ImVec2& size = ImVec2(20.0f, 18.0f)) {
+    const ImVec2 top_left = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton(id, size);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool pressed = ImGui::IsItemClicked();
+
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    const ImU32 background = selected
+        ? IM_COL32(58, 116, 176, 255)
+        : hovered ? IM_COL32(74, 74, 78, 255) : IM_COL32(48, 48, 52, 220);
+    const ImU32 foreground = IM_COL32(225, 225, 230, 255);
+    draw_list->AddRectFilled(top_left, top_left + size, background, 4.0f);
+    draw_list->AddRect(top_left, top_left + size, IM_COL32(90, 90, 96, 255), 4.0f);
+
+    const ImVec2 center = top_left + ImVec2(size.x * 0.5f, size.y * 0.5f);
+    switch (icon) {
+    case EditorIcon::Play:
+        draw_list->AddTriangleFilled(
+            center + ImVec2(-4.0f, -7.0f),
+            center + ImVec2(-4.0f, 7.0f),
+            center + ImVec2(7.0f, 0.0f), foreground);
+        break;
+    case EditorIcon::Pause:
+        draw_list->AddRectFilled(center + ImVec2(-6.0f, -7.0f), center + ImVec2(-2.0f, 7.0f), foreground, 1.0f);
+        draw_list->AddRectFilled(center + ImVec2(2.0f, -7.0f), center + ImVec2(6.0f, 7.0f), foreground, 1.0f);
+        break;
+    case EditorIcon::Step:
+        draw_list->AddTriangleFilled(
+            center + ImVec2(-7.0f, -6.0f),
+            center + ImVec2(-7.0f, 6.0f),
+            center + ImVec2(3.0f, 0.0f), foreground);
+        draw_list->AddRectFilled(center + ImVec2(5.0f, -7.0f), center + ImVec2(7.0f, 7.0f), foreground);
+        break;
+    case EditorIcon::Move:
+        draw_list->AddLine(center + ImVec2(-8.0f, 0.0f), center + ImVec2(8.0f, 0.0f), foreground, 2.0f);
+        draw_list->AddLine(center + ImVec2(0.0f, -8.0f), center + ImVec2(0.0f, 8.0f), foreground, 2.0f);
+        draw_list->AddTriangleFilled(center + ImVec2(8.0f, 0.0f), center + ImVec2(3.0f, -3.0f), center + ImVec2(3.0f, 3.0f), foreground);
+        draw_list->AddTriangleFilled(center + ImVec2(0.0f, -8.0f), center + ImVec2(-3.0f, -3.0f), center + ImVec2(3.0f, -3.0f), foreground);
+        break;
+    case EditorIcon::Rotate:
+        draw_list->PathArcTo(center, 8.0f, 0.45f, 5.6f, 20);
+        draw_list->PathStroke(foreground, 0, 2.0f);
+        draw_list->AddTriangleFilled(center + ImVec2(7.0f, -4.0f), center + ImVec2(9.0f, 2.0f), center + ImVec2(3.0f, 0.0f), foreground);
+        break;
+    case EditorIcon::Scale:
+        draw_list->AddLine(center + ImVec2(-6.0f, 6.0f), center + ImVec2(6.0f, -6.0f), foreground, 2.0f);
+        draw_list->AddRectFilled(center + ImVec2(3.0f, -9.0f), center + ImVec2(9.0f, -3.0f), foreground, 1.0f);
+        draw_list->AddRect(center + ImVec2(-9.0f, 3.0f), center + ImVec2(-3.0f, 9.0f), foreground, 1.0f);
+        break;
+    case EditorIcon::Grid:
+        for (int offset = -6; offset <= 6; offset += 6) {
+            draw_list->AddLine(
+                center + ImVec2(static_cast<float>(offset), -7.0f),
+                center + ImVec2(static_cast<float>(offset), 7.0f),
+                foreground,
+                offset == 0 ? 2.0f : 1.0f);
+            draw_list->AddLine(
+                center + ImVec2(-7.0f, static_cast<float>(offset)),
+                center + ImVec2(7.0f, static_cast<float>(offset)),
+                foreground,
+                offset == 0 ? 2.0f : 1.0f);
+        }
+        break;
+    }
+
+    if (hovered && tooltip != nullptr) {
+        ImGui::SetTooltip("%s", tooltip);
+    }
+    return pressed;
+}
 
 glm::quat rotation_quat_from_matrix(const glm::mat4& matrix) {
     glm::vec3 column_x = glm::vec3(matrix[0]);
@@ -44,6 +133,7 @@ glm::quat rotation_quat_from_matrix(const glm::mat4& matrix) {
 
 void EditorLayer::set_scene(Scene* scene) {
     scene_ = scene;
+    project_panel_.set_asset_manager(scene_ ? &scene_->asset_manager() : nullptr);
     selected_object_index_ = 0;
 }
 
@@ -130,12 +220,13 @@ void EditorLayer::setup_default_dock_layout(unsigned int dockspace_id) {
 
 void EditorLayer::draw_dockspace() {
     ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::SetNextWindowPos(viewport->WorkPos + ImVec2(0.0f, kMainToolbarHeight));
+    ImGui::SetNextWindowSize(ImVec2(
+        viewport->WorkSize.x,
+        std::max(1.0f, viewport->WorkSize.y - kMainToolbarHeight)));
     ImGui::SetNextWindowViewport(viewport->ID);
 
     ImGuiWindowFlags window_flags =
-        ImGuiWindowFlags_MenuBar |
         ImGuiWindowFlags_NoDocking |
         ImGuiWindowFlags_NoTitleBar |
         ImGuiWindowFlags_NoCollapse |
@@ -146,8 +237,9 @@ void EditorLayer::draw_dockspace() {
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::Begin("EditorDockSpace", nullptr, window_flags);
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
 
     ImGuiID dockspace_id = ImGui::GetID("NexusEditorDockSpace");
     ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f));
@@ -161,47 +253,39 @@ void EditorLayer::draw_dockspace() {
 }
 
 void EditorLayer::draw_toolbar() {
+    ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x, kMainToolbarHeight));
+    ImGui::SetNextWindowViewport(viewport->ID);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f, 3.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
     ImGui::Begin("Toolbar", nullptr,
         ImGuiWindowFlags_NoTitleBar |
         ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoScrollWithMouse);
+        ImGuiWindowFlags_NoScrollWithMouse |
+        ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::PopStyleVar(4);
 
-    ImGui::Button("Play");
-    ImGui::SameLine();
-    ImGui::Button("Pause");
-    ImGui::SameLine();
-    ImGui::Button("Step");
-    ImGui::SameLine();
-    ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
-    ImGui::SameLine();
-    if (ImGui::Selectable("Move", gizmo_operation_ == ImGuizmo::TRANSLATE, 0, ImVec2(52.0f, 0.0f))) {
-        gizmo_operation_ = ImGuizmo::TRANSLATE;
+    const float playback_width = 20.0f * 3.0f + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+    ImGui::SetCursorPosX((ImGui::GetWindowSize().x - playback_width) * 0.5f);
+    if (draw_icon_button("##Play", EditorIcon::Play, play_mode_active_ && !play_mode_paused_, "Play")) {
+        play_mode_active_ = !play_mode_active_;
+        play_mode_paused_ = false;
     }
     ImGui::SameLine();
-    if (ImGui::Selectable("Rotate", gizmo_operation_ == ImGuizmo::ROTATE, 0, ImVec2(62.0f, 0.0f))) {
-        gizmo_operation_ = ImGuizmo::ROTATE;
+    if (draw_icon_button("##Pause", EditorIcon::Pause, play_mode_paused_, "Pause")) {
+        if (play_mode_active_) {
+            play_mode_paused_ = !play_mode_paused_;
+        }
     }
     ImGui::SameLine();
-    if (ImGui::Selectable("Scale", gizmo_operation_ == ImGuizmo::SCALE, 0, ImVec2(52.0f, 0.0f))) {
-        gizmo_operation_ = ImGuizmo::SCALE;
-    }
-    ImGui::SameLine();
-    ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
-    ImGui::SameLine();
-    if (ImGui::Selectable("Local", gizmo_mode_ == ImGuizmo::LOCAL, 0, ImVec2(52.0f, 0.0f))) {
-        gizmo_mode_ = ImGuizmo::LOCAL;
-    }
-    ImGui::SameLine();
-    if (ImGui::Selectable("World", gizmo_mode_ == ImGuizmo::WORLD, 0, ImVec2(56.0f, 0.0f))) {
-        gizmo_mode_ = ImGuizmo::WORLD;
-    }
-    ImGui::SameLine();
-    ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
-    ImGui::SameLine();
-    ImGui::Checkbox("Grid", &editor_grid_visible_);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(96.0f);
-    ImGui::DragFloat("Grid Size", &editor_grid_base_size_, 0.05f, 0.1f, 100.0f, "%.2f");
+    draw_icon_button("##Step", EditorIcon::Step, false, "Step");
 
     ImGui::End();
 }
@@ -235,7 +319,15 @@ void EditorLayer::draw_viewport() {
     scene_viewport_hovered_ =
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 
-    scene_camera_input_blocked_ = ImGuizmo::IsUsingAny();
+    draw_scene_transform_toolbar();
+
+    const ImVec2 mouse_position = ImGui::GetIO().MousePos;
+    const bool transform_toolbar_hovered =
+        mouse_position.x >= scene_viewport_min_.x + 8.0f &&
+        mouse_position.x <= scene_viewport_min_.x + 280.0f &&
+        mouse_position.y >= scene_viewport_min_.y + 8.0f &&
+        mouse_position.y <= scene_viewport_min_.y + 48.0f;
+    scene_camera_input_blocked_ = ImGuizmo::IsUsingAny() || transform_toolbar_hovered;
     if (scene_viewport_hovered_ && !scene_camera_input_blocked_) {
         ImGuiIO& io = ImGui::GetIO();
         scene_viewport_mouse_wheel_delta_ = io.MouseWheel;
@@ -257,9 +349,87 @@ void EditorLayer::draw_viewport() {
     draw_selected_object_highlight();
     draw_transform_gizmo();
     draw_view_gizmo();
-    scene_camera_input_blocked_ = ImGuizmo::IsUsingAny();
+    scene_camera_input_blocked_ = ImGuizmo::IsUsingAny() || transform_toolbar_hovered;
 
     ImGui::End();
+}
+
+void EditorLayer::draw_scene_transform_toolbar() {
+    ImGui::SetCursorScreenPos(scene_viewport_min_ + ImVec2(10.0f, 10.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 0.0f));
+    ImGui::BeginGroup();
+
+    if (draw_icon_button(
+            "##SceneMove",
+            EditorIcon::Move,
+            gizmo_operation_ == ImGuizmo::TRANSLATE,
+            "Move (W)",
+            ImVec2(32.0f, 28.0f))) {
+        gizmo_operation_ = ImGuizmo::TRANSLATE;
+    }
+    ImGui::SameLine();
+    if (draw_icon_button(
+            "##SceneRotate",
+            EditorIcon::Rotate,
+            gizmo_operation_ == ImGuizmo::ROTATE,
+            "Rotate (E)",
+            ImVec2(32.0f, 28.0f))) {
+        gizmo_operation_ = ImGuizmo::ROTATE;
+    }
+    ImGui::SameLine();
+    if (draw_icon_button(
+            "##SceneScale",
+            EditorIcon::Scale,
+            gizmo_operation_ == ImGuizmo::SCALE,
+            "Scale (R)",
+            ImVec2(32.0f, 28.0f))) {
+        gizmo_operation_ = ImGuizmo::SCALE;
+    }
+    ImGui::SameLine();
+    ImGui::Dummy(ImVec2(4.0f, 1.0f));
+    ImGui::SameLine();
+
+    if (ImGui::Selectable(
+            "Local",
+            gizmo_mode_ == ImGuizmo::LOCAL,
+            0,
+            ImVec2(48.0f, 28.0f))) {
+        gizmo_mode_ = ImGuizmo::LOCAL;
+    }
+    ImGui::SameLine(0.0f, 1.0f);
+    if (ImGui::Selectable(
+            "World",
+            gizmo_mode_ == ImGuizmo::WORLD,
+            0,
+            ImVec2(50.0f, 28.0f))) {
+        gizmo_mode_ = ImGuizmo::WORLD;
+    }
+    ImGui::SameLine();
+
+    if (draw_icon_button(
+            "##SceneGrid",
+            EditorIcon::Grid,
+            editor_grid_visible_,
+            "Toggle Grid (right-click for Grid Size)",
+            ImVec2(32.0f, 28.0f))) {
+        editor_grid_visible_ = !editor_grid_visible_;
+    }
+    if (ImGui::BeginPopupContextItem("SceneGridSettings")) {
+        ImGui::TextUnformatted("Grid Settings");
+        ImGui::Separator();
+        ImGui::SetNextItemWidth(120.0f);
+        ImGui::DragFloat(
+            "Grid Size",
+            &editor_grid_base_size_,
+            0.05f,
+            0.1f,
+            100.0f,
+            "%.2f");
+        ImGui::EndPopup();
+    }
+
+    ImGui::EndGroup();
+    ImGui::PopStyleVar();
 }
 
 std::optional<glm::vec3> EditorLayer::scene_focus_position() const {
@@ -325,11 +495,13 @@ void EditorLayer::draw_hierarchy() {
     const bool camera_selected = selected_object_index_ == -2;
     if (ImGui::Selectable(scene_->game_camera().name.c_str(), camera_selected)) {
         selected_object_index_ = -2;
+        project_panel_.clear_selection();
     }
 
     const bool light_selected = selected_object_index_ == -3;
     if (ImGui::Selectable(scene_->directional_light().name.c_str(), light_selected)) {
         selected_object_index_ = -3;
+        project_panel_.clear_selection();
     }
 
     ImGui::Separator();
@@ -358,10 +530,24 @@ void EditorLayer::draw_hierarchy() {
         ImGui::PushID(static_cast<int>(index));
         if (ImGui::Selectable(display_name, is_selected)) {
             selected_object_index_ = static_cast<int>(index);
+            project_panel_.clear_selection();
+        }
+
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* payload =
+                    ImGui::AcceptDragDropPayload(EditorProjectPanel::kMaterialDragPayload)) {
+                const char* path_text = static_cast<const char*>(payload->Data);
+                if (path_text != nullptr && payload->DataSize > 1) {
+                    selected_object_index_ = static_cast<int>(index);
+                    assign_material_to_object(index, std::filesystem::path(path_text));
+                }
+            }
+            ImGui::EndDragDropTarget();
         }
 
         if (ImGui::BeginPopupContextItem("ObjectContextMenu")) {
             selected_object_index_ = static_cast<int>(index);
+            project_panel_.clear_selection();
 
             if (ImGui::MenuItem("Duplicate")) {
                 duplicate_selected_object();
@@ -418,6 +604,73 @@ void EditorLayer::draw_hierarchy() {
 
 void EditorLayer::draw_inspector() {
     ImGui::Begin("Inspector");
+
+    if (MaterialAsset* material_asset = project_panel_.selected_material_asset()) {
+        ImGui::Text("Material: %s", material_asset->name.c_str());
+        ImGui::Separator();
+        ImGui::TextDisabled("UUID: %s", material_asset->handle.uuid.c_str());
+        ImGui::TextDisabled("Path: %s", project_panel_.selected_asset_path().string().c_str());
+
+        bool changed = false;
+        std::array<char, 128> name_buffer{};
+        std::snprintf(name_buffer.data(), name_buffer.size(), "%s", material_asset->name.c_str());
+        const bool name_changed =
+            ImGui::InputText("Name", name_buffer.data(), name_buffer.size());
+        if (name_changed) {
+            material_asset->name = name_buffer.data();
+            changed = true;
+        }
+        const bool finish_renaming = ImGui::IsItemDeactivatedAfterEdit();
+
+        float base_color[3] = {
+            material_asset->material.base_color.r,
+            material_asset->material.base_color.g,
+            material_asset->material.base_color.b
+        };
+        if (ImGui::ColorEdit3("Base Color", base_color)) {
+            material_asset->material.base_color = glm::vec3(
+                base_color[0], base_color[1], base_color[2]);
+            changed = true;
+        }
+
+        changed |= ImGui::SliderFloat(
+            "Roughness", &material_asset->material.roughness, 0.0f, 1.0f);
+        changed |= ImGui::SliderFloat(
+            "Metallic", &material_asset->material.metallic, 0.0f, 1.0f);
+
+        std::array<char, 256> texture_slot_buffer{};
+        std::snprintf(
+            texture_slot_buffer.data(),
+            texture_slot_buffer.size(),
+            "%s",
+            material_asset->material.texture_slot.c_str());
+        if (ImGui::InputText(
+                "Texture Slot",
+                texture_slot_buffer.data(),
+                texture_slot_buffer.size())) {
+            material_asset->material.texture_slot = texture_slot_buffer.data();
+            changed = true;
+        }
+
+        if (changed) {
+            std::string save_error;
+            if (!project_panel_.save_selected_material(&save_error)) {
+                NEXUS_ERROR("Failed to save selected Material asset: {}", save_error);
+            }
+            sync_selected_material_to_scene();
+        }
+        if (finish_renaming) {
+            std::string rename_error;
+            if (!project_panel_.rename_selected_material_file(&rename_error)) {
+                NEXUS_ERROR("Failed to rename selected Material file: {}", rename_error);
+            } else if (scene_) {
+                scene_->refresh_material_references();
+            }
+        }
+
+        ImGui::End();
+        return;
+    }
 
     if (scene_ != nullptr && selected_object_index_ == -2) {
         CameraObject& camera = scene_->game_camera();
@@ -558,6 +811,47 @@ void EditorLayer::draw_inspector() {
     ImGui::Separator();
     ImGui::TextUnformatted("Material");
 
+    const char* material_name = selected_object->material_ref.asset
+        ? selected_object->material_ref.asset->name.c_str()
+        : "None";
+    ImGui::Text("Asset: %s", material_name);
+    ImGui::SameLine();
+    if (ImGui::Button("Select Material...")) {
+        ImGui::OpenPopup("MaterialAssetPicker");
+    }
+
+    if (ImGui::BeginPopup("MaterialAssetPicker")) {
+        const std::vector<std::filesystem::path> material_paths =
+            project_panel_.material_asset_paths();
+        if (material_paths.empty()) {
+            ImGui::TextDisabled("No Material assets found");
+        }
+        for (const std::filesystem::path& material_path : material_paths) {
+            const std::string label = material_path.stem().string();
+            ImGui::PushID(material_path.string().c_str());
+            if (ImGui::Selectable(label.c_str())) {
+                assign_material_to_object(
+                    static_cast<size_t>(selected_object_index_),
+                    material_path);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndPopup();
+    }
+
+    const bool uses_default_material = selected_object->material_ref.asset &&
+        selected_object->material_ref.asset->handle.uuid == "material:default";
+    if (uses_default_material) {
+        if (selected_object->material_ref.handle.uuid !=
+            selected_object->material_ref.asset->handle.uuid) {
+            ImGui::TextDisabled("Referenced Material is missing. Using read-only Default Material.");
+        } else {
+            ImGui::TextDisabled("Default Material is read-only. Assign a Material asset to edit it.");
+        }
+        ImGui::BeginDisabled();
+    }
+
     float base_color[3] = {
         selected_object->material.base_color.r,
         selected_object->material.base_color.g,
@@ -604,6 +898,10 @@ void EditorLayer::draw_inspector() {
         }
     }
     ImGui::TextDisabled("Texture slot is reserved for the future texture asset system.");
+
+    if (uses_default_material) {
+        ImGui::EndDisabled();
+    }
 
     ImGui::End();
 }
@@ -824,11 +1122,67 @@ void EditorLayer::draw_view_gizmo() {
 }
 
 void EditorLayer::draw_project() {
-    project_panel_.draw();
+    if (project_panel_.draw() && scene_) {
+        scene_->refresh_material_references();
+    }
 }
 
 void EditorLayer::draw_console() {
     console_.draw();
+}
+
+bool EditorLayer::assign_material_to_object(
+    size_t object_index,
+    const std::filesystem::path& path) {
+    if (scene_ == nullptr) {
+        return false;
+    }
+
+    RenderObject* object = scene_->render_object_at(object_index);
+    MaterialAsset material_asset{};
+    std::string load_error;
+    if (object == nullptr ||
+        !project_panel_.load_material(path, material_asset, &load_error)) {
+        NEXUS_ERROR("Failed to assign Material '{}': {}", path.string(), load_error);
+        return false;
+    }
+
+    if (!scene_->assign_material_asset(object_index, material_asset)) {
+        NEXUS_ERROR("AssetManager failed to resolve Material '{}' ({})",
+            material_asset.name, material_asset.handle.uuid);
+        return false;
+    }
+
+    NEXUS_INFO("Material '{}' assigned to scene object '{}'",
+        material_asset.name,
+        object->name);
+    scene_->save_to_file(kDefaultScenePath);
+    return true;
+}
+
+void EditorLayer::sync_selected_material_to_scene() {
+    if (scene_ == nullptr) {
+        return;
+    }
+
+    MaterialAsset* selected_material = project_panel_.selected_material_asset();
+    if (selected_material == nullptr) {
+        return;
+    }
+
+    for (RenderObject& object : scene_->render_objects()) {
+        if (object.material_ref.handle.uuid != selected_material->handle.uuid) {
+            continue;
+        }
+
+        object.material = selected_material->material;
+        if (!object.material_ref.asset) {
+            object.material_ref.asset = std::make_shared<MaterialAsset>(*selected_material);
+        } else {
+            *object.material_ref.asset = *selected_material;
+        }
+        object.material_ref.handle = object.material_ref.asset->handle;
+    }
 }
 
 void EditorLayer::create_primitive_object(PrimitiveMeshType type) {
@@ -837,6 +1191,7 @@ void EditorLayer::create_primitive_object(PrimitiveMeshType type) {
     }
 
     selected_object_index_ = static_cast<int>(scene_->create_primitive_object(type));
+    project_panel_.clear_selection();
 }
 
 void EditorLayer::duplicate_selected_object() {
@@ -846,6 +1201,7 @@ void EditorLayer::duplicate_selected_object() {
 
     selected_object_index_ = static_cast<int>(
         scene_->duplicate_render_object(static_cast<size_t>(selected_object_index_)));
+    project_panel_.clear_selection();
 }
 
 void EditorLayer::delete_selected_object() {
@@ -863,6 +1219,7 @@ void EditorLayer::delete_selected_object() {
     } else if (selected_object_index_ >= static_cast<int>(object_count)) {
         selected_object_index_ = static_cast<int>(object_count - 1);
     }
+    project_panel_.clear_selection();
 }
 
 void EditorLayer::save_default_scene() {
@@ -880,5 +1237,6 @@ void EditorLayer::load_default_scene() {
 
     if (scene_->load_from_file(kDefaultScenePath)) {
         selected_object_index_ = scene_->render_object_count() > 0 ? 0 : -1;
+        project_panel_.clear_selection();
     }
 }

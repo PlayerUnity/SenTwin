@@ -8,6 +8,7 @@
 #include <imgui.h>
 #include <ImGuizmo.h>
 #include <optional>
+#include <string>
 
 class Scene;
 
@@ -35,6 +36,7 @@ private:
     void setup_default_dock_layout(unsigned int dockspace_id);
     void draw_toolbar();
     void draw_viewport();
+    void draw_scene_transform_toolbar();
     void draw_game_view();
     void draw_hierarchy();
     void draw_inspector();
@@ -43,6 +45,8 @@ private:
     void draw_view_gizmo();
     void draw_project();
     void draw_console();
+    bool assign_material_to_object(size_t object_index, const std::filesystem::path& path);
+    void sync_selected_material_to_scene();
     void create_primitive_object(PrimitiveMeshType type);
     void duplicate_selected_object();
     void delete_selected_object();
@@ -69,6 +73,8 @@ private:
     float scene_viewport_mouse_wheel_delta_ = 0.0f;
     bool scene_focus_requested_ = false;
     bool editor_grid_visible_ = true;
+    bool play_mode_active_ = false;
+    bool play_mode_paused_ = false;
     float editor_grid_base_size_ = 1.0f;
     int selected_object_index_ = 0;
     bool dock_layout_initialized_ = false;

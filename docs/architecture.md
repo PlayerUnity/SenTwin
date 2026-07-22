@@ -139,6 +139,6 @@ present swapchain image
 - 把 `Scene::create_default_scene` 里的测试对象创建逻辑继续拆到 SceneBuilder 或资源层
 - 增加 Material 抽象
 - 增加 Texture 加载
-- 增加模型导入路径，建议先支持 glTF，再通过 Assimp 支持 FBX
+- 模型导入统一采用 Assimp，优先支持 FBX，同时兼容 OBJ、glTF 和 GLB；运行时只加载 Nexus 自有 Artifact，详见 `docs/model-import-architecture.md`
 - 接入 ImGui，开始编辑器 UI 雏形
 - 增加 Linux / 麒麟 CMake Preset 和平台诊断信息

@@ -6,6 +6,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -140,20 +142,13 @@ size_t Scene::duplicate_render_object(size_t index) {
         return render_objects_.size();
     }
 
-    if (!source->mesh.asset) {
-        NEXUS_ERROR("Failed to duplicate scene object '{}': missing mesh asset", source->name);
-        return render_objects_.size();
-    }
-
-    RenderObject object = create_render_object(
-        source->mesh.asset->primitive_type(),
-        make_unique_name(source->name + " Copy"));
+    RenderObject object{};
+    object.name = make_unique_name(source->name + " Copy");
+    object.mesh = source->mesh;
     object.transform = source->transform;
     object.transform.position.x += 0.25f;
     object.material = source->material;
-    if (object.material_ref.asset) {
-        object.material_ref.asset->material = object.material;
-    }
+    object.material_ref = source->material_ref;
     add_render_object(std::move(object));
 
     const size_t new_index = render_objects_.size() - 1;
@@ -176,12 +171,30 @@ bool Scene::remove_render_object(size_t index) {
     return true;
 }
 
+bool Scene::assign_material_asset(size_t index, const MaterialAsset& material_asset_data) {
+    RenderObject* object = render_object_at(index);
+    if (object == nullptr || material_asset_data.handle.uuid.empty()) {
+        return false;
+    }
+
+    std::shared_ptr<MaterialAsset> material_asset =
+        asset_manager_.register_material_asset(material_asset_data);
+    if (!material_asset) {
+        return false;
+    }
+
+    object->material_ref.asset = std::move(material_asset);
+    object->material_ref.handle = object->material_ref.asset->handle;
+    object->material = object->material_ref.asset->material;
+    return true;
+}
+
 bool Scene::save_to_file(const std::filesystem::path& path) const {
     try {
         std::filesystem::create_directories(path.parent_path());
 
         nlohmann::json root{};
-        root["version"] = 1;
+        root["version"] = 2;
         root["game_camera"] = {
             {"name", game_camera_.name},
             {"field_of_view_degrees", game_camera_.field_of_view_degrees},
@@ -209,28 +222,13 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
         for (const RenderObject& object : render_objects_) {
             nlohmann::json object_json{};
             object_json["name"] = object.name;
-            if (object.mesh.asset) {
-                object_json["mesh"] = primitive_type_to_string(object.mesh.asset->primitive_type());
-                object_json["mesh_asset"] = object.mesh.asset->name();
-                object_json["mesh_asset_uuid"] = object.mesh.handle.uuid;
-            } else {
-                object_json["mesh"] = "None";
-                object_json["mesh_asset"] = "";
-                object_json["mesh_asset_uuid"] = "";
-            }
+            object_json["mesh_ref"] = {{"uuid", object.mesh.handle.uuid}};
             object_json["transform"] = {
                 {"position", vec3_to_json(object.transform.position)},
                 {"rotation", vec3_to_json(object.transform.euler_radians())},
                 {"scale", vec3_to_json(object.transform.scale)}
             };
-            object_json["material"] = {
-                {"base_color", vec3_to_json(object.material.base_color)},
-                {"roughness", object.material.roughness},
-                {"metallic", object.material.metallic},
-                {"texture_slot", object.material.texture_slot},
-                {"material_asset_uuid", object.material_ref.handle.uuid},
-                {"material_asset", object.material_ref.asset ? object.material_ref.asset->name : ""}
-            };
+            object_json["material_ref"] = {{"uuid", object.material_ref.handle.uuid}};
 
             root["objects"].push_back(object_json);
         }
@@ -265,6 +263,8 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             NEXUS_ERROR("Invalid scene file: {}", path.string());
             return false;
         }
+
+        asset_manager_.reload_material_assets();
 
         std::vector<RenderObject> loaded_objects;
         loaded_objects.reserve(root["objects"].size());
@@ -315,13 +315,39 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
 
         for (const nlohmann::json& object_json : root["objects"]) {
             const std::string name = object_json.value("name", "Object");
-            const std::string mesh_type = object_json.value("mesh", "Cube");
-
             RenderObject object{};
             object.name = name;
-            if (mesh_type != "None") {
-                const PrimitiveMeshType type = primitive_type_from_string(mesh_type);
-                object = create_render_object(type, name);
+
+            std::string mesh_uuid;
+            if (object_json.contains("mesh_ref") && object_json["mesh_ref"].is_object()) {
+                mesh_uuid = object_json["mesh_ref"].value("uuid", "");
+            } else {
+                mesh_uuid = object_json.value("mesh_asset_uuid", "");
+                if (mesh_uuid.empty()) {
+                    const std::string legacy_mesh_type = object_json.value("mesh", "Cube");
+                    if (legacy_mesh_type != "None") {
+                        mesh_uuid = "mesh:primitive:";
+                        std::string type_name = legacy_mesh_type;
+                        std::transform(type_name.begin(), type_name.end(), type_name.begin(),
+                            [](unsigned char character) {
+                                return static_cast<char>(std::tolower(character));
+                            });
+                        mesh_uuid += type_name;
+                    }
+                }
+            }
+
+            if (!mesh_uuid.empty()) {
+                object.mesh.asset = asset_manager_.mesh_asset(mesh_uuid);
+                object.mesh.handle.uuid = mesh_uuid;
+                if (object.mesh.asset) {
+                    object.mesh.handle = object.mesh.asset->handle();
+                } else {
+                    NEXUS_ERROR(
+                        "Missing Asset: type=Mesh uuid='{}' object='{}' fallback=None",
+                        mesh_uuid,
+                        name);
+                }
             }
 
             const nlohmann::json& transform_json =
@@ -336,8 +362,18 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 transform_json.value("scale", nlohmann::json::array()),
                 glm::vec3(1.0f));
 
-            if (object_json.contains("material") && object_json["material"].is_object()) {
+            std::string material_uuid;
+            if (object_json.contains("material_ref") && object_json["material_ref"].is_object()) {
+                material_uuid = object_json["material_ref"].value("uuid", "");
+            }
+
+            if (material_uuid.empty() &&
+                object_json.contains("material") && object_json["material"].is_object()) {
                 const nlohmann::json& material_json = object_json["material"];
+                material_uuid = material_json.value("material_asset_uuid", "");
+
+                // Version 1 compatibility: retain inline values when the referenced
+                // Material asset no longer exists. Version 2 never writes these values.
                 object.material.base_color = json_to_vec3(
                     material_json.value("base_color", nlohmann::json::array()),
                     glm::vec3(1.0f));
@@ -346,13 +382,22 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 object.material.texture_slot = material_json.value("texture_slot", "");
             }
 
-            if (object.material_ref.asset) {
-                object.material_ref.handle = object.material_ref.asset->handle;
-                object.material_ref.asset->material = object.material;
+            if (!material_uuid.empty()) {
+                object.material_ref.asset = asset_manager_.material_asset(material_uuid);
+                object.material_ref.handle.uuid = material_uuid;
+                if (!object.material_ref.asset) {
+                    object.material_ref.asset = asset_manager_.default_material_asset();
+                    NEXUS_ERROR(
+                        "Missing Asset: type=Material uuid='{}' object='{}' fallback='material:default'",
+                        material_uuid,
+                        name);
+                }
             } else {
-                object.material_ref.asset =
-                    asset_manager_.create_material_asset(name + " Material", object.material);
+                object.material_ref.asset = asset_manager_.default_material_asset();
                 object.material_ref.handle = object.material_ref.asset->handle;
+            }
+            if (object.material_ref.asset) {
+                object.material = object.material_ref.asset->material;
             }
 
             loaded_objects.push_back(std::move(object));
@@ -368,6 +413,43 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
     } catch (const std::exception& error) {
         NEXUS_ERROR("Failed to load scene '{}': {}", path.string(), error.what());
         return false;
+    }
+}
+
+AssetManager& Scene::asset_manager() {
+    return asset_manager_;
+}
+
+const AssetManager& Scene::asset_manager() const {
+    return asset_manager_;
+}
+
+void Scene::refresh_material_references() {
+    const std::shared_ptr<MaterialAsset> default_material =
+        asset_manager_.default_material_asset();
+    for (RenderObject& object : render_objects_) {
+        const std::string referenced_uuid = object.material_ref.handle.uuid;
+        if (referenced_uuid.empty() || referenced_uuid == default_material->handle.uuid) {
+            object.material_ref.asset = default_material;
+            object.material_ref.handle = default_material->handle;
+            object.material = default_material->material;
+            continue;
+        }
+
+        std::shared_ptr<MaterialAsset> resolved =
+            asset_manager_.loaded_material_asset(referenced_uuid);
+        if (resolved) {
+            object.material_ref.asset = std::move(resolved);
+            object.material = object.material_ref.asset->material;
+            continue;
+        }
+
+        object.material_ref.asset = default_material;
+        object.material = default_material->material;
+        NEXUS_ERROR(
+            "Missing Asset: type=Material uuid='{}' object='{}' fallback='material:default'",
+            referenced_uuid,
+            object.name);
     }
 }
 
@@ -402,8 +484,9 @@ RenderObject Scene::create_render_object(
     object.name = name;
     object.mesh.asset = asset_manager_.get_or_create_primitive_mesh(type);
     object.mesh.handle = object.mesh.asset->handle();
-    object.material_ref.asset = asset_manager_.create_material_asset(name + " Material", object.material);
+    object.material_ref.asset = asset_manager_.default_material_asset();
     object.material_ref.handle = object.material_ref.asset->handle;
+    object.material = object.material_ref.asset->material;
 
     return object;
 }
@@ -456,6 +539,7 @@ std::string Scene::make_unique_name(const std::string& base_name) const {
             if (object.name == candidate) {
                 exists = true;
                 candidate = base_name + " " + std::to_string(suffix++);
+
                 break;
             }
         }

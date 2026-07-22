@@ -1,0 +1,107 @@
+#pragma once
+
+#include "../core/AssetCoordinateSystem.h"
+#include "../material/CpuMaterialAsset.h"
+#include "../model/ModelAsset.h"
+#include "../model/ModelMeshAsset.h"
+#include "../texture/TextureAsset.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nexus::assets {
+
+struct SkeletonAsset;
+struct AnimationAsset;
+
+enum class ModelSourceFormat : uint8_t {
+    Unknown,
+    Fbx,
+    Obj,
+    Gltf,
+    Glb,
+};
+
+enum class ImportSeverity : uint8_t {
+    Info,
+    Warning,
+    Error,
+};
+
+struct ImportMessage {
+    ImportSeverity severity = ImportSeverity::Info;
+    std::string code;
+    std::string message;
+    std::string source_object;
+};
+
+struct MeshImportSettings {
+    bool preserve_node_hierarchy = true;
+    bool triangulate = true;
+    bool join_identical_vertices = true;
+    bool generate_missing_normals = true;
+    bool generate_missing_tangents = true;
+    bool import_vertex_colors = true;
+    bool import_materials = true;
+    bool import_textures = true;
+    bool import_skeleton = true;
+    bool import_animations = true;
+    bool calculate_bounds = true;
+    bool improve_vertex_cache_locality = true;
+    bool validate_data_structure = true;
+    bool split_large_meshes = false;
+    uint32_t max_vertices_per_mesh = 0;
+    uint32_t max_indices_per_mesh = 0;
+    uint32_t max_bone_influences = 4;
+    float source_unit_scale = 0.0f;
+    AssetCoordinateSystem target_coordinate_system = kNexusAssetCoordinateSystem;
+
+    bool validate(std::string* error = nullptr) const;
+};
+
+struct ImportStatistics {
+    uint64_t source_file_bytes = 0;
+    uint32_t node_count = 0;
+    uint32_t mesh_count = 0;
+    uint32_t submesh_count = 0;
+    uint64_t vertex_count = 0;
+    uint64_t index_count = 0;
+    uint32_t material_count = 0;
+    uint32_t texture_count = 0;
+    uint32_t bone_count = 0;
+    uint32_t animation_count = 0;
+    double parse_milliseconds = 0.0;
+    double convert_milliseconds = 0.0;
+    double total_milliseconds = 0.0;
+};
+
+struct ModelImportResult {
+    bool success = false;
+    ModelSourceFormat source_format = ModelSourceFormat::Unknown;
+    std::filesystem::path source_path;
+    std::shared_ptr<ModelAsset> model;
+    std::vector<std::shared_ptr<MeshAsset>> meshes;
+    std::vector<std::shared_ptr<MaterialAsset>> materials;
+    std::vector<std::shared_ptr<TextureAsset>> textures;
+    std::shared_ptr<SkeletonAsset> skeleton;
+    std::vector<std::shared_ptr<AnimationAsset>> animations;
+    std::vector<ImportMessage> messages;
+    ImportStatistics statistics;
+
+    void add_message(
+        ImportSeverity severity,
+        std::string code,
+        std::string message,
+        std::string source_object = {});
+    bool has_errors() const;
+    bool validate(std::string* error = nullptr) const;
+};
+
+ModelSourceFormat model_source_format_from_extension(std::string_view extension);
+const char* model_source_format_name(ModelSourceFormat format);
+
+} // namespace nexus::assets

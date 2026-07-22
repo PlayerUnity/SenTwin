@@ -39,3 +39,4 @@ VkImageView create_vulkan_image_view(
     VkImage image,
     VkFormat format,
     VkImageAspectFlags aspect_flags);
+
