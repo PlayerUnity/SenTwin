@@ -1,4 +1,6 @@
 #include "AssimpMeshImporter.h"
+#include "../texture/TextureMipGenerator.h"
+#include "../model/MeshOptimizer.h"
 
 #include <assimp/GltfMaterial.h>
 #include <assimp/Importer.hpp>
@@ -93,6 +95,33 @@ glm::vec3 to_glm(const aiVector3D& value, float scale = 1.0f) {
 
 glm::vec4 to_glm(const aiColor4D& value) {
     return {value.r, value.g, value.b, value.a};
+}
+
+bool finite(const glm::vec2& value) {
+    return std::isfinite(value.x) && std::isfinite(value.y);
+}
+
+bool finite(const glm::vec3& value) {
+    return std::isfinite(value.x) && std::isfinite(value.y) &&
+        std::isfinite(value.z);
+}
+
+bool finite(const glm::vec4& value) {
+    return std::isfinite(value.x) && std::isfinite(value.y) &&
+        std::isfinite(value.z) && std::isfinite(value.w);
+}
+
+glm::vec3 safe_normalize(
+    const glm::vec3& value,
+    const glm::vec3& fallback,
+    bool& repaired) {
+    const float length_squared = glm::dot(value, value);
+    if (!finite(value) || !std::isfinite(length_squared) ||
+        length_squared <= 1.0e-20f) {
+        repaired = true;
+        return fallback;
+    }
+    return value / std::sqrt(length_squared);
 }
 
 glm::mat4 to_glm(const aiMatrix4x4& value, float translation_scale) {
@@ -543,6 +572,14 @@ private:
             texture->data = std::move(decoded.rgba);
             texture->mip_levels.push_back(TextureMipLevel{
                 texture->width, texture->height, 1, 0, 0, 0, texture->data.size()});
+            std::string mip_error;
+            if (!generate_texture_mips(*texture, &mip_error)) {
+                result_.add_message(
+                    ImportSeverity::Warning,
+                    "Assimp.TextureMipGenerationFailed",
+                    mip_error,
+                    material.name);
+            }
 
             std::string validation_error;
             if (!texture->validate(&validation_error)) {
@@ -610,30 +647,68 @@ private:
             if (settings_.import_vertex_colors && source.HasVertexColors(0)) {
                 vertices.colors0.reserve(source.mNumVertices);
             }
+            bool repaired_vertex_attributes = false;
             for (unsigned int vertex = 0; vertex < source.mNumVertices; ++vertex) {
-                vertices.positions.push_back(to_glm(source.mVertices[vertex], unit_scale_));
+                const glm::vec3 position =
+                    to_glm(source.mVertices[vertex], unit_scale_);
+                if (!finite(position)) {
+                    result_.add_message(
+                        ImportSeverity::Error,
+                        "Assimp.NonFinitePosition",
+                        "Mesh contains a non-finite position at vertex " +
+                            std::to_string(vertex),
+                        mesh->name);
+                    return false;
+                }
+                vertices.positions.push_back(position);
                 if (source.HasNormals()) {
-                    vertices.normals.push_back(glm::normalize(to_glm(source.mNormals[vertex])));
+                    vertices.normals.push_back(safe_normalize(
+                        to_glm(source.mNormals[vertex]),
+                        glm::vec3(0.0f, 1.0f, 0.0f),
+                        repaired_vertex_attributes));
                 }
                 if (source.HasTangentsAndBitangents()) {
-                    const glm::vec3 tangent = glm::normalize(to_glm(source.mTangents[vertex]));
-                    const glm::vec3 normal = glm::normalize(to_glm(source.mNormals[vertex]));
-                    const glm::vec3 bitangent = glm::normalize(to_glm(source.mBitangents[vertex]));
+                    const glm::vec3 tangent = safe_normalize(
+                        to_glm(source.mTangents[vertex]),
+                        glm::vec3(1.0f, 0.0f, 0.0f),
+                        repaired_vertex_attributes);
+                    const glm::vec3 normal = safe_normalize(
+                        to_glm(source.mNormals[vertex]),
+                        glm::vec3(0.0f, 1.0f, 0.0f),
+                        repaired_vertex_attributes);
+                    const glm::vec3 bitangent = safe_normalize(
+                        to_glm(source.mBitangents[vertex]),
+                        glm::vec3(0.0f, 0.0f, 1.0f),
+                        repaired_vertex_attributes);
                     const float handedness = glm::dot(glm::cross(normal, tangent), bitangent) < 0.0f
                         ? -1.0f : 1.0f;
                     vertices.tangents.emplace_back(tangent, handedness);
                 }
                 if (source.HasTextureCoords(0)) {
-                    vertices.texcoord0.emplace_back(
+                    glm::vec2 uv(
                         source.mTextureCoords[0][vertex].x, source.mTextureCoords[0][vertex].y);
+                    if (!finite(uv)) { uv = glm::vec2(0.0f); repaired_vertex_attributes = true; }
+                    vertices.texcoord0.push_back(uv);
                 }
                 if (source.HasTextureCoords(1)) {
-                    vertices.texcoord1.emplace_back(
+                    glm::vec2 uv(
                         source.mTextureCoords[1][vertex].x, source.mTextureCoords[1][vertex].y);
+                    if (!finite(uv)) { uv = glm::vec2(0.0f); repaired_vertex_attributes = true; }
+                    vertices.texcoord1.push_back(uv);
                 }
                 if (settings_.import_vertex_colors && source.HasVertexColors(0)) {
-                    vertices.colors0.push_back(to_glm(source.mColors[0][vertex]));
+                    glm::vec4 color = to_glm(source.mColors[0][vertex]);
+                    if (!finite(color)) { color = glm::vec4(1.0f); repaired_vertex_attributes = true; }
+                    vertices.colors0.push_back(color);
                 }
+            }
+            if (repaired_vertex_attributes) {
+                result_.add_message(
+                    ImportSeverity::Warning,
+                    "Assimp.RepairedVertexAttributes",
+                    "Replaced non-finite or zero-length normals, tangents, "
+                    "UVs, or vertex colors with safe defaults",
+                    mesh->name);
             }
 
             mesh->geometry.indices.reserve(static_cast<size_t>(source.mNumFaces) * 3);
@@ -663,6 +738,30 @@ private:
                 submesh.material_ref = material_handles_[source.mMaterialIndex];
             }
             mesh->submeshes.push_back(submesh);
+
+            MeshOptimizationStatistics optimization;
+            std::string optimization_error;
+            if (!optimize_mesh_and_build_chunks(
+                    *mesh, settings_, &optimization, &optimization_error)) {
+                result_.add_message(
+                    ImportSeverity::Error,
+                    "MeshOptimizer.Failed",
+                    optimization_error,
+                    mesh->name);
+                return false;
+            }
+            result_.add_message(
+                ImportSeverity::Info,
+                "MeshOptimizer.Completed",
+                "Optimized " + std::to_string(optimization.index_count) +
+                    " indices and generated " +
+                    std::to_string(optimization.chunk_count) +
+                    " Mesh Chunk(s) with " +
+                    std::to_string(optimization.lod_count) +
+                    " LOD level(s) and " +
+                    std::to_string(optimization.meshlet_count) +
+                    " Meshlet(s)",
+                mesh->name);
 
             std::string validation_error;
             if (!mesh->validate(&validation_error)) {
@@ -857,6 +956,11 @@ ModelImportResult AssimpMeshImporter::import(
     result.statistics.animation_count = static_cast<uint32_t>(result.animations.size());
     for (const auto& mesh : result.meshes) {
         result.statistics.submesh_count += static_cast<uint32_t>(mesh->submeshes.size());
+        result.statistics.chunk_count += static_cast<uint32_t>(mesh->chunks.size());
+        for (const MeshChunk& chunk : mesh->chunks) {
+            result.statistics.lod_count +=
+                static_cast<uint32_t>(chunk.lods.size());
+        }
         result.statistics.vertex_count += mesh->geometry.vertices.vertex_count();
         result.statistics.index_count += mesh->geometry.indices.size();
     }

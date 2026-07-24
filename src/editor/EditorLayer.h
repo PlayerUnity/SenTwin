@@ -29,6 +29,7 @@ public:
     std::optional<glm::vec3> scene_focus_position() const;
     bool editor_grid_visible() const { return editor_grid_visible_; }
     float editor_grid_base_size() const { return editor_grid_base_size_; }
+    std::optional<std::filesystem::path> take_pending_model_drop();
 
 private:
     void draw_main_menu_bar();
@@ -78,4 +79,5 @@ private:
     float editor_grid_base_size_ = 1.0f;
     int selected_object_index_ = 0;
     bool dock_layout_initialized_ = false;
+    std::optional<std::filesystem::path> pending_model_drop_;
 };

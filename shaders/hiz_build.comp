@@ -1,0 +1,42 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D source_depth;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D target_depth;
+
+layout(push_constant) uniform HiZBuildConstants {
+    int source_mip;
+    int target_width;
+    int target_height;
+    int unused;
+} constants;
+
+void main() {
+    ivec2 target = ivec2(gl_GlobalInvocationID.xy);
+    if (target.x >= constants.target_width ||
+        target.y >= constants.target_height) return;
+
+    float maximum_depth = 0.0;
+    if (constants.source_mip < 0) {
+        ivec2 source_size = textureSize(source_depth, 0);
+        ivec2 source = min(target, source_size - 1);
+        maximum_depth = texelFetch(source_depth, source, 0).r;
+    } else {
+        ivec2 source_size = textureSize(source_depth, constants.source_mip);
+        ivec2 source = target * 2;
+        for (int y = 0; y < 2; ++y) {
+            for (int x = 0; x < 2; ++x) {
+                ivec2 sample_position =
+                    min(source + ivec2(x, y), source_size - 1);
+                maximum_depth = max(
+                    maximum_depth,
+                    texelFetch(
+                        source_depth,
+                        sample_position,
+                        constants.source_mip).r);
+            }
+        }
+    }
+    imageStore(target_depth, target, vec4(maximum_depth));
+}

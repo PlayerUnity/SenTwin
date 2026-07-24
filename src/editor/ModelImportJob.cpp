@@ -1,0 +1,211 @@
+#include "ModelImportJob.h"
+
+#include "../assets/artifact/PersistentArtifactRegistry.h"
+#include "../assets/import/ModelSourceMeta.h"
+
+#include <chrono>
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double milliseconds(Clock::time_point begin, Clock::time_point end) {
+    return std::chrono::duration<double, std::milli>(
+        end - begin).count();
+}
+
+} // namespace
+
+const char* model_import_job_state_name(ModelImportJobState state) {
+    switch (state) {
+    case ModelImportJobState::Idle: return "Idle";
+    case ModelImportJobState::Queued: return "Queued";
+    case ModelImportJobState::Importing: return "Importing";
+    case ModelImportJobState::CancelRequested: return "Cancel requested";
+    case ModelImportJobState::Committing: return "Committing";
+    case ModelImportJobState::Completed: return "Completed";
+    case ModelImportJobState::Failed: return "Failed";
+    case ModelImportJobState::Canceled: return "Canceled";
+    }
+    return "Unknown";
+}
+
+ModelImportJob::ModelImportJob()
+    : control_(std::make_shared<Control>()) {}
+
+ModelImportJob::~ModelImportJob() {
+    request_cancel();
+    if (future_.valid()) future_.wait();
+}
+
+bool ModelImportJob::start(
+    nexus::assets::ModelImportRequest request,
+    std::string* error) {
+    if (busy() || future_.valid()) {
+        if (error) *error = "A Model import job is already active";
+        return false;
+    }
+    control_->cancel_requested.store(false);
+    control_->state.store(ModelImportJobState::Queued);
+    try {
+        future_ = std::async(
+            std::launch::async,
+            &ModelImportJob::run,
+            control_,
+            std::move(request));
+    } catch (const std::exception& exception) {
+        control_->state.store(ModelImportJobState::Failed);
+        if (error) *error = exception.what();
+        return false;
+    }
+    return true;
+}
+
+void ModelImportJob::request_cancel() {
+    const ModelImportJobState current = state();
+    if (current == ModelImportJobState::Queued ||
+        current == ModelImportJobState::Importing) {
+        control_->cancel_requested.store(true);
+        control_->state.store(ModelImportJobState::CancelRequested);
+    }
+}
+
+ModelImportJobState ModelImportJob::state() const {
+    return control_->state.load();
+}
+
+bool ModelImportJob::busy() const {
+    const ModelImportJobState current = state();
+    return current == ModelImportJobState::Queued ||
+        current == ModelImportJobState::Importing ||
+        current == ModelImportJobState::CancelRequested ||
+        current == ModelImportJobState::Committing;
+}
+
+bool ModelImportJob::result_ready() const {
+    if (!future_.valid()) return false;
+    return future_.wait_for(std::chrono::seconds(0)) ==
+        std::future_status::ready;
+}
+
+std::optional<ModelImportJobResult> ModelImportJob::take_result() {
+    if (!result_ready()) return std::nullopt;
+    ModelImportJobResult result = future_.get();
+    control_->state.store(ModelImportJobState::Idle);
+    return result;
+}
+
+ModelImportJobResult ModelImportJob::run(
+    std::shared_ptr<Control> control,
+    nexus::assets::ModelImportRequest request) {
+    ModelImportJobResult result;
+    try {
+        const std::filesystem::path project_root =
+            request.asset_root.parent_path();
+        const std::filesystem::path artifact_root =
+            project_root / "Library/Artifacts";
+        const std::filesystem::path registry_path =
+            project_root / "Library/ArtifactRegistry.nregistry";
+        ModelImportJobState expected = ModelImportJobState::Queued;
+        if (!control->state.compare_exchange_strong(
+                expected, ModelImportJobState::Importing) ||
+            control->cancel_requested.load()) {
+            result.canceled = true;
+            control->state.store(ModelImportJobState::Canceled);
+            return result;
+        }
+
+        nexus::assets::ModelReimportCheck reimport_check;
+        if (std::filesystem::exists(
+                nexus::assets::model_meta_path(request.source_path)) &&
+            !nexus::assets::evaluate_model_reimport(
+                request.source_path,
+                request.settings,
+                artifact_root,
+                reimport_check,
+                &result.error)) {
+            control->state.store(ModelImportJobState::Failed);
+            return result;
+        }
+        if (reimport_check.decision ==
+            nexus::assets::ModelReimportDecision::Unchanged) {
+            result.import.original_source_path = request.source_path;
+            result.import.project_source_path = request.source_path;
+            result.success = true;
+            result.skipped_unchanged = true;
+            result.error = reimport_check.reason;
+            control->state.store(ModelImportJobState::Completed);
+            return result;
+        }
+        result.dependencies_only =
+            reimport_check.decision ==
+                nexus::assets::ModelReimportDecision::DependenciesOnly;
+
+        const auto import_begin = Clock::now();
+        nexus::assets::ModelImportService service;
+        result.import = service.import_model(request);
+        result.import_service_milliseconds =
+            milliseconds(import_begin, Clock::now());
+        if (!result.import.success()) {
+            result.error = "Model import service failed";
+            control->state.store(ModelImportJobState::Failed);
+            return result;
+        }
+        expected = ModelImportJobState::Importing;
+        if (!control->state.compare_exchange_strong(
+                expected, ModelImportJobState::Committing) ||
+            control->cancel_requested.load()) {
+            if (result.import.source_copied) {
+                std::error_code cleanup_error;
+                std::filesystem::remove(
+                    result.import.project_source_path, cleanup_error);
+            }
+            result.canceled = true;
+            control->state.store(ModelImportJobState::Canceled);
+            return result;
+        }
+
+        nexus::assets::ModelImportCommitOptions commit_options;
+        if (result.dependencies_only) {
+            commit_options.write_model = false;
+            commit_options.write_meshes = false;
+        }
+        nexus::assets::ModelImportTransaction transaction;
+        if (!transaction.commit(
+                result.import.project_source_path,
+                request.settings,
+                result.import.import_result,
+                result.commit,
+                &result.error,
+                artifact_root,
+                registry_path,
+                commit_options)) {
+            nexus::assets::ModelSourceMeta failed_meta;
+            nexus::assets::PersistentArtifactRegistry failed_registry;
+            if (nexus::assets::load_model_source_meta(
+                    nexus::assets::model_meta_path(
+                        result.import.project_source_path),
+                    failed_meta, nullptr) &&
+                failed_registry.load(registry_path, nullptr)) {
+                failed_registry.set_source_state(
+                    failed_meta.source_uuid,
+                    nexus::assets::ArtifactLifecycleState::ImportFailed);
+                failed_registry.save(registry_path, nullptr);
+            }
+            control->state.store(ModelImportJobState::Failed);
+            return result;
+        }
+
+        result.success = true;
+        control->state.store(ModelImportJobState::Completed);
+        return result;
+    } catch (const std::exception& exception) {
+        result.error = exception.what();
+        control->state.store(ModelImportJobState::Failed);
+        return result;
+    } catch (...) {
+        result.error = "Unknown exception in background Model import";
+        control->state.store(ModelImportJobState::Failed);
+        return result;
+    }
+}

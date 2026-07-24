@@ -15,6 +15,8 @@ find_package(imgui CONFIG REQUIRED)
 find_package(imguizmo CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(assimp CONFIG REQUIRED)
+find_package(meshoptimizer CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED)
 
 find_program(GLSLANG_VALIDATOR
@@ -31,6 +33,8 @@ set(SHADER_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_SOURCES
     "${SHADER_SOURCE_DIR}/mesh.vert"
     "${SHADER_SOURCE_DIR}/mesh.frag"
+    "${SHADER_SOURCE_DIR}/hiz_build.comp"
+    "${SHADER_SOURCE_DIR}/occlusion_cull.comp"
 )
 
 set(SHADER_BINARIES)
@@ -66,6 +70,8 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorConsole.cpp
     src/editor/EditorProjectPanel.h
     src/editor/EditorProjectPanel.cpp
+    src/editor/ModelImportJob.h
+    src/editor/ModelImportJob.cpp
     src/editor/EditorLayer.h
     src/editor/EditorLayer.cpp
     src/editor/ImGuiLayer.h
@@ -80,6 +86,10 @@ set(NEXUS_ASSET_SOURCES
     src/assets/core/AssetRef.h
     src/assets/artifact/ArtifactHeader.h
     src/assets/artifact/ArtifactHeader.cpp
+    src/assets/artifact/ModelArtifact.h
+    src/assets/artifact/ModelArtifact.cpp
+    src/assets/artifact/PersistentArtifactRegistry.h
+    src/assets/artifact/PersistentArtifactRegistry.cpp
     src/assets/registry/AssetRegistryEntry.h
     src/assets/registry/AssetRegistryEntry.cpp
     src/assets/registry/AssetRegistry.h
@@ -103,6 +113,12 @@ set(NEXUS_ASSET_SOURCES
     src/assets/import/ImportTypes.h
     src/assets/import/ImportTypes.cpp
     src/assets/import/IMeshImporter.h
+    src/assets/import/ModelSourceMeta.h
+    src/assets/import/ModelSourceMeta.cpp
+    src/assets/import/ModelImportTransaction.h
+    src/assets/import/ModelImportTransaction.cpp
+    src/assets/import/ModelAssetDeletionService.h
+    src/assets/import/ModelAssetDeletionService.cpp
     src/assets/AssetManager.h
     src/assets/AssetManager.cpp
     src/assets/AssetUuid.h
@@ -116,6 +132,8 @@ set(NEXUS_SCENE_SOURCES
     src/scene/CameraObject.h
     src/scene/CameraObject.cpp
     src/scene/LightObject.h
+    src/scene/ModelInstance.h
+    src/scene/ModelInstance.cpp
     src/scene/Material.h
     src/scene/MeshAsset.h
     src/scene/MeshAsset.cpp
@@ -124,6 +142,8 @@ set(NEXUS_SCENE_SOURCES
     src/scene/Scene.cpp
     src/scene/Transform.h
     src/scene/Transform.cpp
+    src/scene/Frustum.h
+    src/scene/Frustum.cpp
 )
 
 set(NEXUS_VULKAN_SOURCES
@@ -174,14 +194,36 @@ set(NEXUS_RHI_SOURCES
     src/rhi/null/NullRhiRenderer.cpp
     src/rhi/vulkan/VulkanRhiRenderer.h
     src/rhi/vulkan/VulkanRhiRenderer.cpp
+    src/rhi/vulkan/GpuBuffer.h
+    src/rhi/vulkan/GpuBuffer.cpp
+    src/rhi/vulkan/GpuUploadQueue.h
+    src/rhi/vulkan/GpuUploadQueue.cpp
+    src/rhi/vulkan/GpuMesh.h
+    src/rhi/vulkan/GpuMesh.cpp
+    src/rhi/vulkan/GpuTexture.h
+    src/rhi/vulkan/GpuTexture.cpp
+    src/rhi/vulkan/VulkanHiZPyramid.h
+    src/rhi/vulkan/VulkanHiZPyramid.cpp
 )
 
 add_library(NexusAssimpImporter STATIC
     src/assets/import/AssimpMeshImporter.h
     src/assets/import/AssimpMeshImporter.cpp
+    src/assets/import/ModelImportService.h
+    src/assets/import/ModelImportService.cpp
+    src/assets/model/MeshOptimizer.h
+    src/assets/model/MeshOptimizer.cpp
+    src/assets/texture/TextureMipGenerator.h
+    src/assets/texture/TextureMipGenerator.cpp
 )
 target_include_directories(NexusAssimpImporter PRIVATE ${STB_INCLUDE_DIR})
-target_link_libraries(NexusAssimpImporter PRIVATE assimp::assimp glm::glm)
+target_link_libraries(
+    NexusAssimpImporter
+    PRIVATE
+        assimp::assimp
+        glm::glm
+        meshoptimizer::meshoptimizer
+        nlohmann_json::nlohmann_json)
 
 add_executable(NexusEditor
     src/main.cpp
@@ -204,7 +246,12 @@ target_link_libraries(NexusEditor
         imguizmo::imguizmo
         nlohmann_json::nlohmann_json
         NexusAssimpImporter
+        Threads::Threads
 )
+
+if(WIN32)
+    target_link_libraries(NexusEditor PRIVATE comdlg32)
+endif()
 
 add_dependencies(NexusEditor CompileShaders)
 
@@ -214,6 +261,26 @@ target_compile_definitions(NexusEditor
 )
 
 if(BUILD_TESTING)
+    add_executable(NexusModelInstanceTests
+        tests/scene/ModelInstanceTests.cpp
+        src/scene/ModelInstance.cpp
+        src/scene/Transform.cpp
+        src/scene/Frustum.cpp
+        src/assets/core/AssetBounds.cpp
+        src/assets/model/MeshVertexStreams.cpp
+        src/assets/model/ModelMeshAsset.cpp
+        src/assets/model/ModelAsset.cpp
+        src/assets/material/CpuMaterialAsset.cpp
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/VulkanBufferUtils.cpp
+        src/core/Log.cpp
+    )
+    target_link_libraries(NexusModelInstanceTests PRIVATE
+        Vulkan::Vulkan glm::glm spdlog::spdlog)
+    add_test(NAME NexusModelInstanceTests COMMAND NexusModelInstanceTests)
+
     add_executable(NexusAssetRegistryTests
         tests/assets/AssetRegistryTests.cpp
         src/assets/registry/AssetRegistryEntry.cpp
@@ -239,4 +306,32 @@ if(BUILD_TESTING)
     )
     target_link_libraries(NexusAssetImportTests PRIVATE NexusAssimpImporter glm::glm)
     add_test(NAME NexusAssetImportTests COMMAND NexusAssetImportTests)
+
+    add_executable(NexusModelArtifactTests
+        tests/assets/ModelArtifactTests.cpp
+        src/assets/artifact/ArtifactHeader.cpp
+        src/assets/artifact/ModelArtifact.cpp
+        src/assets/artifact/PersistentArtifactRegistry.cpp
+        src/assets/import/ModelSourceMeta.cpp
+        src/assets/import/ModelImportTransaction.cpp
+        src/assets/import/ModelAssetDeletionService.cpp
+        src/editor/ModelImportJob.cpp
+        src/assets/import/ImportTypes.cpp
+        src/assets/AssetUuid.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/core/AssetBounds.cpp
+        src/assets/model/MeshVertexStreams.cpp
+        src/assets/model/ModelMeshAsset.cpp
+        src/assets/model/ModelAsset.cpp
+        src/assets/texture/TextureAsset.cpp
+        src/assets/material/CpuMaterialAsset.cpp
+    )
+    target_link_libraries(
+        NexusModelArtifactTests
+        PRIVATE
+            nlohmann_json::nlohmann_json
+            glm::glm
+            NexusAssimpImporter
+            Threads::Threads)
+    add_test(NAME NexusModelArtifactTests COMMAND NexusModelArtifactTests)
 endif()

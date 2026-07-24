@@ -129,6 +129,31 @@ glm::quat rotation_quat_from_matrix(const glm::mat4& matrix) {
     return glm::normalize(glm::quat_cast(rotation_matrix));
 }
 
+void draw_model_instance_node(const ModelInstance& instance, uint32_t node_index) {
+    if (node_index >= instance.nodes().size()) return;
+    const ModelInstanceNode& node = instance.nodes()[node_index];
+    ImGuiTreeNodeFlags flags =
+        ImGuiTreeNodeFlags_OpenOnArrow |
+        ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (node.children.empty()) {
+        flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    }
+    ImGui::PushID(static_cast<int>(node_index));
+    const bool open = ImGui::TreeNodeEx(
+        node.name.empty() ? "Unnamed Model Node" : node.name.c_str(), flags);
+    if (ImGui::IsItemHovered() && !node.meshes.empty()) {
+        ImGui::SetTooltip("%zu Mesh binding(s)\n%s",
+            node.meshes.size(), node.source_node_path.c_str());
+    }
+    if (open && !node.children.empty()) {
+        for (uint32_t child_index : node.children) {
+            draw_model_instance_node(instance, child_index);
+        }
+        ImGui::TreePop();
+    }
+    ImGui::PopID();
+}
+
 } // namespace
 
 void EditorLayer::set_scene(Scene* scene) {
@@ -318,6 +343,19 @@ void EditorLayer::draw_viewport() {
     scene_viewport_min_ = ImGui::GetItemRectMin();
     scene_viewport_hovered_ =
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload =
+                ImGui::AcceptDragDropPayload(
+                    EditorProjectPanel::kModelDragPayload)) {
+            const char* path_text =
+                static_cast<const char*>(payload->Data);
+            if (path_text && payload->DataSize > 1) {
+                pending_model_drop_ =
+                    std::filesystem::path(path_text);
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
 
     draw_scene_transform_toolbar();
 
@@ -458,6 +496,14 @@ std::optional<glm::vec3> EditorLayer::scene_focus_position() const {
     return selected_object->transform.position;
 }
 
+std::optional<std::filesystem::path>
+EditorLayer::take_pending_model_drop() {
+    std::optional<std::filesystem::path> result =
+        std::move(pending_model_drop_);
+    pending_model_drop_.reset();
+    return result;
+}
+
 void EditorLayer::draw_game_view() {
     ImGui::Begin("Game");
     ImGui::TextUnformatted("Game");
@@ -565,6 +611,40 @@ void EditorLayer::draw_hierarchy() {
 
         if (deleted_object) {
             break;
+        }
+    }
+
+    if (!scene_->model_instances().empty()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("Imported Models");
+        for (const std::unique_ptr<ModelInstance>& instance : scene_->model_instances()) {
+            if (!instance) continue;
+            ImGui::PushID(instance.get());
+            const bool open = ImGui::TreeNodeEx(
+                instance->name().empty() ? "Unnamed Model" : instance->name().c_str(),
+                ImGuiTreeNodeFlags_DefaultOpen |
+                    ImGuiTreeNodeFlags_OpenOnArrow |
+                    ImGuiTreeNodeFlags_SpanAvailWidth);
+            if (open) {
+                draw_model_instance_node(*instance, instance->root_node());
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+    }
+    if (!scene_->missing_model_instances().empty()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("Missing Models");
+        for (const Scene::MissingModelInstance& missing :
+             scene_->missing_model_instances()) {
+            ImGui::TextColored(
+                ImVec4(1.0f, 0.35f, 0.3f, 1.0f),
+                "Missing Model: %s",
+                missing.name.c_str());
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(
+                    "UUID: %s", missing.model_ref.uuid.c_str());
+            }
         }
     }
 
@@ -1122,8 +1202,24 @@ void EditorLayer::draw_view_gizmo() {
 }
 
 void EditorLayer::draw_project() {
-    if (project_panel_.draw() && scene_) {
+    const bool refreshed = project_panel_.draw();
+    if (scene_) {
+        for (const std::string& model_uuid :
+             project_panel_.take_deleted_model_uuids()) {
+            const size_t removed =
+                scene_->remove_model_instances(model_uuid);
+            if (removed > 0) {
+                NEXUS_WARN(
+                    "Removed {} active Model Instance(s) after deleting "
+                    "Model Asset uuid='{}'",
+                    removed,
+                    model_uuid);
+            }
+        }
+    }
+    if (refreshed && scene_) {
         scene_->refresh_material_references();
+        scene_->retry_missing_models();
     }
 }
 

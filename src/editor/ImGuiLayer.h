@@ -6,6 +6,7 @@
 #include "EditorLayer.h"
 
 #include <glm/glm.hpp>
+#include <filesystem>
 #include <optional>
 
 class Scene;
@@ -45,6 +46,7 @@ public:
     std::optional<glm::vec3> scene_focus_position() const;
     bool editor_grid_visible() const;
     float editor_grid_base_size() const;
+    std::optional<std::filesystem::path> take_pending_model_drop();
 
 private:
     void create_descriptor_pool();

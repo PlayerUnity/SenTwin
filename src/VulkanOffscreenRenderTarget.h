@@ -12,8 +12,12 @@ public:
     VkExtent2D extent() const { return extent_; }
     VkFormat color_format() const { return color_format_; }
     VkRenderPass render_pass() const { return render_pass_; }
+    VkRenderPass load_render_pass() const { return load_render_pass_; }
     VkFramebuffer framebuffer() const { return framebuffer_; }
     VkImageView color_image_view() const { return color_image_view_; }
+    VkImage depth_image() const { return depth_image_; }
+    VkImageView depth_image_view() const { return depth_image_view_; }
+    VkFormat depth_format() const { return depth_format_; }
     VkSampler sampler() const { return sampler_; }
 
 private:
@@ -31,6 +35,7 @@ private:
     VkFormat depth_format_ = VK_FORMAT_UNDEFINED;
 
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
+    VkRenderPass load_render_pass_ = VK_NULL_HANDLE;
     VkImage color_image_ = VK_NULL_HANDLE;
     VkDeviceMemory color_image_memory_ = VK_NULL_HANDLE;
     VkImageView color_image_view_ = VK_NULL_HANDLE;

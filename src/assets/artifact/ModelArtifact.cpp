@@ -1,0 +1,1239 @@
+#include "ModelArtifact.h"
+
+#include "ArtifactHeader.h"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <nlohmann/json.hpp>
+#include <type_traits>
+#include <unordered_map>
+
+namespace {
+
+using json = nlohmann::json;
+using namespace nexus::assets;
+
+void fail(std::string* error, const std::string& message) {
+    if (error) *error = message;
+}
+
+json vec2(const glm::vec2& v) { return {v.x, v.y}; }
+json vec3(const glm::vec3& v) { return {v.x, v.y, v.z}; }
+json vec4(const glm::vec4& v) { return {v.x, v.y, v.z, v.w}; }
+json uvec4(const glm::uvec4& v) { return {v.x, v.y, v.z, v.w}; }
+json mat3(const glm::mat3& m) {
+    json value = json::array();
+    for (int c = 0; c < 3; ++c) for (int r = 0; r < 3; ++r) value.push_back(m[c][r]);
+    return value;
+}
+json mat4(const glm::mat4& m) {
+    json value = json::array();
+    for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) value.push_back(m[c][r]);
+    return value;
+}
+json bounds(const Aabb& b) {
+    if (!b.valid()) {
+        return {{"valid", false}};
+    }
+    return {
+        {"valid", true},
+        {"min", vec3(b.min)},
+        {"max", vec3(b.max)}
+    };
+}
+
+glm::vec2 as_vec2(const json& j) { return {j.at(0), j.at(1)}; }
+glm::vec3 as_vec3(const json& j) { return {j.at(0), j.at(1), j.at(2)}; }
+glm::vec4 as_vec4(const json& j) { return {j.at(0), j.at(1), j.at(2), j.at(3)}; }
+glm::uvec4 as_uvec4(const json& j) { return {j.at(0), j.at(1), j.at(2), j.at(3)}; }
+glm::mat3 as_mat3(const json& j) {
+    glm::mat3 m(1.0f); size_t i = 0;
+    for (int c = 0; c < 3; ++c) for (int r = 0; r < 3; ++r) m[c][r] = j.at(i++);
+    return m;
+}
+glm::mat4 as_mat4(const json& j) {
+    glm::mat4 m(1.0f); size_t i = 0;
+    for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c][r] = j.at(i++);
+    return m;
+}
+Aabb as_bounds(const json& j) {
+    if (!j.is_object() || j.value("valid", true) == false ||
+        !j.contains("min") || !j.contains("max") ||
+        !j["min"].is_array() || !j["max"].is_array() ||
+        j["min"].size() != 3 || j["max"].size() != 3) {
+        return Aabb::invalid();
+    }
+    for (size_t component = 0; component < 3; ++component) {
+        if (!j["min"][component].is_number() ||
+            !j["max"][component].is_number()) {
+            // v1 compatibility: nlohmann-json encoded +/-Infinity as null.
+            return Aabb::invalid();
+        }
+    }
+    return {as_vec3(j.at("min")), as_vec3(j.at("max"))};
+}
+json handle(const AssetHandle& h) { return h.uuid; }
+AssetHandle as_handle(const json& j) { return AssetHandle{j.get<std::string>()}; }
+
+template<typename T, typename Convert>
+json array_of(const std::vector<T>& values, Convert convert) {
+    json result = json::array();
+    for (const T& value : values) result.push_back(convert(value));
+    return result;
+}
+template<typename T, typename Convert>
+std::vector<T> vector_of(const json& values, Convert convert) {
+    std::vector<T> result; result.reserve(values.size());
+    for (const json& value : values) result.push_back(convert(value));
+    return result;
+}
+
+json encode(const ModelAsset& a) {
+    json nodes = json::array();
+    for (const ModelNode& n : a.nodes) nodes.push_back({
+        {"name", n.name}, {"parent", n.parent_index}, {"children", n.children},
+        {"transform", mat4(n.local_transform)},
+        {"meshes", array_of(n.mesh_refs, handle)}, {"sourcePath", n.source_node_path},
+        {"localBounds", bounds(n.local_bounds)}, {"hierarchyBounds", bounds(n.hierarchy_bounds)}});
+    return {{"sourcePath", a.source_path.generic_string()}, {"rootNode", a.root_node},
+        {"nodes", nodes}, {"meshes", array_of(a.mesh_refs, handle)},
+        {"materials", array_of(a.material_refs, handle)}, {"skeleton", handle(a.skeleton_ref)},
+        {"animations", array_of(a.animation_refs, handle)}, {"bounds", bounds(a.bounds)}};
+}
+
+json encode(const MeshAsset& a) {
+    json submeshes = json::array();
+    for (const SubMesh& s : a.submeshes) submeshes.push_back({
+        {"firstIndex", s.first_index}, {"indexCount", s.index_count},
+        {"baseVertex", s.base_vertex}, {"material", handle(s.material_ref)},
+        {"bounds", bounds(s.bounds)}});
+    const auto& v = a.geometry.vertices;
+    return {{"topology", static_cast<uint8_t>(a.geometry.topology)},
+        {"positions", array_of(v.positions, vec3)}, {"normals", array_of(v.normals, vec3)},
+        {"tangents", array_of(v.tangents, vec4)}, {"texcoord0", array_of(v.texcoord0, vec2)},
+        {"texcoord1", array_of(v.texcoord1, vec2)}, {"colors0", array_of(v.colors0, vec4)},
+        {"boneIndices", array_of(v.bone_indices, uvec4)},
+        {"boneWeights", array_of(v.bone_weights, vec4)}, {"indices", a.geometry.indices},
+        {"submeshes", submeshes}, {"bounds", bounds(a.bounds)}};
+}
+
+json encode(const MaterialAsset& a) {
+    json textures = json::array();
+    for (const MaterialTextureBinding& t : a.textures) textures.push_back({
+        {"semantic", static_cast<uint8_t>(t.semantic)}, {"texture", handle(t.texture_ref)},
+        {"texcoord", t.texcoord_set}, {"uvTransform", mat3(t.uv_transform)},
+        {"channels", {static_cast<uint8_t>(t.channels.red), static_cast<uint8_t>(t.channels.green),
+            static_cast<uint8_t>(t.channels.blue), static_cast<uint8_t>(t.channels.alpha)}},
+        {"strength", t.strength}});
+    return {{"workflow", static_cast<uint8_t>(a.workflow)}, {"baseColor", vec4(a.base_color)},
+        {"metallic", a.metallic}, {"roughness", a.roughness}, {"emissive", vec3(a.emissive)},
+        {"normalScale", a.normal_scale}, {"occlusionStrength", a.occlusion_strength},
+        {"alphaMode", static_cast<uint8_t>(a.alpha_mode)}, {"alphaCutoff", a.alpha_cutoff},
+        {"doubleSided", a.double_sided}, {"textures", textures}};
+}
+
+json encode(const TextureAsset& a) {
+    json mips = json::array();
+    for (const TextureMipLevel& m : a.mip_levels) mips.push_back({
+        {"width", m.width}, {"height", m.height}, {"depth", m.depth}, {"layer", m.layer},
+        {"level", m.mip_level}, {"offset", m.byte_offset}, {"size", m.byte_size}});
+    std::vector<uint8_t> bytes(a.data.size());
+    for (size_t i = 0; i < a.data.size(); ++i) bytes[i] = std::to_integer<uint8_t>(a.data[i]);
+    return {{"sourcePath", a.source_path.generic_string()}, {"dimension", static_cast<uint8_t>(a.dimension)},
+        {"usage", static_cast<uint8_t>(a.usage)}, {"colorSpace", static_cast<uint8_t>(a.color_space)},
+        {"format", static_cast<uint8_t>(a.format)}, {"width", a.width}, {"height", a.height},
+        {"depth", a.depth}, {"layers", a.array_layers}, {"mipCount", a.mip_count},
+        {"sampler", {{"min", static_cast<uint8_t>(a.sampler.min_filter)},
+            {"mag", static_cast<uint8_t>(a.sampler.mag_filter)}, {"mip", static_cast<uint8_t>(a.sampler.mip_filter)},
+            {"u", static_cast<uint8_t>(a.sampler.address_u)}, {"v", static_cast<uint8_t>(a.sampler.address_v)},
+            {"w", static_cast<uint8_t>(a.sampler.address_w)}, {"anisotropy", a.sampler.max_anisotropy}}},
+        {"mips", mips}, {"data", bytes}};
+}
+
+void decode(const json& j, ModelAsset& a) {
+    a.source_path = j.at("sourcePath").get<std::string>(); a.root_node = j.at("rootNode");
+    a.nodes.clear();
+    for (const json& x : j.at("nodes")) {
+        ModelNode n; n.name=x.at("name"); n.parent_index=x.at("parent");
+        n.children=x.at("children").get<std::vector<uint32_t>>(); n.local_transform=as_mat4(x.at("transform"));
+        n.mesh_refs=vector_of<AssetHandle>(x.at("meshes"), as_handle); n.source_node_path=x.at("sourcePath");
+        n.local_bounds=as_bounds(x.at("localBounds")); n.hierarchy_bounds=as_bounds(x.at("hierarchyBounds"));
+        a.nodes.push_back(std::move(n));
+    }
+    a.mesh_refs=vector_of<AssetHandle>(j.at("meshes"), as_handle);
+    a.material_refs=vector_of<AssetHandle>(j.at("materials"), as_handle);
+    a.skeleton_ref=as_handle(j.at("skeleton"));
+    a.animation_refs=vector_of<AssetHandle>(j.at("animations"), as_handle); a.bounds=as_bounds(j.at("bounds"));
+}
+
+void decode(const json& j, MeshAsset& a) {
+    a.geometry.topology=static_cast<MeshTopology>(j.at("topology").get<uint8_t>()); auto& v=a.geometry.vertices;
+    v.positions=vector_of<glm::vec3>(j.at("positions"), as_vec3); v.normals=vector_of<glm::vec3>(j.at("normals"), as_vec3);
+    v.tangents=vector_of<glm::vec4>(j.at("tangents"), as_vec4); v.texcoord0=vector_of<glm::vec2>(j.at("texcoord0"), as_vec2);
+    v.texcoord1=vector_of<glm::vec2>(j.at("texcoord1"), as_vec2); v.colors0=vector_of<glm::vec4>(j.at("colors0"), as_vec4);
+    v.bone_indices=vector_of<glm::uvec4>(j.at("boneIndices"), as_uvec4); v.bone_weights=vector_of<glm::vec4>(j.at("boneWeights"), as_vec4);
+    a.geometry.indices=j.at("indices").get<std::vector<uint32_t>>(); a.submeshes.clear();
+    for (const json& x:j.at("submeshes")) { SubMesh s; s.first_index=x.at("firstIndex"); s.index_count=x.at("indexCount");
+        s.base_vertex=x.at("baseVertex"); s.material_ref=as_handle(x.at("material")); s.bounds=as_bounds(x.at("bounds")); a.submeshes.push_back(s); }
+    a.bounds=as_bounds(j.at("bounds"));
+}
+
+void decode(const json& j, MaterialAsset& a) {
+    a.workflow=static_cast<MaterialWorkflow>(j.at("workflow").get<uint8_t>()); a.base_color=as_vec4(j.at("baseColor"));
+    a.metallic=j.at("metallic"); a.roughness=j.at("roughness"); a.emissive=as_vec3(j.at("emissive"));
+    a.normal_scale=j.at("normalScale"); a.occlusion_strength=j.at("occlusionStrength");
+    a.alpha_mode=static_cast<AlphaMode>(j.at("alphaMode").get<uint8_t>()); a.alpha_cutoff=j.at("alphaCutoff");
+    a.double_sided=j.at("doubleSided"); a.textures.clear();
+    for (const json& x:j.at("textures")) { MaterialTextureBinding t;
+        t.semantic=static_cast<MaterialTextureSemantic>(x.at("semantic").get<uint8_t>()); t.texture_ref=as_handle(x.at("texture"));
+        t.texcoord_set=x.at("texcoord"); t.uv_transform=as_mat3(x.at("uvTransform")); const json& c=x.at("channels");
+        t.channels={static_cast<TextureComponent>(c.at(0).get<uint8_t>()),static_cast<TextureComponent>(c.at(1).get<uint8_t>()),
+            static_cast<TextureComponent>(c.at(2).get<uint8_t>()),static_cast<TextureComponent>(c.at(3).get<uint8_t>())};
+        t.strength=x.at("strength"); a.textures.push_back(t); }
+}
+
+void decode(const json& j, TextureAsset& a) {
+    a.source_path=j.at("sourcePath").get<std::string>(); a.dimension=static_cast<TextureDimension>(j.at("dimension").get<uint8_t>());
+    a.usage=static_cast<TextureUsage>(j.at("usage").get<uint8_t>()); a.color_space=static_cast<ColorSpace>(j.at("colorSpace").get<uint8_t>());
+    a.format=static_cast<PixelFormat>(j.at("format").get<uint8_t>()); a.width=j.at("width"); a.height=j.at("height");
+    a.depth=j.at("depth"); a.array_layers=j.at("layers"); a.mip_count=j.at("mipCount"); const json& s=j.at("sampler");
+    a.sampler.min_filter=static_cast<TextureFilter>(s.at("min").get<uint8_t>()); a.sampler.mag_filter=static_cast<TextureFilter>(s.at("mag").get<uint8_t>());
+    a.sampler.mip_filter=static_cast<TextureFilter>(s.at("mip").get<uint8_t>()); a.sampler.address_u=static_cast<TextureAddressMode>(s.at("u").get<uint8_t>());
+    a.sampler.address_v=static_cast<TextureAddressMode>(s.at("v").get<uint8_t>()); a.sampler.address_w=static_cast<TextureAddressMode>(s.at("w").get<uint8_t>());
+    a.sampler.max_anisotropy=s.at("anisotropy"); a.mip_levels.clear();
+    for(const json& x:j.at("mips")) a.mip_levels.push_back({x.at("width"),x.at("height"),x.at("depth"),x.at("layer"),x.at("level"),x.at("offset"),x.at("size")});
+    const auto bytes=j.at("data").get<std::vector<uint8_t>>(); a.data.resize(bytes.size());
+    for(size_t i=0;i<bytes.size();++i) a.data[i]=static_cast<std::byte>(bytes[i]);
+}
+
+template<typename UInt> void append(std::vector<uint8_t>& out, UInt value) {
+    for(size_t i=0;i<sizeof(UInt);++i) out.push_back(static_cast<uint8_t>(value >> (i*8)));
+}
+void append_string(std::vector<uint8_t>& out,const std::string& value) {
+    append<uint32_t>(out,static_cast<uint32_t>(value.size())); out.insert(out.end(),value.begin(),value.end());
+}
+
+enum class BinarySectionKind : uint32_t {
+    Descriptor = 1,
+    Positions = 10,
+    Normals = 11,
+    Tangents = 12,
+    Texcoord0 = 13,
+    Texcoord1 = 14,
+    Colors0 = 15,
+    BoneIndices = 16,
+    BoneWeights = 17,
+    Indices = 18,
+    LodIndices = 19,
+    TextureData = 20,
+    Meshlets = 21,
+    MeshletVertices = 22,
+    MeshletPrimitives = 23,
+};
+
+struct BinarySection {
+    BinarySectionKind kind{};
+    uint64_t count = 0;
+    std::vector<uint8_t> bytes;
+};
+
+struct BinarySectionLocation {
+    uint32_t flags = 0;
+    uint64_t offset = 0;
+    uint64_t size = 0;
+    uint64_t decoded_size = 0;
+    uint64_t count = 0;
+    uint32_t alignment = 0;
+    uint16_t compression = 0;
+    uint32_t checksum = 0;
+};
+
+constexpr uint64_t kSectionTableEntrySize = 52;
+constexpr uint32_t kSectionRequired = 1;
+constexpr uint32_t kSectionAlignment = 8;
+constexpr uint32_t kMaximumSectionCount = 64;
+static_assert(sizeof(glm::vec2) == sizeof(float) * 2);
+static_assert(sizeof(glm::vec3) == sizeof(float) * 3);
+static_assert(sizeof(glm::vec4) == sizeof(float) * 4);
+static_assert(sizeof(glm::uvec4) == sizeof(uint32_t) * 4);
+
+template<typename T>
+BinarySection vector_section(
+    BinarySectionKind kind,
+    const std::vector<T>& values) {
+    BinarySection section;
+    section.kind = kind;
+    section.count = values.size();
+    section.bytes.resize(values.size() * sizeof(T));
+    if (!section.bytes.empty()) {
+        std::memcpy(
+            section.bytes.data(), values.data(), section.bytes.size());
+    }
+    return section;
+}
+
+BinarySection json_section(const json& value) {
+    BinarySection section;
+    section.kind = BinarySectionKind::Descriptor;
+    const std::string serialized = value.dump();
+    section.count = serialized.size();
+    section.bytes.assign(serialized.begin(), serialized.end());
+    return section;
+}
+
+uint32_t crc32(const uint8_t* bytes, size_t size) {
+    uint32_t crc = 0xffffffffu;
+    for (size_t index = 0; index < size; ++index) {
+        crc ^= bytes[index];
+        for (uint32_t bit = 0; bit < 8; ++bit) {
+            const uint32_t mask =
+                0u - static_cast<uint32_t>(crc & 1u);
+            crc = (crc >> 1u) ^ (0xedb88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+uint64_t align_up(uint64_t value, uint32_t alignment) {
+    return (value + alignment - 1) &
+        ~static_cast<uint64_t>(alignment - 1);
+}
+
+struct BinaryMeshlet {
+    uint32_t vertex_offset;
+    uint32_t vertex_count;
+    uint32_t primitive_offset;
+    uint32_t primitive_count;
+    float center[3];
+    float radius;
+    float cone_apex[3];
+    float cone_axis[3];
+    float cone_cutoff;
+};
+
+json mesh_descriptor(
+    const MeshAsset& asset,
+    std::vector<BinaryMeshlet>& meshlets,
+    std::vector<uint32_t>& meshlet_vertices,
+    std::vector<uint8_t>& meshlet_primitives) {
+    json submeshes = json::array();
+    for (const SubMesh& submesh : asset.submeshes) {
+        submeshes.push_back({
+            {"firstIndex", submesh.first_index},
+            {"indexCount", submesh.index_count},
+            {"baseVertex", submesh.base_vertex},
+            {"material", handle(submesh.material_ref)},
+            {"bounds", bounds(submesh.bounds)}
+        });
+    }
+    json chunks = json::array();
+    for (const MeshChunk& chunk : asset.chunks) {
+        json lods = json::array();
+        for (const MeshChunk::Lod& lod : chunk.lods) {
+            const uint64_t meshlet_offset = meshlets.size();
+            const uint64_t vertex_offset = meshlet_vertices.size();
+            const uint64_t primitive_offset = meshlet_primitives.size();
+            for (const MeshChunk::Meshlet& source : lod.meshlets) {
+                meshlets.push_back({
+                    static_cast<uint32_t>(
+                        vertex_offset + source.vertex_offset),
+                    source.vertex_count,
+                    static_cast<uint32_t>(
+                        primitive_offset + source.primitive_offset),
+                    source.primitive_count,
+                    {source.center.x, source.center.y, source.center.z},
+                    source.radius,
+                    {source.cone_apex.x, source.cone_apex.y,
+                     source.cone_apex.z},
+                    {source.cone_axis.x, source.cone_axis.y,
+                     source.cone_axis.z},
+                    source.cone_cutoff,
+                });
+            }
+            meshlet_vertices.insert(
+                meshlet_vertices.end(),
+                lod.meshlet_vertices.begin(),
+                lod.meshlet_vertices.end());
+            meshlet_primitives.insert(
+                meshlet_primitives.end(),
+                lod.meshlet_primitives.begin(),
+                lod.meshlet_primitives.end());
+            lods.push_back({
+                {"level", lod.level},
+                {"firstIndex", lod.first_index},
+                {"indexCount", lod.index_count},
+                {"geometricError", lod.geometric_error},
+                {"meshletOffset", meshlet_offset},
+                {"meshletCount", lod.meshlets.size()},
+                {"meshletVertexOffset", vertex_offset},
+                {"meshletVertexCount", lod.meshlet_vertices.size()},
+                {"meshletPrimitiveOffset", primitive_offset},
+                {"meshletPrimitiveCount", lod.meshlet_primitives.size()}
+            });
+        }
+        chunks.push_back({
+            {"firstIndex", chunk.first_index},
+            {"indexCount", chunk.index_count},
+            {"submeshIndex", chunk.submesh_index},
+            {"uniqueVertexCount", chunk.unique_vertex_count},
+            {"material", handle(chunk.material_ref)},
+            {"bounds", bounds(chunk.bounds)},
+            {"lods", std::move(lods)}
+        });
+    }
+    return {
+        {"topology", static_cast<uint8_t>(asset.geometry.topology)},
+        {"submeshes", std::move(submeshes)},
+        {"chunks", std::move(chunks)},
+        {"bounds", bounds(asset.bounds)}
+    };
+}
+
+json texture_descriptor(const TextureAsset& asset) {
+    json mips = json::array();
+    for (const TextureMipLevel& mip : asset.mip_levels) {
+        mips.push_back({
+            {"width", mip.width}, {"height", mip.height},
+            {"depth", mip.depth}, {"layer", mip.layer},
+            {"level", mip.mip_level}, {"offset", mip.byte_offset},
+            {"size", mip.byte_size}
+        });
+    }
+    return {
+        {"sourcePath", asset.source_path.generic_string()},
+        {"dimension", static_cast<uint8_t>(asset.dimension)},
+        {"usage", static_cast<uint8_t>(asset.usage)},
+        {"colorSpace", static_cast<uint8_t>(asset.color_space)},
+        {"format", static_cast<uint8_t>(asset.format)},
+        {"width", asset.width}, {"height", asset.height},
+        {"depth", asset.depth}, {"layers", asset.array_layers},
+        {"mipCount", asset.mip_count},
+        {"sampler", {
+            {"min", static_cast<uint8_t>(asset.sampler.min_filter)},
+            {"mag", static_cast<uint8_t>(asset.sampler.mag_filter)},
+            {"mip", static_cast<uint8_t>(asset.sampler.mip_filter)},
+            {"u", static_cast<uint8_t>(asset.sampler.address_u)},
+            {"v", static_cast<uint8_t>(asset.sampler.address_v)},
+            {"w", static_cast<uint8_t>(asset.sampler.address_w)},
+            {"anisotropy", asset.sampler.max_anisotropy}
+        }},
+        {"mips", std::move(mips)}
+    };
+}
+
+bool write_binary_sections(
+    const std::string& uuid,
+    const std::string& name,
+    AssetType type,
+    uint32_t format_version,
+    const char* extension,
+    const std::filesystem::path& path,
+    const std::vector<BinarySection>& sections,
+    std::string* error) {
+    if (path.extension() != extension) {
+        fail(error, "Artifact file extension does not match asset type");
+        return false;
+    }
+    if (sections.empty() ||
+        sections.size() > kMaximumSectionCount ||
+        sections.size() > std::numeric_limits<uint32_t>::max()) {
+        fail(error, "Binary Artifact section count is invalid");
+        return false;
+    }
+
+    std::vector<uint8_t> metadata;
+    append_string(metadata, uuid);
+    append_string(metadata, name);
+    const uint64_t table_offset = kArtifactHeaderSizeV1 + metadata.size();
+    const uint64_t table_size =
+        sections.size() * kSectionTableEntrySize;
+    const uint64_t data_begin = table_offset + table_size;
+    uint64_t data_offset = data_begin;
+    std::vector<uint8_t> table;
+    std::vector<uint8_t> payload;
+    for (const BinarySection& section : sections) {
+        const uint64_t aligned_offset =
+            align_up(data_offset, kSectionAlignment);
+        payload.resize(static_cast<size_t>(
+            aligned_offset - data_begin), 0);
+        append<uint32_t>(table, static_cast<uint32_t>(section.kind));
+        append<uint32_t>(table, kSectionRequired);
+        append<uint64_t>(table, aligned_offset);
+        append<uint64_t>(table, section.bytes.size());
+        append<uint64_t>(table, section.bytes.size());
+        append<uint64_t>(table, section.count);
+        append<uint32_t>(table, kSectionAlignment);
+        append<uint16_t>(table, 0);
+        append<uint16_t>(table, 0);
+        append<uint32_t>(table, crc32(
+            section.bytes.data(), section.bytes.size()));
+        payload.insert(
+            payload.end(), section.bytes.begin(), section.bytes.end());
+        data_offset = aligned_offset + section.bytes.size();
+    }
+
+    std::vector<uint8_t> header;
+    header.insert(
+        header.end(), kArtifactMagic.begin(), kArtifactMagic.end());
+    append(header, kArtifactEndianMarker);
+    append(header, kArtifactHeaderVersion);
+    append(header, artifact_asset_type_code(type));
+    append<uint32_t>(header, format_version);
+    append<uint32_t>(header, 0);
+    append(header, kArtifactHeaderSizeV1);
+    append(header, data_begin + payload.size());
+    append<uint64_t>(header, kArtifactHeaderSizeV1);
+    append<uint64_t>(header, metadata.size());
+    append<uint64_t>(header, table_offset);
+    append<uint32_t>(header, static_cast<uint32_t>(sections.size()));
+    append<uint32_t>(header, 0);
+    header.resize(kArtifactHeaderSizeV1, 0);
+
+    std::error_code filesystem_error;
+    std::filesystem::create_directories(
+        path.parent_path(), filesystem_error);
+    if (filesystem_error) {
+        fail(error, filesystem_error.message());
+        return false;
+    }
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file) {
+        fail(error, "Cannot create Artifact file");
+        return false;
+    }
+    file.write(
+        reinterpret_cast<const char*>(header.data()), header.size());
+    file.write(
+        reinterpret_cast<const char*>(metadata.data()), metadata.size());
+    file.write(reinterpret_cast<const char*>(table.data()), table.size());
+    file.write(
+        reinterpret_cast<const char*>(payload.data()),
+        static_cast<std::streamsize>(payload.size()));
+    if (!file) {
+        fail(error, "Cannot write binary Artifact file");
+        return false;
+    }
+    return true;
+}
+
+template<typename UInt>
+bool read_integer(
+    const std::vector<uint8_t>& bytes,
+    size_t& cursor,
+    UInt& value) {
+    static_assert(std::is_unsigned_v<UInt>);
+    if (cursor > bytes.size() ||
+        bytes.size() - cursor < sizeof(UInt)) return false;
+    value = 0;
+    for (size_t byte = 0; byte < sizeof(UInt); ++byte) {
+        value |= static_cast<UInt>(bytes[cursor + byte]) << (byte * 8);
+    }
+    cursor += sizeof(UInt);
+    return true;
+}
+
+bool read_section_table(
+    const std::filesystem::path& path,
+    const ArtifactIdentity& identity,
+    std::unordered_map<uint32_t, BinarySectionLocation>& locations,
+    std::string* error) {
+    const uint64_t table_size =
+        static_cast<uint64_t>(identity.header.section_count) *
+        kSectionTableEntrySize;
+    if (identity.header.section_count == 0 ||
+        identity.header.section_count > kMaximumSectionCount) {
+        fail(error, "Binary Artifact section count is invalid");
+        return false;
+    }
+    if (identity.header.section_table_offset >
+            identity.header.file_size ||
+        table_size > identity.header.file_size -
+            identity.header.section_table_offset) {
+        fail(error, "Binary Artifact section table range is invalid");
+        return false;
+    }
+    const uint64_t section_data_begin =
+        identity.header.section_table_offset + table_size;
+    std::ifstream file(path, std::ios::binary);
+    std::vector<uint8_t> table(static_cast<size_t>(table_size));
+    file.seekg(static_cast<std::streamoff>(
+        identity.header.section_table_offset));
+    file.read(
+        reinterpret_cast<char*>(table.data()),
+        static_cast<std::streamsize>(table.size()));
+    if (file.gcount() != static_cast<std::streamsize>(table.size())) {
+        fail(error, "Binary Artifact section table is truncated");
+        return false;
+    }
+
+    size_t cursor = 0;
+    for (uint32_t index = 0;
+         index < identity.header.section_count; ++index) {
+        uint32_t kind = 0;
+        uint16_t reserved = 0;
+        BinarySectionLocation location;
+        if (!read_integer(table, cursor, kind) ||
+            !read_integer(table, cursor, location.flags) ||
+            !read_integer(table, cursor, location.offset) ||
+            !read_integer(table, cursor, location.size) ||
+            !read_integer(table, cursor, location.decoded_size) ||
+            !read_integer(table, cursor, location.count) ||
+            !read_integer(table, cursor, location.alignment) ||
+            !read_integer(table, cursor, location.compression) ||
+            !read_integer(table, cursor, reserved) ||
+            !read_integer(table, cursor, location.checksum)) {
+            fail(error, "Binary Artifact section entry is truncated");
+            return false;
+        }
+        if (kind == 0 || locations.contains(kind) ||
+            location.offset < section_data_begin ||
+            location.offset > identity.header.file_size ||
+            location.size > identity.header.file_size - location.offset ||
+            location.decoded_size != location.size ||
+            location.compression != 0 || reserved != 0 ||
+            location.alignment == 0 ||
+            (location.alignment & (location.alignment - 1)) != 0 ||
+            location.offset % location.alignment != 0) {
+            fail(error, "Binary Artifact section entry is invalid");
+            return false;
+        }
+        locations.emplace(kind, location);
+    }
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    ranges.reserve(locations.size());
+    for (const auto& [kind, location] : locations) {
+        (void)kind;
+        ranges.emplace_back(
+            location.offset, location.offset + location.size);
+    }
+    std::sort(ranges.begin(), ranges.end());
+    for (size_t index = 1; index < ranges.size(); ++index) {
+        if (ranges[index].first < ranges[index - 1].second) {
+            fail(error, "Binary Artifact sections overlap");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool read_section_bytes(
+    const std::filesystem::path& path,
+    const BinarySectionLocation& location,
+    std::vector<uint8_t>& bytes,
+    std::string* error) {
+    if (location.size > std::numeric_limits<size_t>::max() ||
+        location.size >
+            static_cast<uint64_t>(
+                std::numeric_limits<std::streamsize>::max())) {
+        fail(error, "Binary Artifact section is too large for this platform");
+        return false;
+    }
+    bytes.resize(static_cast<size_t>(location.size));
+    std::ifstream file(path, std::ios::binary);
+    file.seekg(static_cast<std::streamoff>(location.offset));
+    file.read(
+        reinterpret_cast<char*>(bytes.data()),
+        static_cast<std::streamsize>(bytes.size()));
+    if (file.gcount() != static_cast<std::streamsize>(bytes.size())) {
+        fail(error, "Binary Artifact section is truncated");
+        return false;
+    }
+    if (crc32(bytes.data(), bytes.size()) != location.checksum) {
+        fail(error, "Binary Artifact section checksum does not match");
+        return false;
+    }
+    return true;
+}
+
+template<typename T>
+bool read_vector_section(
+    const std::filesystem::path& path,
+    const std::unordered_map<uint32_t, BinarySectionLocation>& locations,
+    BinarySectionKind kind,
+    std::vector<T>& values,
+    std::string* error) {
+    const auto found = locations.find(static_cast<uint32_t>(kind));
+    if (found == locations.end()) {
+        values.clear();
+        return true;
+    }
+    if (found->second.count > std::numeric_limits<size_t>::max() ||
+        found->second.count >
+            std::numeric_limits<uint64_t>::max() / sizeof(T) ||
+        found->second.count * sizeof(T) != found->second.size) {
+        fail(error, "Binary Artifact vertex stream layout is incompatible");
+        return false;
+    }
+    std::vector<uint8_t> bytes;
+    if (!read_section_bytes(path, found->second, bytes, error))
+        return false;
+    values.resize(static_cast<size_t>(found->second.count));
+    if (!bytes.empty())
+        std::memcpy(values.data(), bytes.data(), bytes.size());
+    return true;
+}
+template<typename T> bool write_impl(const T& a, AssetType type, const char* extension,
+    const std::filesystem::path& path, std::string* error) {
+    std::string validation; if(!a.validate(&validation)){fail(error,validation);return false;}
+    if(path.extension()!=extension){fail(error,"Artifact file extension does not match asset type");return false;}
+    std::vector<uint8_t> metadata; append_string(metadata,a.handle.uuid); append_string(metadata,a.name);
+    const std::string payload=encode(a).dump();
+    const uint64_t payload_offset=kArtifactHeaderSizeV1+metadata.size();
+    const uint64_t file_size=payload_offset+payload.size(); std::vector<uint8_t> header;
+    header.insert(header.end(),kArtifactMagic.begin(),kArtifactMagic.end()); append(header,kArtifactEndianMarker);
+    append(header,kArtifactHeaderVersion); append(header,artifact_asset_type_code(type)); append<uint32_t>(header,1);
+    append<uint32_t>(header,0); append(header,kArtifactHeaderSizeV1); append(header,file_size);
+    append<uint64_t>(header,kArtifactHeaderSizeV1); append<uint64_t>(header,metadata.size());
+    append<uint64_t>(header,payload_offset); append<uint32_t>(header,1); append<uint32_t>(header,0);
+    header.resize(kArtifactHeaderSizeV1,0); std::error_code ec; std::filesystem::create_directories(path.parent_path(),ec);
+    if(ec){fail(error,ec.message());return false;} std::ofstream file(path,std::ios::binary|std::ios::trunc);
+    if(!file){fail(error,"Cannot create Artifact file");return false;} file.write(reinterpret_cast<const char*>(header.data()),header.size());
+    file.write(reinterpret_cast<const char*>(metadata.data()),metadata.size());
+    file.write(payload.data(),static_cast<std::streamsize>(payload.size()));
+    if(!file){fail(error,"Cannot write Artifact file");return false;} return true;
+}
+template<typename T> bool read_impl(const std::filesystem::path& path, AssetType type,T& a,std::string* error){
+    ArtifactIdentity id; if(!read_artifact_identity(path,id,error))return false; if(id.header.asset_type!=type){fail(error,"Artifact type mismatch");return false;}
+    if(id.header.section_count!=1 || id.header.section_table_offset>=id.header.file_size){fail(error,"Artifact payload section is missing");return false;}
+    std::ifstream file(path,std::ios::binary); file.seekg(static_cast<std::streamoff>(id.header.section_table_offset));
+    std::vector<uint8_t> data(static_cast<size_t>(id.header.file_size-id.header.section_table_offset));
+    file.read(reinterpret_cast<char*>(data.data()),static_cast<std::streamsize>(data.size()));
+    try { json payload=json::parse(data.begin(),data.end()); a={}; a.handle.uuid=id.uuid; a.name=id.name; decode(payload,a); }
+    catch(const std::exception& e){fail(error,std::string("Invalid Artifact payload: ")+e.what());return false;}
+    std::string validation;if(!a.validate(&validation)){fail(error,"Decoded Artifact is invalid: "+validation);return false;}return true;
+}
+
+bool write_binary_mesh(
+    const MeshAsset& asset,
+    const std::filesystem::path& path,
+    std::string* error) {
+    std::string validation;
+    if (!asset.validate(&validation)) {
+        fail(error, validation);
+        return false;
+    }
+    const MeshVertexStreams& vertices = asset.geometry.vertices;
+    std::vector<BinaryMeshlet> meshlets;
+    std::vector<uint32_t> meshlet_vertices;
+    std::vector<uint8_t> meshlet_primitives;
+    std::vector<BinarySection> sections;
+    sections.reserve(14);
+    sections.push_back(json_section(mesh_descriptor(
+        asset, meshlets, meshlet_vertices, meshlet_primitives)));
+    sections.push_back(vector_section(
+        BinarySectionKind::Positions, vertices.positions));
+    if (!vertices.normals.empty())
+        sections.push_back(vector_section(
+            BinarySectionKind::Normals, vertices.normals));
+    if (!vertices.tangents.empty())
+        sections.push_back(vector_section(
+            BinarySectionKind::Tangents, vertices.tangents));
+    if (!vertices.texcoord0.empty())
+        sections.push_back(vector_section(
+            BinarySectionKind::Texcoord0, vertices.texcoord0));
+    if (!vertices.texcoord1.empty())
+        sections.push_back(vector_section(
+            BinarySectionKind::Texcoord1, vertices.texcoord1));
+    if (!vertices.colors0.empty())
+        sections.push_back(vector_section(
+            BinarySectionKind::Colors0, vertices.colors0));
+    if (!vertices.bone_indices.empty())
+        sections.push_back(vector_section(
+            BinarySectionKind::BoneIndices, vertices.bone_indices));
+    if (!vertices.bone_weights.empty())
+        sections.push_back(vector_section(
+            BinarySectionKind::BoneWeights, vertices.bone_weights));
+    sections.push_back(vector_section(
+        BinarySectionKind::Indices, asset.geometry.indices));
+    if (!asset.lod_indices.empty()) {
+        sections.push_back(vector_section(
+            BinarySectionKind::LodIndices, asset.lod_indices));
+    }
+    if (!meshlets.empty()) {
+        sections.push_back(vector_section(
+            BinarySectionKind::Meshlets, meshlets));
+        sections.push_back(vector_section(
+            BinarySectionKind::MeshletVertices, meshlet_vertices));
+        sections.push_back(vector_section(
+            BinarySectionKind::MeshletPrimitives, meshlet_primitives));
+    }
+    return write_binary_sections(
+        asset.handle.uuid, asset.name, AssetType::Mesh,
+        kMeshArtifactFormatVersion,
+        ".nmesh", path, sections, error);
+}
+
+bool write_binary_texture(
+    const TextureAsset& asset,
+    const std::filesystem::path& path,
+    std::string* error) {
+    std::string validation;
+    if (!asset.validate(&validation)) {
+        fail(error, validation);
+        return false;
+    }
+    std::vector<BinarySection> sections;
+    sections.push_back(json_section(texture_descriptor(asset)));
+    BinarySection data;
+    data.kind = BinarySectionKind::TextureData;
+    data.count = asset.data.size();
+    data.bytes.resize(asset.data.size());
+    if (!data.bytes.empty())
+        std::memcpy(data.bytes.data(), asset.data.data(), data.bytes.size());
+    sections.push_back(std::move(data));
+    return write_binary_sections(
+        asset.handle.uuid, asset.name, AssetType::Texture,
+        kTextureArtifactFormatVersion,
+        ".ntexture", path, sections, error);
+}
+
+bool read_binary_descriptor(
+    const std::filesystem::path& path,
+    const std::unordered_map<uint32_t, BinarySectionLocation>& locations,
+    json& descriptor,
+    std::string* error) {
+    const auto found = locations.find(
+        static_cast<uint32_t>(BinarySectionKind::Descriptor));
+    if (found == locations.end() ||
+        found->second.count != found->second.size) {
+        fail(error, "Binary Artifact descriptor section is missing");
+        return false;
+    }
+    std::vector<uint8_t> bytes;
+    if (!read_section_bytes(path, found->second, bytes, error))
+        return false;
+    try {
+        descriptor = json::parse(bytes.begin(), bytes.end());
+    } catch (const std::exception& exception) {
+        fail(error, "Invalid binary Artifact descriptor: " +
+            std::string(exception.what()));
+        return false;
+    }
+    return true;
+}
+
+bool read_binary_mesh(
+    const std::filesystem::path& path,
+    const ArtifactIdentity& identity,
+    MeshAsset& asset,
+    std::string* error) {
+    std::unordered_map<uint32_t, BinarySectionLocation> locations;
+    if (!read_section_table(path, identity, locations, error))
+        return false;
+    json descriptor;
+    if (!read_binary_descriptor(path, locations, descriptor, error))
+        return false;
+    std::vector<BinaryMeshlet> binary_meshlets;
+    std::vector<uint32_t> binary_meshlet_vertices;
+    std::vector<uint8_t> binary_meshlet_primitives;
+    if (!read_vector_section(
+            path, locations, BinarySectionKind::Meshlets,
+            binary_meshlets, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::MeshletVertices,
+            binary_meshlet_vertices, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::MeshletPrimitives,
+            binary_meshlet_primitives, error)) {
+        return false;
+    }
+
+    asset = {};
+    asset.handle.uuid = identity.uuid;
+    asset.name = identity.name;
+    try {
+        asset.geometry.topology = static_cast<MeshTopology>(
+            descriptor.at("topology").get<uint8_t>());
+        asset.bounds = as_bounds(descriptor.at("bounds"));
+        for (const json& value : descriptor.at("submeshes")) {
+            SubMesh submesh;
+            submesh.first_index = value.at("firstIndex");
+            submesh.index_count = value.at("indexCount");
+            submesh.base_vertex = value.at("baseVertex");
+            submesh.material_ref = as_handle(value.at("material"));
+            submesh.bounds = as_bounds(value.at("bounds"));
+            asset.submeshes.push_back(std::move(submesh));
+        }
+        if (descriptor.contains("chunks")) {
+            for (const json& value : descriptor.at("chunks")) {
+                MeshChunk chunk;
+                chunk.first_index = value.at("firstIndex");
+                chunk.index_count = value.at("indexCount");
+                chunk.submesh_index = value.at("submeshIndex");
+                chunk.unique_vertex_count = value.at("uniqueVertexCount");
+                chunk.material_ref = as_handle(value.at("material"));
+                chunk.bounds = as_bounds(value.at("bounds"));
+                if (value.contains("lods")) {
+                    for (const json& lod_value : value.at("lods")) {
+                        MeshChunk::Lod lod{
+                            lod_value.at("level"),
+                            lod_value.at("firstIndex"),
+                            lod_value.at("indexCount"),
+                            lod_value.at("geometricError"),
+                        };
+                        if (lod_value.contains("meshletOffset")) {
+                            const size_t meshlet_offset =
+                                lod_value.at("meshletOffset");
+                            const size_t meshlet_count =
+                                lod_value.at("meshletCount");
+                            const size_t vertex_offset =
+                                lod_value.at("meshletVertexOffset");
+                            const size_t vertex_count =
+                                lod_value.at("meshletVertexCount");
+                            const size_t primitive_offset =
+                                lod_value.at("meshletPrimitiveOffset");
+                            const size_t primitive_count =
+                                lod_value.at("meshletPrimitiveCount");
+                            if (meshlet_offset + meshlet_count >
+                                    binary_meshlets.size() ||
+                                vertex_offset + vertex_count >
+                                    binary_meshlet_vertices.size() ||
+                                primitive_offset + primitive_count >
+                                    binary_meshlet_primitives.size()) {
+                                throw std::runtime_error(
+                                    "Meshlet section range is invalid");
+                            }
+                            lod.meshlet_vertices.assign(
+                                binary_meshlet_vertices.begin() + vertex_offset,
+                                binary_meshlet_vertices.begin() +
+                                    vertex_offset + vertex_count);
+                            lod.meshlet_primitives.assign(
+                                binary_meshlet_primitives.begin() +
+                                    primitive_offset,
+                                binary_meshlet_primitives.begin() +
+                                    primitive_offset + primitive_count);
+                            for (size_t index = meshlet_offset;
+                                 index < meshlet_offset + meshlet_count;
+                                 ++index) {
+                                const BinaryMeshlet& source =
+                                    binary_meshlets[index];
+                                lod.meshlets.push_back({
+                                    static_cast<uint32_t>(
+                                        source.vertex_offset - vertex_offset),
+                                    source.vertex_count,
+                                    static_cast<uint32_t>(
+                                        source.primitive_offset -
+                                        primitive_offset),
+                                    source.primitive_count,
+                                    {source.center[0], source.center[1],
+                                     source.center[2]},
+                                    source.radius,
+                                    {source.cone_apex[0], source.cone_apex[1],
+                                     source.cone_apex[2]},
+                                    {source.cone_axis[0], source.cone_axis[1],
+                                     source.cone_axis[2]},
+                                    source.cone_cutoff,
+                                });
+                            }
+                        }
+                        chunk.lods.push_back(std::move(lod));
+                    }
+                }
+                asset.chunks.push_back(std::move(chunk));
+            }
+        }
+    } catch (const std::exception& exception) {
+        fail(error, "Invalid binary Mesh descriptor: " +
+            std::string(exception.what()));
+        return false;
+    }
+
+    MeshVertexStreams& vertices = asset.geometry.vertices;
+    if (!read_vector_section(
+            path, locations, BinarySectionKind::Positions,
+            vertices.positions, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::Normals,
+            vertices.normals, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::Tangents,
+            vertices.tangents, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::Texcoord0,
+            vertices.texcoord0, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::Texcoord1,
+            vertices.texcoord1, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::Colors0,
+            vertices.colors0, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::BoneIndices,
+            vertices.bone_indices, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::BoneWeights,
+            vertices.bone_weights, error) ||
+        !read_vector_section(
+            path, locations, BinarySectionKind::Indices,
+            asset.geometry.indices, error)) {
+        return false;
+    }
+    if (!read_vector_section(
+            path, locations, BinarySectionKind::LodIndices,
+            asset.lod_indices, error)) {
+        return false;
+    }
+    std::string validation;
+    if (!asset.validate(&validation)) {
+        fail(error, "Decoded binary Mesh Artifact is invalid: " + validation);
+        return false;
+    }
+    return true;
+}
+
+bool read_binary_texture(
+    const std::filesystem::path& path,
+    const ArtifactIdentity& identity,
+    TextureAsset& asset,
+    std::string* error) {
+    std::unordered_map<uint32_t, BinarySectionLocation> locations;
+    if (!read_section_table(path, identity, locations, error))
+        return false;
+    json descriptor;
+    if (!read_binary_descriptor(path, locations, descriptor, error))
+        return false;
+
+    asset = {};
+    asset.handle.uuid = identity.uuid;
+    asset.name = identity.name;
+    try {
+        asset.source_path =
+            descriptor.at("sourcePath").get<std::string>();
+        asset.dimension = static_cast<TextureDimension>(
+            descriptor.at("dimension").get<uint8_t>());
+        asset.usage = static_cast<TextureUsage>(
+            descriptor.at("usage").get<uint8_t>());
+        asset.color_space = static_cast<ColorSpace>(
+            descriptor.at("colorSpace").get<uint8_t>());
+        asset.format = static_cast<PixelFormat>(
+            descriptor.at("format").get<uint8_t>());
+        asset.width = descriptor.at("width");
+        asset.height = descriptor.at("height");
+        asset.depth = descriptor.at("depth");
+        asset.array_layers = descriptor.at("layers");
+        asset.mip_count = descriptor.at("mipCount");
+        const json& sampler = descriptor.at("sampler");
+        asset.sampler.min_filter = static_cast<TextureFilter>(
+            sampler.at("min").get<uint8_t>());
+        asset.sampler.mag_filter = static_cast<TextureFilter>(
+            sampler.at("mag").get<uint8_t>());
+        asset.sampler.mip_filter = static_cast<TextureFilter>(
+            sampler.at("mip").get<uint8_t>());
+        asset.sampler.address_u = static_cast<TextureAddressMode>(
+            sampler.at("u").get<uint8_t>());
+        asset.sampler.address_v = static_cast<TextureAddressMode>(
+            sampler.at("v").get<uint8_t>());
+        asset.sampler.address_w = static_cast<TextureAddressMode>(
+            sampler.at("w").get<uint8_t>());
+        asset.sampler.max_anisotropy = sampler.at("anisotropy");
+        for (const json& mip : descriptor.at("mips")) {
+            asset.mip_levels.push_back({
+                mip.at("width"), mip.at("height"), mip.at("depth"),
+                mip.at("layer"), mip.at("level"), mip.at("offset"),
+                mip.at("size")
+            });
+        }
+    } catch (const std::exception& exception) {
+        fail(error, "Invalid binary Texture descriptor: " +
+            std::string(exception.what()));
+        return false;
+    }
+
+    const auto data = locations.find(
+        static_cast<uint32_t>(BinarySectionKind::TextureData));
+    if (data == locations.end() ||
+        data->second.count != data->second.size) {
+        fail(error, "Binary Texture data section is missing");
+        return false;
+    }
+    std::vector<uint8_t> bytes;
+    if (!read_section_bytes(path, data->second, bytes, error))
+        return false;
+    asset.data.resize(bytes.size());
+    if (!bytes.empty())
+        std::memcpy(asset.data.data(), bytes.data(), bytes.size());
+    std::string validation;
+    if (!asset.validate(&validation)) {
+        fail(error, "Decoded binary Texture Artifact is invalid: " +
+            validation);
+        return false;
+    }
+    return true;
+}
+
+bool verify_json_artifact(
+    const std::filesystem::path& path,
+    const ArtifactIdentity& identity,
+    std::string* error) {
+    if (identity.header.section_count != 1 ||
+        identity.header.section_table_offset >=
+            identity.header.file_size) {
+        fail(error, "Artifact JSON payload range is invalid");
+        return false;
+    }
+    const uint64_t payload_size =
+        identity.header.file_size -
+        identity.header.section_table_offset;
+    if (payload_size >
+            static_cast<uint64_t>(
+                std::numeric_limits<std::streamsize>::max()) ||
+        payload_size > std::numeric_limits<size_t>::max()) {
+        fail(error, "Artifact JSON payload is too large");
+        return false;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(payload_size));
+    std::ifstream file(path, std::ios::binary);
+    file.seekg(static_cast<std::streamoff>(
+        identity.header.section_table_offset));
+    file.read(
+        reinterpret_cast<char*>(bytes.data()),
+        static_cast<std::streamsize>(bytes.size()));
+    if (file.gcount() != static_cast<std::streamsize>(bytes.size())) {
+        fail(error, "Artifact JSON payload is truncated");
+        return false;
+    }
+    try {
+        const json payload = json::parse(bytes.begin(), bytes.end());
+        if (!payload.is_object()) {
+            fail(error, "Artifact JSON payload must be an object");
+            return false;
+        }
+    } catch (const std::exception& exception) {
+        fail(error, "Invalid Artifact JSON payload: " +
+            std::string(exception.what()));
+        return false;
+    }
+    return true;
+}
+
+bool verify_binary_artifact(
+    const std::filesystem::path& path,
+    const ArtifactIdentity& identity,
+    std::string* error) {
+    std::unordered_map<uint32_t, BinarySectionLocation> locations;
+    if (!read_section_table(path, identity, locations, error))
+        return false;
+
+    std::vector<uint32_t> known_sections{
+        static_cast<uint32_t>(BinarySectionKind::Descriptor)};
+    std::vector<uint32_t> required_sections{
+        static_cast<uint32_t>(BinarySectionKind::Descriptor)};
+    if (identity.header.asset_type == AssetType::Mesh) {
+        known_sections.insert(known_sections.end(), {
+            static_cast<uint32_t>(BinarySectionKind::Positions),
+            static_cast<uint32_t>(BinarySectionKind::Normals),
+            static_cast<uint32_t>(BinarySectionKind::Tangents),
+            static_cast<uint32_t>(BinarySectionKind::Texcoord0),
+            static_cast<uint32_t>(BinarySectionKind::Texcoord1),
+            static_cast<uint32_t>(BinarySectionKind::Colors0),
+            static_cast<uint32_t>(BinarySectionKind::BoneIndices),
+            static_cast<uint32_t>(BinarySectionKind::BoneWeights),
+            static_cast<uint32_t>(BinarySectionKind::Indices),
+            static_cast<uint32_t>(BinarySectionKind::LodIndices),
+            static_cast<uint32_t>(BinarySectionKind::Meshlets),
+            static_cast<uint32_t>(BinarySectionKind::MeshletVertices),
+            static_cast<uint32_t>(BinarySectionKind::MeshletPrimitives)});
+        required_sections.push_back(
+            static_cast<uint32_t>(BinarySectionKind::Positions));
+        required_sections.push_back(
+            static_cast<uint32_t>(BinarySectionKind::Indices));
+    } else if (identity.header.asset_type == AssetType::Texture) {
+        known_sections.push_back(
+            static_cast<uint32_t>(BinarySectionKind::TextureData));
+        required_sections.push_back(
+            static_cast<uint32_t>(BinarySectionKind::TextureData));
+    } else {
+        fail(error, "Binary Artifact type is unsupported");
+        return false;
+    }
+
+    for (uint32_t required : required_sections) {
+        if (!locations.contains(required)) {
+            fail(error, "Binary Artifact is missing a required Section");
+            return false;
+        }
+    }
+    for (const auto& [kind, location] : locations) {
+        if (std::find(
+                known_sections.begin(), known_sections.end(), kind) ==
+                known_sections.end() &&
+            (location.flags & kSectionRequired) != 0) {
+            fail(error, "Binary Artifact contains an unknown required Section");
+            return false;
+        }
+        std::vector<uint8_t> bytes;
+        if (!read_section_bytes(path, location, bytes, error))
+            return false;
+        if (kind == static_cast<uint32_t>(
+                BinarySectionKind::Descriptor)) {
+            try {
+                const json descriptor =
+                    json::parse(bytes.begin(), bytes.end());
+                if (!descriptor.is_object()) {
+                    fail(error,
+                        "Binary Artifact descriptor must be an object");
+                    return false;
+                }
+            } catch (const std::exception& exception) {
+                fail(error, "Invalid binary Artifact descriptor: " +
+                    std::string(exception.what()));
+                return false;
+            }
+        }
+    }
+    return true;
+}
+} // namespace
+
+namespace nexus::assets {
+bool ModelArtifactWriter::write(const ModelAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Model,".nmodel",p,e);}
+bool ModelArtifactWriter::write(const MeshAsset&a,const std::filesystem::path&p,std::string*e){return write_binary_mesh(a,p,e);}
+bool ModelArtifactWriter::write(const MaterialAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Material,".nmaterial",p,e);}
+bool ModelArtifactWriter::write(const TextureAsset&a,const std::filesystem::path&p,std::string*e){return write_binary_texture(a,p,e);}
+bool ModelArtifactReader::read(const std::filesystem::path&p,ModelAsset&a,std::string*e){return read_impl(p,AssetType::Model,a,e);}
+bool ModelArtifactReader::read(const std::filesystem::path&p,MeshAsset&a,std::string*e){
+    ArtifactIdentity id;if(!read_artifact_identity(p,id,e))return false;
+    if(id.header.asset_type!=AssetType::Mesh){fail(e,"Artifact type mismatch");return false;}
+    return id.header.format_version==1?read_impl(p,AssetType::Mesh,a,e):
+        (id.header.format_version==kBinaryArtifactFormatVersion ||
+         id.header.format_version==3 ||
+         id.header.format_version==4 ||
+         id.header.format_version==kMeshArtifactFormatVersion)?read_binary_mesh(p,id,a,e):
+        (fail(e,"Mesh Artifact format version is unsupported"),false);
+}
+bool ModelArtifactReader::read(const std::filesystem::path&p,MaterialAsset&a,std::string*e){return read_impl(p,AssetType::Material,a,e);}
+bool ModelArtifactReader::read(const std::filesystem::path&p,TextureAsset&a,std::string*e){
+    ArtifactIdentity id;if(!read_artifact_identity(p,id,e))return false;
+    if(id.header.asset_type!=AssetType::Texture){fail(e,"Artifact type mismatch");return false;}
+    return id.header.format_version==1?read_impl(p,AssetType::Texture,a,e):
+        (id.header.format_version==kBinaryArtifactFormatVersion ||
+         id.header.format_version==kTextureArtifactFormatVersion)?read_binary_texture(p,id,a,e):
+        (fail(e,"Texture Artifact format version is unsupported"),false);
+}
+bool ModelArtifactVerifier::verify(
+    const std::filesystem::path& path,
+    AssetType expected_type,
+    std::string* error) {
+    ArtifactIdentity identity;
+    if (!read_artifact_identity(path, identity, error))
+        return false;
+    if (identity.header.asset_type != expected_type) {
+        fail(error, "Artifact type does not match the expected transaction type");
+        return false;
+    }
+    if (identity.header.format_version == kJsonArtifactFormatVersion)
+        return verify_json_artifact(path, identity, error);
+    if (identity.header.format_version == kBinaryArtifactFormatVersion ||
+        (identity.header.asset_type == AssetType::Mesh &&
+         (identity.header.format_version == 3 ||
+          identity.header.format_version == 4)) ||
+        identity.header.format_version == kMeshArtifactFormatVersion ||
+        (identity.header.asset_type == AssetType::Texture &&
+         identity.header.format_version == kTextureArtifactFormatVersion))
+        return verify_binary_artifact(path, identity, error);
+    fail(error, "Artifact format version is unsupported");
+    return false;
+}
+} // namespace nexus::assets

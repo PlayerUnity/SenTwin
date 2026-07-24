@@ -1,0 +1,82 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct OcclusionCandidate {
+    vec4 center_radius;
+    uvec4 draw_a;
+    uvec4 draw_b;
+};
+
+layout(set = 0, binding = 0) uniform sampler2D hiz_depth;
+layout(std430, set = 0, binding = 1) readonly buffer CandidateBuffer {
+    OcclusionCandidate candidates[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer IndirectBuffer {
+    uint commands[];
+};
+layout(std430, set = 0, binding = 3) writeonly buffer VisibilityBuffer {
+    uint visibility[];
+};
+
+layout(push_constant) uniform OcclusionConstants {
+    mat4 view_projection;
+    uvec4 ranges; // candidate offset, command offset, count, mip count
+    vec4 viewport; // width, height, epsilon, unused
+} constants;
+
+void main() {
+    uint local_index = gl_GlobalInvocationID.x;
+    if (local_index >= constants.ranges.z) return;
+    OcclusionCandidate candidate =
+        candidates[constants.ranges.x + local_index];
+    vec3 center = candidate.center_radius.xyz;
+    float radius = candidate.center_radius.w;
+    vec4 clip = constants.view_projection * vec4(center, 1.0);
+    bool visible = clip.w <= 0.00001;
+    vec3 ndc = clip.xyz / max(clip.w, 0.00001);
+
+    float radius_ndc = radius *
+        max(length(constants.view_projection[0].xyz),
+            length(constants.view_projection[1].xyz)) /
+        max(abs(clip.w), 0.00001);
+    vec2 minimum_uv = ndc.xy * 0.5 + 0.5 - vec2(radius_ndc * 0.5);
+    vec2 maximum_uv = ndc.xy * 0.5 + 0.5 + vec2(radius_ndc * 0.5);
+    if (maximum_uv.x < 0.0 || maximum_uv.y < 0.0 ||
+        minimum_uv.x > 1.0 || minimum_uv.y > 1.0) {
+        visible = true;
+    }
+
+    if (!visible) {
+        vec2 pixel_extent =
+            max((maximum_uv - minimum_uv) * constants.viewport.xy, vec2(1.0));
+        float mip = clamp(
+            floor(log2(max(pixel_extent.x, pixel_extent.y))),
+            0.0,
+            float(constants.ranges.w - 1));
+        minimum_uv = clamp(minimum_uv, vec2(0.0), vec2(1.0));
+        maximum_uv = clamp(maximum_uv, vec2(0.0), vec2(1.0));
+        vec2 center_uv = (minimum_uv + maximum_uv) * 0.5;
+        float maximum_depth = 0.0;
+        maximum_depth = max(maximum_depth,
+            textureLod(hiz_depth, minimum_uv, mip).r);
+        maximum_depth = max(maximum_depth,
+            textureLod(hiz_depth, vec2(maximum_uv.x, minimum_uv.y), mip).r);
+        maximum_depth = max(maximum_depth,
+            textureLod(hiz_depth, vec2(minimum_uv.x, maximum_uv.y), mip).r);
+        maximum_depth = max(maximum_depth,
+            textureLod(hiz_depth, maximum_uv, mip).r);
+        maximum_depth = max(maximum_depth,
+            textureLod(hiz_depth, center_uv, mip).r);
+        float nearest_depth = clamp(ndc.z - radius_ndc, 0.0, 1.0);
+        visible = nearest_depth <= maximum_depth + constants.viewport.z;
+    }
+
+    uint command_offset = (constants.ranges.y + local_index) * 5;
+    commands[command_offset + 0] = visible ? candidate.draw_a.x : 0;
+    commands[command_offset + 1] = candidate.draw_a.y;
+    commands[command_offset + 2] = candidate.draw_a.z;
+    commands[command_offset + 3] = candidate.draw_a.w;
+    commands[command_offset + 4] = candidate.draw_b.x;
+    visibility[constants.ranges.y + local_index] = visible ? 1 : 0;
+}

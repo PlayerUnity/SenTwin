@@ -1,0 +1,49 @@
+#pragma once
+
+#include "../../VulkanCommon.h"
+#include "../../VulkanContext.h"
+
+#include <vector>
+
+namespace nexus::rhi::vulkan {
+
+class VulkanHiZPyramid {
+public:
+    void init(
+        VulkanContext* context,
+        VkExtent2D extent,
+        VkImageView depth_view);
+    void recreate(VkExtent2D extent, VkImageView depth_view);
+    void cleanup();
+    void record_build(VkCommandBuffer command_buffer);
+
+    bool depth_history_valid() const { return depth_history_valid_; }
+    void mark_depth_history_valid() { depth_history_valid_ = true; }
+    void invalidate() { depth_history_valid_ = false; }
+    VkImageView image_view() const { return image_view_; }
+    VkSampler sampler() const { return sampler_; }
+    uint32_t mip_count() const { return mip_count_; }
+    VkExtent2D extent() const { return extent_; }
+
+private:
+    void create_resources(VkImageView depth_view);
+    VkShaderModule create_shader_module(const std::vector<char>& bytes);
+
+    VulkanContext* context_ = nullptr;
+    VkExtent2D extent_{};
+    uint32_t mip_count_ = 0;
+    VkImage image_ = VK_NULL_HANDLE;
+    VkDeviceMemory memory_ = VK_NULL_HANDLE;
+    VkImageView image_view_ = VK_NULL_HANDLE;
+    std::vector<VkImageView> mip_views_;
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout descriptor_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> descriptor_sets_;
+    VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_ = VK_NULL_HANDLE;
+    bool image_initialized_ = false;
+    bool depth_history_valid_ = false;
+};
+
+} // namespace nexus::rhi::vulkan

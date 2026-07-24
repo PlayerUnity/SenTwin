@@ -7,6 +7,7 @@
 #include "../core/Log.h"
 
 #include <stdexcept>
+#include <set>
 
 namespace {
 
@@ -37,6 +38,7 @@ void AssetManager::cleanup() {
     material_assets_.clear();
     asset_registry_.clear();
     artifact_registry_.clear();
+    persistent_artifact_registry_ = {};
     last_asset_registry_changes_.clear();
     physical_device_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
@@ -169,6 +171,11 @@ const nexus::assets::AssetRegistry& AssetManager::artifact_registry() const {
     return artifact_registry_;
 }
 
+const nexus::assets::PersistentArtifactRegistry&
+AssetManager::persistent_artifact_registry() const {
+    return persistent_artifact_registry_;
+}
+
 const std::vector<nexus::assets::AssetRegistryChange>&
 AssetManager::last_asset_registry_changes() const {
     return last_asset_registry_changes_;
@@ -218,6 +225,30 @@ void AssetManager::refresh_artifact_registry(
         NEXUS_WARN("{} '{}': {}", issue.code, issue.path.string(), issue.message);
     }
     artifact_registry_ = std::move(scan.registry);
+    std::string persistent_error;
+    const std::filesystem::path persistent_path =
+        artifact_root.parent_path() / "ArtifactRegistry.nregistry";
+    const bool persistent_loaded =
+        persistent_artifact_registry_.load(
+            persistent_path, &persistent_error);
+    if (!persistent_loaded) {
+        NEXUS_WARN(
+            "Persistent Artifact Registry '{}' is invalid: {}",
+            persistent_path.string(),
+            persistent_error);
+        persistent_error.clear();
+    }
+    if (!persistent_artifact_registry_.repair_from_disk(
+            "assets", artifact_root, &persistent_error)) {
+        NEXUS_WARN(
+            "Persistent Artifact Registry repair failed: {}",
+            persistent_error);
+    } else if (!persistent_artifact_registry_.save(
+                   persistent_path, &persistent_error)) {
+        NEXUS_WARN(
+            "Persistent Artifact Registry state update failed: {}",
+            persistent_error);
+    }
     NEXUS_INFO(
         "Artifact Registry scanned '{}': {} files, {} candidates, {} registered, {} issues",
         artifact_root.string(),
@@ -225,6 +256,38 @@ void AssetManager::refresh_artifact_registry(
         scan.candidate_asset_count,
         scan.registered_asset_count,
         scan.issues.size());
+    NEXUS_INFO(
+        "Persistent Artifact Registry loaded '{}': {} entries",
+        persistent_path.string(),
+        persistent_artifact_registry_.entries().size());
+    std::set<std::string> missing_sources;
+    size_t missing_artifacts = 0;
+    size_t orphaned_artifacts = 0;
+    for (const auto& [uuid, entry] :
+         persistent_artifact_registry_.entries()) {
+        (void)uuid;
+        if (entry.state ==
+            nexus::assets::ArtifactLifecycleState::SourceMissing)
+            missing_sources.insert(entry.source_uuid);
+        else if (entry.state ==
+                 nexus::assets::ArtifactLifecycleState::ArtifactMissing)
+            ++missing_artifacts;
+        else if (entry.state ==
+                 nexus::assets::ArtifactLifecycleState::Orphaned)
+            ++orphaned_artifacts;
+    }
+    for (const std::string& source_uuid : missing_sources) {
+        NEXUS_WARN(
+            "Model SourceMissing: source_uuid='{}'; runtime Artifacts "
+            "are preserved",
+            source_uuid);
+    }
+    if (missing_artifacts || orphaned_artifacts) {
+        NEXUS_WARN(
+            "Artifact lifecycle issues: {} missing, {} orphaned",
+            missing_artifacts,
+            orphaned_artifacts);
+    }
 }
 
 void AssetManager::load_registered_material_assets(

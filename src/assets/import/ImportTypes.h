@@ -52,6 +52,14 @@ struct MeshImportSettings {
     bool import_animations = true;
     bool calculate_bounds = true;
     bool improve_vertex_cache_locality = true;
+    bool optimize_overdraw = true;
+    bool optimize_vertex_fetch = true;
+    bool generate_mesh_chunks = true;
+    uint32_t max_triangles_per_chunk = 16384;
+    bool generate_lods = true;
+    uint32_t lod_count = 4;
+    float lod_reduction_ratio = 0.5f;
+    float lod_target_error = 0.01f;
     bool validate_data_structure = true;
     bool split_large_meshes = false;
     uint32_t max_vertices_per_mesh = 0;
@@ -68,6 +76,8 @@ struct ImportStatistics {
     uint32_t node_count = 0;
     uint32_t mesh_count = 0;
     uint32_t submesh_count = 0;
+    uint32_t chunk_count = 0;
+    uint32_t lod_count = 0;
     uint64_t vertex_count = 0;
     uint64_t index_count = 0;
     uint32_t material_count = 0;

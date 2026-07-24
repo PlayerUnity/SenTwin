@@ -211,6 +211,11 @@ float ImGuiLayer::editor_grid_base_size() const {
     return editor_layer_.editor_grid_base_size();
 }
 
+std::optional<std::filesystem::path>
+ImGuiLayer::take_pending_model_drop() {
+    return editor_layer_.take_pending_model_drop();
+}
+
 void ImGuiLayer::create_descriptor_pool() {
     VkDescriptorPoolSize pool_sizes[] = {
         {VK_DESCRIPTOR_TYPE_SAMPLER, 1000},

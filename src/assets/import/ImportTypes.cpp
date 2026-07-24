@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <unordered_set>
 #include <utility>
 
@@ -71,6 +72,25 @@ bool MeshImportSettings::validate(std::string* error) const {
         max_vertices_per_mesh == 0 && max_indices_per_mesh == 0) {
         set_error(error,
             "Large mesh splitting requires a non-zero vertex or index threshold");
+        return false;
+    }
+    if (generate_mesh_chunks && max_triangles_per_chunk == 0) {
+        set_error(error,
+            "Mesh Chunk generation requires max_triangles_per_chunk greater than zero");
+        return false;
+    }
+    if (max_triangles_per_chunk >
+        std::numeric_limits<uint32_t>::max() / 3u) {
+        set_error(error, "max_triangles_per_chunk is too large");
+        return false;
+    }
+    if (generate_lods &&
+        (lod_count == 0 || lod_count > 8 ||
+         !std::isfinite(lod_reduction_ratio) ||
+         lod_reduction_ratio <= 0.0f || lod_reduction_ratio >= 1.0f ||
+         !std::isfinite(lod_target_error) ||
+         lod_target_error <= 0.0f)) {
+        set_error(error, "LOD settings are outside supported limits");
         return false;
     }
     if (!triangulate) {
@@ -150,14 +170,22 @@ bool ModelImportResult::validate(std::string* error) const {
     uint64_t vertex_count = 0;
     uint64_t index_count = 0;
     uint32_t submesh_count = 0;
+    uint32_t chunk_count = 0;
+    uint32_t lod_count = 0;
     for (const auto& mesh : meshes) {
         vertex_count += mesh->geometry.vertices.vertex_count();
         index_count += mesh->geometry.indices.size();
         submesh_count += static_cast<uint32_t>(mesh->submeshes.size());
+        chunk_count += static_cast<uint32_t>(mesh->chunks.size());
+        for (const MeshChunk& chunk : mesh->chunks) {
+            lod_count += static_cast<uint32_t>(chunk.lods.size());
+        }
     }
     if (statistics.node_count != model->nodes.size() ||
         statistics.mesh_count != meshes.size() ||
         statistics.submesh_count != submesh_count ||
+        statistics.chunk_count != chunk_count ||
+        statistics.lod_count != lod_count ||
         statistics.vertex_count != vertex_count ||
         statistics.index_count != index_count ||
         statistics.material_count != materials.size() ||

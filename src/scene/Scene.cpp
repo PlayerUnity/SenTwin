@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -68,6 +69,9 @@ void Scene::cleanup() {
 
 void Scene::update(float time) {
     (void)time;
+    for (const std::unique_ptr<ModelInstance>& instance : model_instances_) {
+        if (instance) instance->update_world_transforms();
+    }
 }
 
 std::vector<RenderObject>& Scene::render_objects() {
@@ -76,6 +80,52 @@ std::vector<RenderObject>& Scene::render_objects() {
 
 const std::vector<RenderObject>& Scene::render_objects() const {
     return render_objects_;
+}
+
+ModelInstance* Scene::create_model_instance(
+    ModelInstanceCreateInfo create_info,
+    std::string* error) {
+    std::unique_ptr<ModelInstance> instance =
+        ModelInstance::create(std::move(create_info), error);
+    if (!instance) return nullptr;
+    ModelInstance* result = instance.get();
+    model_instances_.push_back(std::move(instance));
+    NEXUS_INFO("Model instance created: '{}' ({} nodes)",
+        result->name(), result->nodes().size());
+    return result;
+}
+
+std::vector<std::unique_ptr<ModelInstance>>& Scene::model_instances() {
+    return model_instances_;
+}
+
+const std::vector<std::unique_ptr<ModelInstance>>& Scene::model_instances() const {
+    return model_instances_;
+}
+
+size_t Scene::remove_model_instances(const std::string& model_uuid) {
+    if (model_uuid.empty()) return 0;
+    const size_t previous_size = model_instances_.size();
+    const bool has_match = std::any_of(
+        model_instances_.begin(), model_instances_.end(),
+        [&](const std::unique_ptr<ModelInstance>& instance) {
+            return instance && instance->model_ref().uuid == model_uuid;
+        });
+    if (has_match && device_ != VK_NULL_HANDLE)
+        vkDeviceWaitIdle(device_);
+    for (const std::unique_ptr<ModelInstance>& instance : model_instances_) {
+        if (instance && instance->model_ref().uuid == model_uuid) {
+            mark_model_missing({
+                instance->model_ref(), instance->name(),
+                instance->transform()});
+        }
+    }
+    std::erase_if(
+        model_instances_,
+        [&](const std::unique_ptr<ModelInstance>& instance) {
+            return instance && instance->model_ref().uuid == model_uuid;
+        });
+    return previous_size - model_instances_.size();
 }
 
 CameraObject& Scene::game_camera() {
@@ -194,7 +244,7 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
         std::filesystem::create_directories(path.parent_path());
 
         nlohmann::json root{};
-        root["version"] = 2;
+        root["version"] = 3;
         root["game_camera"] = {
             {"name", game_camera_.name},
             {"field_of_view_degrees", game_camera_.field_of_view_degrees},
@@ -232,6 +282,33 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
 
             root["objects"].push_back(object_json);
         }
+        root["model_instances"] = nlohmann::json::array();
+        for (const std::unique_ptr<ModelInstance>& instance : model_instances_) {
+            if (!instance || !instance->model_ref().valid()) continue;
+            root["model_instances"].push_back({
+                {"name", instance->name()},
+                {"model_ref", {{"uuid", instance->model_ref().uuid}}},
+                {"transform", {
+                    {"position", vec3_to_json(instance->transform().position)},
+                    {"rotation", vec3_to_json(instance->transform().euler_radians())},
+                    {"scale", vec3_to_json(instance->transform().scale)}
+                }}
+            });
+        }
+        for (const MissingModelInstance& missing :
+             missing_model_instances_) {
+            root["model_instances"].push_back({
+                {"name", missing.name},
+                {"model_ref", {{"uuid", missing.model_ref.uuid}}},
+                {"missing", true},
+                {"transform", {
+                    {"position", vec3_to_json(missing.transform.position)},
+                    {"rotation", vec3_to_json(
+                        missing.transform.euler_radians())},
+                    {"scale", vec3_to_json(missing.transform.scale)}
+                }}
+            });
+        }
 
         std::ofstream file(path);
         if (!file.is_open()) {
@@ -268,6 +345,44 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
 
         std::vector<RenderObject> loaded_objects;
         loaded_objects.reserve(root["objects"].size());
+        std::vector<PendingModelInstance> loaded_model_instances;
+        if (root.contains("model_instances") &&
+            root["model_instances"].is_array()) {
+            loaded_model_instances.reserve(root["model_instances"].size());
+            for (const nlohmann::json& instance_json :
+                 root["model_instances"]) {
+                PendingModelInstance pending;
+                pending.name = instance_json.value("name", "Model");
+                if (instance_json.contains("model_ref") &&
+                    instance_json["model_ref"].is_object()) {
+                    pending.model_ref.uuid =
+                        instance_json["model_ref"].value("uuid", "");
+                }
+                if (pending.model_ref.uuid.empty()) {
+                    NEXUS_ERROR(
+                        "Missing Asset: type=Model uuid='' object='{}' fallback=None",
+                        pending.name);
+                    continue;
+                }
+                const nlohmann::json& transform_json =
+                    instance_json.contains("transform")
+                    ? instance_json["transform"]
+                    : nlohmann::json::object();
+                pending.transform.position = json_to_vec3(
+                    transform_json.value(
+                        "position", nlohmann::json::array()),
+                    glm::vec3(0.0f));
+                pending.transform.set_euler_radians(json_to_vec3(
+                    transform_json.value(
+                        "rotation", nlohmann::json::array()),
+                    glm::vec3(0.0f)));
+                pending.transform.scale = json_to_vec3(
+                    transform_json.value(
+                        "scale", nlohmann::json::array()),
+                    glm::vec3(1.0f));
+                loaded_model_instances.push_back(std::move(pending));
+            }
+        }
 
         CameraObject loaded_camera = create_default_game_camera();
         if (root.contains("game_camera") && root["game_camera"].is_object()) {
@@ -407,6 +522,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
         game_camera_ = loaded_camera;
         directional_light_ = loaded_light;
         render_objects_ = std::move(loaded_objects);
+        pending_model_instances_ = std::move(loaded_model_instances);
 
         NEXUS_INFO("Scene loaded: {}", path.string());
         return true;
@@ -422,6 +538,43 @@ AssetManager& Scene::asset_manager() {
 
 const AssetManager& Scene::asset_manager() const {
     return asset_manager_;
+}
+
+std::vector<Scene::PendingModelInstance>
+Scene::take_pending_model_instances() {
+    std::vector<PendingModelInstance> result =
+        std::move(pending_model_instances_);
+    pending_model_instances_.clear();
+    return result;
+}
+
+void Scene::mark_model_missing(PendingModelInstance instance) {
+    const auto found = std::find_if(
+        missing_model_instances_.begin(), missing_model_instances_.end(),
+        [&](const MissingModelInstance& missing) {
+            return missing.model_ref.uuid == instance.model_ref.uuid &&
+                missing.name == instance.name;
+        });
+    if (found == missing_model_instances_.end())
+        missing_model_instances_.push_back(std::move(instance));
+}
+
+void Scene::retry_missing_models() {
+    std::vector<MissingModelInstance> still_missing;
+    for (MissingModelInstance& missing : missing_model_instances_) {
+        if (asset_manager_.artifact_registry().contains_uuid(
+                missing.model_ref.uuid)) {
+            pending_model_instances_.push_back(std::move(missing));
+        } else {
+            still_missing.push_back(std::move(missing));
+        }
+    }
+    missing_model_instances_ = std::move(still_missing);
+}
+
+const std::vector<Scene::MissingModelInstance>&
+Scene::missing_model_instances() const {
+    return missing_model_instances_;
 }
 
 void Scene::refresh_material_references() {
@@ -454,9 +607,14 @@ void Scene::refresh_material_references() {
 }
 
 void Scene::clear() {
-    if (!render_objects_.empty() && device_ != VK_NULL_HANDLE) {
+    if ((!render_objects_.empty() || !model_instances_.empty()) &&
+        device_ != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(device_);
     }
+
+    model_instances_.clear();
+    pending_model_instances_.clear();
+    missing_model_instances_.clear();
 
     for (RenderObject& object : render_objects_) {
         destroy_render_object(object);

@@ -5,6 +5,7 @@
 #include "MaterialAsset.h"
 #include "registry/AssetRegistry.h"
 #include "registry/AssetRegistryDiff.h"
+#include "artifact/PersistentArtifactRegistry.h"
 #include "../scene/MeshAsset.h"
 
 #include <map>
@@ -30,6 +31,8 @@ public:
     void reload_material_assets();
     const nexus::assets::AssetRegistry& asset_registry() const;
     const nexus::assets::AssetRegistry& artifact_registry() const;
+    const nexus::assets::PersistentArtifactRegistry&
+        persistent_artifact_registry() const;
     const std::vector<nexus::assets::AssetRegistryChange>&
         last_asset_registry_changes() const;
 
@@ -47,5 +50,6 @@ private:
     std::map<std::string, std::shared_ptr<MaterialAsset>> material_assets_;
     nexus::assets::AssetRegistry asset_registry_;
     nexus::assets::AssetRegistry artifact_registry_;
+    nexus::assets::PersistentArtifactRegistry persistent_artifact_registry_;
     std::vector<nexus::assets::AssetRegistryChange> last_asset_registry_changes_;
 };

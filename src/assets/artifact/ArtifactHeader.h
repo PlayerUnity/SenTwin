@@ -14,6 +14,10 @@ inline constexpr std::array<char, 8> kArtifactMagic{
 inline constexpr uint32_t kArtifactEndianMarker = 0x01020304u;
 inline constexpr uint16_t kArtifactHeaderVersion = 1;
 inline constexpr uint32_t kArtifactHeaderSizeV1 = 100;
+inline constexpr uint32_t kJsonArtifactFormatVersion = 1;
+inline constexpr uint32_t kBinaryArtifactFormatVersion = 2;
+inline constexpr uint32_t kMeshArtifactFormatVersion = 5;
+inline constexpr uint32_t kTextureArtifactFormatVersion = 3;
 
 struct ArtifactHeader {
     uint16_t header_version = 0;
