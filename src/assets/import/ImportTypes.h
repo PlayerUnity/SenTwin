@@ -78,6 +78,7 @@ struct ImportStatistics {
     uint32_t submesh_count = 0;
     uint32_t chunk_count = 0;
     uint32_t lod_count = 0;
+    uint32_t meshlet_count = 0;
     uint64_t vertex_count = 0;
     uint64_t index_count = 0;
     uint32_t material_count = 0;

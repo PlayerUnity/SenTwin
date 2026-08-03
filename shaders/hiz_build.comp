@@ -17,6 +17,10 @@ void main() {
     if (target.x >= constants.target_width ||
         target.y >= constants.target_height) return;
 
+    // The renderer uses conventional depth with VK_COMPARE_OP_LESS.
+    // A conservative occlusion pyramid must therefore keep the farthest
+    // (maximum) depth covered by each texel. Keeping the minimum depth
+    // causes a single near pixel to falsely hide an entire large bound.
     float maximum_depth = 0.0;
     if (constants.source_mip < 0) {
         ivec2 source_size = textureSize(source_depth, 0);

@@ -11,7 +11,8 @@ bool content_metadata_changed(
     const nexus::assets::AssetRegistryEntry& current) {
     return previous.type != current.type ||
         previous.file_size != current.file_size ||
-        previous.last_write_time != current.last_write_time;
+        previous.last_write_time != current.last_write_time ||
+        previous.missing != current.missing;
 }
 
 } // namespace

@@ -5,7 +5,9 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace nexus::assets {
 
@@ -16,7 +18,9 @@ inline constexpr uint16_t kArtifactHeaderVersion = 1;
 inline constexpr uint32_t kArtifactHeaderSizeV1 = 100;
 inline constexpr uint32_t kJsonArtifactFormatVersion = 1;
 inline constexpr uint32_t kBinaryArtifactFormatVersion = 2;
-inline constexpr uint32_t kMeshArtifactFormatVersion = 5;
+inline constexpr uint32_t kLegacyMeshArtifactFormatVersion = 6;
+inline constexpr uint32_t kMeshArtifactFormatVersion = 8;
+inline constexpr uint32_t kGpuMeshArtifactLayoutVersion = 4;
 inline constexpr uint32_t kTextureArtifactFormatVersion = 3;
 
 struct ArtifactHeader {
@@ -38,6 +42,48 @@ struct ArtifactIdentity {
     std::string uuid;
     std::string name;
 };
+
+struct ArtifactFileReadMetrics {
+    uint64_t file_open_count = 0;
+    uint64_t read_call_count = 0;
+    uint64_t read_bytes = 0;
+    double file_read_milliseconds = 0.0;
+    bool cache_hit = false;
+};
+
+struct ArtifactFileSnapshot {
+    std::filesystem::path path;
+    uint64_t file_size = 0;
+    std::filesystem::file_time_type last_write_time{};
+    std::array<uint8_t, 32> content_hash{};
+    std::shared_ptr<const std::vector<uint8_t>> bytes;
+};
+
+bool acquire_artifact_file_snapshot(
+    const std::filesystem::path& path,
+    ArtifactFileSnapshot& snapshot,
+    ArtifactFileReadMetrics* metrics = nullptr,
+    std::string* error = nullptr);
+
+bool read_artifact_identity(
+    const ArtifactFileSnapshot& snapshot,
+    ArtifactIdentity& identity,
+    std::string* error = nullptr);
+
+bool artifact_range_checksum_cached(
+    const ArtifactFileSnapshot& snapshot,
+    uint64_t offset,
+    uint64_t size,
+    uint32_t checksum);
+
+void cache_artifact_range_checksum(
+    const ArtifactFileSnapshot& snapshot,
+    uint64_t offset,
+    uint64_t size,
+    uint32_t checksum);
+
+void invalidate_artifact_file_cache(
+    const std::filesystem::path& path);
 
 bool read_artifact_identity(
     const std::filesystem::path& path,

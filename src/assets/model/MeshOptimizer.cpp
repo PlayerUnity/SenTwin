@@ -112,6 +112,11 @@ void build_meshlets(
     }
 }
 
+struct SimplifyVertexAttributes {
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    glm::vec2 texcoord{0.0f};
+};
+
 } // namespace
 
 namespace nexus::assets {
@@ -216,6 +221,23 @@ bool optimize_mesh_and_build_chunks(
 
     mesh.lod_indices.clear();
     if (settings.generate_lods) {
+        std::vector<SimplifyVertexAttributes> simplify_attributes(
+            vertex_count);
+        const MeshVertexStreams& streams = mesh.geometry.vertices;
+        for (size_t vertex = 0; vertex < vertex_count; ++vertex) {
+            if (!streams.normals.empty()) {
+                simplify_attributes[vertex].normal =
+                    streams.normals[vertex];
+            }
+            if (!streams.texcoord0.empty()) {
+                simplify_attributes[vertex].texcoord =
+                    streams.texcoord0[vertex];
+            }
+        }
+        constexpr float attribute_weights[] = {
+            0.5f, 0.5f, 0.5f,
+            1.0f, 1.0f,
+        };
         for (MeshChunk& chunk : mesh.chunks) {
             chunk.lods.clear();
             const uint32_t lod0_first =
@@ -244,13 +266,19 @@ bool optimize_mesh_and_build_chunks(
 
                 std::vector<uint32_t> simplified(chunk.index_count);
                 float result_error = 0.0f;
-                const size_t result_count = meshopt_simplify(
+                const size_t result_count =
+                    meshopt_simplifyWithAttributes(
                     simplified.data(),
                     indices.data() + chunk.first_index,
                     chunk.index_count,
                     &positions.front().x,
                     vertex_count,
                     sizeof(glm::vec3),
+                    &simplify_attributes.front().normal.x,
+                    sizeof(SimplifyVertexAttributes),
+                    attribute_weights,
+                    std::size(attribute_weights),
+                    nullptr,
                     target_count,
                     settings.lod_target_error,
                     0,

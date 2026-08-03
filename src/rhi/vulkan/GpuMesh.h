@@ -2,6 +2,7 @@
 
 #include "GpuBuffer.h"
 #include "GpuUploadQueue.h"
+#include "VulkanBufferPagePool.h"
 #include "../../VulkanMesh.h"
 #include "../../assets/model/ModelMeshAsset.h"
 
@@ -20,6 +21,12 @@ struct GpuSubMesh {
 };
 
 struct GpuMeshChunk {
+    enum class ResidencyState : uint8_t {
+        Unloaded,
+        Uploading,
+        Resident,
+        Failed,
+    };
     struct Meshlet {
         uint32_t first_index = 0;
         uint32_t index_count = 0;
@@ -35,6 +42,12 @@ struct GpuMeshChunk {
     uint32_t unique_vertex_count = 0;
     AssetHandle material_ref;
     Aabb bounds;
+    GpuBufferRange vertex_range;
+    GpuBufferRange index_range;
+    GpuBufferRange meshlet_range;
+    GpuBufferRange meshlet_vertex_remap_range;
+    GpuBufferRange meshlet_primitive_range;
+    ResidencyState residency = ResidencyState::Unloaded;
     struct Lod {
         uint32_t level = 0;
         uint32_t first_index = 0;
@@ -43,6 +56,13 @@ struct GpuMeshChunk {
         std::vector<Meshlet> meshlets;
     };
     std::vector<Lod> lods;
+};
+
+struct GpuMeshChunkReleaseResult {
+    uint32_t range_count = 0;
+    uint64_t bytes = 0;
+
+    bool released_anything() const { return range_count != 0; }
 };
 
 class GpuMesh {
@@ -64,6 +84,7 @@ public:
         VkPhysicalDevice physical_device,
         VkDevice device,
         GpuUploadQueue& upload_queue,
+        VulkanBufferPagePool& page_pool,
         const nexus::assets::MeshAsset& cpu_mesh,
         std::string* error = nullptr);
     void destroy();
@@ -87,36 +108,71 @@ public:
     const std::string& name() const { return name_; }
     uint32_t vertex_count() const { return vertex_count_; }
     uint32_t index_count() const { return index_count_; }
+    uint32_t texcoord_set_count() const {
+        return texcoord_set_count_;
+    }
     const std::vector<GpuSubMesh>& submeshes() const { return submeshes_; }
     const std::vector<GpuMeshChunk>& chunks() const { return chunks_; }
     bool valid() const;
     bool upload_complete() const;
     bool upload_failed() const;
     std::string upload_error() const;
+    bool validate_chunk_ranges(
+        size_t chunk_index,
+        std::string* error = nullptr) const;
     bool set_chunk_resident(
         size_t chunk_index,
         bool resident,
         VkPhysicalDevice physical_device,
         VkDevice device,
         GpuUploadQueue& upload_queue,
-        std::string* error = nullptr);
+        std::string* error = nullptr,
+        GpuMeshChunkReleaseResult* release_result = nullptr);
     bool chunk_resident(size_t chunk_index) const;
+    bool lod_resident(
+        size_t chunk_index,
+        size_t lod_level) const;
+    bool lod_failed(
+        size_t chunk_index,
+        size_t lod_level) const;
     uint64_t chunk_gpu_bytes(size_t chunk_index) const;
+    uint64_t complete_gpu_payload_bytes() const;
+    uint32_t chunk_allocation_count(size_t chunk_index) const;
     bool uses_chunk_resources() const { return !chunk_resources_.empty(); }
+    bool staged_outline() const { return staged_outline_; }
+    bool full_detail_ready() const;
+    uint32_t request_full_detail(
+        uint32_t chunk_budget,
+        GpuUploadQueue& upload_queue,
+        std::string* error = nullptr);
 
 private:
     struct ChunkResource;
+    bool allocate_and_upload_chunk(
+        size_t chunk_index,
+        GpuUploadQueue& upload_queue,
+        std::string* error);
+    void update_chunk_upload_state(size_t chunk_index) const;
+    bool begin_chunk_detail_upgrade(
+        size_t chunk_index,
+        GpuUploadQueue& upload_queue,
+        std::string* error);
+    void update_chunk_detail_upgrade(size_t chunk_index) const;
+    GpuMeshChunkReleaseResult release_chunk_ranges(size_t chunk_index);
     AssetHandle source_handle_;
     std::string name_;
     GpuBuffer vertex_buffer_;
     GpuBuffer index_buffer_;
+    VulkanBufferPagePool* page_pool_ = nullptr;
     uint32_t vertex_count_ = 0;
     uint32_t index_count_ = 0;
+    uint32_t texcoord_set_count_ = 1;
     std::vector<GpuSubMesh> submeshes_;
-    std::vector<GpuMeshChunk> chunks_;
+    mutable std::vector<GpuMeshChunk> chunks_;
     std::vector<std::shared_ptr<ChunkResource>> chunk_resources_;
     std::shared_ptr<GpuUploadTicket> vertex_upload_;
     std::shared_ptr<GpuUploadTicket> index_upload_;
+    bool staged_outline_ = false;
 };
 
 class GpuMeshUploader {

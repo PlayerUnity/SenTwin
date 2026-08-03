@@ -1,6 +1,8 @@
 #include "AssimpMeshImporter.h"
+#include "ModelTextureDependency.h"
 #include "../texture/TextureMipGenerator.h"
 #include "../model/MeshOptimizer.h"
+#include "../../core/Utf8Path.h"
 
 #include <assimp/GltfMaterial.h>
 #include <assimp/Importer.hpp>
@@ -13,6 +15,7 @@
 #include <stb_image.h>
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
@@ -23,6 +26,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <system_error>
 #include <unordered_map>
@@ -49,10 +53,48 @@ std::string asset_name(const aiString& value, const std::string& fallback) {
     return name.empty() ? fallback : name;
 }
 
+nlohmann::json gltf_material_metadata(
+    const std::filesystem::path& path,
+    ModelSourceFormat format) {
+    try {
+        nlohmann::json root;
+        if (format == ModelSourceFormat::Gltf) {
+            std::ifstream input(path);
+            if (!input) return nlohmann::json::array();
+            input >> root;
+        } else if (format == ModelSourceFormat::Glb) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input) return nlohmann::json::array();
+            uint32_t header[3]{};
+            input.read(reinterpret_cast<char*>(header), sizeof(header));
+            if (!input || header[0] != 0x46546c67u)
+                return nlohmann::json::array();
+            while (input) {
+                uint32_t chunk[2]{};
+                input.read(reinterpret_cast<char*>(chunk), sizeof(chunk));
+                if (!input) break;
+                std::string bytes(chunk[0], '\0');
+                input.read(bytes.data(), bytes.size());
+                if (!input) return nlohmann::json::array();
+                if (chunk[1] != 0x4e4f534au) continue;
+                while (!bytes.empty() &&
+                       (bytes.back() == '\0' || bytes.back() == ' '))
+                    bytes.pop_back();
+                root = nlohmann::json::parse(bytes);
+                break;
+            }
+        }
+        return root.value("materials", nlohmann::json::array());
+    } catch (...) {
+        return nlohmann::json::array();
+    }
+}
+
 std::string normalized_path_string(const std::filesystem::path& path) {
     std::error_code error;
     const std::filesystem::path canonical = std::filesystem::weakly_canonical(path, error);
-    std::string value = (error ? path.lexically_normal() : canonical).generic_string();
+    std::string value = nexus::core::path_to_utf8(
+        error ? path.lexically_normal() : canonical);
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char character) {
         return static_cast<char>(std::tolower(character));
     });
@@ -145,8 +187,57 @@ bool is_canonical_target(const AssetCoordinateSystem& target) {
         target.meters_per_unit == 1.0f;
 }
 
-unsigned int postprocess_flags(const MeshImportSettings& settings) {
+std::optional<double> numeric_metadata(
+    const aiScene& scene,
+    std::string_view key) {
+    if (!scene.mMetaData) return std::nullopt;
+    for (unsigned int index = 0;
+         index < scene.mMetaData->mNumProperties;
+         ++index) {
+        if (scene.mMetaData->mKeys[index].C_Str() != key)
+            continue;
+        const aiMetadataEntry& entry =
+            scene.mMetaData->mValues[index];
+        if (!entry.mData) return std::nullopt;
+        switch (entry.mType) {
+        case AI_FLOAT:
+            return static_cast<double>(
+                *static_cast<const float*>(entry.mData));
+        case AI_DOUBLE:
+            return *static_cast<const double*>(entry.mData);
+        case AI_INT32:
+            return static_cast<double>(
+                *static_cast<const int32_t*>(entry.mData));
+        case AI_UINT32:
+            return static_cast<double>(
+                *static_cast<const uint32_t*>(entry.mData));
+        case AI_INT64:
+            return static_cast<double>(
+                *static_cast<const int64_t*>(entry.mData));
+        case AI_UINT64:
+            return static_cast<double>(
+                *static_cast<const uint64_t*>(entry.mData));
+        default:
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+unsigned int postprocess_flags(
+    const MeshImportSettings& settings,
+    ModelSourceFormat source_format) {
     unsigned int flags = aiProcess_SortByPType;
+    // Assimp exposes imported texture coordinates using its conventional
+    // bottom-left image origin for FBX/OBJ and also for its glTF importer.
+    // Nexus uploads decoded image rows unchanged, so Vulkan samples them with
+    // a top-left origin. Normalize every supported source format here.
+    if (source_format == ModelSourceFormat::Fbx ||
+        source_format == ModelSourceFormat::Obj ||
+        source_format == ModelSourceFormat::Gltf ||
+        source_format == ModelSourceFormat::Glb) {
+        flags |= aiProcess_FlipUVs;
+    }
     if (settings.triangulate) {
         flags |= aiProcess_Triangulate;
     }
@@ -182,11 +273,22 @@ float source_scale_in_meters(
         return settings.source_unit_scale;
     }
 
-    double unit_scale_centimeters = 0.0;
-    if (scene.mMetaData &&
-        scene.mMetaData->Get("UnitScaleFactor", unit_scale_centimeters) &&
-        std::isfinite(unit_scale_centimeters) && unit_scale_centimeters > 0.0) {
-        return static_cast<float>(unit_scale_centimeters * 0.01);
+    const std::optional<double> unit_scale_centimeters =
+        numeric_metadata(scene, "UnitScaleFactor");
+    if (unit_scale_centimeters &&
+        std::isfinite(*unit_scale_centimeters) &&
+        *unit_scale_centimeters > 0.0) {
+        const float meters_per_unit =
+            static_cast<float>(*unit_scale_centimeters * 0.01);
+        result.add_message(
+            ImportSeverity::Info,
+            "Assimp.UnitScaleApplied",
+            "Source UnitScaleFactor=" +
+                std::to_string(*unit_scale_centimeters) +
+                " centimeters per unit; Nexus scale=" +
+                std::to_string(meters_per_unit) +
+                " meters per unit");
+        return meters_per_unit;
     }
 
     result.add_message(
@@ -258,7 +360,7 @@ bool decode_texture(
     std::filesystem::path& resolved_path,
     std::string& error) {
     if (const aiTexture* embedded = scene.GetEmbeddedTexture(texture_path.C_Str())) {
-        resolved_path = std::filesystem::path(texture_path.C_Str());
+        resolved_path = std::filesystem::u8path(texture_path.C_Str());
         if (embedded->mHeight == 0) {
             if (embedded->mWidth > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
                 error = "embedded compressed texture is too large";
@@ -283,22 +385,43 @@ bool decode_texture(
         return true;
     }
 
-    std::filesystem::path relative = std::filesystem::u8path(texture_path.C_Str());
-    resolved_path = relative.is_absolute() ? relative : model_path.parent_path() / relative;
-    resolved_path = resolved_path.lexically_normal();
-    const std::string native_path = resolved_path.string();
-    int channels = 0;
-    stbi_uc* decoded = stbi_load(
-        native_path.c_str(), &output.width, &output.height, &channels, STBI_rgb_alpha);
-    if (!decoded) {
-        error = stbi_failure_reason() ? stbi_failure_reason() : "unknown image decode error";
+    const std::filesystem::path referenced =
+        std::filesystem::u8path(texture_path.C_Str());
+    std::ifstream image_file;
+    for (const std::filesystem::path& candidate :
+         nexus::assets::model_texture_dependency_candidates(
+             model_path, referenced)) {
+        image_file.open(
+            candidate, std::ios::binary | std::ios::ate);
+        if (image_file) {
+            resolved_path = candidate;
+            break;
+        }
+        image_file.clear();
+    }
+    if (!image_file) {
+        error = "cannot open texture file";
         return false;
     }
-    const size_t size = static_cast<size_t>(output.width) * output.height * 4;
-    output.rgba.resize(size);
-    std::memcpy(output.rgba.data(), decoded, size);
-    stbi_image_free(decoded);
-    return true;
+    const std::streamoff image_size = image_file.tellg();
+    if (image_size <= 0 ||
+        image_size > std::numeric_limits<int>::max()) {
+        error = "texture file is empty or too large";
+        return false;
+    }
+    image_file.seekg(0, std::ios::beg);
+    std::vector<stbi_uc> encoded(static_cast<size_t>(image_size));
+    if (!image_file.read(
+            reinterpret_cast<char*>(encoded.data()),
+            static_cast<std::streamsize>(encoded.size()))) {
+        error = "cannot read texture file";
+        return false;
+    }
+    return decode_image_memory(
+        encoded.data(),
+        static_cast<int>(encoded.size()),
+        output,
+        error);
 }
 
 class ImportConverter {
@@ -310,7 +433,9 @@ public:
         ModelImportResult& result,
         float unit_scale)
         : scene_(scene), source_path_(source_path), settings_(settings),
-          result_(result), unit_scale_(unit_scale) {}
+          result_(result), unit_scale_(unit_scale),
+          gltf_materials_(gltf_material_metadata(
+              source_path, result.source_format)) {}
 
     bool convert() {
         if (settings_.import_materials) {
@@ -319,10 +444,10 @@ public:
         if (!convert_meshes()) {
             return false;
         }
-
         result_.model = std::make_shared<ModelAsset>();
         result_.model->handle.uuid = deterministic_uuid(source_path_, "model", "root");
-        result_.model->name = source_path_.stem().string();
+        result_.model->name =
+            nexus::core::path_to_utf8(source_path_.stem());
         if (result_.model->name.empty()) {
             result_.model->name = "Imported Model";
         }
@@ -422,41 +547,25 @@ private:
             if (source.Get(AI_MATKEY_GLTF_ALPHACUTOFF, value) == AI_SUCCESS) {
                 material->alpha_cutoff = std::clamp(value, 0.0f, 1.0f);
             }
+            if (material_index < gltf_materials_.size()) {
+                const auto& metadata = gltf_materials_[material_index];
+                if (metadata.contains("normalTexture")) {
+                    material->normal_scale = std::max(
+                        0.0f,
+                        metadata["normalTexture"].value(
+                            "scale", material->normal_scale));
+                }
+                if (metadata.contains("occlusionTexture")) {
+                    material->occlusion_strength = std::clamp(
+                        metadata["occlusionTexture"].value(
+                            "strength",
+                            material->occlusion_strength),
+                        0.0f, 1.0f);
+                }
+            }
 
             if (settings_.import_textures) {
-                add_texture_binding(source, aiTextureType_BASE_COLOR,
-                    aiTextureType_DIFFUSE, MaterialTextureSemantic::BaseColor, *material);
-                add_texture_binding(source, aiTextureType_NORMAL_CAMERA,
-                    aiTextureType_NORMALS, MaterialTextureSemantic::Normal, *material);
-                if (!material->texture(MaterialTextureSemantic::Normal)) {
-                    add_texture_binding(source, aiTextureType_HEIGHT,
-                        aiTextureType_NONE, MaterialTextureSemantic::Height, *material);
-                }
-                add_texture_binding(source, aiTextureType_METALNESS,
-                    aiTextureType_NONE, MaterialTextureSemantic::Metallic, *material);
-                add_texture_binding(source, aiTextureType_DIFFUSE_ROUGHNESS,
-                    aiTextureType_NONE, MaterialTextureSemantic::Roughness, *material);
-                add_texture_binding(source, aiTextureType_AMBIENT_OCCLUSION,
-                    aiTextureType_LIGHTMAP, MaterialTextureSemantic::Occlusion, *material);
-                add_texture_binding(source, aiTextureType_EMISSION_COLOR,
-                    aiTextureType_EMISSIVE, MaterialTextureSemantic::Emissive, *material);
-
-                // Assimp exposes glTF's packed metallic-roughness image through both semantics.
-                auto* metallic = find_binding(*material, MaterialTextureSemantic::Metallic);
-                auto* roughness = find_binding(*material, MaterialTextureSemantic::Roughness);
-                if (metallic && roughness && metallic->texture_ref == roughness->texture_ref) {
-                    MaterialTextureBinding packed = *metallic;
-                    packed.semantic = MaterialTextureSemantic::MetallicRoughness;
-                    packed.channels = {
-                        TextureComponent::One,
-                        TextureComponent::Green,
-                        TextureComponent::Blue,
-                        TextureComponent::One,
-                    };
-                    erase_binding(*material, MaterialTextureSemantic::Metallic);
-                    erase_binding(*material, MaterialTextureSemantic::Roughness);
-                    material->textures.push_back(packed);
-                }
+                convert_material_textures(source, *material);
             }
 
             std::string validation_error;
@@ -480,6 +589,279 @@ private:
         std::erase_if(material.textures, [semantic](const MaterialTextureBinding& binding) {
             return binding.semantic == semantic;
         });
+    }
+
+    void convert_material_textures(
+        const aiMaterial& source,
+        MaterialAsset& material) {
+        const ModelSourceFormat format = result_.source_format;
+        if (format == ModelSourceFormat::Gltf ||
+            format == ModelSourceFormat::Glb) {
+            add_texture_binding(
+                source, aiTextureType_BASE_COLOR,
+                aiTextureType_DIFFUSE,
+                MaterialTextureSemantic::BaseColor, material);
+            add_texture_binding(
+                source, aiTextureType_NORMAL_CAMERA,
+                aiTextureType_NORMALS,
+                MaterialTextureSemantic::Normal, material);
+            add_texture_binding(
+                source, aiTextureType_GLTF_METALLIC_ROUGHNESS,
+                aiTextureType_NONE,
+                MaterialTextureSemantic::MetallicRoughness, material);
+            // Older Assimp builds may expose the same glTF image through the
+            // two generic PBR slots instead of the dedicated slot.
+            if (!material.texture(
+                    MaterialTextureSemantic::MetallicRoughness)) {
+                add_texture_binding(
+                    source, aiTextureType_METALNESS,
+                    aiTextureType_NONE,
+                    MaterialTextureSemantic::Metallic, material);
+                add_texture_binding(
+                    source, aiTextureType_DIFFUSE_ROUGHNESS,
+                    aiTextureType_NONE,
+                    MaterialTextureSemantic::Roughness, material);
+                combine_shared_metallic_roughness(material);
+            }
+            add_texture_binding(
+                source, aiTextureType_AMBIENT_OCCLUSION,
+                aiTextureType_LIGHTMAP,
+                MaterialTextureSemantic::Occlusion, material);
+            add_texture_binding(
+                source, aiTextureType_EMISSION_COLOR,
+                aiTextureType_EMISSIVE,
+                MaterialTextureSemantic::Emissive, material);
+        } else {
+            const bool legacy_obj = format == ModelSourceFormat::Obj;
+            add_texture_binding(
+                source,
+                legacy_obj
+                    ? aiTextureType_DIFFUSE
+                    : aiTextureType_BASE_COLOR,
+                legacy_obj
+                    ? aiTextureType_BASE_COLOR
+                    : aiTextureType_DIFFUSE,
+                MaterialTextureSemantic::BaseColor, material);
+            add_texture_binding(
+                source, aiTextureType_NORMALS,
+                aiTextureType_NORMAL_CAMERA,
+                MaterialTextureSemantic::Normal, material);
+            if (!material.texture(MaterialTextureSemantic::Normal)) {
+                add_texture_binding(
+                    source, aiTextureType_HEIGHT,
+                    aiTextureType_NONE,
+                    MaterialTextureSemantic::Height, material);
+            }
+            add_texture_binding(
+                source, aiTextureType_METALNESS,
+                aiTextureType_NONE,
+                MaterialTextureSemantic::Metallic, material);
+            add_texture_binding(
+                source, aiTextureType_DIFFUSE_ROUGHNESS,
+                aiTextureType_NONE,
+                MaterialTextureSemantic::Roughness, material);
+            combine_shared_metallic_roughness(material);
+            add_texture_binding(
+                source, aiTextureType_AMBIENT_OCCLUSION,
+                aiTextureType_LIGHTMAP,
+                MaterialTextureSemantic::Occlusion, material);
+            add_texture_binding(
+                source, aiTextureType_EMISSION_COLOR,
+                aiTextureType_EMISSIVE,
+                MaterialTextureSemantic::Emissive, material);
+            apply_legacy_opacity_texture(source, material);
+        }
+        result_.add_message(
+            ImportSeverity::Info,
+            "Assimp.MaterialTextureMapping",
+            std::string("Mapped ") +
+                std::to_string(material.textures.size()) +
+                " texture semantic(s) using " +
+                model_source_format_name(format) + " rules",
+            material.name);
+    }
+
+    void combine_shared_metallic_roughness(MaterialAsset& material) {
+        auto* metallic = find_binding(
+            material, MaterialTextureSemantic::Metallic);
+        auto* roughness = find_binding(
+            material, MaterialTextureSemantic::Roughness);
+        if (!metallic || !roughness ||
+            metallic->texture_ref != roughness->texture_ref)
+            return;
+        MaterialTextureBinding packed = *metallic;
+        packed.semantic = MaterialTextureSemantic::MetallicRoughness;
+        packed.channels = {
+            TextureComponent::One,
+            TextureComponent::Green,
+            TextureComponent::Blue,
+            TextureComponent::One};
+        erase_binding(material, MaterialTextureSemantic::Metallic);
+        erase_binding(material, MaterialTextureSemantic::Roughness);
+        material.textures.push_back(std::move(packed));
+    }
+
+    void apply_legacy_opacity_texture(
+        const aiMaterial& source,
+        MaterialAsset& material) {
+        if (source.GetTextureCount(aiTextureType_OPACITY) == 0)
+            return;
+        aiString path;
+        aiTextureMapping mapping = aiTextureMapping_UV;
+        unsigned int uv_index = 0;
+        float blend = 1.0f;
+        aiTextureOp operation = aiTextureOp_Multiply;
+        std::array<aiTextureMapMode, 3> modes{
+            aiTextureMapMode_Wrap,
+            aiTextureMapMode_Wrap,
+            aiTextureMapMode_Wrap};
+        if (source.GetTexture(
+                aiTextureType_OPACITY, 0, &path, &mapping,
+                &uv_index, &blend, &operation, modes.data()) !=
+                AI_SUCCESS ||
+            mapping != aiTextureMapping_UV)
+            return;
+        DecodedImage opacity;
+        std::filesystem::path resolved_path;
+        std::string decode_error;
+        if (!decode_texture(
+                scene_, source_path_, path,
+                opacity, resolved_path, decode_error)) {
+            result_.add_message(
+                ImportSeverity::Warning,
+                "Assimp.OpacityTextureDecodeFailed",
+                "Cannot decode Opacity texture '" +
+                    ai_string(path) + "': " + decode_error,
+                material.name);
+            return;
+        }
+
+        const MaterialTextureBinding* existing_binding =
+            material.texture(MaterialTextureSemantic::BaseColor);
+        std::shared_ptr<TextureAsset> existing_texture;
+        if (existing_binding) {
+            const auto found = std::find_if(
+                result_.textures.begin(),
+                result_.textures.end(),
+                [&](const auto& texture) {
+                    return texture &&
+                        texture->handle ==
+                            existing_binding->texture_ref;
+                });
+            if (found != result_.textures.end())
+                existing_texture = *found;
+        }
+        auto combined = existing_texture
+            ? std::make_shared<TextureAsset>(*existing_texture)
+            : std::make_shared<TextureAsset>();
+        combined->handle.uuid = deterministic_uuid(
+            source_path_, "texture",
+            material.handle.uuid + "|opacity|" + ai_string(path));
+        combined->name = material.name + " BaseColor+Opacity";
+        combined->usage = TextureUsage::Color;
+        combined->color_space = ColorSpace::Srgb;
+        combined->format = PixelFormat::Rgba8Srgb;
+        if (!existing_texture) {
+            combined->source_path = resolved_path;
+            combined->width =
+                static_cast<uint32_t>(opacity.width);
+            combined->height =
+                static_cast<uint32_t>(opacity.height);
+            combined->data.assign(
+                static_cast<size_t>(opacity.width) *
+                    opacity.height * 4,
+                std::byte{0xff});
+            combined->sampler.address_u =
+                address_mode(modes[0]);
+            combined->sampler.address_v =
+                address_mode(modes[1]);
+            combined->sampler.address_w =
+                address_mode(modes[2]);
+        } else {
+            combined->data.resize(
+                static_cast<size_t>(combined->width) *
+                combined->height * 4);
+        }
+        for (uint32_t y = 0; y < combined->height; ++y) {
+            const uint32_t source_y = std::min(
+                static_cast<uint32_t>(
+                    static_cast<uint64_t>(y) *
+                    opacity.height / combined->height),
+                static_cast<uint32_t>(opacity.height - 1));
+            for (uint32_t x = 0; x < combined->width; ++x) {
+                const uint32_t source_x = std::min(
+                    static_cast<uint32_t>(
+                        static_cast<uint64_t>(x) *
+                        opacity.width / combined->width),
+                    static_cast<uint32_t>(opacity.width - 1));
+                const size_t destination =
+                    (static_cast<size_t>(y) * combined->width + x) * 4;
+                const size_t source_pixel =
+                    (static_cast<size_t>(source_y) *
+                         opacity.width +
+                     source_x) * 4;
+                const uint32_t previous =
+                    std::to_integer<uint8_t>(
+                        combined->data[destination + 3]);
+                const uint32_t mask =
+                    std::to_integer<uint8_t>(
+                        opacity.rgba[source_pixel]);
+                combined->data[destination + 3] =
+                    static_cast<std::byte>(
+                        previous * mask / 255u);
+            }
+        }
+        combined->mip_levels.clear();
+        combined->mip_count = 1;
+        combined->mip_levels.push_back({
+            combined->width, combined->height,
+            1, 0, 0, 0, combined->data.size()});
+        std::string mip_error;
+        generate_texture_mips(*combined, &mip_error);
+
+        MaterialTextureBinding replacement;
+        if (existing_binding) replacement = *existing_binding;
+        replacement.semantic =
+            MaterialTextureSemantic::BaseColor;
+        replacement.texture_ref = combined->handle;
+        if (!existing_binding) replacement.texcoord_set = uv_index;
+        erase_binding(
+            material, MaterialTextureSemantic::BaseColor);
+        material.textures.push_back(std::move(replacement));
+        result_.textures.push_back(std::move(combined));
+        material.alpha_mode = AlphaMode::Blend;
+        result_.add_message(
+            ImportSeverity::Info,
+            "Assimp.OpacityTextureMerged",
+            "Merged legacy Opacity texture into Base Color alpha",
+            material.name);
+    }
+
+    std::optional<float> texture_scalar_property(
+        const aiMaterial& source,
+        const char* key,
+        std::initializer_list<aiTextureType> preferred_types) const {
+        for (unsigned int index = 0;
+             index < source.mNumProperties;
+             ++index) {
+            const aiMaterialProperty* property =
+                source.mProperties[index];
+            if (!property || ai_string(property->mKey) != key)
+                continue;
+            const bool preferred = std::find(
+                preferred_types.begin(),
+                preferred_types.end(),
+                static_cast<aiTextureType>(property->mSemantic)) !=
+                preferred_types.end();
+            if (!preferred ||
+                property->mType != aiPTI_Float ||
+                property->mDataLength < sizeof(float))
+                continue;
+            float value = 0.0f;
+            std::memcpy(&value, property->mData, sizeof(float));
+            if (std::isfinite(value)) return value;
+        }
+        return std::nullopt;
     }
 
     void add_texture_binding(
@@ -525,6 +907,28 @@ private:
         }
 
         const bool srgb = texture_is_srgb(semantic);
+        TextureFilter min_filter = TextureFilter::Linear;
+        TextureFilter mag_filter = TextureFilter::Linear;
+        if (result_.source_format == ModelSourceFormat::Gltf ||
+            result_.source_format == ModelSourceFormat::Glb) {
+            int filter = 0;
+            if (source.Get(
+                    AI_MATKEY_GLTF_MAPPINGFILTER_MAG(selected, 0),
+                    filter) == AI_SUCCESS) {
+                mag_filter = filter == 9728
+                    ? TextureFilter::Nearest
+                    : TextureFilter::Linear;
+            }
+            if (source.Get(
+                    AI_MATKEY_GLTF_MAPPINGFILTER_MIN(selected, 0),
+                    filter) == AI_SUCCESS) {
+                min_filter =
+                    filter == 9728 || filter == 9984 ||
+                        filter == 9986
+                    ? TextureFilter::Nearest
+                    : TextureFilter::Linear;
+            }
+        }
         bool packed_metallic_roughness = false;
         if (semantic == MaterialTextureSemantic::Metallic ||
             semantic == MaterialTextureSemantic::Roughness) {
@@ -539,7 +943,13 @@ private:
             ? TextureUsage::MetallicRoughness
             : texture_usage(semantic);
         const std::string cache_key = ai_string(path) + "|" +
-            std::to_string(static_cast<int>(usage)) + "|" + (srgb ? "s" : "l");
+            std::to_string(static_cast<int>(usage)) + "|" +
+            (srgb ? "s" : "l") + "|sampler:" +
+            std::to_string(static_cast<int>(modes[0])) + "," +
+            std::to_string(static_cast<int>(modes[1])) + "," +
+            std::to_string(static_cast<int>(modes[2])) + "," +
+            std::to_string(static_cast<int>(min_filter)) + "," +
+            std::to_string(static_cast<int>(mag_filter));
         AssetHandle texture_handle;
         if (const auto found = texture_cache_.find(cache_key); found != texture_cache_.end()) {
             texture_handle = found->second;
@@ -557,7 +967,8 @@ private:
             }
             auto texture = std::make_shared<TextureAsset>();
             texture->handle.uuid = deterministic_uuid(source_path_, "texture", cache_key);
-            texture->name = resolved_path.filename().string();
+            texture->name =
+                nexus::core::path_to_utf8(resolved_path.filename());
             if (texture->name.empty()) texture->name = ai_string(path);
             if (texture->name.empty()) texture->name = "Embedded Texture";
             texture->source_path = resolved_path;
@@ -569,6 +980,8 @@ private:
             texture->sampler.address_u = address_mode(modes[0]);
             texture->sampler.address_v = address_mode(modes[1]);
             texture->sampler.address_w = address_mode(modes[2]);
+            texture->sampler.min_filter = min_filter;
+            texture->sampler.mag_filter = mag_filter;
             texture->data = std::move(decoded.rgba);
             texture->mip_levels.push_back(TextureMipLevel{
                 texture->width, texture->height, 1, 0, 0, 0, texture->data.size()});
@@ -600,6 +1013,10 @@ private:
         binding.texture_ref = texture_handle;
         binding.texcoord_set = uv_index;
         binding.strength = std::max(0.0f, blend);
+        if (semantic == MaterialTextureSemantic::Normal)
+            binding.strength = material.normal_scale;
+        else if (semantic == MaterialTextureSemantic::Occlusion)
+            binding.strength = material.occlusion_strength;
         aiUVTransform transform;
         if (source.Get(AI_MATKEY_UVTRANSFORM(selected, 0), transform) == AI_SUCCESS) {
             const float cosine = std::cos(transform.mRotation);
@@ -611,11 +1028,80 @@ private:
             };
         }
         if (semantic == MaterialTextureSemantic::Metallic) {
-            binding.channels.red = TextureComponent::Blue;
+            binding.channels.red = TextureComponent::Red;
         } else if (semantic == MaterialTextureSemantic::Roughness) {
-            binding.channels.red = TextureComponent::Green;
+            binding.channels.red = TextureComponent::Red;
+        } else if (
+            semantic == MaterialTextureSemantic::MetallicRoughness) {
+            binding.channels = {
+                TextureComponent::One,
+                TextureComponent::Green,
+                TextureComponent::Blue,
+                TextureComponent::One};
         } else if (semantic == MaterialTextureSemantic::Occlusion) {
             binding.channels.red = TextureComponent::Red;
+        }
+        if (result_.source_format == ModelSourceFormat::Gltf ||
+            result_.source_format == ModelSourceFormat::Glb) {
+            float semantic_strength = 1.0f;
+            bool found_strength = false;
+            if (semantic == MaterialTextureSemantic::Normal) {
+                for (const aiTextureType candidate : {
+                         selected,
+                         aiTextureType_NORMALS,
+                         aiTextureType_NORMAL_CAMERA}) {
+                    if (source.Get(
+                            AI_MATKEY_GLTF_TEXTURE_SCALE(candidate, 0),
+                            semantic_strength) == AI_SUCCESS) {
+                        found_strength = true;
+                        break;
+                    }
+                }
+                if (!found_strength) {
+                    if (const auto value = texture_scalar_property(
+                            source, "$tex.scale",
+                            {selected, aiTextureType_NORMALS,
+                             aiTextureType_NORMAL_CAMERA})) {
+                        semantic_strength = *value;
+                        found_strength = true;
+                    }
+                }
+            }
+            if (semantic == MaterialTextureSemantic::Normal &&
+                found_strength) {
+                material.normal_scale =
+                    std::max(0.0f, semantic_strength);
+                binding.strength = material.normal_scale;
+            } else if (semantic ==
+                       MaterialTextureSemantic::Occlusion) {
+                for (const aiTextureType candidate : {
+                         selected,
+                         aiTextureType_AMBIENT_OCCLUSION,
+                         aiTextureType_LIGHTMAP}) {
+                    if (source.Get(
+                            AI_MATKEY_GLTF_TEXTURE_STRENGTH(candidate, 0),
+                            semantic_strength) == AI_SUCCESS) {
+                        found_strength = true;
+                        break;
+                    }
+                }
+                if (!found_strength) {
+                    if (const auto value = texture_scalar_property(
+                            source, "$tex.strength",
+                            {selected,
+                             aiTextureType_AMBIENT_OCCLUSION,
+                             aiTextureType_LIGHTMAP})) {
+                        semantic_strength = *value;
+                        found_strength = true;
+                    }
+                }
+            }
+            if (semantic == MaterialTextureSemantic::Occlusion &&
+                found_strength) {
+                material.occlusion_strength =
+                    std::clamp(semantic_strength, 0.0f, 1.0f);
+                binding.strength = material.occlusion_strength;
+            }
         }
         material.textures.push_back(binding);
     }
@@ -648,6 +1134,47 @@ private:
                 vertices.colors0.reserve(source.mNumVertices);
             }
             bool repaired_vertex_attributes = false;
+            if (source.mMaterialIndex < material_handles_.size()) {
+                const AssetHandle& material_handle =
+                    material_handles_[source.mMaterialIndex];
+                const auto material = std::find_if(
+                    result_.materials.begin(),
+                    result_.materials.end(),
+                    [&](const auto& candidate) {
+                        return candidate &&
+                            candidate->handle == material_handle;
+                    });
+                if (material != result_.materials.end()) {
+                    for (const MaterialTextureBinding& binding :
+                         (*material)->textures) {
+                        const bool unsupported =
+                            binding.texcoord_set > 1;
+                        const bool missing_uv1 =
+                            binding.texcoord_set == 1 &&
+                            !source.HasTextureCoords(1);
+                        if (!unsupported && !missing_uv1) continue;
+                        const std::string warning_key =
+                            mesh->handle.uuid + "|" +
+                            std::to_string(binding.texcoord_set);
+                        if (!uv_warnings_.insert(
+                                warning_key).second)
+                            continue;
+                        result_.add_message(
+                            ImportSeverity::Warning,
+                            unsupported
+                                ? "Assimp.UnsupportedMaterialUvSet"
+                                : "Assimp.MissingMaterialUvSet",
+                            "Material texture references UV set " +
+                                std::to_string(binding.texcoord_set) +
+                                (unsupported
+                                    ? ", but Nexus currently supports only "
+                                      "UV0 and UV1; UV0 will be used"
+                                    : ", but the Mesh does not provide UV1; "
+                                      "UV0 will be used"),
+                            mesh->name);
+                    }
+                }
+            }
             for (unsigned int vertex = 0; vertex < source.mNumVertices; ++vertex) {
                 const glm::vec3 position =
                     to_glm(source.mVertices[vertex], unit_scale_);
@@ -686,7 +1213,8 @@ private:
                 }
                 if (source.HasTextureCoords(0)) {
                     glm::vec2 uv(
-                        source.mTextureCoords[0][vertex].x, source.mTextureCoords[0][vertex].y);
+                        source.mTextureCoords[0][vertex].x,
+                        source.mTextureCoords[0][vertex].y);
                     if (!finite(uv)) { uv = glm::vec2(0.0f); repaired_vertex_attributes = true; }
                     vertices.texcoord0.push_back(uv);
                 }
@@ -817,7 +1345,8 @@ private:
         ModelNode& node = result_.model->nodes.back();
         node.name = name;
         node.parent_index = parent;
-        node.local_transform = to_glm(source.mTransformation, unit_scale_);
+        node.local_transform = to_glm(
+            source.mTransformation, unit_scale_);
         node.source_node_path = path;
         node.mesh_refs.reserve(source.mNumMeshes);
         for (unsigned int local_mesh = 0; local_mesh < source.mNumMeshes; ++local_mesh) {
@@ -840,8 +1369,10 @@ private:
     ModelImportResult& result_;
     float unit_scale_ = 1.0f;
     bool has_bones_ = false;
+    nlohmann::json gltf_materials_ = nlohmann::json::array();
     std::vector<AssetHandle> mesh_handles_;
     std::vector<AssetHandle> material_handles_;
+    std::unordered_set<std::string> uv_warnings_;
     std::unordered_map<std::string, AssetHandle> texture_cache_;
 };
 
@@ -859,7 +1390,8 @@ bool AssimpMeshImporter::supports_extension(std::string_view extension) const {
 
 ModelSourceFormat AssimpMeshImporter::detect_format(
     const std::filesystem::path& source_path) const {
-    return model_source_format_from_extension(source_path.extension().string());
+    return model_source_format_from_extension(
+        nexus::core::path_to_utf8(source_path.extension()));
 }
 
 ModelImportResult AssimpMeshImporter::import(
@@ -893,7 +1425,8 @@ ModelImportResult AssimpMeshImporter::import(
         result.add_message(
             ImportSeverity::Error,
             "Assimp.SourceNotFound",
-            "Model source file does not exist or is not a regular file: " + source_path.string());
+            "Model source file does not exist or is not a regular file: " +
+                nexus::core::path_to_utf8(source_path));
         return result;
     }
     result.statistics.source_file_bytes = std::filesystem::file_size(source_path, filesystem_error);
@@ -916,7 +1449,9 @@ ModelImportResult AssimpMeshImporter::import(
         static_cast<int>(std::min(settings.max_bone_influences, kMaxSupportedBoneInfluences)));
 
     const auto parse_begin = std::chrono::steady_clock::now();
-    const aiScene* scene = importer.ReadFile(source_path.string(), postprocess_flags(settings));
+    const aiScene* scene = importer.ReadFile(
+        nexus::core::path_to_utf8(source_path),
+        postprocess_flags(settings, result.source_format));
     const auto parse_end = std::chrono::steady_clock::now();
     result.statistics.parse_milliseconds = elapsed_milliseconds(parse_begin, parse_end);
     if (!scene) {
@@ -934,9 +1469,15 @@ ModelImportResult AssimpMeshImporter::import(
             "Assimp marked the imported scene as incomplete");
     }
 
-    const float unit_scale = source_scale_in_meters(*scene, settings, result);
+    const float unit_scale =
+        source_scale_in_meters(*scene, settings, result);
     const auto convert_begin = std::chrono::steady_clock::now();
-    ImportConverter converter(*scene, source_path, settings, result, unit_scale);
+    ImportConverter converter(
+        *scene,
+        source_path,
+        settings,
+        result,
+        unit_scale);
     if (!converter.convert() || result.has_errors()) {
         const auto failed_at = std::chrono::steady_clock::now();
         result.statistics.convert_milliseconds = elapsed_milliseconds(convert_begin, failed_at);
@@ -960,6 +1501,10 @@ ModelImportResult AssimpMeshImporter::import(
         for (const MeshChunk& chunk : mesh->chunks) {
             result.statistics.lod_count +=
                 static_cast<uint32_t>(chunk.lods.size());
+            for (const MeshChunk::Lod& lod : chunk.lods) {
+                result.statistics.meshlet_count +=
+                    static_cast<uint32_t>(lod.meshlets.size());
+            }
         }
         result.statistics.vertex_count += mesh->geometry.vertices.vertex_count();
         result.statistics.index_count += mesh->geometry.indices.size();

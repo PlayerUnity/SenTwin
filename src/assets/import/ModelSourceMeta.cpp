@@ -1,4 +1,5 @@
 #include "ModelSourceMeta.h"
+#include "../../core/Utf8Path.h"
 
 #include "../AssetUuid.h"
 #include "../artifact/ArtifactHeader.h"
@@ -244,7 +245,9 @@ bool ModelSourceMeta::validate(std::string* error) const {
 
 std::filesystem::path model_meta_path(
     const std::filesystem::path& source_path) {
-    return std::filesystem::path(source_path.string() + ".meta");
+    std::filesystem::path result = source_path;
+    result += L".meta";
+    return result;
 }
 
 bool load_model_source_meta(
@@ -261,7 +264,8 @@ bool load_model_source_meta(
         file >> root;
         meta.version = root.value("version", 0u);
         meta.source_uuid = root.value("source_uuid", "");
-        meta.source_path = root.value("source_path", "");
+        meta.source_path = nexus::core::path_from_utf8(
+            root.value("source_path", ""));
         meta.importer = root.value("importer", "");
         meta.importer_version = root.value("importer_version", 0u);
         meta.source_hash = root.value("source_hash", "");
@@ -279,7 +283,8 @@ bool load_model_source_meta(
             root["dependencies"].is_array()) {
             for (const auto& value : root["dependencies"]) {
                 meta.dependencies.push_back({
-                    value.value("path", ""),
+                    nexus::core::path_from_utf8(
+                        value.value("path", "")),
                     value.value("hash", ""),
                     dependency_kind_from_name(
                         value.value("kind", "Texture"))
@@ -309,7 +314,7 @@ bool save_model_source_meta(
         nlohmann::json dependencies = nlohmann::json::array();
         for (const ModelDependencyHash& dependency : meta.dependencies) {
             dependencies.push_back({
-                {"path", dependency.path.generic_string()},
+                {"path", nexus::core::path_to_utf8(dependency.path)},
                 {"hash", dependency.hash},
                 {"kind", dependency_kind_name(dependency.kind)}
             });
@@ -317,7 +322,7 @@ bool save_model_source_meta(
         nlohmann::json root{
             {"version", meta.version},
             {"source_uuid", meta.source_uuid},
-            {"source_path", meta.source_path.generic_string()},
+            {"source_path", nexus::core::path_to_utf8(meta.source_path)},
             {"importer", meta.importer},
             {"importer_version", meta.importer_version},
             {"source_hash", meta.source_hash},
@@ -332,7 +337,8 @@ bool save_model_source_meta(
             {"material_artifact_uuids", meta.material_artifact_uuids},
             {"texture_artifact_uuids", meta.texture_artifact_uuids}
         };
-        const std::filesystem::path temporary = path.string() + ".tmp";
+        std::filesystem::path temporary = path;
+        temporary += L".tmp";
         std::ofstream file(temporary, std::ios::trunc);
         file << root.dump(2);
         file.close();

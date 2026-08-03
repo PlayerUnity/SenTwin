@@ -15,7 +15,9 @@ public:
         VkImageView depth_view);
     void recreate(VkExtent2D extent, VkImageView depth_view);
     void cleanup();
-    void record_build(VkCommandBuffer command_buffer);
+    void record_build(
+        VkCommandBuffer command_buffer,
+        uint32_t image_index);
 
     bool depth_history_valid() const { return depth_history_valid_; }
     void mark_depth_history_valid() { depth_history_valid_ = true; }
@@ -24,6 +26,9 @@ public:
     VkSampler sampler() const { return sampler_; }
     uint32_t mip_count() const { return mip_count_; }
     VkExtent2D extent() const { return extent_; }
+    double last_build_milliseconds() const {
+        return last_build_milliseconds_;
+    }
 
 private:
     void create_resources(VkImageView depth_view);
@@ -44,6 +49,10 @@ private:
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     bool image_initialized_ = false;
     bool depth_history_valid_ = false;
+    VkQueryPool timestamp_query_pool_ = VK_NULL_HANDLE;
+    std::vector<bool> timestamp_pending_;
+    float timestamp_period_nanoseconds_ = 1.0f;
+    double last_build_milliseconds_ = 0.0;
 };
 
 } // namespace nexus::rhi::vulkan

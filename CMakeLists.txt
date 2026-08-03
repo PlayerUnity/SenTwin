@@ -59,11 +59,14 @@ add_custom_target(CompileShaders DEPENDS ${SHADER_BINARIES})
 set(NEXUS_CORE_SOURCES
     src/core/Log.h
     src/core/Log.cpp
+    src/core/Utf8Path.h
     src/Camera.h
     src/Camera.cpp
 )
 
 set(NEXUS_EDITOR_SOURCES
+    src/editor/EditorSelection.h
+    src/editor/EditorSelection.cpp
     src/editor/EditorCamera.h
     src/editor/EditorCamera.cpp
     src/editor/EditorConsole.h
@@ -72,10 +75,18 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorProjectPanel.cpp
     src/editor/ModelImportJob.h
     src/editor/ModelImportJob.cpp
+    src/editor/ModelDeleteJob.h
+    src/editor/ModelDeleteJob.cpp
     src/editor/EditorLayer.h
     src/editor/EditorLayer.cpp
+    src/editor/EditorTheme.h
+    src/editor/EditorTheme.cpp
     src/editor/ImGuiLayer.h
     src/editor/ImGuiLayer.cpp
+    src/editor/ProjectDirectoryCache.h
+    src/editor/ProjectDirectoryCache.cpp
+    src/editor/ProjectAssetEventQueue.h
+    src/editor/ProjectAssetEventQueue.cpp
 )
 
 set(NEXUS_ASSET_SOURCES
@@ -108,6 +119,8 @@ set(NEXUS_ASSET_SOURCES
     src/assets/model/ModelAsset.cpp
     src/assets/texture/TextureAsset.h
     src/assets/texture/TextureAsset.cpp
+    src/assets/texture/DefaultTextureAssets.h
+    src/assets/texture/DefaultTextureAssets.cpp
     src/assets/material/CpuMaterialAsset.h
     src/assets/material/CpuMaterialAsset.cpp
     src/assets/import/ImportTypes.h
@@ -121,6 +134,10 @@ set(NEXUS_ASSET_SOURCES
     src/assets/import/ModelAssetDeletionService.cpp
     src/assets/AssetManager.h
     src/assets/AssetManager.cpp
+    src/assets/CpuAssetCache.h
+    src/assets/CpuAssetCache.cpp
+    src/assets/AssetLoadJob.h
+    src/assets/AssetLoadJob.cpp
     src/assets/AssetUuid.h
     src/assets/AssetUuid.cpp
     src/assets/MaterialAsset.h
@@ -129,21 +146,50 @@ set(NEXUS_ASSET_SOURCES
 )
 
 set(NEXUS_SCENE_SOURCES
+    src/scene/GameObjectId.h
+    src/scene/GameObjectId.cpp
+    src/scene/Component.h
+    src/scene/GameObject.h
+    src/scene/GameObject.cpp
+    src/scene/TransformComponent.h
+    src/scene/TransformComponent.cpp
+    src/scene/GameObjectHierarchy.h
+    src/scene/GameObjectHierarchy.cpp
+    src/scene/GameObjectContainer.h
+    src/scene/GameObjectContainer.cpp
+    src/scene/ModelComponent.h
+    src/scene/ModelComponent.cpp
+    src/scene/MeshRendererComponent.h
+    src/scene/MeshRendererComponent.cpp
+    src/scene/CameraComponent.h
+    src/scene/CameraComponent.cpp
+    src/scene/DirectionalLightComponent.h
+    src/scene/DirectionalLightComponent.cpp
     src/scene/CameraObject.h
     src/scene/CameraObject.cpp
     src/scene/LightObject.h
     src/scene/ModelInstance.h
     src/scene/ModelInstance.cpp
+    src/scene/ModelInitialCoverage.h
+    src/scene/ModelInitialCoverage.cpp
     src/scene/Material.h
     src/scene/MeshAsset.h
     src/scene/MeshAsset.cpp
-    src/scene/RenderObject.h
+    src/scene/SceneRenderData.h
     src/scene/Scene.h
     src/scene/Scene.cpp
     src/scene/Transform.h
     src/scene/Transform.cpp
     src/scene/Frustum.h
     src/scene/Frustum.cpp
+    src/scene/ChunkPriorityCalculator.h
+    src/scene/ChunkPriorityCalculator.cpp
+    src/scene/ChunkDemandSet.h
+    src/scene/ChunkDemandSet.cpp
+    src/scene/ModelRuntimeResourceReferences.h
+    src/scene/ModelRuntimeResourceReferences.cpp
+    src/scene/LodResidencyController.h
+    src/scene/LodResidencyController.cpp
 )
 
 set(NEXUS_VULKAN_SOURCES
@@ -196,12 +242,36 @@ set(NEXUS_RHI_SOURCES
     src/rhi/vulkan/VulkanRhiRenderer.cpp
     src/rhi/vulkan/GpuBuffer.h
     src/rhi/vulkan/GpuBuffer.cpp
+    src/rhi/vulkan/GpuPageAllocator.h
+    src/rhi/vulkan/GpuPageAllocator.cpp
+    src/rhi/vulkan/ChunkResidencyManager.h
+    src/rhi/vulkan/ChunkResidencyManager.cpp
+    src/rhi/vulkan/ChunkGpuUploadScheduler.h
+    src/rhi/vulkan/ChunkGpuUploadScheduler.cpp
+    src/rhi/vulkan/VulkanBufferPagePool.h
+    src/rhi/vulkan/VulkanBufferPagePool.cpp
     src/rhi/vulkan/GpuUploadQueue.h
     src/rhi/vulkan/GpuUploadQueue.cpp
+    src/rhi/vulkan/StagingBufferPool.h
+    src/rhi/vulkan/StagingBufferPool.cpp
     src/rhi/vulkan/GpuMesh.h
     src/rhi/vulkan/GpuMesh.cpp
+    src/rhi/vulkan/MeshletVisibility.h
+    src/rhi/vulkan/MeshletVisibility.cpp
+    src/rhi/vulkan/HiZOcclusionController.h
+    src/rhi/vulkan/HiZOcclusionController.cpp
+    src/rhi/vulkan/GpuMeshCache.h
+    src/rhi/vulkan/GpuMeshCache.cpp
     src/rhi/vulkan/GpuTexture.h
     src/rhi/vulkan/GpuTexture.cpp
+    src/rhi/vulkan/TextureResidencyManager.h
+    src/rhi/vulkan/TextureResidencyManager.cpp
+    src/rhi/vulkan/VulkanTextureSystem.h
+    src/rhi/vulkan/VulkanTextureSystem.cpp
+    src/rhi/vulkan/VulkanVisibilitySystem.h
+    src/rhi/vulkan/VulkanVisibilitySystem.cpp
+    src/rhi/vulkan/VulkanModelDrawPass.h
+    src/rhi/vulkan/VulkanModelDrawPass.cpp
     src/rhi/vulkan/VulkanHiZPyramid.h
     src/rhi/vulkan/VulkanHiZPyramid.cpp
 )
@@ -211,6 +281,8 @@ add_library(NexusAssimpImporter STATIC
     src/assets/import/AssimpMeshImporter.cpp
     src/assets/import/ModelImportService.h
     src/assets/import/ModelImportService.cpp
+    src/assets/import/ModelTextureDependency.h
+    src/assets/import/ModelTextureDependency.cpp
     src/assets/model/MeshOptimizer.h
     src/assets/model/MeshOptimizer.cpp
     src/assets/texture/TextureMipGenerator.h
@@ -261,9 +333,60 @@ target_compile_definitions(NexusEditor
 )
 
 if(BUILD_TESTING)
+    add_executable(NexusGameObjectTests
+        tests/scene/GameObjectTests.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/GameObject.cpp
+    )
+    add_test(NAME NexusGameObjectTests COMMAND NexusGameObjectTests)
+
+    add_executable(NexusTransformHierarchyTests
+        tests/scene/TransformHierarchyTests.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/GameObject.cpp
+        src/scene/Transform.cpp
+        src/scene/TransformComponent.cpp
+        src/scene/GameObjectHierarchy.cpp
+    )
+    target_link_libraries(NexusTransformHierarchyTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusTransformHierarchyTests
+        COMMAND NexusTransformHierarchyTests)
+
+    add_executable(NexusGameObjectContainerTests
+        tests/scene/GameObjectContainerTests.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/GameObject.cpp
+        src/scene/Transform.cpp
+        src/scene/TransformComponent.cpp
+        src/scene/MeshRendererComponent.cpp
+        src/scene/CameraComponent.cpp
+        src/scene/DirectionalLightComponent.cpp
+        src/scene/GameObjectHierarchy.cpp
+        src/scene/GameObjectContainer.cpp
+    )
+    target_link_libraries(NexusGameObjectContainerTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusGameObjectContainerTests
+        COMMAND NexusGameObjectContainerTests)
+
+    add_executable(NexusEditorSelectionTests
+        tests/editor/EditorSelectionTests.cpp
+        src/editor/EditorSelection.cpp
+        src/scene/GameObjectId.cpp
+    )
+    add_test(
+        NAME NexusEditorSelectionTests
+        COMMAND NexusEditorSelectionTests)
+
     add_executable(NexusModelInstanceTests
         tests/scene/ModelInstanceTests.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/GameObject.cpp
+        src/scene/TransformComponent.cpp
+        src/scene/ModelComponent.cpp
         src/scene/ModelInstance.cpp
+        src/scene/ModelInitialCoverage.cpp
         src/scene/Transform.cpp
         src/scene/Frustum.cpp
         src/assets/core/AssetBounds.cpp
@@ -273,13 +396,61 @@ if(BUILD_TESTING)
         src/assets/material/CpuMaterialAsset.cpp
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
         src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuMeshCache.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
         src/VulkanBufferUtils.cpp
         src/core/Log.cpp
     )
     target_link_libraries(NexusModelInstanceTests PRIVATE
         Vulkan::Vulkan glm::glm spdlog::spdlog)
     add_test(NAME NexusModelInstanceTests COMMAND NexusModelInstanceTests)
+
+    add_executable(NexusModelInitialCoverageTests
+        tests/scene/ModelInitialCoverageTests.cpp
+        src/scene/ModelInitialCoverage.cpp
+    )
+    add_test(
+        NAME NexusModelInitialCoverageTests
+        COMMAND NexusModelInitialCoverageTests)
+
+    add_executable(NexusChunkPriorityCalculatorTests
+        tests/scene/ChunkPriorityCalculatorTests.cpp
+        src/assets/core/AssetBounds.cpp
+        src/scene/Frustum.cpp
+        src/scene/ChunkPriorityCalculator.cpp
+    )
+    target_link_libraries(
+        NexusChunkPriorityCalculatorTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusChunkPriorityCalculatorTests
+        COMMAND NexusChunkPriorityCalculatorTests)
+
+    add_executable(NexusChunkDemandSetTests
+        tests/scene/ChunkDemandSetTests.cpp
+        src/scene/ChunkDemandSet.cpp
+    )
+    add_test(
+        NAME NexusChunkDemandSetTests
+        COMMAND NexusChunkDemandSetTests)
+
+    add_executable(NexusModelRuntimeResourceReferenceTests
+        tests/scene/ModelRuntimeResourceReferenceTests.cpp
+        src/scene/ModelRuntimeResourceReferences.cpp
+    )
+    add_test(
+        NAME NexusModelRuntimeResourceReferenceTests
+        COMMAND NexusModelRuntimeResourceReferenceTests)
+
+    add_executable(NexusLodResidencyControllerTests
+        tests/scene/LodResidencyControllerTests.cpp
+        src/scene/LodResidencyController.cpp
+    )
+    add_test(
+        NAME NexusLodResidencyControllerTests
+        COMMAND NexusLodResidencyControllerTests)
 
     add_executable(NexusAssetRegistryTests
         tests/assets/AssetRegistryTests.cpp
@@ -307,8 +478,27 @@ if(BUILD_TESTING)
     target_link_libraries(NexusAssetImportTests PRIVATE NexusAssimpImporter glm::glm)
     add_test(NAME NexusAssetImportTests COMMAND NexusAssetImportTests)
 
+    add_executable(NexusTextureColorSpaceTests
+        tests/assets/TextureColorSpaceTests.cpp
+        src/assets/texture/TextureAsset.cpp
+        src/assets/texture/DefaultTextureAssets.cpp
+        src/assets/texture/TextureMipGenerator.cpp
+        src/rhi/vulkan/GpuTexture.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/VulkanBufferUtils.cpp
+        src/core/Log.cpp
+    )
+    target_link_libraries(
+        NexusTextureColorSpaceTests
+        PRIVATE Vulkan::Vulkan glfw spdlog::spdlog)
+    add_test(
+        NAME NexusTextureColorSpaceTests
+        COMMAND NexusTextureColorSpaceTests)
+
     add_executable(NexusModelArtifactTests
         tests/assets/ModelArtifactTests.cpp
+        src/assets/CpuAssetCache.cpp
         src/assets/artifact/ArtifactHeader.cpp
         src/assets/artifact/ModelArtifact.cpp
         src/assets/artifact/PersistentArtifactRegistry.cpp
@@ -334,4 +524,222 @@ if(BUILD_TESTING)
             NexusAssimpImporter
             Threads::Threads)
     add_test(NAME NexusModelArtifactTests COMMAND NexusModelArtifactTests)
+
+    add_executable(NexusAssetLoadJobTests
+        tests/assets/AssetLoadJobTests.cpp
+        src/assets/AssetLoadJob.cpp
+        src/assets/CpuAssetCache.cpp
+        src/assets/artifact/ArtifactHeader.cpp
+        src/assets/artifact/ModelArtifact.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/core/AssetBounds.cpp
+        src/assets/model/MeshVertexStreams.cpp
+        src/assets/model/ModelMeshAsset.cpp
+        src/assets/model/ModelAsset.cpp
+        src/assets/texture/TextureAsset.cpp
+        src/assets/material/CpuMaterialAsset.cpp
+    )
+    target_link_libraries(
+        NexusAssetLoadJobTests
+        PRIVATE nlohmann_json::nlohmann_json glm::glm Threads::Threads)
+    add_test(NAME NexusAssetLoadJobTests COMMAND NexusAssetLoadJobTests)
+
+    add_executable(NexusStagingBufferPoolTests
+        tests/rhi/StagingBufferPoolTests.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/VulkanBufferUtils.cpp
+    )
+    target_link_libraries(
+        NexusStagingBufferPoolTests PRIVATE Vulkan::Vulkan glfw)
+    add_test(
+        NAME NexusStagingBufferPoolTests
+        COMMAND NexusStagingBufferPoolTests)
+
+    add_executable(NexusGpuUploadQueueShutdownTests
+        tests/rhi/GpuUploadQueueShutdownTests.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/VulkanBufferUtils.cpp
+        src/core/Log.cpp
+    )
+    target_link_libraries(
+        NexusGpuUploadQueueShutdownTests
+        PRIVATE Vulkan::Vulkan glfw spdlog::spdlog)
+    add_test(
+        NAME NexusGpuUploadQueueShutdownTests
+        COMMAND NexusGpuUploadQueueShutdownTests)
+
+    add_executable(NexusGpuPageAllocatorTests
+        tests/rhi/GpuPageAllocatorTests.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+    )
+    target_link_libraries(
+        NexusGpuPageAllocatorTests PRIVATE Vulkan::Vulkan glfw)
+    add_test(
+        NAME NexusGpuPageAllocatorTests
+        COMMAND NexusGpuPageAllocatorTests)
+
+    add_executable(NexusChunkResidencyManagerTests
+        tests/rhi/ChunkResidencyManagerTests.cpp
+        src/rhi/vulkan/ChunkResidencyManager.cpp
+    )
+    target_link_libraries(
+        NexusChunkResidencyManagerTests PRIVATE Vulkan::Vulkan glfw)
+    add_test(
+        NAME NexusChunkResidencyManagerTests
+        COMMAND NexusChunkResidencyManagerTests)
+
+    add_executable(NexusChunkGpuUploadSchedulerTests
+        tests/rhi/ChunkGpuUploadSchedulerTests.cpp
+        src/assets/core/AssetBounds.cpp
+        src/rhi/vulkan/ChunkResidencyManager.cpp
+        src/rhi/vulkan/ChunkGpuUploadScheduler.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/VulkanBufferUtils.cpp
+        src/core/Log.cpp
+    )
+    target_link_libraries(
+        NexusChunkGpuUploadSchedulerTests
+        PRIVATE Vulkan::Vulkan glfw glm::glm spdlog::spdlog)
+    add_test(
+        NAME NexusChunkGpuUploadSchedulerTests
+        COMMAND NexusChunkGpuUploadSchedulerTests)
+
+    add_executable(NexusGpuMeshResidencyTests
+        tests/rhi/GpuMeshResidencyTests.cpp
+        src/assets/core/AssetBounds.cpp
+        src/assets/model/MeshVertexStreams.cpp
+        src/assets/model/ModelMeshAsset.cpp
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/VulkanBufferUtils.cpp
+        src/core/Log.cpp
+    )
+    target_link_libraries(
+        NexusGpuMeshResidencyTests
+        PRIVATE Vulkan::Vulkan glfw glm::glm spdlog::spdlog)
+    add_test(
+        NAME NexusGpuMeshResidencyTests
+        COMMAND NexusGpuMeshResidencyTests)
+
+    add_executable(NexusMeshletVisibilityTests
+        tests/rhi/MeshletVisibilityTests.cpp
+        src/assets/core/AssetBounds.cpp
+        src/scene/Frustum.cpp
+        src/rhi/vulkan/MeshletVisibility.cpp
+    )
+    target_link_libraries(
+        NexusMeshletVisibilityTests
+        PRIVATE Vulkan::Vulkan glm::glm)
+    add_test(
+        NAME NexusMeshletVisibilityTests
+        COMMAND NexusMeshletVisibilityTests)
+
+    add_executable(NexusViewRenderPolicyTests
+        tests/rhi/ViewRenderPolicyTests.cpp)
+    add_test(
+        NAME NexusViewRenderPolicyTests
+        COMMAND NexusViewRenderPolicyTests)
+
+    add_executable(NexusHiZOcclusionControllerTests
+        tests/rhi/HiZOcclusionControllerTests.cpp
+        src/rhi/vulkan/HiZOcclusionController.cpp
+    )
+    target_link_libraries(
+        NexusHiZOcclusionControllerTests
+        PRIVATE glm::glm)
+    add_test(
+        NAME NexusHiZOcclusionControllerTests
+        COMMAND NexusHiZOcclusionControllerTests)
+
+    add_executable(NexusTextureResidencyManagerTests
+        tests/rhi/TextureResidencyManagerTests.cpp
+        src/rhi/vulkan/TextureResidencyManager.cpp
+        src/assets/texture/DefaultTextureAssets.cpp
+        src/assets/artifact/ArtifactHeader.cpp
+        src/assets/artifact/ModelArtifact.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/core/AssetBounds.cpp
+        src/assets/model/MeshVertexStreams.cpp
+        src/assets/model/ModelMeshAsset.cpp
+        src/assets/model/ModelAsset.cpp
+        src/assets/texture/TextureAsset.cpp
+        src/assets/material/CpuMaterialAsset.cpp
+    )
+    target_link_libraries(
+        NexusTextureResidencyManagerTests
+        PRIVATE nlohmann_json::nlohmann_json glm::glm Threads::Threads)
+    add_test(
+        NAME NexusTextureResidencyManagerTests
+        COMMAND NexusTextureResidencyManagerTests)
+
+    add_executable(NexusVulkanBufferPagePoolTests
+        tests/rhi/VulkanBufferPagePoolTests.cpp
+        src/assets/core/AssetBounds.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+    )
+    target_link_libraries(
+        NexusVulkanBufferPagePoolTests PRIVATE Vulkan::Vulkan glfw)
+    add_test(
+        NAME NexusVulkanBufferPagePoolTests
+        COMMAND NexusVulkanBufferPagePoolTests)
+
+    add_executable(NexusProjectDirectoryCacheTests
+        tests/editor/ProjectDirectoryCacheTests.cpp
+        src/editor/ProjectDirectoryCache.cpp
+    )
+    target_link_libraries(
+        NexusProjectDirectoryCacheTests PRIVATE Threads::Threads)
+    add_test(
+        NAME NexusProjectDirectoryCacheTests
+        COMMAND NexusProjectDirectoryCacheTests)
+
+    add_executable(NexusProjectAssetEventQueueTests
+        tests/editor/ProjectAssetEventQueueTests.cpp
+        src/editor/ProjectAssetEventQueue.cpp
+    )
+    add_test(
+        NAME NexusProjectAssetEventQueueTests
+        COMMAND NexusProjectAssetEventQueueTests)
+
+    add_executable(NexusModelDeleteLifecycleTests
+        tests/editor/ModelDeleteLifecycleTests.cpp
+        src/editor/ModelDeleteJob.cpp
+        src/editor/ProjectDirectoryCache.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp
+    )
+    target_include_directories(
+        NexusModelDeleteLifecycleTests PRIVATE ${STB_INCLUDE_DIR})
+    target_link_libraries(
+        NexusModelDeleteLifecycleTests
+        PRIVATE
+            Vulkan::Vulkan
+            glfw
+            glm::glm
+            spdlog::spdlog
+            nlohmann_json::nlohmann_json
+            NexusAssimpImporter
+            Threads::Threads)
+    add_test(
+        NAME NexusModelDeleteLifecycleTests
+        COMMAND NexusModelDeleteLifecycleTests)
 endif()

@@ -114,6 +114,10 @@ void MeshAsset::recalculate_bounds() {
 }
 
 bool MeshAsset::validate(std::string* error) const {
+    if (gpu_layout_version == 0 || gpu_layout_version > 4) {
+        set_error(error, "MeshAsset GPU layout version is unsupported");
+        return false;
+    }
     if (!handle.valid()) {
         set_error(error, "MeshAsset handle cannot be empty");
         return false;

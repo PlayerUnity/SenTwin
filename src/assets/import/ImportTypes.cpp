@@ -172,6 +172,7 @@ bool ModelImportResult::validate(std::string* error) const {
     uint32_t submesh_count = 0;
     uint32_t chunk_count = 0;
     uint32_t lod_count = 0;
+    uint32_t meshlet_count = 0;
     for (const auto& mesh : meshes) {
         vertex_count += mesh->geometry.vertices.vertex_count();
         index_count += mesh->geometry.indices.size();
@@ -179,6 +180,10 @@ bool ModelImportResult::validate(std::string* error) const {
         chunk_count += static_cast<uint32_t>(mesh->chunks.size());
         for (const MeshChunk& chunk : mesh->chunks) {
             lod_count += static_cast<uint32_t>(chunk.lods.size());
+            for (const MeshChunk::Lod& lod : chunk.lods) {
+                meshlet_count += static_cast<uint32_t>(
+                    lod.meshlets.size());
+            }
         }
     }
     if (statistics.node_count != model->nodes.size() ||
@@ -186,6 +191,7 @@ bool ModelImportResult::validate(std::string* error) const {
         statistics.submesh_count != submesh_count ||
         statistics.chunk_count != chunk_count ||
         statistics.lod_count != lod_count ||
+        statistics.meshlet_count != meshlet_count ||
         statistics.vertex_count != vertex_count ||
         statistics.index_count != index_count ||
         statistics.material_count != materials.size() ||

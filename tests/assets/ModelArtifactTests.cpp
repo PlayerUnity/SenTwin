@@ -1,4 +1,5 @@
 #include "../../src/assets/artifact/ModelArtifact.h"
+#include "../../src/assets/CpuAssetCache.h"
 #include "../../src/assets/artifact/ArtifactHeader.h"
 #include "../../src/assets/artifact/PersistentArtifactRegistry.h"
 #include "../../src/assets/import/ModelSourceMeta.h"
@@ -30,18 +31,35 @@ int main() {
     material.alpha_mode=AlphaMode::Blend; material.double_sided=true;
 
     TextureAsset texture; texture.handle.uuid="tex"; texture.name="Pixel";
+    texture.source_path = std::filesystem::path(
+        u8"assets/models/\u8d34\u56fe/\u6f2b\u53cd\u5c04.png");
     texture.format=PixelFormat::Rgba8Srgb; texture.color_space=ColorSpace::Srgb;
     texture.width=texture.height=1; texture.mip_levels={{1,1,1,0,0,0,4}};
     texture.data={std::byte{255},std::byte{0},std::byte{0},std::byte{255}};
-    MaterialTextureBinding texture_binding;
-    texture_binding.texture_ref = texture.handle;
-    material.textures.push_back(texture_binding);
+    for (MaterialTextureSemantic semantic : {
+             MaterialTextureSemantic::BaseColor,
+             MaterialTextureSemantic::Normal,
+             MaterialTextureSemantic::MetallicRoughness,
+             MaterialTextureSemantic::Occlusion,
+             MaterialTextureSemantic::Emissive}) {
+        MaterialTextureBinding texture_binding;
+        texture_binding.semantic = semantic;
+        texture_binding.texture_ref = texture.handle;
+        material.textures.push_back(texture_binding);
+    }
+    material.textures[0].texcoord_set = 1;
+    material.textures[0].uv_transform[0][0] = 2.0f;
+    material.textures[0].uv_transform[1][1] = 0.5f;
+    material.textures[0].uv_transform[2][0] = 0.125f;
+    material.textures[0].uv_transform[2][1] = -0.25f;
+    material.textures[1].uv_transform[2][0] = 0.75f;
 
     MeshAsset mesh; mesh.handle.uuid="mesh"; mesh.name="Triangle";
     mesh.geometry.vertices.positions={{0,0,0},{1,0,0},{0,1,0}};
     mesh.geometry.vertices.normals={{0,0,1},{0,0,1},{0,0,1}};
     mesh.geometry.vertices.tangents={{1,0,0,1},{1,0,0,1},{1,0,0,1}};
     mesh.geometry.vertices.texcoord0={{0,0},{1,0},{0,1}};
+    mesh.geometry.vertices.texcoord1={{0.25f,0.25f},{0.75f,0.25f},{0.25f,0.75f}};
     mesh.geometry.vertices.colors0={{1,0,0,1},{0,1,0,1},{0,0,1,1}};
     mesh.geometry.indices={0,1,2}; mesh.recalculate_bounds();
     mesh.submeshes={{0,3,0,material.handle,mesh.bounds}};
@@ -63,6 +81,79 @@ int main() {
     passed &= require(ModelArtifactWriter::write(mesh,root/"Mesh.nmesh",&error),error);
     passed &= require(ModelArtifactWriter::write(material,root/"Material.nmaterial",&error),error);
     passed &= require(ModelArtifactWriter::write(texture,root/"Texture.ntexture",&error),error);
+
+    CpuAssetCache cpu_cache;
+    bool first_model_hit = true;
+    bool second_model_hit = false;
+    auto cached_model_a = cpu_cache.load_model(
+        root/"Model.nmodel", nullptr, &first_model_hit, &error);
+    auto cached_model_b = cpu_cache.load_model(
+        root/"Model.nmodel", nullptr, &second_model_hit, &error);
+    passed &= require(
+        cached_model_a && cached_model_a == cached_model_b &&
+        !first_model_hit && second_model_hit,
+        "Multiple Model instances did not share the cached CPU ModelAsset");
+    bool first_mesh_hit = true;
+    bool second_mesh_hit = false;
+    auto cached_mesh_a = cpu_cache.load_mesh(
+        root/"Mesh.nmesh", nullptr, &first_mesh_hit, &error);
+    auto cached_mesh_b = cpu_cache.load_mesh(
+        root/"Mesh.nmesh", nullptr, &second_mesh_hit, &error);
+    passed &= require(
+        cached_mesh_a && cached_mesh_a == cached_mesh_b &&
+        !first_mesh_hit && second_mesh_hit,
+        "Multiple Model instances did not share the cached CPU MeshAsset");
+    auto cache_statistics = cpu_cache.statistics();
+    passed &= require(
+        cache_statistics.cache_hits == 2 &&
+        cache_statistics.cache_misses == 2 &&
+        cache_statistics.load_count == 2 &&
+        cache_statistics.resident_bytes > 0,
+        "CPU Asset cache statistics are incorrect after cache hits");
+
+    CpuAssetCache residency_cache;
+    residency_cache.set_residency_budget(1, 2);
+    residency_cache.set_current_frame(10);
+    bool residency_hit = true;
+    auto resident_mesh = residency_cache.load_mesh(
+        root/"Mesh.nmesh", nullptr, &residency_hit, &error);
+    passed &= require(
+        resident_mesh && !residency_hit &&
+        residency_cache.collect_unused(11) == 0,
+        "CPU Residency evicted a referenced or non-cooled Mesh");
+    resident_mesh.reset();
+    passed &= require(
+        residency_cache.collect_unused(12) == 1 &&
+        residency_cache.statistics().mesh_entries == 0,
+        "CPU Residency did not evict an unused over-budget Mesh");
+    residency_cache.set_current_frame(13);
+    auto restored_mesh = residency_cache.load_mesh(
+        root/"Mesh.nmesh", nullptr, &residency_hit, &error);
+    passed &= require(
+        restored_mesh && !residency_hit &&
+        residency_cache.statistics().reload_count == 1,
+        "CPU Residency did not restore an evicted Mesh from Artifact");
+
+    model.name = "Reimported Model";
+    passed &= require(
+        ModelArtifactWriter::write(model,root/"Model.nmodel",&error), error);
+    bool reimport_hit = true;
+    auto reimported_model = cpu_cache.load_model(
+        root/"Model.nmodel", nullptr, &reimport_hit, &error);
+    passed &= require(
+        reimported_model && !reimport_hit &&
+        reimported_model != cached_model_a &&
+        reimported_model->name == "Reimported Model",
+        "Reimport did not invalidate the cached Model Artifact identity");
+    cpu_cache.invalidate(mesh.handle.uuid);
+    bool invalidated_mesh_hit = true;
+    auto invalidated_mesh = cpu_cache.load_mesh(
+        root/"Mesh.nmesh", nullptr, &invalidated_mesh_hit, &error);
+    passed &= require(
+        invalidated_mesh && !invalidated_mesh_hit &&
+        invalidated_mesh != cached_mesh_a &&
+        cpu_cache.statistics().eviction_count >= 2,
+        "Explicit deletion/version invalidation did not evict CPU Assets");
     passed &= require(ModelArtifactVerifier::verify(
         root/"Model.nmodel", AssetType::Model, &error), error);
     passed &= require(ModelArtifactVerifier::verify(
@@ -71,6 +162,12 @@ int main() {
         root/"Material.nmaterial", AssetType::Material, &error), error);
     passed &= require(ModelArtifactVerifier::verify(
         root/"Texture.ntexture", AssetType::Texture, &error), error);
+    TextureAsset unicode_texture_roundtrip;
+    passed &= require(ModelArtifactReader::read(
+        root/"Texture.ntexture", unicode_texture_roundtrip, &error), error);
+    passed &= require(
+        unicode_texture_roundtrip.source_path == texture.source_path,
+        "Binary Texture Artifact did not preserve UTF-8 source paths");
     std::string wrong_type_error;
     passed &= require(
         !ModelArtifactVerifier::verify(
@@ -91,13 +188,104 @@ int main() {
         texture_identity.header.section_count == 2,
         "Mesh or Texture was not written in binary section format");
 
+    const auto legacy_mesh_path = root / "LegacyMesh.nmesh";
+    std::filesystem::copy_file(
+        root / "Mesh.nmesh",
+        legacy_mesh_path,
+        std::filesystem::copy_options::overwrite_existing,
+        ec);
+    {
+        std::fstream legacy_file(
+            legacy_mesh_path,
+            std::ios::binary | std::ios::in | std::ios::out);
+        const uint32_t legacy_version =
+            kLegacyMeshArtifactFormatVersion;
+        legacy_file.seekp(16);
+        legacy_file.write(
+            reinterpret_cast<const char*>(&legacy_version),
+            sizeof(legacy_version));
+    }
+    MeshAsset legacy_mesh;
+    std::string legacy_error;
+    passed &= require(
+        !ModelArtifactReader::read(
+            legacy_mesh_path, legacy_mesh, &legacy_error) &&
+        legacy_error.find("Reimport") != std::string::npos,
+        "Legacy .nmesh did not explicitly request Reimport");
+    passed &= require(
+        !ModelArtifactVerifier::verify(
+            legacy_mesh_path, AssetType::Mesh, &legacy_error),
+        "Legacy .nmesh was accepted by the Artifact verifier");
+
+    const auto previous_layout_mesh_path =
+        root / "PreviousGpuLayoutMesh.nmesh";
+    std::filesystem::copy_file(
+        root / "Mesh.nmesh",
+        previous_layout_mesh_path,
+        std::filesystem::copy_options::overwrite_existing,
+        ec);
+    {
+        std::fstream previous_layout_file(
+            previous_layout_mesh_path,
+            std::ios::binary | std::ios::in | std::ios::out);
+        const uint32_t previous_layout_version =
+            kMeshArtifactFormatVersion - 1;
+        previous_layout_file.seekp(16);
+        previous_layout_file.write(
+            reinterpret_cast<const char*>(&previous_layout_version),
+            sizeof(previous_layout_version));
+    }
+    MeshAsset previous_layout_mesh;
+    std::string previous_layout_error;
+    passed &= require(
+        !ModelArtifactReader::read(
+            previous_layout_mesh_path,
+            previous_layout_mesh,
+            &previous_layout_error) &&
+        previous_layout_error.find("Reimport") != std::string::npos,
+        "Previous GPU Vertex layout .nmesh did not explicitly request Reimport");
+
     ModelAsset model2; MeshAsset mesh2; MaterialAsset material2; TextureAsset texture2;
-    passed &= require(ModelArtifactReader::read(root/"Model.nmodel",model2,&error),error);
-    passed &= require(ModelArtifactReader::read(root/"Mesh.nmesh",mesh2,&error),error);
+    ArtifactLoadStatistics model_load_statistics;
+    ArtifactLoadStatistics mesh_load_statistics;
+    invalidate_artifact_file_cache(root/"Model.nmodel");
+    invalidate_artifact_file_cache(root/"Mesh.nmesh");
+    passed &= require(
+        ModelArtifactReader::read(
+            root/"Model.nmodel",model2,&error,&model_load_statistics),
+        error);
+    passed &= require(
+        ModelArtifactReader::read(
+            root/"Mesh.nmesh",mesh2,&error,&mesh_load_statistics),
+        error);
     passed &= require(ModelArtifactReader::read(root/"Material.nmaterial",material2,&error),error);
     passed &= require(ModelArtifactReader::read(root/"Texture.ntexture",texture2,&error),error);
     passed &= require(model2.mesh_refs==model.mesh_refs && model2.nodes.size()==1,"Model references changed");
     passed &= require(mesh2.geometry.indices==mesh.geometry.indices,"Mesh indices changed");
+    passed &= require(
+        mesh2.gpu_layout_version == kGpuMeshArtifactLayoutVersion,
+        "Mesh Artifact GPU layout metadata was not restored");
+    passed &= require(
+        model_load_statistics.file_bytes_read > 0 &&
+        mesh_load_statistics.file_bytes_read > 0,
+        "Artifact load statistics did not count file bytes");
+    passed &= require(
+        model_load_statistics.file_open_count == 1 &&
+        model_load_statistics.read_call_count == 1 &&
+        model_load_statistics.read_bytes ==
+            std::filesystem::file_size(root/"Model.nmodel") &&
+        mesh_load_statistics.file_open_count == 1 &&
+        mesh_load_statistics.read_call_count == 1 &&
+        mesh_load_statistics.read_bytes ==
+            std::filesystem::file_size(root/"Mesh.nmesh"),
+        "Cold Artifact load did not use one sequential file read");
+    passed &= require(
+        model_load_statistics.model_deserialize_milliseconds >= 0.0 &&
+        mesh_load_statistics.mesh_deserialize_milliseconds >= 0.0 &&
+        mesh_load_statistics.chunk_deserialize_milliseconds >= 0.0 &&
+        mesh_load_statistics.lod_deserialize_milliseconds >= 0.0 &&
+        mesh_load_statistics.meshlet_deserialize_milliseconds >= 0.0,
+        "Artifact load statistics contain an invalid phase duration");
     passed &= require(
         mesh2.chunks.size() == 1 &&
         mesh2.chunks[0].index_count == 3 &&
@@ -118,11 +306,54 @@ int main() {
             mesh.geometry.vertices.tangents &&
         mesh2.geometry.vertices.texcoord0 ==
             mesh.geometry.vertices.texcoord0 &&
+        mesh2.geometry.vertices.texcoord1 ==
+            mesh.geometry.vertices.texcoord1 &&
         mesh2.geometry.vertices.colors0 ==
             mesh.geometry.vertices.colors0,
         "Binary Mesh vertex streams changed");
-    passed &= require(material2.base_color==material.base_color && material2.double_sided,"Material changed");
-    passed &= require(texture2.data==texture.data && texture2.mip_levels.size()==1,"Texture changed");
+    MeshChunkArtifactPayload single_chunk;
+    ArtifactLoadStatistics single_chunk_statistics;
+    passed &= require(
+        ModelArtifactReader::read_chunk(
+            root/"Mesh.nmesh", 0, single_chunk, &error,
+            &single_chunk_statistics),
+        error);
+    passed &= require(
+        single_chunk.chunk.index_count == 3 &&
+        single_chunk.indices.size() == 3 &&
+        single_chunk.vertices.positions.size() == 3 &&
+        single_chunk.chunk.lods.size() == 1 &&
+        single_chunk_statistics.file_bytes_read <
+            std::filesystem::file_size(root/"Mesh.nmesh"),
+        "Single Chunk payload read did not restore isolated data");
+    passed &= require(
+        single_chunk_statistics.file_open_count == 0 &&
+        single_chunk_statistics.read_call_count == 0 &&
+        single_chunk_statistics.read_bytes == 0 &&
+        single_chunk_statistics.file_cache_hit,
+        "Unmodified Mesh Artifact did not reuse the shared file snapshot");
+    passed &= require(
+        material2.base_color == material.base_color &&
+            material2.double_sided &&
+            material2.textures.size() == material.textures.size() &&
+            material2.texture(MaterialTextureSemantic::BaseColor) &&
+            material2.texture(MaterialTextureSemantic::Normal) &&
+            material2.texture(
+                MaterialTextureSemantic::MetallicRoughness) &&
+            material2.texture(MaterialTextureSemantic::Occlusion) &&
+            material2.texture(MaterialTextureSemantic::Emissive) &&
+            material2.textures[0].texcoord_set == 1 &&
+            material2.textures[0].uv_transform ==
+                material.textures[0].uv_transform &&
+            material2.textures[1].uv_transform ==
+                material.textures[1].uv_transform,
+        "PBR Material bindings changed during Artifact Roundtrip");
+    passed &= require(
+        texture2.data == texture.data &&
+            texture2.mip_levels.size() == 1 &&
+            texture2.color_space == texture.color_space &&
+            texture2.format == texture.format,
+        "Texture data or color space changed");
 
     const auto corrupt_mesh = root/"Corrupt.nmesh";
     std::filesystem::copy_file(root/"Mesh.nmesh", corrupt_mesh);
@@ -201,6 +432,90 @@ int main() {
         "Large Mesh did not generate Chunk LOD metadata");
     passed &= require(ModelArtifactWriter::write(
         large_mesh, root/"Large.nmesh", &error), error);
+    const size_t random_chunk_index =
+        large_mesh.chunks.size() / 2;
+    MeshChunkArtifactPayload random_chunk;
+    passed &= require(
+        ModelArtifactReader::read_chunk(
+            root/"Large.nmesh", random_chunk_index,
+            random_chunk, &error),
+        error);
+    passed &= require(
+        random_chunk.chunk.index_count ==
+            large_mesh.chunks[random_chunk_index].index_count &&
+        !random_chunk.vertices.positions.empty() &&
+        random_chunk.indices.size() ==
+            large_mesh.chunks[random_chunk_index].index_count,
+        "Random Chunk payload read returned the wrong Chunk");
+    MeshChunkArtifactPayload invalid_chunk;
+    std::string invalid_chunk_error;
+    passed &= require(
+        !ModelArtifactReader::read_chunk(
+            root/"Large.nmesh", large_mesh.chunks.size(),
+            invalid_chunk, &invalid_chunk_error) &&
+        invalid_chunk_error.find("out of range") != std::string::npos,
+        "Chunk reader accepted an out-of-range Chunk");
+
+    const auto invalid_range_path = root/"InvalidChunkRange.nmesh";
+    std::filesystem::copy_file(
+        root/"Large.nmesh", invalid_range_path,
+        std::filesystem::copy_options::overwrite_existing, ec);
+    ArtifactIdentity large_identity;
+    passed &= require(
+        read_artifact_identity(
+            invalid_range_path, large_identity, &error),
+        error);
+    {
+        std::fstream file(
+            invalid_range_path,
+            std::ios::binary | std::ios::in | std::ios::out);
+        const uint64_t chunk_payload_entry =
+            large_identity.header.section_table_offset +
+            (large_identity.header.section_count - 1) * 52;
+        const uint64_t invalid_section_size = 1;
+        file.seekp(static_cast<std::streamoff>(
+            chunk_payload_entry + 16));
+        file.write(
+            reinterpret_cast<const char*>(&invalid_section_size),
+            sizeof(invalid_section_size));
+        file.seekp(static_cast<std::streamoff>(
+            chunk_payload_entry + 24));
+        file.write(
+            reinterpret_cast<const char*>(&invalid_section_size),
+            sizeof(invalid_section_size));
+    }
+    invalid_chunk_error.clear();
+    passed &= require(
+        !ModelArtifactReader::read_chunk(
+            invalid_range_path, 0,
+            invalid_chunk, &invalid_chunk_error) &&
+        invalid_chunk_error.find("range") != std::string::npos,
+        "Chunk reader accepted an out-of-bounds payload Range");
+
+    const auto damaged_chunk_path = root/"DamagedChunk.nmesh";
+    std::filesystem::copy_file(
+        root/"Large.nmesh", damaged_chunk_path,
+        std::filesystem::copy_options::overwrite_existing, ec);
+    {
+        std::fstream file(
+            damaged_chunk_path,
+            std::ios::binary | std::ios::in | std::ios::out);
+        file.seekg(-1, std::ios::end);
+        char byte = 0;
+        file.read(&byte, 1);
+        byte ^= 0x1;
+        file.seekp(-1, std::ios::end);
+        file.write(&byte, 1);
+    }
+    MeshChunkArtifactPayload damaged_chunk;
+    std::string damaged_chunk_error;
+    passed &= require(
+        !ModelArtifactReader::read_chunk(
+            damaged_chunk_path,
+            large_mesh.chunks.size() - 1,
+            damaged_chunk, &damaged_chunk_error) &&
+        damaged_chunk_error.find("checksum") != std::string::npos,
+        "Chunk reader accepted a damaged payload");
     const uint64_t raw_geometry_bytes =
         large_vertex_count * (sizeof(glm::vec3) + sizeof(uint32_t)) +
             large_mesh.lod_indices.size() * sizeof(uint32_t);
@@ -215,7 +530,8 @@ int main() {
     }
     passed &= require(
         std::filesystem::file_size(root/"Large.nmesh") <
-            raw_geometry_bytes + meshlet_payload_bytes + 16384,
+            (raw_geometry_bytes + meshlet_payload_bytes) * 2 +
+                32768,
         "Large Mesh Artifact is not using compact binary geometry Sections");
 
     ModelSourceMeta meta;
@@ -226,6 +542,15 @@ int main() {
     meta.mesh_artifact_uuids = {mesh.handle.uuid};
     meta.material_artifact_uuids = {material.handle.uuid};
     meta.texture_artifact_uuids = {texture.handle.uuid};
+    meta.source_path =
+        root / std::filesystem::path(
+            u8"\u6a21\u578b/\u6d4b\u8bd5.fbx");
+    meta.dependencies.push_back({
+        std::filesystem::path(
+            u8"\u8d34\u56fe/\u6f2b\u53cd\u5c04.png"),
+        "unicode-dependency-hash",
+        ModelDependencyKind::Texture,
+    });
     passed &= require(save_model_source_meta(
         meta, root/"Source.fbx.meta", &error), error);
     ModelSourceMeta loaded_meta;
@@ -233,8 +558,12 @@ int main() {
         root/"Source.fbx.meta", loaded_meta, &error), error);
     passed &= require(
         loaded_meta.source_uuid == meta.source_uuid &&
-        loaded_meta.model_artifact_uuid == meta.model_artifact_uuid,
-        "Model .meta identity changed during round trip");
+        loaded_meta.model_artifact_uuid == meta.model_artifact_uuid &&
+        loaded_meta.source_path == meta.source_path &&
+        loaded_meta.dependencies.size() == 1 &&
+        loaded_meta.dependencies[0].path ==
+            meta.dependencies[0].path,
+        "Model .meta identity or Unicode path changed during round trip");
 
     ModelImportResult import_result;
     import_result.model = std::make_shared<ModelAsset>(model);
@@ -252,6 +581,7 @@ int main() {
         loaded_registry.find(model.handle.uuid);
     passed &= require(
         model_entry && model_entry->source_uuid == meta.source_uuid &&
+        model_entry->source_path == meta.source_path &&
         model_entry->dependencies.size() == 2 &&
         loaded_registry.entries_for_source(meta.source_uuid).size() == 4,
         "Persistent Artifact Registry lost ownership or dependencies");
@@ -266,6 +596,34 @@ int main() {
         loaded_registry.dependents(material.handle.uuid).size() == 2 &&
         loaded_registry.transitive_dependencies(model.handle.uuid).size() == 3,
         "Artifact dependency graph query failed");
+
+    PersistentArtifactRegistry lifecycle_registry = loaded_registry;
+    ModelAssetDeletionResult lifecycle_delete;
+    lifecycle_delete.source_uuid = meta.source_uuid;
+    lifecycle_delete.model_artifact_uuid = model.handle.uuid;
+    lifecycle_delete.deleted_artifact_uuids = {
+        mesh.handle.uuid, material.handle.uuid, texture.handle.uuid};
+    passed &= require(
+        lifecycle_registry.mark_source_deleting(meta.source_uuid) &&
+        lifecycle_registry.source_state(meta.source_uuid) ==
+            ArtifactLifecycleState::Deleting &&
+        lifecycle_registry.apply_delete_result(lifecycle_delete) &&
+        lifecycle_registry.entries_for_source(meta.source_uuid).empty() &&
+        lifecycle_registry.source_state(meta.source_uuid) ==
+            ArtifactLifecycleState::Deleted,
+        "Persistent incremental delete lifecycle did not reach Deleted");
+    const auto lifecycle_registry_path =
+        root / "LifecycleArtifactRegistry.nregistry";
+    passed &= require(
+        lifecycle_registry.save(lifecycle_registry_path, &error),
+        "Deleted Source tombstone could not be saved");
+    PersistentArtifactRegistry reloaded_lifecycle;
+    passed &= require(
+        reloaded_lifecycle.load(lifecycle_registry_path, &error) &&
+        reloaded_lifecycle.source_state(meta.source_uuid) ==
+            ArtifactLifecycleState::Deleted &&
+        reloaded_lifecycle.entries_for_source(meta.source_uuid).empty(),
+        "Deleted Source tombstone did not survive Registry reload");
 
     const auto transaction_root = root / "transaction";
     std::filesystem::create_directories(transaction_root / "assets/models");
@@ -286,6 +644,9 @@ int main() {
     transaction_import.statistics.submesh_count = 1;
     transaction_import.statistics.chunk_count = 1;
     transaction_import.statistics.lod_count = 1;
+    transaction_import.statistics.meshlet_count =
+        static_cast<uint32_t>(
+            mesh.chunks[0].lods[0].meshlets.size());
     transaction_import.statistics.vertex_count = 3;
     transaction_import.statistics.index_count = 3;
     transaction_import.statistics.material_count = 1;

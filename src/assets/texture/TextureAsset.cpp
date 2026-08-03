@@ -68,6 +68,18 @@ bool TextureAsset::validate(std::string* error) const {
         set_error(error, "Linear TextureAsset cannot use an sRGB pixel format");
         return false;
     }
+    if (texture_usage_requires_srgb(usage) &&
+        color_space != ColorSpace::Srgb) {
+        set_error(error,
+            "Color and Emissive TextureAsset usage requires sRGB color space");
+        return false;
+    }
+    if (texture_usage_requires_linear(usage) &&
+        color_space != ColorSpace::Linear) {
+        set_error(error,
+            "Data TextureAsset usage requires Linear color space");
+        return false;
+    }
 
     const uint64_t expected_level_count =
         static_cast<uint64_t>(array_layers) * static_cast<uint64_t>(mip_count);
@@ -124,6 +136,26 @@ bool pixel_format_is_srgb(PixelFormat format) {
     case PixelFormat::Bc1RgbSrgb:
     case PixelFormat::Bc3RgbaSrgb:
     case PixelFormat::Bc7RgbaSrgb:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool texture_usage_requires_srgb(TextureUsage usage) {
+    return usage == TextureUsage::Color ||
+        usage == TextureUsage::Emissive;
+}
+
+bool texture_usage_requires_linear(TextureUsage usage) {
+    switch (usage) {
+    case TextureUsage::Normal:
+    case TextureUsage::Metallic:
+    case TextureUsage::Roughness:
+    case TextureUsage::MetallicRoughness:
+    case TextureUsage::Occlusion:
+    case TextureUsage::Height:
+    case TextureUsage::Data:
         return true;
     default:
         return false;

@@ -6,6 +6,7 @@
 #include <glm/geometric.hpp>
 
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <unordered_map>
@@ -18,6 +19,18 @@ void set_error(std::string* error, const std::string& message) {
 
 bool finite(const glm::vec3& value) {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+
+template<typename Allocate>
+bool tracked_buffer_allocation(
+    nexus::rhi::vulkan::GpuUploadQueue& upload_queue,
+    Allocate&& allocate) {
+    const auto started_at = std::chrono::steady_clock::now();
+    const bool result = allocate();
+    upload_queue.record_buffer_allocation(
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started_at).count());
+    return result;
 }
 
 std::vector<glm::vec3> mesh_normals(const nexus::assets::MeshAsset& mesh) {
@@ -76,11 +89,16 @@ bool build_vertices(
         vertex.normal[0] = normal.x;
         vertex.normal[1] = normal.y;
         vertex.normal[2] = normal.z;
-        const glm::vec2 texcoord = streams.texcoord0.empty()
+        const glm::vec2 texcoord0 = streams.texcoord0.empty()
             ? glm::vec2(0.0f)
             : streams.texcoord0[index];
-        vertex.texcoord[0] = texcoord.x;
-        vertex.texcoord[1] = texcoord.y;
+        const glm::vec2 texcoord1 = streams.texcoord1.empty()
+            ? texcoord0
+            : streams.texcoord1[index];
+        vertex.texcoord0[0] = texcoord0.x;
+        vertex.texcoord0[1] = texcoord0.y;
+        vertex.texcoord1[0] = texcoord1.x;
+        vertex.texcoord1[1] = texcoord1.y;
     }
     return true;
 }
@@ -90,13 +108,51 @@ bool build_vertices(
 namespace nexus::rhi::vulkan {
 
 struct GpuMesh::ChunkResource {
-    GpuBuffer vertex_buffer;
-    GpuBuffer index_buffer;
-    std::shared_ptr<std::vector<std::byte>> vertex_bytes;
-    std::shared_ptr<std::vector<std::byte>> index_bytes;
-    std::shared_ptr<GpuUploadTicket> vertex_upload;
-    std::shared_ptr<GpuUploadTicket> index_upload;
+    struct Slot {
+        std::optional<VulkanBufferPageAllocation> allocation;
+        std::shared_ptr<GpuUploadTicket> upload;
+        bool pending_accounted = true;
+    };
+    GpuUploadPayload vertex_bytes;
+    GpuUploadPayload index_bytes;
+    GpuUploadPayload meshlet_bytes;
+    GpuUploadPayload meshlet_vertex_remap_bytes;
+    GpuUploadPayload meshlet_primitive_bytes;
+    Slot vertex;
+    Slot index;
+    Slot meshlet;
+    Slot meshlet_vertex_remap;
+    Slot meshlet_primitive;
+    GpuUploadPayload full_vertex_bytes;
+    GpuUploadPayload full_index_bytes;
+    GpuUploadPayload full_meshlet_bytes;
+    GpuUploadPayload full_meshlet_vertex_remap_bytes;
+    GpuUploadPayload full_meshlet_primitive_bytes;
+    GpuMeshChunk full_chunk;
+    Slot upgrade_vertex;
+    Slot upgrade_index;
+    Slot upgrade_meshlet;
+    Slot upgrade_meshlet_vertex_remap;
+    Slot upgrade_meshlet_primitive;
+    GpuBufferRange upgrade_vertex_range;
+    GpuBufferRange upgrade_index_range;
+    GpuBufferRange upgrade_meshlet_range;
+    GpuBufferRange upgrade_meshlet_vertex_remap_range;
+    GpuBufferRange upgrade_meshlet_primitive_range;
+    std::vector<Slot> retired_slots;
+    bool staged_outline = false;
+    bool upgrade_started = false;
+    bool upgrade_complete = false;
     bool desired_resident = true;
+};
+
+struct GpuMeshletRecord {
+    uint32_t vertex_offset = 0;
+    uint32_t vertex_count = 0;
+    uint32_t primitive_offset = 0;
+    uint32_t primitive_count = 0;
+    glm::vec4 center_radius{0.0f};
+    glm::vec4 cone_axis_cutoff{0.0f};
 };
 
 GpuMesh::GpuMesh() = default;
@@ -152,6 +208,8 @@ bool GpuMesh::upload(
 
     source_handle_ = cpu_mesh.handle;
     name_ = cpu_mesh.name;
+    texcoord_set_count_ =
+        cpu_mesh.geometry.vertices.texcoord1.empty() ? 1u : 2u;
     vertex_count_ = static_cast<uint32_t>(vertices.size());
     index_count_ = static_cast<uint32_t>(cpu_mesh.geometry.indices.size());
     submeshes_.reserve(cpu_mesh.submeshes.size());
@@ -194,6 +252,7 @@ bool GpuMesh::enqueue_upload(
     VkPhysicalDevice physical_device,
     VkDevice device,
     GpuUploadQueue& upload_queue,
+    VulkanBufferPagePool& page_pool,
     const nexus::assets::MeshAsset& cpu_mesh,
     std::string* error) {
     std::string validation_error;
@@ -217,8 +276,11 @@ bool GpuMesh::enqueue_upload(
         sizeof(uint32_t) *
         (cpu_mesh.geometry.indices.size() + cpu_mesh.lod_indices.size());
     destroy();
+    page_pool_ = &page_pool;
     source_handle_ = cpu_mesh.handle;
     name_ = cpu_mesh.name;
+    texcoord_set_count_ =
+        cpu_mesh.geometry.vertices.texcoord1.empty() ? 1u : 2u;
     vertex_count_ = static_cast<uint32_t>(vertices.size());
     index_count_ = static_cast<uint32_t>(cpu_mesh.geometry.indices.size());
     submeshes_.reserve(cpu_mesh.submeshes.size());
@@ -233,6 +295,12 @@ bool GpuMesh::enqueue_upload(
     }
 
     if (!cpu_mesh.chunks.empty()) {
+        staged_outline_ =
+            cpu_mesh.chunks.size() > 32 ||
+            cpu_mesh.geometry.vertices.vertex_count() > 250'000 ||
+            cpu_mesh.geometry.indices.size() > 1'000'000;
+        VkDeviceSize total_chunk_vertex_bytes = 0;
+        VkDeviceSize total_chunk_index_bytes = 0;
         chunks_.reserve(cpu_mesh.chunks.size());
         chunk_resources_.reserve(cpu_mesh.chunks.size());
         for (const nexus::assets::MeshChunk& source : cpu_mesh.chunks) {
@@ -240,6 +308,9 @@ bool GpuMesh::enqueue_upload(
             std::unordered_map<uint32_t, uint32_t> local_vertices;
             std::vector<Vertex> chunk_vertices;
             std::vector<uint32_t> chunk_indices;
+            std::vector<GpuMeshletRecord> meshlet_records;
+            std::vector<uint32_t> meshlet_vertex_remaps;
+            std::vector<uint8_t> meshlet_primitives;
             const auto append_indices =
                 [&](const uint32_t* source_indices, size_t count) {
                     const uint32_t first =
@@ -266,6 +337,18 @@ bool GpuMesh::enqueue_upload(
                 source.bounds,
             };
             for (const nexus::assets::MeshChunk::Lod& lod : source.lods) {
+                const uint32_t lod_vertex_base =
+                    static_cast<uint32_t>(meshlet_vertex_remaps.size());
+                const uint32_t lod_primitive_base =
+                    static_cast<uint32_t>(meshlet_primitives.size());
+                meshlet_vertex_remaps.insert(
+                    meshlet_vertex_remaps.end(),
+                    lod.meshlet_vertices.begin(),
+                    lod.meshlet_vertices.end());
+                meshlet_primitives.insert(
+                    meshlet_primitives.end(),
+                    lod.meshlet_primitives.begin(),
+                    lod.meshlet_primitives.end());
                 const uint32_t first = append_indices(
                     cpu_mesh.lod_indices.data() + lod.first_index,
                     lod.index_count);
@@ -277,6 +360,14 @@ bool GpuMesh::enqueue_upload(
                 };
                 for (const nexus::assets::MeshChunk::Meshlet& meshlet :
                      lod.meshlets) {
+                    meshlet_records.push_back({
+                        lod_vertex_base + meshlet.vertex_offset,
+                        meshlet.vertex_count,
+                        lod_primitive_base + meshlet.primitive_offset,
+                        meshlet.primitive_count,
+                        glm::vec4(meshlet.center, meshlet.radius),
+                        glm::vec4(
+                            meshlet.cone_axis, meshlet.cone_cutoff)});
                     const uint32_t meshlet_first =
                         static_cast<uint32_t>(chunk_indices.size());
                     for (uint32_t primitive = 0;
@@ -308,45 +399,136 @@ bool GpuMesh::enqueue_upload(
             chunk.unique_vertex_count =
                 static_cast<uint32_t>(chunk_vertices.size());
             resource->vertex_bytes =
-                std::make_shared<std::vector<std::byte>>(
-                    chunk_vertices.size() * sizeof(Vertex));
+                GpuUploadPayload::from_vector(
+                    std::make_shared<std::vector<Vertex>>(
+                        std::move(chunk_vertices)));
             resource->index_bytes =
-                std::make_shared<std::vector<std::byte>>(
-                    chunk_indices.size() * sizeof(uint32_t));
-            std::memcpy(
-                resource->vertex_bytes->data(),
-                chunk_vertices.data(),
-                resource->vertex_bytes->size());
-            std::memcpy(
-                resource->index_bytes->data(),
-                chunk_indices.data(),
-                resource->index_bytes->size());
+                GpuUploadPayload::from_vector(
+                    std::make_shared<std::vector<uint32_t>>(
+                        std::move(chunk_indices)));
+            total_chunk_vertex_bytes += resource->vertex_bytes.size;
+            total_chunk_index_bytes += resource->index_bytes.size;
+            resource->meshlet_bytes =
+                GpuUploadPayload::from_vector(
+                    std::make_shared<std::vector<GpuMeshletRecord>>(
+                        std::move(meshlet_records)));
+            resource->meshlet_vertex_remap_bytes =
+                GpuUploadPayload::from_vector(
+                    std::make_shared<std::vector<uint32_t>>(
+                        std::move(meshlet_vertex_remaps)));
+            resource->meshlet_primitive_bytes =
+                GpuUploadPayload::from_vector(
+                    std::make_shared<std::vector<uint8_t>>(
+                        std::move(meshlet_primitives)));
+            if (staged_outline_ && !source.lods.empty()) {
+                resource->full_vertex_bytes = resource->vertex_bytes;
+                resource->full_index_bytes = resource->index_bytes;
+                resource->full_meshlet_bytes = resource->meshlet_bytes;
+                resource->full_meshlet_vertex_remap_bytes =
+                    resource->meshlet_vertex_remap_bytes;
+                resource->full_meshlet_primitive_bytes =
+                    resource->meshlet_primitive_bytes;
+                resource->full_chunk = chunk;
+                const auto lowest = std::max_element(
+                    source.lods.begin(), source.lods.end(),
+                    [](const auto& left, const auto& right) {
+                        return left.level < right.level;
+                    });
+                std::unordered_map<uint32_t, uint32_t> outline_remap;
+                std::vector<Vertex> outline_vertices;
+                std::vector<uint32_t> outline_indices;
+                outline_indices.reserve(lowest->index_count);
+                for (uint32_t offset = 0;
+                     offset < lowest->index_count; ++offset) {
+                    const uint32_t global =
+                        cpu_mesh.lod_indices.at(
+                            lowest->first_index + offset);
+                    auto [found, inserted] = outline_remap.emplace(
+                        global,
+                        static_cast<uint32_t>(
+                            outline_vertices.size()));
+                    if (inserted)
+                        outline_vertices.push_back(vertices.at(global));
+                    outline_indices.push_back(found->second);
+                }
+                resource->vertex_bytes =
+                    GpuUploadPayload::from_vector(
+                        std::make_shared<std::vector<Vertex>>(
+                            std::move(outline_vertices)));
+                resource->index_bytes =
+                    GpuUploadPayload::from_vector(
+                        std::make_shared<std::vector<uint32_t>>(
+                            std::move(outline_indices)));
+                resource->meshlet_bytes = {};
+                resource->meshlet_vertex_remap_bytes = {};
+                resource->meshlet_primitive_bytes = {};
+                GpuMeshChunk outline = chunk;
+                outline.first_index = 0;
+                outline.index_count =
+                    static_cast<uint32_t>(outline_indices.size());
+                outline.unique_vertex_count =
+                    static_cast<uint32_t>(outline_vertices.size());
+                outline.lods.clear();
+                outline.lods.push_back({
+                    lowest->level,
+                    0,
+                    static_cast<uint32_t>(outline_indices.size()),
+                    lowest->geometric_error,
+                    {},
+                });
+                chunk = std::move(outline);
+                resource->staged_outline = true;
+            }
             chunks_.push_back(std::move(chunk));
             chunk_resources_.push_back(std::move(resource));
         }
-        NEXUS_INFO(
-            "GpuMesh prepared for Chunk streaming: '{}' "
-            "({} chunks, {} source vertices)",
+        if (total_chunk_vertex_bytes == 0 ||
+            total_chunk_index_bytes == 0) {
+            set_error(error, "Chunk Mesh has no GPU payload");
+            destroy();
+            return false;
+        }
+        for (size_t chunk_index = 0;
+             chunk_index < chunk_resources_.size();
+             ++chunk_index) {
+            if (!allocate_and_upload_chunk(
+                    chunk_index, upload_queue, error)) {
+                destroy();
+                return false;
+            }
+        }
+        NEXUS_TRACE(
+            "GpuMesh paged layout prepared: '{}' "
+            "chunks={}, vertices={}, vertexBytes={}, indexBytes={}, "
+            "initialUpload={}",
             name_,
             chunks_.size(),
-            vertex_count_);
+            vertex_count_,
+            static_cast<uint64_t>(total_chunk_vertex_bytes),
+            static_cast<uint64_t>(total_chunk_index_bytes),
+            staged_outline_ ? "complete-low-lod-outline"
+                            : "all-chunks-full-detail");
         return true;
     }
 
-    if (!vertex_buffer_.allocate_device_local(
-            physical_device,
-            device,
-            vertex_bytes,
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-            error)) {
+    if (!tracked_buffer_allocation(upload_queue, [&] {
+            return vertex_buffer_.allocate_device_local(
+                physical_device,
+                device,
+                vertex_bytes,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                error);
+        })) {
         return false;
     }
-    if (!index_buffer_.allocate_device_local(
-            physical_device,
-            device,
-            index_bytes,
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-            error)) {
+    if (!tracked_buffer_allocation(upload_queue, [&] {
+            return index_buffer_.allocate_device_local(
+                physical_device,
+                device,
+                index_bytes,
+                VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                error);
+        })) {
         vertex_buffer_.destroy();
         return false;
     }
@@ -391,18 +573,458 @@ bool GpuMesh::enqueue_upload(
     return true;
 }
 
+bool GpuMesh::allocate_and_upload_chunk(
+    size_t chunk_index,
+    GpuUploadQueue& upload_queue,
+    std::string* error) {
+    if (!page_pool_ || chunk_index >= chunk_resources_.size() ||
+        chunk_index >= chunks_.size()) {
+        set_error(error, "Paged Chunk allocation context is invalid");
+        return false;
+    }
+    ChunkResource& resource = *chunk_resources_[chunk_index];
+    GpuMeshChunk& chunk = chunks_[chunk_index];
+    if (chunk.residency == GpuMeshChunk::ResidencyState::Uploading)
+        update_chunk_upload_state(chunk_index);
+    if (chunk.residency == GpuMeshChunk::ResidencyState::Uploading ||
+        chunk.residency == GpuMeshChunk::ResidencyState::Resident)
+        return true;
+    const auto allocate_slot =
+        [&](ChunkResource::Slot& slot,
+            GpuBufferRange& range,
+            VulkanBufferPageType type,
+            const GpuUploadPayload& bytes,
+            VkDeviceSize alignment) {
+            if (!bytes.valid()) return true;
+            slot.allocation =
+                page_pool_->allocate(type, bytes.size, alignment, error);
+            if (!slot.allocation) return false;
+            range = slot.allocation->range;
+            return true;
+        };
+    if (!allocate_slot(
+            resource.vertex, chunk.vertex_range,
+            VulkanBufferPageType::Vertex,
+            resource.vertex_bytes, alignof(Vertex)) ||
+        !allocate_slot(
+            resource.index, chunk.index_range,
+            VulkanBufferPageType::Index,
+            resource.index_bytes, alignof(uint32_t)) ||
+        !allocate_slot(
+            resource.meshlet, chunk.meshlet_range,
+            VulkanBufferPageType::Meshlet,
+            resource.meshlet_bytes, 16) ||
+        !allocate_slot(
+            resource.meshlet_vertex_remap,
+            chunk.meshlet_vertex_remap_range,
+            VulkanBufferPageType::Meshlet,
+            resource.meshlet_vertex_remap_bytes,
+            alignof(uint32_t)) ||
+        !allocate_slot(
+            resource.meshlet_primitive,
+            chunk.meshlet_primitive_range,
+            VulkanBufferPageType::Meshlet,
+            resource.meshlet_primitive_bytes, 1)) {
+        release_chunk_ranges(chunk_index);
+        chunk.residency = GpuMeshChunk::ResidencyState::Failed;
+        return false;
+    }
+
+    const auto enqueue_slot =
+        [&](ChunkResource::Slot& slot,
+            const GpuUploadPayload& bytes,
+            const std::string& label) {
+            if (!slot.allocation) return true;
+            if (!page_pool_->add_pending_upload(
+                    slot.allocation->handle.page_id)) return false;
+            slot.pending_accounted = false;
+            slot.upload = upload_queue.enqueue(
+                slot.allocation->range.buffer,
+                bytes,
+                label,
+                chunk_resources_[chunk_index],
+                slot.allocation->range.offset);
+            return slot.upload && !slot.upload->failed;
+        };
+    chunk.residency = GpuMeshChunk::ResidencyState::Uploading;
+    resource.desired_resident = true;
+    const std::string label =
+        name_ + " chunk " + std::to_string(chunk_index);
+    if (!enqueue_slot(
+            resource.vertex, resource.vertex_bytes,
+            label + " vertices") ||
+        !enqueue_slot(
+            resource.index, resource.index_bytes,
+            label + " indices") ||
+        !enqueue_slot(
+            resource.meshlet, resource.meshlet_bytes,
+            label + " meshlets") ||
+        !enqueue_slot(
+            resource.meshlet_vertex_remap,
+            resource.meshlet_vertex_remap_bytes,
+            label + " meshlet remap") ||
+        !enqueue_slot(
+            resource.meshlet_primitive,
+            resource.meshlet_primitive_bytes,
+            label + " meshlet primitives")) {
+        update_chunk_upload_state(chunk_index);
+        chunk.residency = GpuMeshChunk::ResidencyState::Failed;
+        set_error(error, "Cannot queue paged Chunk upload");
+        return false;
+    }
+    return true;
+}
+
+void GpuMesh::update_chunk_upload_state(size_t chunk_index) const {
+    if (!page_pool_ || chunk_index >= chunk_resources_.size() ||
+        chunk_index >= chunks_.size()) return;
+    if (chunks_[chunk_index].residency !=
+        GpuMeshChunk::ResidencyState::Uploading)
+        return;
+    ChunkResource& resource = *chunk_resources_[chunk_index];
+    bool complete = true;
+    bool failed = false;
+    const auto update_slot =
+        [&](ChunkResource::Slot& slot) {
+            if (!slot.allocation) return;
+            if (!slot.upload || !slot.upload->complete) {
+                complete = false;
+                return;
+            }
+            failed = failed || slot.upload->failed;
+            if (!slot.pending_accounted) {
+                page_pool_->complete_pending_upload(
+                    slot.allocation->handle.page_id);
+                slot.pending_accounted = true;
+            }
+        };
+    update_slot(resource.vertex);
+    update_slot(resource.index);
+    update_slot(resource.meshlet);
+    update_slot(resource.meshlet_vertex_remap);
+    update_slot(resource.meshlet_primitive);
+    if (failed)
+        chunks_[chunk_index].residency =
+            GpuMeshChunk::ResidencyState::Failed;
+    else if (complete)
+        chunks_[chunk_index].residency =
+            GpuMeshChunk::ResidencyState::Resident;
+}
+
+bool GpuMesh::begin_chunk_detail_upgrade(
+    size_t chunk_index,
+    GpuUploadQueue& upload_queue,
+    std::string* error) {
+    if (!page_pool_ || chunk_index >= chunk_resources_.size() ||
+        chunk_index >= chunks_.size())
+        return false;
+    ChunkResource& resource = *chunk_resources_[chunk_index];
+    if (!resource.staged_outline || resource.upgrade_started)
+        return true;
+    if (!chunk_resident(chunk_index)) return false;
+    const auto allocate =
+        [&](ChunkResource::Slot& slot,
+            GpuBufferRange& range,
+            VulkanBufferPageType type,
+            const GpuUploadPayload& bytes,
+            VkDeviceSize alignment) {
+            if (!bytes.valid()) return true;
+            slot.allocation =
+                page_pool_->allocate(type, bytes.size, alignment, error);
+            if (!slot.allocation) return false;
+            range = slot.allocation->range;
+            return true;
+        };
+    const auto rollback_allocations = [&]() {
+        for (ChunkResource::Slot* slot : {
+                 &resource.upgrade_vertex,
+                 &resource.upgrade_index,
+                 &resource.upgrade_meshlet,
+                 &resource.upgrade_meshlet_vertex_remap,
+                 &resource.upgrade_meshlet_primitive}) {
+            if (slot->allocation)
+                page_pool_->release(slot->allocation->handle);
+            *slot = {};
+        }
+        resource.upgrade_vertex_range = {};
+        resource.upgrade_index_range = {};
+        resource.upgrade_meshlet_range = {};
+        resource.upgrade_meshlet_vertex_remap_range = {};
+        resource.upgrade_meshlet_primitive_range = {};
+    };
+    if (!allocate(
+            resource.upgrade_vertex,
+            resource.upgrade_vertex_range,
+            VulkanBufferPageType::Vertex,
+            resource.full_vertex_bytes, alignof(Vertex)) ||
+        !allocate(
+            resource.upgrade_index,
+            resource.upgrade_index_range,
+            VulkanBufferPageType::Index,
+            resource.full_index_bytes, alignof(uint32_t)) ||
+        !allocate(
+            resource.upgrade_meshlet,
+            resource.upgrade_meshlet_range,
+            VulkanBufferPageType::Meshlet,
+            resource.full_meshlet_bytes, 16) ||
+        !allocate(
+            resource.upgrade_meshlet_vertex_remap,
+            resource.upgrade_meshlet_vertex_remap_range,
+            VulkanBufferPageType::Meshlet,
+            resource.full_meshlet_vertex_remap_bytes,
+            alignof(uint32_t)) ||
+        !allocate(
+            resource.upgrade_meshlet_primitive,
+            resource.upgrade_meshlet_primitive_range,
+            VulkanBufferPageType::Meshlet,
+            resource.full_meshlet_primitive_bytes, 1)) {
+        rollback_allocations();
+        set_error(error, "Cannot allocate full-detail Chunk ranges");
+        return false;
+    }
+    const auto enqueue =
+        [&](ChunkResource::Slot& slot,
+            const GpuUploadPayload& bytes,
+            const std::string& suffix) {
+            if (!slot.allocation) return true;
+            if (!page_pool_->add_pending_upload(
+                    slot.allocation->handle.page_id))
+                return false;
+            slot.pending_accounted = false;
+            slot.upload = upload_queue.enqueue(
+                slot.allocation->range.buffer,
+                bytes,
+                name_ + " chunk " + std::to_string(chunk_index) +
+                    " full " + suffix,
+                chunk_resources_[chunk_index],
+                slot.allocation->range.offset);
+            return slot.upload && !slot.upload->failed;
+        };
+    if (!enqueue(
+            resource.upgrade_vertex,
+            resource.full_vertex_bytes, "vertices") ||
+        !enqueue(
+            resource.upgrade_index,
+            resource.full_index_bytes, "indices") ||
+        !enqueue(
+            resource.upgrade_meshlet,
+            resource.full_meshlet_bytes, "meshlets") ||
+        !enqueue(
+            resource.upgrade_meshlet_vertex_remap,
+            resource.full_meshlet_vertex_remap_bytes,
+            "meshlet-remap") ||
+        !enqueue(
+            resource.upgrade_meshlet_primitive,
+            resource.full_meshlet_primitive_bytes,
+            "meshlet-primitives")) {
+        resource.upgrade_started = true;
+        set_error(error, "Cannot queue full-detail Chunk upload");
+        return false;
+    }
+    resource.upgrade_started = true;
+    return true;
+}
+
+void GpuMesh::update_chunk_detail_upgrade(size_t chunk_index) const {
+    if (!page_pool_ || chunk_index >= chunk_resources_.size() ||
+        chunk_index >= chunks_.size())
+        return;
+    ChunkResource& resource = *chunk_resources_[chunk_index];
+    if (!resource.upgrade_started || resource.upgrade_complete)
+        return;
+    bool complete = true;
+    bool failed = false;
+    const auto poll = [&](ChunkResource::Slot& slot) {
+        if (!slot.allocation) return;
+        if (!slot.upload || !slot.upload->complete) {
+            complete = false;
+            return;
+        }
+        failed |= slot.upload->failed;
+        if (!slot.pending_accounted) {
+            page_pool_->complete_pending_upload(
+                slot.allocation->handle.page_id);
+            slot.pending_accounted = true;
+        }
+    };
+    poll(resource.upgrade_vertex);
+    poll(resource.upgrade_index);
+    poll(resource.upgrade_meshlet);
+    poll(resource.upgrade_meshlet_vertex_remap);
+    poll(resource.upgrade_meshlet_primitive);
+    if (!complete) return;
+    if (failed) {
+        resource.upgrade_complete = true;
+        return;
+    }
+    const auto retire = [&](ChunkResource::Slot& slot) {
+        if (slot.allocation)
+            resource.retired_slots.push_back(std::move(slot));
+        slot = {};
+    };
+    retire(resource.vertex);
+    retire(resource.index);
+    retire(resource.meshlet);
+    retire(resource.meshlet_vertex_remap);
+    retire(resource.meshlet_primitive);
+    resource.vertex = std::move(resource.upgrade_vertex);
+    resource.index = std::move(resource.upgrade_index);
+    resource.meshlet = std::move(resource.upgrade_meshlet);
+    resource.meshlet_vertex_remap =
+        std::move(resource.upgrade_meshlet_vertex_remap);
+    resource.meshlet_primitive =
+        std::move(resource.upgrade_meshlet_primitive);
+    GpuMeshChunk full = resource.full_chunk;
+    full.vertex_range = resource.upgrade_vertex_range;
+    full.index_range = resource.upgrade_index_range;
+    full.meshlet_range = resource.upgrade_meshlet_range;
+    full.meshlet_vertex_remap_range =
+        resource.upgrade_meshlet_vertex_remap_range;
+    full.meshlet_primitive_range =
+        resource.upgrade_meshlet_primitive_range;
+    full.residency = GpuMeshChunk::ResidencyState::Resident;
+    chunks_[chunk_index] = std::move(full);
+    resource.vertex_bytes = resource.full_vertex_bytes;
+    resource.index_bytes = resource.full_index_bytes;
+    resource.meshlet_bytes = resource.full_meshlet_bytes;
+    resource.meshlet_vertex_remap_bytes =
+        resource.full_meshlet_vertex_remap_bytes;
+    resource.meshlet_primitive_bytes =
+        resource.full_meshlet_primitive_bytes;
+    resource.staged_outline = false;
+    resource.upgrade_complete = true;
+}
+
+uint32_t GpuMesh::request_full_detail(
+    uint32_t chunk_budget,
+    GpuUploadQueue& upload_queue,
+    std::string* error) {
+    uint32_t started = 0;
+    uint32_t in_flight = 0;
+    for (size_t index = 0; index < chunk_resources_.size(); ++index)
+        update_chunk_detail_upgrade(index);
+    for (const auto& resource : chunk_resources_) {
+        if (resource->upgrade_started &&
+            !resource->upgrade_complete)
+            ++in_flight;
+    }
+    if (in_flight >= chunk_budget) return 0;
+    const uint32_t available_budget = chunk_budget - in_flight;
+    for (size_t index = 0;
+         index < chunk_resources_.size() &&
+             started < available_budget;
+         ++index) {
+        ChunkResource& resource = *chunk_resources_[index];
+        if (!resource.staged_outline || resource.upgrade_started)
+            continue;
+        if (begin_chunk_detail_upgrade(index, upload_queue, error))
+            ++started;
+        else if (error && !error->empty())
+            break;
+    }
+    if (full_detail_ready()) staged_outline_ = false;
+    return started;
+}
+
+bool GpuMesh::full_detail_ready() const {
+    for (size_t index = 0; index < chunk_resources_.size(); ++index) {
+        update_chunk_detail_upgrade(index);
+        if (chunk_resources_[index]->staged_outline)
+            return false;
+    }
+    return true;
+}
+
+GpuMeshChunkReleaseResult GpuMesh::release_chunk_ranges(
+    size_t chunk_index) {
+    GpuMeshChunkReleaseResult result;
+    if (!page_pool_ || chunk_index >= chunk_resources_.size() ||
+        chunk_index >= chunks_.size()) return result;
+    update_chunk_upload_state(chunk_index);
+    ChunkResource& resource = *chunk_resources_[chunk_index];
+    const auto release_slot =
+        [&](ChunkResource::Slot& slot, GpuBufferRange& range) {
+            if (!slot.allocation) return;
+            if (slot.upload && !slot.upload->complete) return;
+            const uint64_t bytes = slot.allocation->range.size;
+            if (!page_pool_->release(slot.allocation->handle)) return;
+            ++result.range_count;
+            result.bytes += bytes;
+            slot = {};
+            range = {};
+        };
+    GpuMeshChunk& chunk = chunks_[chunk_index];
+    release_slot(resource.vertex, chunk.vertex_range);
+    release_slot(resource.index, chunk.index_range);
+    release_slot(resource.meshlet, chunk.meshlet_range);
+    release_slot(
+        resource.meshlet_vertex_remap,
+        chunk.meshlet_vertex_remap_range);
+    release_slot(
+        resource.meshlet_primitive,
+        chunk.meshlet_primitive_range);
+    release_slot(
+        resource.upgrade_vertex,
+        resource.upgrade_vertex_range);
+    release_slot(
+        resource.upgrade_index,
+        resource.upgrade_index_range);
+    release_slot(
+        resource.upgrade_meshlet,
+        resource.upgrade_meshlet_range);
+    release_slot(
+        resource.upgrade_meshlet_vertex_remap,
+        resource.upgrade_meshlet_vertex_remap_range);
+    release_slot(
+        resource.upgrade_meshlet_primitive,
+        resource.upgrade_meshlet_primitive_range);
+    for (ChunkResource::Slot& retired : resource.retired_slots) {
+        GpuBufferRange ignored;
+        release_slot(retired, ignored);
+    }
+    resource.retired_slots.clear();
+    const bool has_allocations =
+        resource.vertex.allocation ||
+        resource.index.allocation ||
+        resource.meshlet.allocation ||
+        resource.meshlet_vertex_remap.allocation ||
+        resource.meshlet_primitive.allocation;
+    if (!has_allocations)
+        chunk.residency = GpuMeshChunk::ResidencyState::Unloaded;
+    return result;
+}
+
+uint32_t GpuMesh::chunk_allocation_count(size_t chunk_index) const {
+    if (chunk_index >= chunk_resources_.size() ||
+        !chunk_resources_[chunk_index])
+        return 0;
+    const ChunkResource& resource = *chunk_resources_[chunk_index];
+    uint32_t result = 0;
+    result += resource.vertex.allocation ? 1u : 0u;
+    result += resource.index.allocation ? 1u : 0u;
+    result += resource.meshlet.allocation ? 1u : 0u;
+    result += resource.meshlet_vertex_remap.allocation ? 1u : 0u;
+    result += resource.meshlet_primitive.allocation ? 1u : 0u;
+    return result;
+}
+
 void GpuMesh::destroy() {
+    for (size_t index = 0; index < chunk_resources_.size(); ++index)
+        release_chunk_ranges(index);
     index_buffer_.destroy();
     vertex_buffer_.destroy();
     source_handle_ = {};
     name_.clear();
     vertex_count_ = 0;
     index_count_ = 0;
+    texcoord_set_count_ = 1;
+    staged_outline_ = false;
     submeshes_.clear();
     chunks_.clear();
     chunk_resources_.clear();
     vertex_upload_.reset();
     index_upload_.reset();
+    page_pool_ = nullptr;
 }
 
 void GpuMesh::bind(VkCommandBuffer command_buffer) const {
@@ -416,16 +1038,15 @@ void GpuMesh::bind(VkCommandBuffer command_buffer) const {
 void GpuMesh::bind_chunk(
     VkCommandBuffer command_buffer,
     size_t chunk_index) const {
-    if (chunk_index >= chunk_resources_.size()) return;
-    const ChunkResource& resource = *chunk_resources_[chunk_index];
-    if (!resource.vertex_buffer.valid() || !resource.index_buffer.valid()) return;
-    const VkBuffer vertex_buffer = resource.vertex_buffer.handle();
-    const VkDeviceSize offset = 0;
+    if (!validate_chunk_ranges(chunk_index)) return;
+    const GpuMeshChunk& chunk = chunks_[chunk_index];
+    const VkBuffer vertex_buffer = chunk.vertex_range.buffer;
+    const VkDeviceSize offset = chunk.vertex_range.offset;
     vkCmdBindVertexBuffers(command_buffer, 0, 1, &vertex_buffer, &offset);
     vkCmdBindIndexBuffer(
         command_buffer,
-        resource.index_buffer.handle(),
-        0,
+        chunk.index_range.buffer,
+        chunk.index_range.offset,
         VK_INDEX_TYPE_UINT32);
 }
 
@@ -491,7 +1112,7 @@ bool GpuMesh::valid() const {
     if (!chunk_resources_.empty()) {
         return source_handle_.valid() &&
             vertex_count_ > 0 && index_count_ > 0 &&
-            !upload_failed();
+            upload_complete() && !upload_failed();
     }
     const bool has_storage = !chunk_resources_.empty() ||
         (vertex_buffer_.valid() && index_buffer_.valid());
@@ -502,11 +1123,10 @@ bool GpuMesh::valid() const {
 
 bool GpuMesh::upload_complete() const {
     if (!chunk_resources_.empty()) {
-        for (const auto& resource : chunk_resources_) {
-            if (resource->vertex_upload &&
-                !resource->vertex_upload->complete) return false;
-            if (resource->index_upload &&
-                !resource->index_upload->complete) return false;
+        for (size_t index = 0; index < chunk_resources_.size(); ++index) {
+            update_chunk_upload_state(index);
+            if (chunks_[index].residency !=
+                GpuMeshChunk::ResidencyState::Resident) return false;
         }
         return true;
     }
@@ -518,10 +1138,10 @@ bool GpuMesh::upload_complete() const {
 }
 
 bool GpuMesh::upload_failed() const {
-    for (const auto& resource : chunk_resources_) {
-        if ((resource->vertex_upload && resource->vertex_upload->failed) ||
-            (resource->index_upload && resource->index_upload->failed))
-            return true;
+    for (size_t index = 0; index < chunk_resources_.size(); ++index) {
+        update_chunk_upload_state(index);
+        if (chunks_[index].residency ==
+            GpuMeshChunk::ResidencyState::Failed) return true;
     }
     return (vertex_upload_ && vertex_upload_->failed) ||
         (index_upload_ && index_upload_->failed);
@@ -529,10 +1149,15 @@ bool GpuMesh::upload_failed() const {
 
 std::string GpuMesh::upload_error() const {
     for (const auto& resource : chunk_resources_) {
-        if (resource->vertex_upload && resource->vertex_upload->failed)
-            return resource->vertex_upload->error;
-        if (resource->index_upload && resource->index_upload->failed)
-            return resource->index_upload->error;
+        for (const ChunkResource::Slot* slot : {
+                 &resource->vertex,
+                 &resource->index,
+                 &resource->meshlet,
+                 &resource->meshlet_vertex_remap,
+                 &resource->meshlet_primitive}) {
+            if (slot->upload && slot->upload->failed)
+                return slot->upload->error;
+        }
     }
     if (vertex_upload_ && vertex_upload_->failed) {
         return vertex_upload_->error;
@@ -543,13 +1168,58 @@ std::string GpuMesh::upload_error() const {
     return {};
 }
 
+bool GpuMesh::validate_chunk_ranges(
+    size_t chunk_index,
+    std::string* error) const {
+    if (!page_pool_ || chunk_index >= chunks_.size() ||
+        chunk_index >= chunk_resources_.size()) {
+        set_error(error, "GpuMesh Chunk Range index is invalid");
+        return false;
+    }
+    const GpuMeshChunk& chunk = chunks_[chunk_index];
+    const ChunkResource& resource = *chunk_resources_[chunk_index];
+    const auto validate =
+        [&](const ChunkResource::Slot& slot,
+            const GpuBufferRange& range,
+            const char* label) {
+            if (!slot.allocation) return !range.valid();
+            const auto resolved =
+                page_pool_->resolve(slot.allocation->handle);
+            const bool valid =
+                resolved && page_pool_->validate_range(range) &&
+                resolved->buffer == range.buffer &&
+                resolved->offset == range.offset &&
+                resolved->size == range.size &&
+                resolved->generation == range.generation;
+            if (!valid)
+                set_error(error,
+                    std::string("GpuMesh Chunk ") + label +
+                    " Range is stale or out of bounds");
+            return valid;
+        };
+    return validate(
+               resource.vertex, chunk.vertex_range, "Vertex") &&
+        validate(resource.index, chunk.index_range, "Index") &&
+        validate(resource.meshlet, chunk.meshlet_range, "Meshlet") &&
+        validate(
+            resource.meshlet_vertex_remap,
+            chunk.meshlet_vertex_remap_range,
+            "MeshletVertexRemap") &&
+        validate(
+            resource.meshlet_primitive,
+            chunk.meshlet_primitive_range,
+            "MeshletPrimitive");
+}
+
 bool GpuMesh::set_chunk_resident(
     size_t chunk_index,
     bool resident,
     VkPhysicalDevice physical_device,
     VkDevice device,
     GpuUploadQueue& upload_queue,
-    std::string* error) {
+    std::string* error,
+    GpuMeshChunkReleaseResult* release_result) {
+    if (release_result) *release_result = {};
     if (chunk_index >= chunk_resources_.size()) {
         set_error(error, "GpuMesh Chunk index is out of range");
         return false;
@@ -557,53 +1227,58 @@ bool GpuMesh::set_chunk_resident(
     ChunkResource& resource = *chunk_resources_[chunk_index];
     resource.desired_resident = resident;
     if (!resident) {
-        if ((resource.vertex_upload && !resource.vertex_upload->complete) ||
-            (resource.index_upload && !resource.index_upload->complete)) {
+        update_chunk_upload_state(chunk_index);
+        if (chunks_[chunk_index].residency ==
+            GpuMeshChunk::ResidencyState::Uploading) {
             return true;
         }
-        if (!resource.vertex_buffer.valid() &&
-            !resource.index_buffer.valid()) {
+        const bool has_allocations =
+            resource.vertex.allocation ||
+            resource.index.allocation ||
+            resource.meshlet.allocation ||
+            resource.meshlet_vertex_remap.allocation ||
+            resource.meshlet_primitive.allocation;
+        const bool has_pending_upload =
+            (resource.vertex.upload &&
+             !resource.vertex.upload->complete) ||
+            (resource.index.upload &&
+             !resource.index.upload->complete) ||
+            (resource.meshlet.upload &&
+             !resource.meshlet.upload->complete) ||
+            (resource.meshlet_vertex_remap.upload &&
+             !resource.meshlet_vertex_remap.upload->complete) ||
+            (resource.meshlet_primitive.upload &&
+             !resource.meshlet_primitive.upload->complete);
+        if (chunks_[chunk_index].residency ==
+                GpuMeshChunk::ResidencyState::Unloaded &&
+            !has_allocations && !has_pending_upload) {
             return true;
         }
-        resource.vertex_upload.reset();
-        resource.index_upload.reset();
-        resource.vertex_buffer.destroy();
-        resource.index_buffer.destroy();
-        NEXUS_TRACE(
-            "Chunk unloaded: mesh='{}' chunk={} released={} bytes",
-            name_,
-            chunk_index,
-            chunk_gpu_bytes(chunk_index));
+        const GpuMeshChunkReleaseResult released =
+            release_chunk_ranges(chunk_index);
+        if (release_result) *release_result = released;
+        if (released.released_anything()) {
+            NEXUS_TRACE(
+                "Chunk Page ranges released: mesh='{}' chunk={} "
+                "ranges={} bytes={}",
+                name_,
+                chunk_index,
+                released.range_count,
+                released.bytes);
+        }
         return true;
     }
-    if (resource.vertex_buffer.valid() && resource.index_buffer.valid())
+    update_chunk_upload_state(chunk_index);
+    if (chunks_[chunk_index].residency ==
+            GpuMeshChunk::ResidencyState::Resident)
         return true;
-    if (!resource.vertex_buffer.allocate_device_local(
-            physical_device,
-            device,
-            resource.vertex_bytes->size(),
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-            error) ||
-        !resource.index_buffer.allocate_device_local(
-            physical_device,
-            device,
-            resource.index_bytes->size(),
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-            error)) {
-        resource.vertex_buffer.destroy();
-        resource.index_buffer.destroy();
+    if (chunks_[chunk_index].residency ==
+            GpuMeshChunk::ResidencyState::Uploading)
+        return true;
+    (void)physical_device;
+    (void)device;
+    if (!allocate_and_upload_chunk(chunk_index, upload_queue, error))
         return false;
-    }
-    resource.vertex_upload = upload_queue.enqueue(
-        resource.vertex_buffer.handle(),
-        resource.vertex_bytes,
-        name_ + " chunk " + std::to_string(chunk_index) + " vertices",
-        chunk_resources_[chunk_index]);
-    resource.index_upload = upload_queue.enqueue(
-        resource.index_buffer.handle(),
-        resource.index_bytes,
-        name_ + " chunk " + std::to_string(chunk_index) + " indices",
-        chunk_resources_[chunk_index]);
     NEXUS_TRACE(
         "Chunk load queued: mesh='{}' chunk={} bytes={}",
         name_,
@@ -614,19 +1289,63 @@ bool GpuMesh::set_chunk_resident(
 
 bool GpuMesh::chunk_resident(size_t chunk_index) const {
     if (chunk_index >= chunk_resources_.size()) return false;
+    update_chunk_upload_state(chunk_index);
     const ChunkResource& resource = *chunk_resources_[chunk_index];
     return resource.desired_resident &&
-        resource.vertex_buffer.valid() &&
-        resource.index_buffer.valid() &&
-        resource.vertex_upload && resource.index_upload &&
-        resource.vertex_upload->complete && resource.index_upload->complete &&
-        !resource.vertex_upload->failed && !resource.index_upload->failed;
+        chunks_[chunk_index].residency ==
+            GpuMeshChunk::ResidencyState::Resident &&
+        validate_chunk_ranges(chunk_index);
+}
+
+bool GpuMesh::lod_resident(
+    size_t chunk_index,
+    size_t lod_level) const {
+    return chunk_index < chunks_.size() &&
+        lod_level < chunks_[chunk_index].lods.size() &&
+        chunk_resident(chunk_index);
+}
+
+bool GpuMesh::lod_failed(
+    size_t chunk_index,
+    size_t lod_level) const {
+    if (chunk_index >= chunks_.size() ||
+        lod_level >= chunks_[chunk_index].lods.size())
+        return true;
+    update_chunk_upload_state(chunk_index);
+    return chunks_[chunk_index].residency ==
+        GpuMeshChunk::ResidencyState::Failed;
 }
 
 uint64_t GpuMesh::chunk_gpu_bytes(size_t chunk_index) const {
     if (chunk_index >= chunk_resources_.size()) return 0;
     const ChunkResource& resource = *chunk_resources_[chunk_index];
-    return resource.vertex_bytes->size() + resource.index_bytes->size();
+    return resource.vertex_bytes.size + resource.index_bytes.size +
+        resource.meshlet_bytes.size +
+        resource.meshlet_vertex_remap_bytes.size +
+        resource.meshlet_primitive_bytes.size;
+}
+
+uint64_t GpuMesh::complete_gpu_payload_bytes() const {
+    if (chunk_resources_.empty())
+        return static_cast<uint64_t>(vertex_count_) * sizeof(Vertex) +
+            static_cast<uint64_t>(index_count_) * sizeof(uint32_t);
+    uint64_t total = 0;
+    for (const auto& resource : chunk_resources_) {
+        if (resource->staged_outline) {
+            total += resource->full_vertex_bytes.size;
+            total += resource->full_index_bytes.size;
+            total += resource->full_meshlet_bytes.size;
+            total += resource->full_meshlet_vertex_remap_bytes.size;
+            total += resource->full_meshlet_primitive_bytes.size;
+        } else {
+            total += resource->vertex_bytes.size;
+            total += resource->index_bytes.size;
+            total += resource->meshlet_bytes.size;
+            total += resource->meshlet_vertex_remap_bytes.size;
+            total += resource->meshlet_primitive_bytes.size;
+        }
+    }
+    return total;
 }
 
 std::unique_ptr<GpuMesh> GpuMeshUploader::upload(

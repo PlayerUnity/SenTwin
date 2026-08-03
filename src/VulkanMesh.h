@@ -6,8 +6,13 @@ struct Vertex {
     float position[3];
     float color[3];
     float normal[3];
-    float texcoord[2];
+    float texcoord0[2];
+    float texcoord1[2];
 };
+
+static_assert(
+    sizeof(Vertex) == sizeof(float) * 13,
+    "GPU Vertex layout must contain position, color, normal, Texcoord0 and Texcoord1 without padding");
 
 class VulkanMesh {
 public:

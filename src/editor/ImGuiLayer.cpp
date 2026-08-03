@@ -1,4 +1,5 @@
 #include "ImGuiLayer.h"
+#include "EditorTheme.h"
 
 #include "../core/Log.h"
 #include "../scene/Scene.h"
@@ -36,6 +37,7 @@ void ImGuiLayer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchai
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
     ImGui::StyleColorsDark();
+    EditorTheme::apply_infernux_style();
     ImGui_ImplGlfw_InitForVulkan(window_, true);
 
     init_vulkan_backend();
@@ -43,8 +45,6 @@ void ImGuiLayer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchai
 }
 
 void ImGuiLayer::cleanup() {
-    clear_scene_texture();
-    clear_game_texture();
     shutdown_vulkan_backend();
 
     if (context_initialized_) {
@@ -72,8 +72,12 @@ void ImGuiLayer::set_scene_texture(
     VkSampler sampler,
     VkImageView image_view,
     VkImageLayout image_layout) {
-    clear_scene_texture();
-
+    if (scene_texture_descriptor_ != VK_NULL_HANDLE) {
+        NEXUS_ERROR(
+            "Scene Texture Descriptor replacement rejected: "
+            "retire the previous DescriptorSet first");
+        return;
+    }
     if (!vulkan_backend_initialized_ ||
         sampler == VK_NULL_HANDLE ||
         image_view == VK_NULL_HANDLE) {
@@ -85,6 +89,16 @@ void ImGuiLayer::set_scene_texture(
         ImGui_ImplVulkan_AddTexture(sampler, image_view, image_layout);
     editor_layer_.set_scene_texture(
         static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(scene_texture_descriptor_)));
+}
+
+void ImGuiLayer::retire_scene_texture(uint64_t last_use_serial) {
+    if (scene_texture_descriptor_ != VK_NULL_HANDLE) {
+        retired_scene_textures_.retire(
+            reinterpret_cast<uintptr_t>(scene_texture_descriptor_),
+            last_use_serial);
+    }
+    scene_texture_descriptor_ = VK_NULL_HANDLE;
+    editor_layer_.set_scene_texture(ImTextureID_Invalid);
 }
 
 void ImGuiLayer::clear_scene_texture() {
@@ -100,8 +114,12 @@ void ImGuiLayer::set_game_texture(
     VkSampler sampler,
     VkImageView image_view,
     VkImageLayout image_layout) {
-    clear_game_texture();
-
+    if (game_texture_descriptor_ != VK_NULL_HANDLE) {
+        NEXUS_ERROR(
+            "Game Texture Descriptor replacement rejected: "
+            "retire the previous DescriptorSet first");
+        return;
+    }
     if (!vulkan_backend_initialized_ ||
         sampler == VK_NULL_HANDLE ||
         image_view == VK_NULL_HANDLE) {
@@ -115,6 +133,16 @@ void ImGuiLayer::set_game_texture(
         static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(game_texture_descriptor_)));
 }
 
+void ImGuiLayer::retire_game_texture(uint64_t last_use_serial) {
+    if (game_texture_descriptor_ != VK_NULL_HANDLE) {
+        retired_game_textures_.retire(
+            reinterpret_cast<uintptr_t>(game_texture_descriptor_),
+            last_use_serial);
+    }
+    game_texture_descriptor_ = VK_NULL_HANDLE;
+    editor_layer_.set_game_texture(ImTextureID_Invalid);
+}
+
 void ImGuiLayer::clear_game_texture() {
     if (game_texture_descriptor_ != VK_NULL_HANDLE && vulkan_backend_initialized_) {
         ImGui_ImplVulkan_RemoveTexture(game_texture_descriptor_);
@@ -124,7 +152,25 @@ void ImGuiLayer::clear_game_texture() {
     editor_layer_.set_game_texture(ImTextureID_Invalid);
 }
 
+void ImGuiLayer::collect_retired_textures(uint64_t completed_serial) {
+    if (!vulkan_backend_initialized_) return;
+    for (const uintptr_t handle :
+         retired_scene_textures_.collect(completed_serial)) {
+        ImGui_ImplVulkan_RemoveTexture(
+            reinterpret_cast<VkDescriptorSet>(handle));
+    }
+    for (const uintptr_t handle :
+         retired_game_textures_.collect(completed_serial)) {
+        ImGui_ImplVulkan_RemoveTexture(
+            reinterpret_cast<VkDescriptorSet>(handle));
+    }
+}
+
 void ImGuiLayer::recreate_vulkan_backend() {
+    if (context_ != nullptr &&
+        context_->device() != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(context_->device());
+    }
     clear_scene_texture();
     clear_game_texture();
     shutdown_vulkan_backend();
@@ -137,6 +183,14 @@ void ImGuiLayer::on_swapchain_recreated() {
 
         ImGui_ImplVulkan_PipelineInfo pipeline_info{};
         pipeline_info.RenderPass = swapchain_->render_pass();
+
+
+
+
+
+
+
+
         pipeline_info.Subpass = 0;
         pipeline_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
         ImGui_ImplVulkan_CreateMainPipeline(&pipeline_info);
@@ -146,6 +200,14 @@ void ImGuiLayer::on_swapchain_recreated() {
 void ImGuiLayer::shutdown_vulkan_backend() {
     clear_scene_texture();
     clear_game_texture();
+    if (vulkan_backend_initialized_) {
+        for (const uintptr_t handle : retired_scene_textures_.drain())
+            ImGui_ImplVulkan_RemoveTexture(
+                reinterpret_cast<VkDescriptorSet>(handle));
+        for (const uintptr_t handle : retired_game_textures_.drain())
+            ImGui_ImplVulkan_RemoveTexture(
+                reinterpret_cast<VkDescriptorSet>(handle));
+    }
 
     if (vulkan_backend_initialized_) {
         ImGui_ImplVulkan_Shutdown();
@@ -183,12 +245,28 @@ ImVec2 ImGuiLayer::game_viewport_size() const {
     return editor_layer_.game_viewport_size();
 }
 
+bool ImGuiLayer::scene_view_render_required() const {
+    return editor_layer_.scene_view_render_required();
+}
+
+bool ImGuiLayer::game_view_render_required() const {
+    return editor_layer_.game_view_render_required();
+}
+
 bool ImGuiLayer::is_scene_viewport_hovered() const {
     return editor_layer_.is_scene_viewport_hovered();
 }
 
 bool ImGuiLayer::is_scene_camera_input_blocked() const {
     return editor_layer_.is_scene_camera_input_blocked();
+}
+
+bool ImGuiLayer::is_scene_hand_tool_active() const {
+    return editor_layer_.is_scene_hand_tool_active();
+}
+
+bool ImGuiLayer::hi_z_occlusion_enabled() const {
+    return editor_layer_.hi_z_occlusion_enabled();
 }
 
 float ImGuiLayer::scene_viewport_mouse_wheel_delta() const {
@@ -214,6 +292,14 @@ float ImGuiLayer::editor_grid_base_size() const {
 std::optional<std::filesystem::path>
 ImGuiLayer::take_pending_model_drop() {
     return editor_layer_.take_pending_model_drop();
+}
+
+void ImGuiLayer::set_asset_load_progress(
+    bool active,
+    float progress,
+    std::string label) {
+    editor_layer_.set_asset_load_progress(
+        active, progress, std::move(label));
 }
 
 void ImGuiLayer::create_descriptor_pool() {

@@ -16,6 +16,24 @@ public:
     VkDevice device() const { return device_; }
     VkQueue graphics_queue() const { return graphics_queue_; }
     VkQueue present_queue() const { return present_queue_; }
+    bool timeline_semaphore_enabled() const {
+        return timeline_semaphore_enabled_;
+    }
+    bool multi_draw_indirect_supported() const {
+        return multi_draw_indirect_supported_;
+    }
+    bool multi_draw_indirect_enabled() const {
+        return multi_draw_indirect_enabled_;
+    }
+    bool draw_indirect_count_supported() const {
+        return draw_indirect_count_supported_;
+    }
+    bool draw_indirect_count_enabled() const {
+        return draw_indirect_count_enabled_;
+    }
+    bool draw_indirect_count_uses_khr() const {
+        return draw_indirect_count_uses_khr_;
+    }
 
 private:
     void create_instance();
@@ -35,4 +53,10 @@ private:
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue graphics_queue_ = VK_NULL_HANDLE;
     VkQueue present_queue_ = VK_NULL_HANDLE;
+    bool timeline_semaphore_enabled_ = false;
+    bool multi_draw_indirect_supported_ = false;
+    bool multi_draw_indirect_enabled_ = false;
+    bool draw_indirect_count_supported_ = false;
+    bool draw_indirect_count_enabled_ = false;
+    bool draw_indirect_count_uses_khr_ = false;
 };

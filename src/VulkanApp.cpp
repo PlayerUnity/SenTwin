@@ -17,8 +17,7 @@ void VulkanApp::run() {
 void VulkanApp::init_window() {
     const char* rhi_env = std::getenv("NEXUS_RHI");
     bool use_null_rhi = rhi_env != nullptr && std::string(rhi_env) == "null";
-
-    WindowDesc desc{};
+    WindowDesc desc{}; 
     desc.title = "Engine V0.001";
     desc.width = kWindowWidth;
     desc.height = kWindowHeight;

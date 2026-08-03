@@ -26,6 +26,7 @@ struct AssetRegistryEntry {
     std::filesystem::path relative_path;
     uint64_t file_size = 0;
     std::filesystem::file_time_type last_write_time{};
+    bool missing = false;
 
     bool validate(std::string* error = nullptr) const;
 };

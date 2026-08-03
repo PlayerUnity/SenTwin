@@ -105,5 +105,7 @@ struct TextureAsset {
 };
 
 bool pixel_format_is_srgb(PixelFormat format);
+bool texture_usage_requires_srgb(TextureUsage usage);
+bool texture_usage_requires_linear(TextureUsage usage);
 
 } // namespace nexus::assets

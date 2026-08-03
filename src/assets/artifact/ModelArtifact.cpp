@@ -1,8 +1,10 @@
 #include "ModelArtifact.h"
+#include "../../core/Utf8Path.h"
 
 #include "ArtifactHeader.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -14,6 +16,110 @@ namespace {
 
 using json = nlohmann::json;
 using namespace nexus::assets;
+
+thread_local ArtifactLoadStatistics* artifact_load_statistics = nullptr;
+thread_local const ArtifactFileSnapshot* active_artifact_snapshot = nullptr;
+constexpr uint32_t kGpuVertexStrideV4 =
+    sizeof(float) * (3 + 3 + 3 + 2 + 2);
+
+class ArtifactStatisticsScope {
+public:
+    explicit ArtifactStatisticsScope(ArtifactLoadStatistics* statistics)
+        : previous_(artifact_load_statistics) {
+        artifact_load_statistics = statistics;
+    }
+    ~ArtifactStatisticsScope() {
+        artifact_load_statistics = previous_;
+    }
+private:
+    ArtifactLoadStatistics* previous_ = nullptr;
+};
+
+class ArtifactFileScope {
+public:
+    ArtifactFileScope(
+        const std::filesystem::path& path,
+        std::string* error)
+        : previous_(active_artifact_snapshot) {
+        ArtifactFileReadMetrics metrics;
+        valid_ = acquire_artifact_file_snapshot(
+            path, snapshot_, &metrics, error);
+        if (valid_) {
+            active_artifact_snapshot = &snapshot_;
+            if (artifact_load_statistics) {
+                artifact_load_statistics->file_open_count +=
+                    metrics.file_open_count;
+                artifact_load_statistics->read_call_count +=
+                    metrics.read_call_count;
+                artifact_load_statistics->read_bytes +=
+                    metrics.read_bytes;
+                artifact_load_statistics->file_read_milliseconds +=
+                    metrics.file_read_milliseconds;
+                artifact_load_statistics->file_cache_hit =
+                    metrics.cache_hit;
+            }
+        }
+    }
+    ~ArtifactFileScope() {
+        active_artifact_snapshot = previous_;
+    }
+    bool valid() const { return valid_; }
+    const ArtifactFileSnapshot& snapshot() const { return snapshot_; }
+private:
+    const ArtifactFileSnapshot* previous_ = nullptr;
+    ArtifactFileSnapshot snapshot_;
+    bool valid_ = false;
+};
+
+bool snapshot_matches(const std::filesystem::path& path) {
+    if (!active_artifact_snapshot)
+        return false;
+    return active_artifact_snapshot->path.lexically_normal() ==
+        path.lexically_normal();
+}
+
+bool read_snapshot_range(
+    const std::filesystem::path& path,
+    uint64_t offset,
+    uint64_t size,
+    std::vector<uint8_t>& bytes,
+    std::string* error) {
+    if (!snapshot_matches(path) ||
+        !active_artifact_snapshot->bytes) {
+        if (error) *error = "Artifact read session is not active";
+        return false;
+    }
+    const auto& source = *active_artifact_snapshot->bytes;
+    if (offset > source.size() || size > source.size() - offset ||
+        size > std::numeric_limits<size_t>::max()) {
+        if (error) *error = "Artifact read range is invalid";
+        return false;
+    }
+    bytes.assign(
+        source.begin() + static_cast<size_t>(offset),
+        source.begin() + static_cast<size_t>(offset + size));
+    if (artifact_load_statistics)
+        artifact_load_statistics->file_bytes_read += size;
+    return true;
+}
+
+bool read_active_artifact_identity(
+    const std::filesystem::path& path,
+    ArtifactIdentity& identity,
+    std::string* error) {
+    if (!snapshot_matches(path) || !active_artifact_snapshot) {
+        if (error) *error = "Artifact read session is not active";
+        return false;
+    }
+    return read_artifact_identity(
+        *active_artifact_snapshot, identity, error);
+}
+
+double elapsed_milliseconds(
+    std::chrono::steady_clock::time_point started_at) {
+    return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started_at).count();
+}
 
 void fail(std::string* error, const std::string& message) {
     if (error) *error = message;
@@ -59,20 +165,41 @@ glm::mat4 as_mat4(const json& j) {
     return m;
 }
 Aabb as_bounds(const json& j) {
+    const auto started_at = std::chrono::steady_clock::now();
+    const auto finish = [](Aabb value) {
+        if (artifact_load_statistics) {
+            // Bounds decoding is deliberately reported separately from its
+            // enclosing descriptor phase.
+        }
+        return value;
+    };
     if (!j.is_object() || j.value("valid", true) == false ||
         !j.contains("min") || !j.contains("max") ||
         !j["min"].is_array() || !j["max"].is_array() ||
         j["min"].size() != 3 || j["max"].size() != 3) {
-        return Aabb::invalid();
+        const Aabb value = finish(Aabb::invalid());
+        if (artifact_load_statistics)
+            artifact_load_statistics->bounds_build_milliseconds +=
+                elapsed_milliseconds(started_at);
+        return value;
     }
     for (size_t component = 0; component < 3; ++component) {
         if (!j["min"][component].is_number() ||
             !j["max"][component].is_number()) {
             // v1 compatibility: nlohmann-json encoded +/-Infinity as null.
-            return Aabb::invalid();
+            const Aabb value = finish(Aabb::invalid());
+            if (artifact_load_statistics)
+                artifact_load_statistics->bounds_build_milliseconds +=
+                    elapsed_milliseconds(started_at);
+            return value;
         }
     }
-    return {as_vec3(j.at("min")), as_vec3(j.at("max"))};
+    const Aabb value{
+        as_vec3(j.at("min")), as_vec3(j.at("max"))};
+    if (artifact_load_statistics)
+        artifact_load_statistics->bounds_build_milliseconds +=
+            elapsed_milliseconds(started_at);
+    return value;
 }
 json handle(const AssetHandle& h) { return h.uuid; }
 AssetHandle as_handle(const json& j) { return AssetHandle{j.get<std::string>()}; }
@@ -97,7 +224,7 @@ json encode(const ModelAsset& a) {
         {"transform", mat4(n.local_transform)},
         {"meshes", array_of(n.mesh_refs, handle)}, {"sourcePath", n.source_node_path},
         {"localBounds", bounds(n.local_bounds)}, {"hierarchyBounds", bounds(n.hierarchy_bounds)}});
-    return {{"sourcePath", a.source_path.generic_string()}, {"rootNode", a.root_node},
+    return {{"sourcePath", nexus::core::path_to_utf8(a.source_path)}, {"rootNode", a.root_node},
         {"nodes", nodes}, {"meshes", array_of(a.mesh_refs, handle)},
         {"materials", array_of(a.material_refs, handle)}, {"skeleton", handle(a.skeleton_ref)},
         {"animations", array_of(a.animation_refs, handle)}, {"bounds", bounds(a.bounds)}};
@@ -141,7 +268,7 @@ json encode(const TextureAsset& a) {
         {"level", m.mip_level}, {"offset", m.byte_offset}, {"size", m.byte_size}});
     std::vector<uint8_t> bytes(a.data.size());
     for (size_t i = 0; i < a.data.size(); ++i) bytes[i] = std::to_integer<uint8_t>(a.data[i]);
-    return {{"sourcePath", a.source_path.generic_string()}, {"dimension", static_cast<uint8_t>(a.dimension)},
+    return {{"sourcePath", nexus::core::path_to_utf8(a.source_path)}, {"dimension", static_cast<uint8_t>(a.dimension)},
         {"usage", static_cast<uint8_t>(a.usage)}, {"colorSpace", static_cast<uint8_t>(a.color_space)},
         {"format", static_cast<uint8_t>(a.format)}, {"width", a.width}, {"height", a.height},
         {"depth", a.depth}, {"layers", a.array_layers}, {"mipCount", a.mip_count},
@@ -153,7 +280,9 @@ json encode(const TextureAsset& a) {
 }
 
 void decode(const json& j, ModelAsset& a) {
-    a.source_path = j.at("sourcePath").get<std::string>(); a.root_node = j.at("rootNode");
+    a.source_path = nexus::core::path_from_utf8(
+        j.at("sourcePath").get<std::string>());
+    a.root_node = j.at("rootNode");
     a.nodes.clear();
     for (const json& x : j.at("nodes")) {
         ModelNode n; n.name=x.at("name"); n.parent_index=x.at("parent");
@@ -195,7 +324,9 @@ void decode(const json& j, MaterialAsset& a) {
 }
 
 void decode(const json& j, TextureAsset& a) {
-    a.source_path=j.at("sourcePath").get<std::string>(); a.dimension=static_cast<TextureDimension>(j.at("dimension").get<uint8_t>());
+    a.source_path=nexus::core::path_from_utf8(
+        j.at("sourcePath").get<std::string>());
+    a.dimension=static_cast<TextureDimension>(j.at("dimension").get<uint8_t>());
     a.usage=static_cast<TextureUsage>(j.at("usage").get<uint8_t>()); a.color_space=static_cast<ColorSpace>(j.at("colorSpace").get<uint8_t>());
     a.format=static_cast<PixelFormat>(j.at("format").get<uint8_t>()); a.width=j.at("width"); a.height=j.at("height");
     a.depth=j.at("depth"); a.array_layers=j.at("layers"); a.mip_count=j.at("mipCount"); const json& s=j.at("sampler");
@@ -231,6 +362,7 @@ enum class BinarySectionKind : uint32_t {
     Meshlets = 21,
     MeshletVertices = 22,
     MeshletPrimitives = 23,
+    ChunkPayload = 24,
 };
 
 struct BinarySection {
@@ -313,11 +445,221 @@ struct BinaryMeshlet {
     float cone_cutoff;
 };
 
+struct BinaryChunkVertex {
+    glm::vec3 position{};
+    glm::vec3 normal{};
+    glm::vec4 tangent{};
+    glm::vec2 texcoord0{};
+    glm::vec2 texcoord1{};
+    glm::vec4 color0{};
+    glm::uvec4 bone_indices{};
+    glm::vec4 bone_weights{};
+    uint32_t stream_mask = 0;
+};
+
+uint32_t crc32(const uint8_t* bytes, size_t size);
+
+struct ChunkPayloadBuild {
+    std::vector<uint8_t> bytes;
+    std::vector<MeshChunkPayloadRanges> ranges;
+};
+
+json payload_range(const MeshChunkPayloadRange& range) {
+    return {
+        {"offset", range.offset},
+        {"size", range.size},
+        {"count", range.count},
+        {"alignment", range.alignment},
+        {"checksum", range.checksum},
+    };
+}
+
+template<typename T>
+void append_chunk_payload(
+    ChunkPayloadBuild& payload,
+    const std::vector<T>& values,
+    MeshChunkPayloadRange& range,
+    uint32_t alignment = 16) {
+    const uint64_t offset = align_up(payload.bytes.size(), alignment);
+    payload.bytes.resize(static_cast<size_t>(offset), 0);
+    range.offset = offset;
+    range.size = values.size() * sizeof(T);
+    range.count = values.size();
+    range.alignment = alignment;
+    const auto* source =
+        reinterpret_cast<const uint8_t*>(values.data());
+    range.checksum = crc32(source, static_cast<size_t>(range.size));
+    if (range.size > 0) {
+        payload.bytes.insert(
+            payload.bytes.end(), source, source + range.size);
+    }
+}
+
+void append_chunk_vertices(
+    ChunkPayloadBuild& payload,
+    const std::vector<BinaryChunkVertex>& vertices,
+    MeshChunkPayloadRange& range) {
+    constexpr uint32_t alignment = 16;
+    const uint64_t offset = align_up(payload.bytes.size(), alignment);
+    payload.bytes.resize(static_cast<size_t>(offset), 0);
+    std::vector<uint8_t> encoded;
+    const uint32_t mask =
+        vertices.empty() ? 0 : vertices.front().stream_mask;
+    append<uint32_t>(encoded, mask);
+    append<uint32_t>(
+        encoded, static_cast<uint32_t>(vertices.size()));
+    const auto append_member = [&]<typename T>(
+        T BinaryChunkVertex::* member) {
+        for (const BinaryChunkVertex& vertex : vertices) {
+            const T& value = vertex.*member;
+            const auto* begin =
+                reinterpret_cast<const uint8_t*>(&value);
+            encoded.insert(
+                encoded.end(), begin, begin + sizeof(T));
+        }
+    };
+    if (mask & 1u) append_member(&BinaryChunkVertex::position);
+    if (mask & (1u << 1))
+        append_member(&BinaryChunkVertex::normal);
+    if (mask & (1u << 2))
+        append_member(&BinaryChunkVertex::tangent);
+    if (mask & (1u << 3))
+        append_member(&BinaryChunkVertex::texcoord0);
+    if (mask & (1u << 4))
+        append_member(&BinaryChunkVertex::texcoord1);
+    if (mask & (1u << 5))
+        append_member(&BinaryChunkVertex::color0);
+    if (mask & (1u << 6))
+        append_member(&BinaryChunkVertex::bone_indices);
+    if (mask & (1u << 7))
+        append_member(&BinaryChunkVertex::bone_weights);
+    range.offset = offset;
+    range.size = encoded.size();
+    range.count = vertices.size();
+    range.alignment = alignment;
+    range.checksum = crc32(encoded.data(), encoded.size());
+    payload.bytes.insert(
+        payload.bytes.end(), encoded.begin(), encoded.end());
+}
+
+ChunkPayloadBuild build_chunk_payload(const MeshAsset& asset) {
+    ChunkPayloadBuild result;
+    result.ranges.resize(asset.chunks.size());
+    const MeshVertexStreams& streams = asset.geometry.vertices;
+    for (size_t chunk_index = 0;
+         chunk_index < asset.chunks.size();
+         ++chunk_index) {
+        const MeshChunk& chunk = asset.chunks[chunk_index];
+        std::unordered_map<uint32_t, uint32_t> remap;
+        std::vector<BinaryChunkVertex> vertices;
+        std::vector<uint32_t> indices;
+        std::vector<uint32_t> lod_indices;
+        std::vector<BinaryMeshlet> meshlets;
+        std::vector<uint32_t> meshlet_vertices;
+        std::vector<uint8_t> meshlet_primitives;
+        const auto local_vertex = [&](uint32_t global) {
+            auto [found, inserted] = remap.emplace(
+                global, static_cast<uint32_t>(vertices.size()));
+            if (inserted) {
+                BinaryChunkVertex vertex;
+                vertex.position = streams.positions.at(global);
+                vertex.stream_mask = 1u;
+                if (!streams.normals.empty()) {
+                    vertex.normal = streams.normals.at(global);
+                    vertex.stream_mask |= 1u << 1;
+                }
+                if (!streams.tangents.empty()) {
+                    vertex.tangent = streams.tangents.at(global);
+                    vertex.stream_mask |= 1u << 2;
+                }
+                if (!streams.texcoord0.empty()) {
+                    vertex.texcoord0 = streams.texcoord0.at(global);
+                    vertex.stream_mask |= 1u << 3;
+                }
+                if (!streams.texcoord1.empty()) {
+                    vertex.texcoord1 = streams.texcoord1.at(global);
+                    vertex.stream_mask |= 1u << 4;
+                }
+                if (!streams.colors0.empty()) {
+                    vertex.color0 = streams.colors0.at(global);
+                    vertex.stream_mask |= 1u << 5;
+                }
+                if (!streams.bone_indices.empty()) {
+                    vertex.bone_indices =
+                        streams.bone_indices.at(global);
+                    vertex.stream_mask |= 1u << 6;
+                }
+                if (!streams.bone_weights.empty()) {
+                    vertex.bone_weights =
+                        streams.bone_weights.at(global);
+                    vertex.stream_mask |= 1u << 7;
+                }
+                vertices.push_back(vertex);
+            }
+            return found->second;
+        };
+        for (uint32_t offset = 0;
+             offset < chunk.index_count;
+             ++offset) {
+            indices.push_back(local_vertex(
+                asset.geometry.indices.at(
+                    chunk.first_index + offset)));
+        }
+        for (const MeshChunk::Lod& lod : chunk.lods) {
+            const uint32_t vertex_base =
+                static_cast<uint32_t>(meshlet_vertices.size());
+            const uint32_t primitive_base =
+                static_cast<uint32_t>(meshlet_primitives.size());
+            for (uint32_t offset = 0;
+                 offset < lod.index_count;
+                 ++offset) {
+                lod_indices.push_back(local_vertex(
+                    asset.lod_indices.at(
+                        lod.first_index + offset)));
+            }
+            for (uint32_t global : lod.meshlet_vertices)
+                meshlet_vertices.push_back(local_vertex(global));
+            meshlet_primitives.insert(
+                meshlet_primitives.end(),
+                lod.meshlet_primitives.begin(),
+                lod.meshlet_primitives.end());
+            for (const MeshChunk::Meshlet& source : lod.meshlets) {
+                meshlets.push_back({
+                    vertex_base + source.vertex_offset,
+                    source.vertex_count,
+                    primitive_base + source.primitive_offset,
+                    source.primitive_count,
+                    {source.center.x, source.center.y, source.center.z},
+                    source.radius,
+                    {source.cone_apex.x, source.cone_apex.y,
+                     source.cone_apex.z},
+                    {source.cone_axis.x, source.cone_axis.y,
+                     source.cone_axis.z},
+                    source.cone_cutoff,
+                });
+            }
+        }
+        MeshChunkPayloadRanges& ranges = result.ranges[chunk_index];
+        append_chunk_vertices(result, vertices, ranges.vertex);
+        append_chunk_payload(result, indices, ranges.index);
+        append_chunk_payload(result, lod_indices, ranges.lod);
+        append_chunk_payload(result, meshlets, ranges.meshlet);
+        append_chunk_payload(
+            result, meshlet_vertices,
+            ranges.meshlet_vertex_remap);
+        append_chunk_payload(
+            result, meshlet_primitives,
+            ranges.meshlet_primitive);
+    }
+    return result;
+}
+
 json mesh_descriptor(
     const MeshAsset& asset,
     std::vector<BinaryMeshlet>& meshlets,
     std::vector<uint32_t>& meshlet_vertices,
-    std::vector<uint8_t>& meshlet_primitives) {
+    std::vector<uint8_t>& meshlet_primitives,
+    const std::vector<MeshChunkPayloadRanges>& chunk_ranges) {
     json submeshes = json::array();
     for (const SubMesh& submesh : asset.submeshes) {
         submeshes.push_back({
@@ -329,7 +671,10 @@ json mesh_descriptor(
         });
     }
     json chunks = json::array();
-    for (const MeshChunk& chunk : asset.chunks) {
+    for (size_t chunk_index = 0;
+         chunk_index < asset.chunks.size();
+         ++chunk_index) {
+        const MeshChunk& chunk = asset.chunks[chunk_index];
         json lods = json::array();
         for (const MeshChunk::Lod& lod : chunk.lods) {
             const uint64_t meshlet_offset = meshlets.size();
@@ -380,11 +725,37 @@ json mesh_descriptor(
             {"uniqueVertexCount", chunk.unique_vertex_count},
             {"material", handle(chunk.material_ref)},
             {"bounds", bounds(chunk.bounds)},
-            {"lods", std::move(lods)}
+            {"lods", std::move(lods)},
+            {"payloadRanges", {
+                {"vertex", payload_range(
+                    chunk_ranges.at(chunk_index).vertex)},
+                {"index", payload_range(
+                    chunk_ranges.at(chunk_index).index)},
+                {"lod", payload_range(
+                    chunk_ranges.at(chunk_index).lod)},
+                {"meshlet", payload_range(
+                    chunk_ranges.at(chunk_index).meshlet)},
+                {"meshletVertexRemap", payload_range(
+                    chunk_ranges.at(chunk_index).
+                        meshlet_vertex_remap)},
+                {"meshletPrimitive", payload_range(
+                    chunk_ranges.at(chunk_index).
+                        meshlet_primitive)},
+            }}
         });
     }
     return {
         {"topology", static_cast<uint8_t>(asset.geometry.topology)},
+        {"gpuLayout", {
+            {"version", kGpuMeshArtifactLayoutVersion},
+            {"vertexBuffers", 1},
+            {"indexBuffers", 1},
+            {"meshletDataBuffers", 3},
+            {"indirectBuffers", 1},
+            {"texcoordSets", 2},
+            {"vertexStride", kGpuVertexStrideV4},
+            {"rangeAddressing", "offset-count"}
+        }},
         {"submeshes", std::move(submeshes)},
         {"chunks", std::move(chunks)},
         {"bounds", bounds(asset.bounds)}
@@ -402,7 +773,7 @@ json texture_descriptor(const TextureAsset& asset) {
         });
     }
     return {
-        {"sourcePath", asset.source_path.generic_string()},
+        {"sourcePath", nexus::core::path_to_utf8(asset.source_path)},
         {"dimension", static_cast<uint8_t>(asset.dimension)},
         {"usage", static_cast<uint8_t>(asset.usage)},
         {"colorSpace", static_cast<uint8_t>(asset.color_space)},
@@ -556,18 +927,15 @@ bool read_section_table(
     }
     const uint64_t section_data_begin =
         identity.header.section_table_offset + table_size;
-    std::ifstream file(path, std::ios::binary);
     std::vector<uint8_t> table(static_cast<size_t>(table_size));
-    file.seekg(static_cast<std::streamoff>(
-        identity.header.section_table_offset));
-    file.read(
-        reinterpret_cast<char*>(table.data()),
-        static_cast<std::streamsize>(table.size()));
-    if (file.gcount() != static_cast<std::streamsize>(table.size())) {
+    if (!read_snapshot_range(
+            path, identity.header.section_table_offset,
+            table_size, table, error)) {
         fail(error, "Binary Artifact section table is truncated");
         return false;
     }
 
+    const auto parse_started = std::chrono::steady_clock::now();
     size_t cursor = 0;
     for (uint32_t index = 0;
          index < identity.header.section_count; ++index) {
@@ -615,6 +983,9 @@ bool read_section_table(
             return false;
         }
     }
+    if (artifact_load_statistics)
+        artifact_load_statistics->metadata_parse_milliseconds +=
+            elapsed_milliseconds(parse_started);
     return true;
 }
 
@@ -630,20 +1001,24 @@ bool read_section_bytes(
         fail(error, "Binary Artifact section is too large for this platform");
         return false;
     }
-    bytes.resize(static_cast<size_t>(location.size));
-    std::ifstream file(path, std::ios::binary);
-    file.seekg(static_cast<std::streamoff>(location.offset));
-    file.read(
-        reinterpret_cast<char*>(bytes.data()),
-        static_cast<std::streamsize>(bytes.size()));
-    if (file.gcount() != static_cast<std::streamsize>(bytes.size())) {
+    if (!read_snapshot_range(
+            path, location.offset, location.size, bytes, error)) {
         fail(error, "Binary Artifact section is truncated");
         return false;
     }
-    if (crc32(bytes.data(), bytes.size()) != location.checksum) {
+    const bool checksum_cached =
+        artifact_range_checksum_cached(
+            *active_artifact_snapshot, location.offset,
+            location.size, location.checksum);
+    if (!checksum_cached &&
+        crc32(bytes.data(), bytes.size()) != location.checksum) {
         fail(error, "Binary Artifact section checksum does not match");
         return false;
     }
+    if (!checksum_cached)
+        cache_artifact_range_checksum(
+            *active_artifact_snapshot, location.offset,
+            location.size, location.checksum);
     return true;
 }
 
@@ -669,9 +1044,20 @@ bool read_vector_section(
     std::vector<uint8_t> bytes;
     if (!read_section_bytes(path, found->second, bytes, error))
         return false;
+    const auto deserialize_started = std::chrono::steady_clock::now();
     values.resize(static_cast<size_t>(found->second.count));
     if (!bytes.empty())
         std::memcpy(values.data(), bytes.data(), bytes.size());
+    if (artifact_load_statistics) {
+        double* phase = &artifact_load_statistics->mesh_deserialize_milliseconds;
+        if (kind == BinarySectionKind::LodIndices)
+            phase = &artifact_load_statistics->lod_deserialize_milliseconds;
+        else if (kind == BinarySectionKind::Meshlets ||
+                 kind == BinarySectionKind::MeshletVertices ||
+                 kind == BinarySectionKind::MeshletPrimitives)
+            phase = &artifact_load_statistics->meshlet_deserialize_milliseconds;
+        *phase += elapsed_milliseconds(deserialize_started);
+    }
     return true;
 }
 template<typename T> bool write_impl(const T& a, AssetType type, const char* extension,
@@ -695,13 +1081,26 @@ template<typename T> bool write_impl(const T& a, AssetType type, const char* ext
     if(!file){fail(error,"Cannot write Artifact file");return false;} return true;
 }
 template<typename T> bool read_impl(const std::filesystem::path& path, AssetType type,T& a,std::string* error){
-    ArtifactIdentity id; if(!read_artifact_identity(path,id,error))return false; if(id.header.asset_type!=type){fail(error,"Artifact type mismatch");return false;}
+    const auto metadata_started = std::chrono::steady_clock::now();
+    ArtifactIdentity id; if(!read_active_artifact_identity(path,id,error))return false;
+    if (artifact_load_statistics)
+        artifact_load_statistics->metadata_parse_milliseconds += elapsed_milliseconds(metadata_started);
+    if(id.header.asset_type!=type){fail(error,"Artifact type mismatch");return false;}
     if(id.header.section_count!=1 || id.header.section_table_offset>=id.header.file_size){fail(error,"Artifact payload section is missing");return false;}
-    std::ifstream file(path,std::ios::binary); file.seekg(static_cast<std::streamoff>(id.header.section_table_offset));
     std::vector<uint8_t> data(static_cast<size_t>(id.header.file_size-id.header.section_table_offset));
-    file.read(reinterpret_cast<char*>(data.data()),static_cast<std::streamsize>(data.size()));
+    if (!read_snapshot_range(
+            path, id.header.section_table_offset,
+            id.header.file_size - id.header.section_table_offset,
+            data, error)) return false;
+    const auto deserialize_started = std::chrono::steady_clock::now();
     try { json payload=json::parse(data.begin(),data.end()); a={}; a.handle.uuid=id.uuid; a.name=id.name; decode(payload,a); }
     catch(const std::exception& e){fail(error,std::string("Invalid Artifact payload: ")+e.what());return false;}
+    if (artifact_load_statistics) {
+        if constexpr (std::is_same_v<T, ModelAsset>)
+            artifact_load_statistics->model_deserialize_milliseconds += elapsed_milliseconds(deserialize_started);
+        else if constexpr (std::is_same_v<T, MeshAsset>)
+            artifact_load_statistics->mesh_deserialize_milliseconds += elapsed_milliseconds(deserialize_started);
+    }
     std::string validation;if(!a.validate(&validation)){fail(error,"Decoded Artifact is invalid: "+validation);return false;}return true;
 }
 
@@ -718,10 +1117,12 @@ bool write_binary_mesh(
     std::vector<BinaryMeshlet> meshlets;
     std::vector<uint32_t> meshlet_vertices;
     std::vector<uint8_t> meshlet_primitives;
+    ChunkPayloadBuild chunk_payload = build_chunk_payload(asset);
     std::vector<BinarySection> sections;
-    sections.reserve(14);
+    sections.reserve(15);
     sections.push_back(json_section(mesh_descriptor(
-        asset, meshlets, meshlet_vertices, meshlet_primitives)));
+        asset, meshlets, meshlet_vertices, meshlet_primitives,
+        chunk_payload.ranges)));
     sections.push_back(vector_section(
         BinarySectionKind::Positions, vertices.positions));
     if (!vertices.normals.empty())
@@ -759,6 +1160,11 @@ bool write_binary_mesh(
         sections.push_back(vector_section(
             BinarySectionKind::MeshletPrimitives, meshlet_primitives));
     }
+    BinarySection chunk_payload_section;
+    chunk_payload_section.kind = BinarySectionKind::ChunkPayload;
+    chunk_payload_section.count = asset.chunks.size();
+    chunk_payload_section.bytes = std::move(chunk_payload.bytes);
+    sections.push_back(std::move(chunk_payload_section));
     return write_binary_sections(
         asset.handle.uuid, asset.name, AssetType::Mesh,
         kMeshArtifactFormatVersion,
@@ -804,11 +1210,138 @@ bool read_binary_descriptor(
     std::vector<uint8_t> bytes;
     if (!read_section_bytes(path, found->second, bytes, error))
         return false;
+    const auto parse_started = std::chrono::steady_clock::now();
     try {
         descriptor = json::parse(bytes.begin(), bytes.end());
     } catch (const std::exception& exception) {
         fail(error, "Invalid binary Artifact descriptor: " +
             std::string(exception.what()));
+        return false;
+    }
+    if (artifact_load_statistics)
+        artifact_load_statistics->metadata_parse_milliseconds +=
+            elapsed_milliseconds(parse_started);
+    return true;
+}
+
+MeshChunkPayloadRange as_payload_range(const json& value) {
+    return {
+        value.at("offset").get<uint64_t>(),
+        value.at("size").get<uint64_t>(),
+        value.at("count").get<uint64_t>(),
+        value.at("alignment").get<uint32_t>(),
+        value.at("checksum").get<uint32_t>(),
+    };
+}
+
+bool read_chunk_payload_range(
+    const std::filesystem::path& path,
+    const BinarySectionLocation& section,
+    const MeshChunkPayloadRange& range,
+    size_t element_size,
+    std::vector<uint8_t>& bytes,
+    std::string* error) {
+    const bool valid_alignment =
+        range.alignment != 0 &&
+        (range.alignment & (range.alignment - 1)) == 0;
+    if (!valid_alignment ||
+        range.offset % range.alignment != 0 ||
+        range.offset > section.size ||
+        range.size > section.size - range.offset ||
+        range.count > std::numeric_limits<size_t>::max() ||
+        (element_size != 0 &&
+         (range.count >
+              std::numeric_limits<uint64_t>::max() / element_size ||
+          range.count * element_size != range.size)) ||
+        range.size > std::numeric_limits<size_t>::max()) {
+        fail(error, "Mesh Chunk payload range is invalid");
+        return false;
+    }
+    const uint64_t absolute_offset = section.offset + range.offset;
+    if (!read_snapshot_range(
+            path, absolute_offset, range.size, bytes, error)) {
+        fail(error, "Mesh Chunk payload is truncated");
+        return false;
+    }
+    const bool checksum_cached =
+        artifact_range_checksum_cached(
+            *active_artifact_snapshot, absolute_offset,
+            range.size, range.checksum);
+    if (!checksum_cached &&
+        crc32(bytes.data(), bytes.size()) != range.checksum) {
+        fail(error, "Mesh Chunk payload checksum mismatch");
+        return false;
+    }
+    if (!checksum_cached)
+        cache_artifact_range_checksum(
+            *active_artifact_snapshot, absolute_offset,
+            range.size, range.checksum);
+    return true;
+}
+
+template<typename T>
+bool read_chunk_payload_vector(
+    const std::filesystem::path& path,
+    const BinarySectionLocation& section,
+    const MeshChunkPayloadRange& range,
+    std::vector<T>& values,
+    std::string* error) {
+    std::vector<uint8_t> bytes;
+    if (!read_chunk_payload_range(
+            path, section, range, sizeof(T), bytes, error))
+        return false;
+    values.resize(static_cast<size_t>(range.count));
+    if (!bytes.empty())
+        std::memcpy(values.data(), bytes.data(), bytes.size());
+    return true;
+}
+
+bool read_chunk_vertices(
+    const std::filesystem::path& path,
+    const BinarySectionLocation& section,
+    const MeshChunkPayloadRange& range,
+    MeshVertexStreams& streams,
+    std::string* error) {
+    std::vector<uint8_t> bytes;
+    if (!read_chunk_payload_range(
+            path, section, range, 0, bytes, error))
+        return false;
+    size_t cursor = 0;
+    uint32_t mask = 0;
+    uint32_t count = 0;
+    if (!read_integer(bytes, cursor, mask) ||
+        !read_integer(bytes, cursor, count) ||
+        count != range.count || (mask & 1u) == 0) {
+        fail(error, "Mesh Chunk vertex payload header is invalid");
+        return false;
+    }
+    const auto read_stream = [&]<typename T>(
+        std::vector<T>& values) {
+        const uint64_t byte_count =
+            static_cast<uint64_t>(count) * sizeof(T);
+        if (cursor > bytes.size() ||
+            byte_count > bytes.size() - cursor)
+            return false;
+        values.resize(count);
+        if (byte_count > 0)
+            std::memcpy(
+                values.data(), bytes.data() + cursor,
+                static_cast<size_t>(byte_count));
+        cursor += static_cast<size_t>(byte_count);
+        return true;
+    };
+    if (!read_stream(streams.positions) ||
+        ((mask & (1u << 1)) && !read_stream(streams.normals)) ||
+        ((mask & (1u << 2)) && !read_stream(streams.tangents)) ||
+        ((mask & (1u << 3)) && !read_stream(streams.texcoord0)) ||
+        ((mask & (1u << 4)) && !read_stream(streams.texcoord1)) ||
+        ((mask & (1u << 5)) && !read_stream(streams.colors0)) ||
+        ((mask & (1u << 6)) &&
+         !read_stream(streams.bone_indices)) ||
+        ((mask & (1u << 7)) &&
+         !read_stream(streams.bone_weights)) ||
+        cursor != bytes.size()) {
+        fail(error, "Mesh Chunk vertex payload range is invalid");
         return false;
     }
     return true;
@@ -822,6 +1355,20 @@ bool read_binary_mesh(
     std::unordered_map<uint32_t, BinarySectionLocation> locations;
     if (!read_section_table(path, identity, locations, error))
         return false;
+    const auto chunk_payload = locations.find(
+        static_cast<uint32_t>(BinarySectionKind::ChunkPayload));
+    if (identity.header.format_version ==
+            kMeshArtifactFormatVersion) {
+        if (chunk_payload == locations.end()) {
+            fail(error, "Mesh Chunk payload section is missing");
+            return false;
+        }
+        std::vector<uint8_t> verified_chunk_payload;
+        if (!read_section_bytes(
+                path, chunk_payload->second,
+                verified_chunk_payload, error))
+            return false;
+    }
     json descriptor;
     if (!read_binary_descriptor(path, locations, descriptor, error))
         return false;
@@ -843,7 +1390,31 @@ bool read_binary_mesh(
     asset = {};
     asset.handle.uuid = identity.uuid;
     asset.name = identity.name;
+    asset.gpu_layout_version =
+        identity.header.format_version >= kMeshArtifactFormatVersion
+            ? kGpuMeshArtifactLayoutVersion
+            : 1;
+    double lod_descriptor_milliseconds = 0.0;
+    double meshlet_descriptor_milliseconds = 0.0;
+    const auto mesh_descriptor_started =
+        std::chrono::steady_clock::now();
     try {
+        if (identity.header.format_version >=
+                kMeshArtifactFormatVersion) {
+            const json& gpu_layout = descriptor.at("gpuLayout");
+            if (gpu_layout.at("version").get<uint32_t>() !=
+                    kGpuMeshArtifactLayoutVersion ||
+                gpu_layout.at("vertexBuffers").get<uint32_t>() == 0 ||
+                gpu_layout.at("indexBuffers").get<uint32_t>() == 0 ||
+                gpu_layout.at("texcoordSets").get<uint32_t>() != 2 ||
+                gpu_layout.at("vertexStride").get<uint32_t>() !=
+                    kGpuVertexStrideV4 ||
+                gpu_layout.at("rangeAddressing").get<std::string>() !=
+                    "offset-count") {
+                throw std::runtime_error(
+                    "GPU layout metadata is unsupported");
+            }
+        }
         asset.geometry.topology = static_cast<MeshTopology>(
             descriptor.at("topology").get<uint8_t>());
         asset.bounds = as_bounds(descriptor.at("bounds"));
@@ -866,6 +1437,8 @@ bool read_binary_mesh(
                 chunk.material_ref = as_handle(value.at("material"));
                 chunk.bounds = as_bounds(value.at("bounds"));
                 if (value.contains("lods")) {
+                    const auto lod_started =
+                        std::chrono::steady_clock::now();
                     for (const json& lod_value : value.at("lods")) {
                         MeshChunk::Lod lod{
                             lod_value.at("level"),
@@ -874,6 +1447,8 @@ bool read_binary_mesh(
                             lod_value.at("geometricError"),
                         };
                         if (lod_value.contains("meshletOffset")) {
+                            const auto meshlet_started =
+                                std::chrono::steady_clock::now();
                             const size_t meshlet_offset =
                                 lod_value.at("meshletOffset");
                             const size_t meshlet_count =
@@ -927,9 +1502,13 @@ bool read_binary_mesh(
                                     source.cone_cutoff,
                                 });
                             }
+                            meshlet_descriptor_milliseconds +=
+                                elapsed_milliseconds(meshlet_started);
                         }
                         chunk.lods.push_back(std::move(lod));
                     }
+                    lod_descriptor_milliseconds +=
+                        elapsed_milliseconds(lod_started);
                 }
                 asset.chunks.push_back(std::move(chunk));
             }
@@ -938,6 +1517,21 @@ bool read_binary_mesh(
         fail(error, "Invalid binary Mesh descriptor: " +
             std::string(exception.what()));
         return false;
+    }
+    if (artifact_load_statistics) {
+        const double descriptor_total =
+            elapsed_milliseconds(mesh_descriptor_started);
+        artifact_load_statistics->chunk_deserialize_milliseconds +=
+            std::max(
+                0.0,
+                descriptor_total - lod_descriptor_milliseconds);
+        artifact_load_statistics->lod_deserialize_milliseconds +=
+            std::max(
+                0.0,
+                lod_descriptor_milliseconds -
+                    meshlet_descriptor_milliseconds);
+        artifact_load_statistics->meshlet_deserialize_milliseconds +=
+            meshlet_descriptor_milliseconds;
     }
 
     MeshVertexStreams& vertices = asset.geometry.vertices;
@@ -999,8 +1593,8 @@ bool read_binary_texture(
     asset.handle.uuid = identity.uuid;
     asset.name = identity.name;
     try {
-        asset.source_path =
-            descriptor.at("sourcePath").get<std::string>();
+        asset.source_path = nexus::core::path_from_utf8(
+            descriptor.at("sourcePath").get<std::string>());
         asset.dimension = static_cast<TextureDimension>(
             descriptor.at("dimension").get<uint8_t>());
         asset.usage = static_cast<TextureUsage>(
@@ -1134,11 +1728,18 @@ bool verify_binary_artifact(
             static_cast<uint32_t>(BinarySectionKind::LodIndices),
             static_cast<uint32_t>(BinarySectionKind::Meshlets),
             static_cast<uint32_t>(BinarySectionKind::MeshletVertices),
-            static_cast<uint32_t>(BinarySectionKind::MeshletPrimitives)});
+            static_cast<uint32_t>(BinarySectionKind::MeshletPrimitives),
+            static_cast<uint32_t>(BinarySectionKind::ChunkPayload)});
         required_sections.push_back(
             static_cast<uint32_t>(BinarySectionKind::Positions));
         required_sections.push_back(
             static_cast<uint32_t>(BinarySectionKind::Indices));
+        if (identity.header.format_version ==
+                kMeshArtifactFormatVersion) {
+            required_sections.push_back(
+                static_cast<uint32_t>(
+                    BinarySectionKind::ChunkPayload));
+        }
     } else if (identity.header.asset_type == AssetType::Texture) {
         known_sections.push_back(
             static_cast<uint32_t>(BinarySectionKind::TextureData));
@@ -1192,32 +1793,229 @@ bool ModelArtifactWriter::write(const ModelAsset&a,const std::filesystem::path&p
 bool ModelArtifactWriter::write(const MeshAsset&a,const std::filesystem::path&p,std::string*e){return write_binary_mesh(a,p,e);}
 bool ModelArtifactWriter::write(const MaterialAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Material,".nmaterial",p,e);}
 bool ModelArtifactWriter::write(const TextureAsset&a,const std::filesystem::path&p,std::string*e){return write_binary_texture(a,p,e);}
-bool ModelArtifactReader::read(const std::filesystem::path&p,ModelAsset&a,std::string*e){return read_impl(p,AssetType::Model,a,e);}
-bool ModelArtifactReader::read(const std::filesystem::path&p,MeshAsset&a,std::string*e){
-    ArtifactIdentity id;if(!read_artifact_identity(p,id,e))return false;
-    if(id.header.asset_type!=AssetType::Mesh){fail(e,"Artifact type mismatch");return false;}
-    return id.header.format_version==1?read_impl(p,AssetType::Mesh,a,e):
-        (id.header.format_version==kBinaryArtifactFormatVersion ||
-         id.header.format_version==3 ||
-         id.header.format_version==4 ||
-         id.header.format_version==kMeshArtifactFormatVersion)?read_binary_mesh(p,id,a,e):
-        (fail(e,"Mesh Artifact format version is unsupported"),false);
+bool ModelArtifactReader::read(
+    const std::filesystem::path& p,
+    ModelAsset& a,
+    std::string* e,
+    ArtifactLoadStatistics* statistics) {
+    ArtifactStatisticsScope scope(statistics);
+    ArtifactFileScope file_scope(p, e);
+    if (!file_scope.valid()) return false;
+    return read_impl(p, AssetType::Model, a, e);
 }
-bool ModelArtifactReader::read(const std::filesystem::path&p,MaterialAsset&a,std::string*e){return read_impl(p,AssetType::Material,a,e);}
+bool ModelArtifactReader::read(
+    const std::filesystem::path& p,
+    MeshAsset& a,
+    std::string* e,
+    ArtifactLoadStatistics* statistics) {
+    ArtifactStatisticsScope scope(statistics);
+    ArtifactFileScope file_scope(p, e);
+    if (!file_scope.valid()) return false;
+    const auto metadata_started = std::chrono::steady_clock::now();
+    ArtifactIdentity id;if(!read_active_artifact_identity(p,id,e))return false;
+    if (artifact_load_statistics)
+        artifact_load_statistics->metadata_parse_milliseconds +=
+            elapsed_milliseconds(metadata_started);
+    if(id.header.asset_type!=AssetType::Mesh){fail(e,"Artifact type mismatch");return false;}
+    if (id.header.format_version != kMeshArtifactFormatVersion) {
+        fail(e, "Mesh Artifact format is outdated; Reimport required");
+        return false;
+    }
+    return read_binary_mesh(p,id,a,e);
+}
+bool ModelArtifactReader::read(const std::filesystem::path&p,MaterialAsset&a,std::string*e){
+    ArtifactFileScope file_scope(p, e);
+    if (!file_scope.valid()) return false;
+    return read_impl(p,AssetType::Material,a,e);
+}
 bool ModelArtifactReader::read(const std::filesystem::path&p,TextureAsset&a,std::string*e){
-    ArtifactIdentity id;if(!read_artifact_identity(p,id,e))return false;
+    ArtifactFileScope file_scope(p, e);
+    if (!file_scope.valid()) return false;
+    ArtifactIdentity id;if(!read_active_artifact_identity(p,id,e))return false;
     if(id.header.asset_type!=AssetType::Texture){fail(e,"Artifact type mismatch");return false;}
     return id.header.format_version==1?read_impl(p,AssetType::Texture,a,e):
         (id.header.format_version==kBinaryArtifactFormatVersion ||
          id.header.format_version==kTextureArtifactFormatVersion)?read_binary_texture(p,id,a,e):
         (fail(e,"Texture Artifact format version is unsupported"),false);
 }
+
+bool ModelArtifactReader::read_chunk(
+    const std::filesystem::path& path,
+    size_t chunk_index,
+    MeshChunkArtifactPayload& payload,
+    std::string* error,
+    ArtifactLoadStatistics* statistics) {
+    ArtifactStatisticsScope scope(statistics);
+    ArtifactFileScope file_scope(path, error);
+    if (!file_scope.valid()) return false;
+    ArtifactIdentity identity;
+    if (!read_active_artifact_identity(path, identity, error))
+        return false;
+    if (identity.header.asset_type != AssetType::Mesh) {
+        fail(error, "Artifact type mismatch");
+        return false;
+    }
+    if (identity.header.format_version != kMeshArtifactFormatVersion) {
+        fail(error, "Mesh Artifact format is outdated; Reimport required");
+        return false;
+    }
+    std::unordered_map<uint32_t, BinarySectionLocation> locations;
+    if (!read_section_table(path, identity, locations, error))
+        return false;
+    const auto payload_section = locations.find(
+        static_cast<uint32_t>(BinarySectionKind::ChunkPayload));
+    if (payload_section == locations.end()) {
+        fail(error, "Mesh Chunk payload section is missing");
+        return false;
+    }
+    json descriptor;
+    if (!read_binary_descriptor(path, locations, descriptor, error))
+        return false;
+    try {
+        const json& chunks = descriptor.at("chunks");
+        if (chunk_index >= chunks.size()) {
+            fail(error, "Mesh Chunk index is out of range");
+            return false;
+        }
+        const json& value = chunks.at(chunk_index);
+        const json& table = value.at("payloadRanges");
+        payload = {};
+        payload.ranges.vertex = as_payload_range(table.at("vertex"));
+        payload.ranges.index = as_payload_range(table.at("index"));
+        payload.ranges.lod = as_payload_range(table.at("lod"));
+        payload.ranges.meshlet = as_payload_range(table.at("meshlet"));
+        payload.ranges.meshlet_vertex_remap =
+            as_payload_range(table.at("meshletVertexRemap"));
+        payload.ranges.meshlet_primitive =
+            as_payload_range(table.at("meshletPrimitive"));
+        std::vector<BinaryMeshlet> binary_meshlets;
+        std::vector<uint32_t> meshlet_vertices;
+        std::vector<uint8_t> meshlet_primitives;
+        const BinarySectionLocation& section = payload_section->second;
+        if (!read_chunk_vertices(
+                path, section, payload.ranges.vertex,
+                payload.vertices, error) ||
+            !read_chunk_payload_vector(
+                path, section, payload.ranges.index,
+                payload.indices, error) ||
+            !read_chunk_payload_vector(
+                path, section, payload.ranges.lod,
+                payload.lod_indices, error) ||
+            !read_chunk_payload_vector(
+                path, section, payload.ranges.meshlet,
+                binary_meshlets, error) ||
+            !read_chunk_payload_vector(
+                path, section,
+                payload.ranges.meshlet_vertex_remap,
+                meshlet_vertices, error) ||
+            !read_chunk_payload_vector(
+                path, section,
+                payload.ranges.meshlet_primitive,
+                meshlet_primitives, error)) {
+            return false;
+        }
+        MeshChunk& chunk = payload.chunk;
+        chunk.first_index = 0;
+        chunk.index_count =
+            static_cast<uint32_t>(payload.indices.size());
+        chunk.submesh_index = value.at("submeshIndex");
+        chunk.unique_vertex_count =
+            static_cast<uint32_t>(
+                payload.vertices.positions.size());
+        chunk.material_ref = as_handle(value.at("material"));
+        chunk.bounds = as_bounds(value.at("bounds"));
+        size_t lod_index_cursor = 0;
+        size_t meshlet_cursor = 0;
+        size_t vertex_cursor = 0;
+        size_t primitive_cursor = 0;
+        for (const json& lod_value : value.at("lods")) {
+            const size_t meshlet_count =
+                lod_value.at("meshletCount");
+            const size_t vertex_count =
+                lod_value.at("meshletVertexCount");
+            const size_t primitive_count =
+                lod_value.at("meshletPrimitiveCount");
+            const size_t index_count = lod_value.at("indexCount");
+            if (lod_index_cursor + index_count >
+                    payload.lod_indices.size() ||
+                meshlet_cursor + meshlet_count >
+                    binary_meshlets.size() ||
+                vertex_cursor + vertex_count >
+                    meshlet_vertices.size() ||
+                primitive_cursor + primitive_count >
+                    meshlet_primitives.size()) {
+                throw std::runtime_error(
+                    "Mesh Chunk LOD payload range is invalid");
+            }
+            MeshChunk::Lod lod{
+                lod_value.at("level"),
+                static_cast<uint32_t>(lod_index_cursor),
+                static_cast<uint32_t>(index_count),
+                lod_value.at("geometricError"),
+            };
+            lod.meshlet_vertices.assign(
+                meshlet_vertices.begin() + vertex_cursor,
+                meshlet_vertices.begin() +
+                    vertex_cursor + vertex_count);
+            lod.meshlet_primitives.assign(
+                meshlet_primitives.begin() + primitive_cursor,
+                meshlet_primitives.begin() +
+                    primitive_cursor + primitive_count);
+            for (size_t index = 0; index < meshlet_count; ++index) {
+                const BinaryMeshlet& source =
+                    binary_meshlets[meshlet_cursor + index];
+                if (source.vertex_offset < vertex_cursor ||
+                    source.primitive_offset < primitive_cursor) {
+                    throw std::runtime_error(
+                        "Mesh Chunk Meshlet offset is invalid");
+                }
+                lod.meshlets.push_back({
+                    static_cast<uint32_t>(
+                        source.vertex_offset - vertex_cursor),
+                    source.vertex_count,
+                    static_cast<uint32_t>(
+                        source.primitive_offset -
+                        primitive_cursor),
+                    source.primitive_count,
+                    {source.center[0], source.center[1],
+                     source.center[2]},
+                    source.radius,
+                    {source.cone_apex[0], source.cone_apex[1],
+                     source.cone_apex[2]},
+                    {source.cone_axis[0], source.cone_axis[1],
+                     source.cone_axis[2]},
+                    source.cone_cutoff,
+                });
+            }
+            chunk.lods.push_back(std::move(lod));
+            lod_index_cursor += index_count;
+            meshlet_cursor += meshlet_count;
+            vertex_cursor += vertex_count;
+            primitive_cursor += primitive_count;
+        }
+        if (lod_index_cursor != payload.lod_indices.size() ||
+            meshlet_cursor != binary_meshlets.size() ||
+            vertex_cursor != meshlet_vertices.size() ||
+            primitive_cursor != meshlet_primitives.size()) {
+            throw std::runtime_error(
+                "Mesh Chunk payload counts are inconsistent");
+        }
+    } catch (const std::exception& exception) {
+        fail(error, "Invalid Mesh Chunk payload metadata: " +
+            std::string(exception.what()));
+        return false;
+    }
+    return true;
+}
+
 bool ModelArtifactVerifier::verify(
     const std::filesystem::path& path,
     AssetType expected_type,
     std::string* error) {
+    ArtifactFileScope file_scope(path, error);
+    if (!file_scope.valid()) return false;
     ArtifactIdentity identity;
-    if (!read_artifact_identity(path, identity, error))
+    if (!read_active_artifact_identity(path, identity, error))
         return false;
     if (identity.header.asset_type != expected_type) {
         fail(error, "Artifact type does not match the expected transaction type");
@@ -1226,9 +2024,6 @@ bool ModelArtifactVerifier::verify(
     if (identity.header.format_version == kJsonArtifactFormatVersion)
         return verify_json_artifact(path, identity, error);
     if (identity.header.format_version == kBinaryArtifactFormatVersion ||
-        (identity.header.asset_type == AssetType::Mesh &&
-         (identity.header.format_version == 3 ||
-          identity.header.format_version == 4)) ||
         identity.header.format_version == kMeshArtifactFormatVersion ||
         (identity.header.asset_type == AssetType::Texture &&
          identity.header.format_version == kTextureArtifactFormatVersion))

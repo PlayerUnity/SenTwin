@@ -1,5 +1,8 @@
 #include "VulkanContext.h"
 #include "core/Log.h"
+#include "rhi/vulkan/VulkanFeatureCapabilities.h"
+
+#include <algorithm>
 
 void VulkanContext::init(GLFWwindow* window) {
     window_ = window;
@@ -32,6 +35,12 @@ void VulkanContext::cleanup() {
     }
 
     physical_device_ = VK_NULL_HANDLE;
+    timeline_semaphore_enabled_ = false;
+    multi_draw_indirect_supported_ = false;
+    multi_draw_indirect_enabled_ = false;
+    draw_indirect_count_supported_ = false;
+    draw_indirect_count_enabled_ = false;
+    draw_indirect_count_uses_khr_ = false;
     window_ = nullptr;
 }
 
@@ -302,16 +311,90 @@ void VulkanContext::create_logical_device() {
         queue_create_infos.push_back(queue_create_info);
     }
 
+    VkPhysicalDeviceFeatures available_device_features{};
+    vkGetPhysicalDeviceFeatures(
+        physical_device_, &available_device_features);
+    const auto multi_draw_indirect =
+        nexus::rhi::vulkan::resolve_multi_draw_indirect_capability(
+            available_device_features.multiDrawIndirect == VK_TRUE,
+            true);
+    multi_draw_indirect_supported_ = multi_draw_indirect.supported;
+    multi_draw_indirect_enabled_ = multi_draw_indirect.enabled;
+
     VkPhysicalDeviceFeatures device_features{};
     device_features.samplerAnisotropy = VK_TRUE;
+    device_features.multiDrawIndirect =
+        multi_draw_indirect_enabled_ ? VK_TRUE : VK_FALSE;
+    VkPhysicalDeviceProperties device_properties{};
+    vkGetPhysicalDeviceProperties(
+        physical_device_, &device_properties);
+    const bool vulkan_12 =
+        VK_VERSION_MAJOR(device_properties.apiVersion) > 1 ||
+        (VK_VERSION_MAJOR(device_properties.apiVersion) == 1 &&
+         VK_VERSION_MINOR(device_properties.apiVersion) >= 2);
+    bool draw_indirect_count_extension = false;
+    if (!vulkan_12) {
+        uint32_t extension_count = 0;
+        vkEnumerateDeviceExtensionProperties(
+            physical_device_, nullptr, &extension_count, nullptr);
+        std::vector<VkExtensionProperties> extensions(extension_count);
+        vkEnumerateDeviceExtensionProperties(
+            physical_device_, nullptr, &extension_count,
+            extensions.data());
+        draw_indirect_count_extension = std::any_of(
+            extensions.begin(), extensions.end(),
+            [](const VkExtensionProperties& extension) {
+                return std::string(extension.extensionName) ==
+                    VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME;
+            });
+    }
+    VkPhysicalDeviceVulkan12Features vulkan12_features{};
+    vulkan12_features.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    if (vulkan_12) {
+        VkPhysicalDeviceFeatures2 available_features{};
+        available_features.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        available_features.pNext = &vulkan12_features;
+        vkGetPhysicalDeviceFeatures2(
+            physical_device_, &available_features);
+        timeline_semaphore_enabled_ =
+            vulkan12_features.timelineSemaphore == VK_TRUE;
+    }
+    const auto draw_indirect_count =
+        nexus::rhi::vulkan::resolve_draw_indirect_count_capability(
+            vulkan_12 &&
+                vulkan12_features.drawIndirectCount == VK_TRUE,
+            draw_indirect_count_extension,
+            true);
+    draw_indirect_count_supported_ =
+        draw_indirect_count.supported;
+    draw_indirect_count_enabled_ =
+        draw_indirect_count.enabled;
+    draw_indirect_count_uses_khr_ =
+        draw_indirect_count_enabled_ && !vulkan_12;
+    vulkan12_features.timelineSemaphore =
+        timeline_semaphore_enabled_ ? VK_TRUE : VK_FALSE;
+    vulkan12_features.drawIndirectCount =
+        draw_indirect_count_enabled_ ? VK_TRUE : VK_FALSE;
+    std::vector<const char*> enabled_extensions =
+        kDeviceExtensions;
+    if (!vulkan_12 && draw_indirect_count_enabled_)
+        enabled_extensions.push_back(
+            VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME);
 
     VkDeviceCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     create_info.queueCreateInfoCount = static_cast<uint32_t>(queue_create_infos.size());
     create_info.pQueueCreateInfos = queue_create_infos.data();
     create_info.pEnabledFeatures = &device_features;
-    create_info.enabledExtensionCount = static_cast<uint32_t>(kDeviceExtensions.size());
-    create_info.ppEnabledExtensionNames = kDeviceExtensions.data();
+    create_info.pNext = vulkan_12
+        ? &vulkan12_features
+        : nullptr;
+    create_info.enabledExtensionCount =
+        static_cast<uint32_t>(enabled_extensions.size());
+    create_info.ppEnabledExtensionNames =
+        enabled_extensions.data();
 
     check_vk(vkCreateDevice(physical_device_, &create_info, nullptr, &device_),
         "Failed to create Vulkan logical device");
@@ -321,6 +404,20 @@ void VulkanContext::create_logical_device() {
 
     NEXUS_INFO("Logical device created successfully");
     NEXUS_INFO("Graphics queue acquired");
+    NEXUS_INFO(
+        "Timeline Semaphore: {}",
+        timeline_semaphore_enabled_ ? "enabled" : "Fence fallback");
+    NEXUS_INFO(
+        "MultiDrawIndirect: supported={}, enabled={}",
+        multi_draw_indirect_supported_,
+        multi_draw_indirect_enabled_);
+    NEXUS_INFO(
+        "DrawIndirectCount: supported={}, enabled={}, source={}",
+        draw_indirect_count_supported_,
+        draw_indirect_count_enabled_,
+        vulkan_12 ? "Vulkan 1.2" :
+            (draw_indirect_count_extension
+                ? "VK_KHR_draw_indirect_count" : "none"));
     NEXUS_INFO("Present queue acquired");
 }
 

@@ -2,81 +2,187 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-struct OcclusionCandidate {
+struct MeshletCandidate {
     vec4 center_radius;
+    vec4 cone_apex_cutoff;
+    vec4 cone_axis_flags;
     uvec4 draw_a;
     uvec4 draw_b;
 };
 
+struct InstanceData {
+    mat4 model;
+    mat4 normal_matrix;
+    vec4 base_color;
+    vec4 material_factors;
+};
+
 layout(set = 0, binding = 0) uniform sampler2D hiz_depth;
 layout(std430, set = 0, binding = 1) readonly buffer CandidateBuffer {
-    OcclusionCandidate candidates[];
+    MeshletCandidate candidates[];
 };
 layout(std430, set = 0, binding = 2) writeonly buffer IndirectBuffer {
     uint commands[];
 };
-layout(std430, set = 0, binding = 3) writeonly buffer VisibilityBuffer {
-    uint visibility[];
+layout(std430, set = 0, binding = 3) buffer VisibilityHistoryBuffer {
+    uvec2 visibility_history[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer InstanceBuffer {
+    InstanceData instances[];
+};
+layout(std430, set = 0, binding = 5) buffer VisibleCountBuffer {
+    uint visible_counts[];
+};
+layout(std430, set = 0, binding = 6) buffer VisibleMaskBuffer {
+    uint visible_masks[];
 };
 
 layout(push_constant) uniform OcclusionConstants {
     mat4 view_projection;
     uvec4 ranges; // candidate offset, command offset, count, mip count
-    vec4 viewport; // width, height, epsilon, unused
+    vec4 viewport; // width, height, epsilon, Hi-Z enabled
+    vec4 camera_position;
 } constants;
+
+bool instance_visible(
+    MeshletCandidate candidate,
+    InstanceData instance,
+    out vec3 world_center,
+    out float world_radius) {
+    mat3 basis = mat3(instance.model);
+    vec3 scales = vec3(
+        length(basis[0]), length(basis[1]), length(basis[2]));
+    float maximum_scale = max(scales.x, max(scales.y, scales.z));
+    if (maximum_scale <= 0.00000001) return true;
+    world_center =
+        (instance.model * vec4(candidate.center_radius.xyz, 1.0)).xyz;
+    world_radius = candidate.center_radius.w * maximum_scale;
+    vec4 clip = constants.view_projection * vec4(world_center, 1.0);
+    float radius_clip = world_radius * max(
+        length(constants.view_projection[0].xyz),
+        length(constants.view_projection[1].xyz));
+    if (clip.w > 0.00001 &&
+        (clip.x < -clip.w - radius_clip ||
+         clip.x >  clip.w + radius_clip ||
+         clip.y < -clip.w - radius_clip ||
+         clip.y >  clip.w + radius_clip ||
+         clip.z < -radius_clip ||
+         clip.z >  clip.w + radius_clip))
+        return false;
+
+    bool double_sided = candidate.cone_axis_flags.w > 0.5;
+    float minimum_scale = min(scales.x, min(scales.y, scales.z));
+    bool non_uniform =
+        maximum_scale - minimum_scale >
+        max(0.00001, maximum_scale * 0.0001);
+    bool mirrored = determinant(basis) < 0.0;
+    float cone_cutoff = candidate.cone_apex_cutoff.w;
+    if (!double_sided && !mirrored && !non_uniform &&
+        cone_cutoff < 1.0) {
+        vec3 axis = normalize(
+            mat3(instance.normal_matrix) *
+            candidate.cone_axis_flags.xyz);
+        vec3 apex = (
+            instance.model *
+            vec4(candidate.cone_apex_cutoff.xyz, 1.0)).xyz;
+        vec3 view = apex - constants.camera_position.xyz;
+        if (length(view) > 0.00001 &&
+            dot(normalize(view), axis) >= cone_cutoff)
+            return false;
+    }
+    return true;
+}
 
 void main() {
     uint local_index = gl_GlobalInvocationID.x;
     if (local_index >= constants.ranges.z) return;
-    OcclusionCandidate candidate =
+    MeshletCandidate candidate =
         candidates[constants.ranges.x + local_index];
-    vec3 center = candidate.center_radius.xyz;
-    float radius = candidate.center_radius.w;
-    vec4 clip = constants.view_projection * vec4(center, 1.0);
-    bool visible = clip.w <= 0.00001;
-    vec3 ndc = clip.xyz / max(clip.w, 0.00001);
-
-    float radius_ndc = radius *
-        max(length(constants.view_projection[0].xyz),
-            length(constants.view_projection[1].xyz)) /
-        max(abs(clip.w), 0.00001);
-    vec2 minimum_uv = ndc.xy * 0.5 + 0.5 - vec2(radius_ndc * 0.5);
-    vec2 maximum_uv = ndc.xy * 0.5 + 0.5 + vec2(radius_ndc * 0.5);
-    if (maximum_uv.x < 0.0 || maximum_uv.y < 0.0 ||
-        minimum_uv.x > 1.0 || minimum_uv.y > 1.0) {
+    uint batch_command_base = candidate.draw_b.z;
+    uint batch_local_index = candidate.draw_b.w;
+    uint history_index =
+        batch_command_base + batch_local_index;
+    if (constants.ranges.y == 1u) {
+        if (visible_masks[history_index] == 0u) return;
+        uint compact_index =
+            atomicAdd(visible_counts[batch_command_base], 1u);
+        uint command_offset =
+            (batch_command_base + compact_index) * 5;
+        commands[command_offset + 0] = candidate.draw_a.x;
+        commands[command_offset + 1] = candidate.draw_a.y;
+        commands[command_offset + 2] = candidate.draw_a.z;
+        commands[command_offset + 3] = candidate.draw_a.w;
+        commands[command_offset + 4] = candidate.draw_b.x;
+        return;
+    }
+    uint first_instance = candidate.draw_b.x;
+    uint instance_count = candidate.draw_a.y;
+    bool visible = false;
+    vec3 minimum_bounds = vec3(3.402823e38);
+    vec3 maximum_bounds = vec3(-3.402823e38);
+    for (uint instance_index = 0;
+         instance_index < instance_count;
+         ++instance_index) {
+        vec3 center;
+        float radius;
+        if (!instance_visible(
+                candidate,
+                instances[first_instance + instance_index],
+                center,
+                radius))
+            continue;
         visible = true;
+        minimum_bounds = min(minimum_bounds, center - vec3(radius));
+        maximum_bounds = max(maximum_bounds, center + vec3(radius));
     }
 
-    if (!visible) {
-        vec2 pixel_extent =
-            max((maximum_uv - minimum_uv) * constants.viewport.xy, vec2(1.0));
-        float mip = clamp(
-            floor(log2(max(pixel_extent.x, pixel_extent.y))),
-            0.0,
-            float(constants.ranges.w - 1));
-        minimum_uv = clamp(minimum_uv, vec2(0.0), vec2(1.0));
-        maximum_uv = clamp(maximum_uv, vec2(0.0), vec2(1.0));
-        vec2 center_uv = (minimum_uv + maximum_uv) * 0.5;
-        float maximum_depth = 0.0;
-        maximum_depth = max(maximum_depth,
-            textureLod(hiz_depth, minimum_uv, mip).r);
-        maximum_depth = max(maximum_depth,
-            textureLod(hiz_depth, vec2(maximum_uv.x, minimum_uv.y), mip).r);
-        maximum_depth = max(maximum_depth,
-            textureLod(hiz_depth, vec2(minimum_uv.x, maximum_uv.y), mip).r);
-        maximum_depth = max(maximum_depth,
-            textureLod(hiz_depth, maximum_uv, mip).r);
-        maximum_depth = max(maximum_depth,
-            textureLod(hiz_depth, center_uv, mip).r);
-        float nearest_depth = clamp(ndc.z - radius_ndc, 0.0, 1.0);
-        visible = nearest_depth <= maximum_depth + constants.viewport.z;
+    if (visible && constants.viewport.w > 0.5) {
+        vec3 center = (minimum_bounds + maximum_bounds) * 0.5;
+        float radius = length(maximum_bounds - center);
+        vec4 clip = constants.view_projection * vec4(center, 1.0);
+        if (clip.w > 0.00001) {
+            vec3 ndc = clip.xyz / clip.w;
+            float radius_ndc = radius * max(
+                length(constants.view_projection[0].xyz),
+                length(constants.view_projection[1].xyz)) /
+                max(abs(clip.w), 0.00001);
+            vec2 minimum_uv =
+                ndc.xy * 0.5 + 0.5 - vec2(radius_ndc * 0.5);
+            vec2 maximum_uv =
+                ndc.xy * 0.5 + 0.5 + vec2(radius_ndc * 0.5);
+            vec2 pixel_extent = max(
+                (maximum_uv - minimum_uv) * constants.viewport.xy,
+                vec2(1.0));
+            float mip = clamp(
+                floor(log2(max(pixel_extent.x, pixel_extent.y))),
+                0.0, float(constants.ranges.w - 1));
+            minimum_uv = clamp(minimum_uv, vec2(0.0), vec2(1.0));
+            maximum_uv = clamp(maximum_uv, vec2(0.0), vec2(1.0));
+            vec2 center_uv = (minimum_uv + maximum_uv) * 0.5;
+            // Hi-Z stores the farthest depth for conventional LESS depth.
+            // Use the maximum sampled value so the test remains
+            // conservative across the projected bound.
+            float depth = max(
+                max(textureLod(hiz_depth, minimum_uv, mip).r,
+                    textureLod(hiz_depth, maximum_uv, mip).r),
+                textureLod(hiz_depth, center_uv, mip).r);
+            visible =
+                clamp(ndc.z - radius_ndc, 0.0, 1.0) <=
+                depth + constants.viewport.z;
+        }
     }
 
-    uint command_offset = (constants.ranges.y + local_index) * 5;
-    commands[command_offset + 0] = visible ? candidate.draw_a.x : 0;
-    commands[command_offset + 1] = candidate.draw_a.y;
-    commands[command_offset + 2] = candidate.draw_a.z;
-    commands[command_offset + 3] = candidate.draw_a.w;
-    commands[command_offset + 4] = candidate.draw_b.x;
-    visibility[constants.ranges.y + local_index] = visible ? 1 : 0;
+    uint stable_key = candidate.draw_b.y;
+    uvec2 history = visibility_history[history_index];
+    uint occluded_frames =
+        history.x == stable_key ? history.y : 0;
+    if (visible) {
+        occluded_frames = 0;
+    } else if (constants.viewport.w > 0.5) {
+        occluded_frames = min(occluded_frames + 1, 255u);
+        visible = occluded_frames < 3;
+    }
+    visibility_history[history_index] =
+        uvec2(stable_key, occluded_frames);
+    visible_masks[history_index] = visible ? 1u : 0u;
 }

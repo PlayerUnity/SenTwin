@@ -1,0 +1,264 @@
+#include "../../src/rhi/vulkan/MeshletVisibility.h"
+#include "../../src/rhi/vulkan/VulkanFeatureCapabilities.h"
+#include "../../src/rhi/vulkan/VulkanModelDrawPass.h"
+
+#include <glm/gtc/matrix_transform.hpp>
+#include <iostream>
+#include <unordered_map>
+#include <unordered_set>
+
+using namespace nexus::rhi::vulkan;
+
+namespace {
+
+bool require(bool value, const char* message) {
+    if (!value) std::cerr << message << '\n';
+    return value;
+}
+
+GpuBufferRange range(VkDeviceSize size) {
+    GpuBufferRange result;
+    result.size = size;
+    result.alignment = 4;
+    result.page_id.value = 1;
+    result.generation = 1;
+    return result;
+}
+
+GpuMeshChunk resident_chunk() {
+    GpuMeshChunk chunk;
+    chunk.residency = GpuMeshChunk::ResidencyState::Resident;
+    chunk.vertex_range = range(1024);
+    chunk.index_range = range(1024);
+    chunk.meshlet_range = range(256);
+    chunk.meshlet_vertex_remap_range = range(256);
+    chunk.meshlet_primitive_range = range(256);
+    GpuMeshChunk::Lod lod;
+    lod.first_index = 0;
+    lod.index_count = 3;
+    GpuMeshChunk::Meshlet meshlet;
+    meshlet.first_index = 3;
+    meshlet.index_count = 3;
+    meshlet.center = {0.0f, 0.0f, 0.0f};
+    meshlet.radius = 1.0f;
+    meshlet.cone_apex = {0.0f, 0.0f, 0.0f};
+    meshlet.cone_axis = {0.0f, 0.0f, 1.0f};
+    meshlet.cone_cutoff = 0.0f;
+    lod.meshlets.push_back(meshlet);
+    chunk.lods.push_back(lod);
+    return chunk;
+}
+
+} // namespace
+
+int main() {
+    bool passed = true;
+    GpuMeshChunk chunk = resident_chunk();
+    std::string error;
+    passed &= require(
+        validate_meshlet_draw_ranges(chunk, 0, &error),
+        "Valid Resident Chunk current LOD was rejected");
+
+    const auto& meshlet = chunk.lods[0].meshlets[0];
+    const glm::vec3 camera{0.0f, 0.0f, -5.0f};
+    passed &= require(
+        evaluate_meshlet_visibility(
+            meshlet, glm::mat4(1.0f), camera, nullptr, true) ==
+            MeshletVisibilityResult::Visible,
+        "Double-sided Meshlet was incorrectly cone culled");
+
+    glm::mat4 negative_scale =
+        glm::scale(glm::mat4(1.0f), {-1.0f, 1.0f, 1.0f});
+    passed &= require(
+        evaluate_meshlet_visibility(
+            meshlet, negative_scale, camera, nullptr, false) ==
+            MeshletVisibilityResult::Visible,
+        "Negative scale did not conservatively disable Cone culling");
+
+    glm::mat4 non_uniform =
+        glm::scale(glm::mat4(1.0f), {1.0f, 3.0f, 0.5f});
+    passed &= require(
+        evaluate_meshlet_visibility(
+            meshlet, non_uniform, camera, nullptr, false) ==
+            MeshletVisibilityResult::Visible,
+        "Non-uniform scale did not conservatively disable Cone culling");
+    passed &= require(
+        gpu_meshlet_candidate_count(128, 1) == 128 &&
+        gpu_meshlet_candidate_count(128, 2) == 128 &&
+        gpu_meshlet_candidate_count(128, 0) == 0,
+        "Shared Model Instances multiplied CPU Meshlet candidates");
+
+    GpuMeshChunk bad_cone = resident_chunk();
+    bad_cone.lods[0].meshlets[0].cone_axis = {0.0f, 0.0f, 0.0f};
+    passed &= require(
+        !validate_meshlet_draw_ranges(bad_cone, 0, &error),
+        "Degenerate Cone was accepted");
+    passed &= require(
+        evaluate_meshlet_visibility(
+            bad_cone.lods[0].meshlets[0], glm::mat4(1.0f),
+            camera, nullptr, false) ==
+            MeshletVisibilityResult::InvalidFallback,
+        "Degenerate Cone did not request Indexed fallback");
+
+    const glm::mat4 projection =
+        glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 100.0f);
+    const glm::mat4 view = glm::lookAt(
+        glm::vec3(0.0f, 0.0f, 5.0f),
+        glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    const Frustum frustum =
+        Frustum::from_view_projection(projection * view);
+    const glm::mat4 edge =
+        glm::translate(glm::mat4(1.0f), {3.7f, 0.0f, 0.0f});
+    passed &= require(
+        evaluate_meshlet_visibility(
+            meshlet, edge, camera, &frustum, true) ==
+            MeshletVisibilityResult::Visible,
+        "Frustum-edge sphere was incorrectly rejected");
+
+    GpuMeshChunk corrupt_range = resident_chunk();
+    corrupt_range.index_range.size = sizeof(uint32_t) * 4;
+    passed &= require(
+        !validate_meshlet_draw_ranges(corrupt_range, 0, &error),
+        "Corrupt Meshlet Index Range was accepted");
+
+    GpuMeshChunk unloaded = resident_chunk();
+    unloaded.residency = GpuMeshChunk::ResidencyState::Unloaded;
+    passed &= require(
+        !validate_meshlet_draw_ranges(unloaded, 0, &error),
+        "Unloaded Chunk was accepted for Meshlet visibility");
+
+    passed &= require(
+        select_model_draw_path(
+            true, true, true, false, false) ==
+            VulkanModelDrawPath::MeshletIndirect,
+        "Valid Meshlet resources did not select Indirect Draw");
+    passed &= require(
+        select_model_draw_path(
+            true, false, true, false, false) ==
+            VulkanModelDrawPath::Indexed,
+        "Invalid Meshlet Range did not select Indexed fallback");
+    passed &= require(
+        select_model_draw_path(
+            true, true, false, false, false) ==
+            VulkanModelDrawPath::Indexed,
+        "Invalid Indirect Buffer did not select Indexed fallback");
+    passed &= require(
+        select_model_draw_path(
+            true, true, true, true, false) ==
+            VulkanModelDrawPath::Indexed,
+        "Invalid Hi-Z result did not select Indexed fallback");
+    passed &= require(
+        select_model_draw_path(
+            false, true, true, false, false) ==
+            VulkanModelDrawPath::Indexed,
+        "Non-Meshlet device path did not remain Indexed compatible");
+    passed &= require(
+        indirect_batch_vulkan_draw_calls(0, true) == 0 &&
+        indirect_batch_vulkan_draw_calls(1, true) == 1 &&
+        indirect_batch_vulkan_draw_calls(42643, true) == 1,
+        "Meshlet commands were not collapsed to one Vulkan Draw Call "
+        "per compatible indirect batch");
+    passed &= require(
+        indirect_batch_vulkan_draw_calls(0, false) == 0 &&
+        indirect_batch_vulkan_draw_calls(1, false) == 1 &&
+        indirect_batch_vulkan_draw_calls(24, false) == 24,
+        "Disabled or unsupported MultiDrawIndirect did not split the "
+        "batch into drawCount=1 compatibility submissions");
+    const auto multi_draw_supported =
+        resolve_multi_draw_indirect_capability(true, true);
+    const auto multi_draw_unsupported =
+        resolve_multi_draw_indirect_capability(false, true);
+    const auto multi_draw_not_enabled =
+        resolve_multi_draw_indirect_capability(true, false);
+    passed &= require(
+        multi_draw_supported.supported &&
+        multi_draw_supported.enabled &&
+        !multi_draw_unsupported.supported &&
+        !multi_draw_unsupported.enabled &&
+        multi_draw_not_enabled.supported &&
+        !multi_draw_not_enabled.enabled,
+        "MultiDrawIndirect supported/enabled capability resolution failed");
+    const auto indirect_count_core =
+        resolve_draw_indirect_count_capability(true, false, true);
+    const auto indirect_count_extension =
+        resolve_draw_indirect_count_capability(false, true, true);
+    const auto indirect_count_unsupported =
+        resolve_draw_indirect_count_capability(false, false, true);
+    const auto indirect_count_disabled =
+        resolve_draw_indirect_count_capability(true, false, false);
+    passed &= require(
+        indirect_count_core.enabled &&
+        indirect_count_extension.enabled &&
+        !indirect_count_unsupported.supported &&
+        !indirect_count_unsupported.enabled &&
+        indirect_count_disabled.supported &&
+        !indirect_count_disabled.enabled,
+        "DrawIndirectCount core/extension capability resolution failed");
+    passed &= require(
+        clamp_indirect_count(0, 128) == 0 &&
+        clamp_indirect_count(64, 128) == 64 &&
+        clamp_indirect_count(256, 128) == 128,
+        "DrawIndirectCount empty or overflow clamp failed");
+    passed &= require(
+        !evaluate_large_model_draw_guard(69, 69, 12)
+             .fallback_to_chunk_indexed,
+        "Normal batched Meshlet draws incorrectly triggered the guard");
+    const auto draw_limit_guard =
+        evaluate_large_model_draw_guard(1001, 900, 101);
+    passed &= require(
+        draw_limit_guard.fallback_to_chunk_indexed &&
+        draw_limit_guard.reason ==
+            LargeModelDrawGuardReason::EstimatedDrawLimit,
+        "Draw count above 1000 did not trigger Chunk Indexed fallback");
+    const auto inflated_guard =
+        evaluate_large_model_draw_guard(900, 900, 50);
+    passed &= require(
+        inflated_guard.fallback_to_chunk_indexed &&
+        inflated_guard.reason ==
+            LargeModelDrawGuardReason::MeshletBatchInflation,
+        "Abnormal Meshlet batch inflation did not trigger fallback");
+
+    const ChunkDrawItemKey draw_item{
+        GameObjectId{},
+        11,
+        22,
+        3,
+        1,
+    };
+    std::unordered_set<ChunkDrawItemKey, ChunkDrawItemKeyHash>
+        submitted_items;
+    passed &= require(
+        submitted_items.insert(draw_item).second &&
+        !submitted_items.insert(draw_item).second,
+        "Duplicate Chunk Draw Item was not rejected");
+    ChunkDrawItemKey different_lod = draw_item;
+    different_lod.lod = 2;
+    passed &= require(
+        !submitted_items.insert(different_lod).second,
+        "The same Chunk was submitted through multiple LOD paths");
+
+    const ChunkIndexedBatchKey page_batch{
+        1, 2, 10, 20, 1, "material-a"};
+    std::unordered_map<
+        ChunkIndexedBatchKey,
+        uint32_t,
+        ChunkIndexedBatchKeyHash>
+        page_batches;
+    ++page_batches[page_batch];
+    ++page_batches[page_batch];
+    passed &= require(
+        page_batches.size() == 1 &&
+        page_batches.at(page_batch) == 2,
+        "Compatible Chunk draws did not share one Page DrawBatch");
+    ChunkIndexedBatchKey different_page = page_batch;
+    different_page.index_page = 21;
+    ++page_batches[different_page];
+    ChunkIndexedBatchKey different_material = page_batch;
+    different_material.material_uuid = "material-b";
+    ++page_batches[different_material];
+    passed &= require(
+        page_batches.size() == 3,
+        "Incompatible Page or Material draws were incorrectly merged");
+
+    return passed ? 0 : 1;
+}

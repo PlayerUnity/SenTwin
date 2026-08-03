@@ -18,5 +18,5 @@ private:
     glm::vec3 up_{0.0f, 1.0f, 0.0f};
     float field_of_view_degrees_ = 45.0f;
     float near_plane_ = 0.1f;
-    float far_plane_ = 100.0f;
+    float far_plane_ = 100000.0f;
 };

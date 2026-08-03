@@ -1,22 +1,25 @@
 #pragma once
 
-#include "../PrimitiveMeshFactory.h"
-#include "../VulkanCommon.h"
 #include "MaterialAsset.h"
 #include "registry/AssetRegistry.h"
 #include "registry/AssetRegistryDiff.h"
 #include "artifact/PersistentArtifactRegistry.h"
-#include "../scene/MeshAsset.h"
+#include "import/ModelAssetDeletionService.h"
+#include "CpuAssetCache.h"
 
 #include <map>
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
+enum class PrimitiveMeshType;
+class MeshAsset;
+
 class AssetManager {
 public:
-    void init(VkPhysicalDevice physical_device, VkDevice device);
+    void init();
     void cleanup();
 
     std::shared_ptr<MeshAsset> get_or_create_primitive_mesh(PrimitiveMeshType type);
@@ -35,6 +38,42 @@ public:
         persistent_artifact_registry() const;
     const std::vector<nexus::assets::AssetRegistryChange>&
         last_asset_registry_changes() const;
+    const std::vector<nexus::assets::AssetRegistryChange>&
+        last_artifact_registry_changes() const;
+    std::shared_ptr<nexus::assets::ModelAsset> load_cpu_model_asset(
+        const std::filesystem::path& artifact_path,
+        nexus::assets::ArtifactLoadStatistics* statistics = nullptr,
+        bool* cache_hit = nullptr,
+        std::string* error = nullptr);
+    std::shared_ptr<nexus::assets::MeshAsset> load_cpu_mesh_asset(
+        const std::filesystem::path& artifact_path,
+        nexus::assets::ArtifactLoadStatistics* statistics = nullptr,
+        bool* cache_hit = nullptr,
+        std::string* error = nullptr);
+    void invalidate_cpu_asset(const std::string& asset_uuid);
+    void apply_model_delete_result(
+        const std::filesystem::path& source_path,
+        const nexus::assets::ModelAssetDeletionResult& result);
+    bool apply_project_asset_created_or_modified(
+        const std::filesystem::path& path,
+        std::string* error = nullptr);
+    bool apply_project_asset_deleted(
+        const std::filesystem::path& path);
+    bool apply_project_asset_moved(
+        const std::filesystem::path& source,
+        const std::filesystem::path& destination,
+        std::string* error = nullptr);
+    bool apply_model_import_completed(
+        const nexus::assets::ModelSourceMeta& source_meta,
+        std::string* error = nullptr);
+    nexus::assets::CpuAssetCacheStatistics cpu_asset_cache_statistics() const;
+    bool cpu_artifact_key(
+        const std::filesystem::path& artifact_path,
+        nexus::assets::AssetType expected_type,
+        nexus::assets::CpuAssetCacheKey& key,
+        std::string* error = nullptr);
+    uint64_t artifact_registry_generation() const;
+    nexus::assets::CpuAssetCache& cpu_asset_cache();
 
 private:
     std::string primitive_mesh_name(PrimitiveMeshType type) const;
@@ -44,12 +83,14 @@ private:
     void load_registered_material_assets(const std::filesystem::path& asset_root);
 
 private:
-    VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
-    VkDevice device_ = VK_NULL_HANDLE;
     std::map<PrimitiveMeshType, std::shared_ptr<MeshAsset>> primitive_meshes_;
     std::map<std::string, std::shared_ptr<MaterialAsset>> material_assets_;
     nexus::assets::AssetRegistry asset_registry_;
     nexus::assets::AssetRegistry artifact_registry_;
     nexus::assets::PersistentArtifactRegistry persistent_artifact_registry_;
     std::vector<nexus::assets::AssetRegistryChange> last_asset_registry_changes_;
+    std::vector<nexus::assets::AssetRegistryChange>
+        last_artifact_registry_changes_;
+    nexus::assets::CpuAssetCache cpu_asset_cache_;
+    std::atomic_uint64_t artifact_registry_generation_{0};
 };

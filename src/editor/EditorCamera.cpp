@@ -12,6 +12,7 @@ void EditorCamera::update(
     bool viewport_hovered,
     float delta_time,
     float mouse_wheel_delta,
+    bool hand_tool_active,
     bool focus_requested,
     const glm::vec3* focus_position) {
     if (!viewport_hovered || window == nullptr) {
@@ -25,13 +26,40 @@ void EditorCamera::update(
 
     bool right_mouse_down =
         glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+    const bool middle_mouse_down =
+        glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+    const bool hand_mouse_down =
+        hand_tool_active &&
+        glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    const bool pan_mouse_down = middle_mouse_down || hand_mouse_down;
 
     if (focus_requested && focus_position != nullptr) {
         position_ = *focus_position - forward() * 4.0f;
         update_target();
     }
 
-    if (right_mouse_down) {
+    glm::vec3 view_forward = forward();
+    glm::vec3 right = glm::normalize(glm::cross(
+        view_forward,
+        glm::vec3(0.0f, 1.0f, 0.0f)));
+    const glm::vec3 camera_up =
+        glm::normalize(glm::cross(right, view_forward));
+
+    if (pan_mouse_down) {
+        if (has_last_cursor_) {
+            const float delta_x =
+                static_cast<float>(cursor_x - last_cursor_x_);
+            const float delta_y =
+                static_cast<float>(cursor_y - last_cursor_y_);
+            const float pan_speed =
+                std::max(fly_speed_, 1.0f) * 0.0025f;
+            position_ -= right * delta_x * pan_speed;
+            position_ += camera_up * delta_y * pan_speed;
+        }
+        last_cursor_x_ = cursor_x;
+        last_cursor_y_ = cursor_y;
+        has_last_cursor_ = true;
+    } else if (right_mouse_down) {
         if (has_last_cursor_) {
             double delta_x = cursor_x - last_cursor_x_;
             double delta_y = cursor_y - last_cursor_y_;
@@ -47,8 +75,8 @@ void EditorCamera::update(
         has_last_cursor_ = false;
     }
 
-    glm::vec3 view_forward = forward();
-    glm::vec3 right = glm::normalize(glm::cross(
+    view_forward = forward();
+    right = glm::normalize(glm::cross(
         view_forward,
         glm::vec3(0.0f, 1.0f, 0.0f)));
 
@@ -96,6 +124,17 @@ glm::mat4 EditorCamera::projection_matrix(float aspect_ratio) const {
 
     projection[1][1] *= -1.0f;
     return projection;
+}
+
+void EditorCamera::set_pose(
+    const glm::vec3& position,
+    float yaw_radians,
+    float pitch_radians) {
+    position_ = position;
+    yaw_ = yaw_radians;
+    pitch_ = std::clamp(pitch_radians, -1.45f, 1.45f);
+    has_last_cursor_ = false;
+    update_target();
 }
 
 glm::vec3 EditorCamera::forward() const {

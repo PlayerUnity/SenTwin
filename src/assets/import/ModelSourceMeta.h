@@ -9,7 +9,7 @@
 namespace nexus::assets {
 
 inline constexpr uint32_t kModelSourceMetaVersion = 2;
-inline constexpr uint32_t kAssimpMeshImporterVersion = 3;
+inline constexpr uint32_t kAssimpMeshImporterVersion = 8;
 
 enum class ModelDependencyKind : uint8_t {
     Geometry,
@@ -32,7 +32,7 @@ struct ModelSourceMeta {
     std::string source_hash;
     std::string settings_hash;
     uint32_t model_artifact_version = 1;
-    uint32_t mesh_artifact_version = 4;
+    uint32_t mesh_artifact_version = 6;
     uint32_t material_artifact_version = 1;
     uint32_t texture_artifact_version = 2;
     std::vector<ModelDependencyHash> dependencies;

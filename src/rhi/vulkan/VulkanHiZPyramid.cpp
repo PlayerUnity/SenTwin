@@ -50,6 +50,23 @@ void VulkanHiZPyramid::create_resources(VkImageView depth_view) {
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         image_, memory_, mip_count_);
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(
+        context_->physical_device(), &properties);
+    timestamp_period_nanoseconds_ =
+        properties.limits.timestampPeriod;
+    constexpr uint32_t kTrackedImages = 8;
+    VkQueryPoolCreateInfo query_info{};
+    query_info.sType =
+        VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    query_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    query_info.queryCount = kTrackedImages * 2;
+    check_vk(
+        vkCreateQueryPool(
+            context_->device(), &query_info, nullptr,
+            &timestamp_query_pool_),
+        "Failed to create Hi-Z timestamp query pool");
+    timestamp_pending_.assign(kTrackedImages, false);
     image_view_ = create_vulkan_image_view(
         context_->device(), image_, VK_FORMAT_R32_SFLOAT,
         VK_IMAGE_ASPECT_COLOR_BIT, mip_count_);
@@ -183,8 +200,34 @@ VkShaderModule VulkanHiZPyramid::create_shader_module(
     return module;
 }
 
-void VulkanHiZPyramid::record_build(VkCommandBuffer command_buffer) {
+void VulkanHiZPyramid::record_build(
+    VkCommandBuffer command_buffer,
+    uint32_t image_index) {
     if (!depth_history_valid_) return;
+    if (image_index >= timestamp_pending_.size()) return;
+    const uint32_t query_first = image_index * 2;
+    if (timestamp_pending_[image_index]) {
+        std::array<uint64_t, 2> timestamps{};
+        if (vkGetQueryPoolResults(
+                context_->device(), timestamp_query_pool_,
+                query_first, 2, sizeof(timestamps),
+                timestamps.data(), sizeof(uint64_t),
+                VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
+            timestamps[1] >= timestamps[0]) {
+            last_build_milliseconds_ =
+                static_cast<double>(
+                    timestamps[1] - timestamps[0]) *
+                timestamp_period_nanoseconds_ / 1'000'000.0;
+        }
+        timestamp_pending_[image_index] = false;
+    }
+    vkCmdResetQueryPool(
+        command_buffer, timestamp_query_pool_,
+        query_first, 2);
+    vkCmdWriteTimestamp(
+        command_buffer,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        timestamp_query_pool_, query_first);
     VkImageMemoryBarrier image_barrier{};
     image_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     image_barrier.oldLayout = image_initialized_
@@ -232,16 +275,24 @@ void VulkanHiZPyramid::record_build(VkCommandBuffer command_buffer) {
             command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
             1, &barrier, 0, nullptr, 0, nullptr);
-        width = std::max(1u, width / 2);
-        height = std::max(1u, height / 2);
+        width = std::max(1u, (width + 1) / 2);
+        height = std::max(1u, (height + 1) / 2);
     }
     image_initialized_ = true;
+    vkCmdWriteTimestamp(
+        command_buffer,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        timestamp_query_pool_, query_first + 1);
+    timestamp_pending_[image_index] = true;
 }
 
 void VulkanHiZPyramid::cleanup() {
     if (!context_) return;
     const VkDevice device = context_->device();
     if (pipeline_) vkDestroyPipeline(device, pipeline_, nullptr);
+    if (timestamp_query_pool_)
+        vkDestroyQueryPool(
+            device, timestamp_query_pool_, nullptr);
     if (pipeline_layout_)
         vkDestroyPipelineLayout(device, pipeline_layout_, nullptr);
     if (descriptor_pool_)
@@ -255,6 +306,9 @@ void VulkanHiZPyramid::cleanup() {
     if (image_) vkDestroyImage(device, image_, nullptr);
     if (memory_) vkFreeMemory(device, memory_, nullptr);
     pipeline_ = VK_NULL_HANDLE;
+    timestamp_query_pool_ = VK_NULL_HANDLE;
+    timestamp_pending_.clear();
+    last_build_milliseconds_ = 0.0;
     pipeline_layout_ = VK_NULL_HANDLE;
     descriptor_pool_ = VK_NULL_HANDLE;
     descriptor_layout_ = VK_NULL_HANDLE;

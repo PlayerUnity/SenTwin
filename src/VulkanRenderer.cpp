@@ -1,30 +1,105 @@
 #include "VulkanRenderer.h"
+#include "rhi/vulkan/ViewRenderPolicy.h"
 #include "VulkanBufferUtils.h"
 #include "PrimitiveMeshFactory.h"
 #include "assets/artifact/ModelArtifact.h"
-#include "assets/import/ModelImportService.h"
 #include "assets/import/ModelSourceMeta.h"
 #include "core/Log.h"
 #include "rhi/vulkan/GpuMesh.h"
 #include "scene/Frustum.h"
+#include "rhi/vulkan/MeshletVisibility.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <optional>
+#include <set>
+#include <sstream>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <nlohmann/json.hpp>
 
 namespace {
 
-constexpr uint32_t kMaximumGpuInstances = 65536;
-constexpr uint32_t kMaximumMeshletDrawCommands = 262144;
+// These paths are preserved for continued validation, but must remain
+// opt-in until they are proven conservative across real imported models.
+// Incorrect visibility results are worse than the performance they save.
+constexpr bool kEnableAutomaticModelLod = true;
+constexpr bool kEnableMeshletVisibility = true;
+// Chunk resources use page-backed ranges and are now governed by the
+// Residency Manager's priority, hysteresis and budget policy.
+constexpr bool kEnableChunkStreaming = true;
+
+void accumulate_mesh_topology(
+    const nexus::assets::MeshAsset& mesh,
+    uint32_t& chunks,
+    uint32_t& lods,
+    uint32_t& meshlets) {
+    chunks += static_cast<uint32_t>(mesh.chunks.size());
+    for (const nexus::assets::MeshChunk& chunk : mesh.chunks) {
+        lods += static_cast<uint32_t>(chunk.lods.size());
+        for (const nexus::assets::MeshChunk::Lod& lod : chunk.lods) {
+            meshlets += static_cast<uint32_t>(lod.meshlets.size());
+        }
+    }
+}
+
+void hash_combine(uint64_t& seed, uint64_t value) {
+    seed ^= value + 0x9e3779b97f4a7c15ull + (seed << 6) + (seed >> 2);
+}
+
+nexus::rhi::vulkan::GpuUploadStatistics upload_statistics_delta(
+    const nexus::rhi::vulkan::GpuUploadStatistics& current,
+    const nexus::rhi::vulkan::GpuUploadStatistics& begin) {
+    nexus::rhi::vulkan::GpuUploadStatistics result;
+    result.buffer_allocate_milliseconds =
+        current.buffer_allocate_milliseconds -
+        begin.buffer_allocate_milliseconds;
+    result.staging_copy_milliseconds =
+        current.staging_copy_milliseconds -
+        begin.staging_copy_milliseconds;
+    result.command_record_milliseconds =
+        current.command_record_milliseconds -
+        begin.command_record_milliseconds;
+    result.queue_submit_milliseconds =
+        current.queue_submit_milliseconds -
+        begin.queue_submit_milliseconds;
+    result.fence_or_timeline_wait_milliseconds =
+        current.fence_or_timeline_wait_milliseconds -
+        begin.fence_or_timeline_wait_milliseconds;
+    result.buffer_count = current.buffer_count - begin.buffer_count;
+    result.submission_count =
+        current.submission_count - begin.submission_count;
+    result.memory_allocation_count =
+        current.memory_allocation_count -
+        begin.memory_allocation_count;
+    result.data_copy_bytes =
+        current.data_copy_bytes - begin.data_copy_bytes;
+    result.data_copy_count =
+        current.data_copy_count - begin.data_copy_count;
+    result.payload_prepare_copy_bytes =
+        current.payload_prepare_copy_bytes -
+        begin.payload_prepare_copy_bytes;
+    result.payload_prepare_copy_count =
+        current.payload_prepare_copy_count -
+        begin.payload_prepare_copy_count;
+    result.staging_copy_bytes =
+        current.staging_copy_bytes - begin.staging_copy_bytes;
+    result.staging_copy_count =
+        current.staging_copy_count - begin.staging_copy_count;
+    return result;
+}
 
 class DrawingScope {
 public:
@@ -148,43 +223,21 @@ glm::mat4 editor_grid_model_matrix(const glm::vec3& camera_position, float base_
     return model;
 }
 
-bool meshlet_visible(
-    const nexus::rhi::vulkan::GpuMeshChunk::Meshlet& meshlet,
-    const glm::mat4& model,
-    const glm::vec3& camera_position,
-    const Frustum* frustum,
-    bool double_sided) {
-    const glm::vec3 center =
-        glm::vec3(model * glm::vec4(meshlet.center, 1.0f));
-    const float scale = std::max({
-        glm::length(glm::vec3(model[0])),
-        glm::length(glm::vec3(model[1])),
-        glm::length(glm::vec3(model[2]))});
-    const float radius = meshlet.radius * scale;
-    if (frustum) {
-        Aabb bounds;
-        bounds.expand(center - glm::vec3(radius));
-        bounds.expand(center + glm::vec3(radius));
-        if (!frustum->intersects(bounds)) return false;
-    }
-    if (!double_sided && meshlet.cone_cutoff < 1.0f) {
-        const glm::vec3 axis = glm::normalize(
-            glm::mat3(glm::transpose(glm::inverse(model))) *
-            meshlet.cone_axis);
-        const glm::vec3 apex =
-            glm::vec3(model * glm::vec4(meshlet.cone_apex, 1.0f));
-        const glm::vec3 view = apex - camera_position;
-        const float length = glm::length(view);
-        if (length > 1.0e-5f &&
-            glm::dot(view / length, axis) >= meshlet.cone_cutoff)
-            return false;
-    }
-    return true;
-}
-
 } // namespace
 
+void VulkanRenderer::register_mesh_preload(
+    std::shared_ptr<nexus::rhi::vulkan::GpuMesh> mesh) {
+    if (shutting_down_) return;
+    visibility_system_.register_preload(std::move(mesh));
+}
+
+void VulkanRenderer::unregister_mesh_preload(
+    const std::string& mesh_uuid) {
+    visibility_system_.unregister_preload(mesh_uuid);
+}
+
 void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain) {
+    shutting_down_ = false;
     window_ = window;
     context_ = context;
     swapchain_ = swapchain;
@@ -199,14 +252,93 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
             command_pool_,
             context_->graphics_queue(),
             nexus::rhi::vulkan::GpuUploadQueue::kDefaultFrameBudget,
-            &upload_queue_error)) {
+            &upload_queue_error,
+            context_->timeline_semaphore_enabled())) {
         throw std::runtime_error(
             "Failed to initialize Vulkan upload queue: " +
             upload_queue_error);
     }
+    std::string page_pool_error;
+    if (!gpu_buffer_page_pool_.init(
+            context_->physical_device(),
+            context_->device(),
+            nexus::rhi::vulkan::VulkanBufferPagePool::default_config(),
+            &page_pool_error)) {
+        throw std::runtime_error(
+            "Failed to initialize Vulkan Buffer Page Pool: " +
+            page_pool_error);
+    }
+    if (!visibility_system_.init(
+            context_->physical_device(),
+            context_->device(),
+            *gpu_upload_queue_)) {
+        throw std::runtime_error(
+            "Failed to initialize Vulkan Visibility System");
+    }
+    chunk_upload_scheduler_ = std::make_unique<
+        nexus::rhi::vulkan::ChunkGpuUploadScheduler>(
+            *gpu_upload_queue_,
+            gpu_buffer_page_pool_,
+            visibility_system_.chunk_residency_manager(),
+            gpu_upload_queue_->frame_budget());
     create_descriptor_set_layout();
-    create_texture_resources();
-    scene_.create_default_scene(context_->physical_device(), context_->device());
+    scene_.create_default_scene(
+        context_->physical_device(), context_->device());
+    std::string texture_system_error;
+    if (!texture_system_.init(
+            context_->physical_device(),
+            context_->device(),
+            *gpu_upload_queue_,
+            scene_.asset_manager(),
+            &texture_system_error)) {
+        throw std::runtime_error(
+            "Failed to initialize Vulkan Texture System: " +
+            texture_system_error);
+    }
+    scene_.set_model_instance_deletion_observer(
+        [this](
+            bool before,
+            Scene::ModelInstanceDeletionContext& deletion,
+            double elapsed_milliseconds) {
+            log_model_instance_deletion_lifecycle(
+                before, deletion, elapsed_milliseconds);
+        });
+    const char* baseline_environment = std::getenv("NEXUS_PERF_BASELINE");
+    performance_baseline_enabled_ =
+        baseline_environment != nullptr &&
+        std::string(baseline_environment) == "1";
+    if (performance_baseline_enabled_) {
+        if (const char* scene_environment =
+                std::getenv("NEXUS_PERF_SCENE");
+            scene_environment != nullptr &&
+            *scene_environment != '\0') {
+            performance_baseline_scene_ = scene_environment;
+        }
+        editor_camera_.set_pose(
+            glm::vec3(0.0f, 2.0f, 8.0f), 0.0f, -0.15f);
+        if (!scene_.load_from_file(performance_baseline_scene_)) {
+            NEXUS_ERROR(
+                "Performance Baseline scene is missing or invalid: '{}'",
+                performance_baseline_scene_.string());
+        }
+#ifdef NDEBUG
+        constexpr const char* build_configuration = "Release";
+#else
+        constexpr const char* build_configuration = "Debug";
+#endif
+        const nlohmann::json configuration{
+            {"event", "PerformanceBaselineConfig"},
+            {"schemaVersion", 1},
+            {"build", build_configuration},
+            {"scene", performance_baseline_scene_.generic_string()},
+            {"sceneViewWidth", performance_baseline_extent_.width},
+            {"sceneViewHeight", performance_baseline_extent_.height},
+            {"cameraPosition", {0.0f, 2.0f, 8.0f}},
+            {"cameraYawRadians", 0.0f},
+            {"cameraPitchRadians", -0.15f},
+        };
+        NEXUS_INFO("NEXUS_PERF_JSON {}", configuration.dump());
+    }
     imgui_layer_.set_scene(&scene_);
     offscreen_render_target_.init(
         context_,
@@ -223,9 +355,15 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
         context_, game_render_target_.extent(),
         game_render_target_.depth_image_view());
     create_uniform_buffers();
-    create_instance_buffers();
-    create_indirect_buffers();
-    create_occlusion_resources();
+    model_draw_pass_.init(
+        context_->physical_device(),
+        context_->device(),
+        swapchain_->framebuffers().size(),
+        &scene_hiz_,
+        &game_hiz_,
+        context_->multi_draw_indirect_enabled(),
+        context_->draw_indirect_count_enabled(),
+        context_->draw_indirect_count_uses_khr());
     create_descriptor_pool();
     create_descriptor_sets();
     create_graphics_pipeline();
@@ -244,13 +382,26 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
 }
 
 void VulkanRenderer::cleanup() {
+    if (shutting_down_) return;
+    shutting_down_ = true;
     VkDevice device = context_->device();
-    vkDeviceWaitIdle(device);
-    if (gpu_upload_queue_) {
-        gpu_upload_queue_->shutdown();
+    if (gpu_upload_queue_) gpu_upload_queue_->begin_shutdown();
+    for (auto& pending : pending_asset_loads_) {
+        if (pending && pending->job) pending->job->cancel();
     }
+    pending_asset_loads_.clear();
+    texture_system_.begin_shutdown();
+    if (chunk_upload_scheduler_) {
+        chunk_upload_scheduler_->shutdown();
+    } else if (gpu_upload_queue_) {
+        const auto drain = gpu_upload_queue_->drain();
+        if (!drain.success)
+            NEXUS_ERROR("Renderer upload drain failed: {}", drain.error);
+    }
+    chunk_upload_scheduler_.reset();
     pending_model_uploads_.clear();
-    gpu_upload_queue_.reset();
+    pending_first_frames_.clear();
+    vkDeviceWaitIdle(device);
 
     for (VkFence fence : in_flight_fences_) {
         if (fence != VK_NULL_HANDLE) {
@@ -271,30 +422,34 @@ void VulkanRenderer::cleanup() {
 
     free_command_buffers();
     imgui_layer_.cleanup();
+    model_draw_pass_.cleanup();
     game_hiz_.cleanup();
     scene_hiz_.cleanup();
     game_render_target_.cleanup();
     offscreen_render_target_.cleanup();
     cleanup_editor_grid();
     cleanup_graphics_pipeline();
-    cleanup_texture_resources();
     cleanup_descriptor_pool();
     cleanup_uniform_buffers();
-    cleanup_instance_buffers();
-    cleanup_occlusion_resources();
-    cleanup_indirect_buffers();
+    texture_system_.shutdown();
     scene_.cleanup();
+    model_runtime_resource_references_.clear();
+    visibility_system_.shutdown();
+    gpu_mesh_cache_.clear();
+    if (!gpu_buffer_page_pool_.shutdown()) {
+        NEXUS_ERROR(
+            "Vulkan Buffer Page Pool shutdown rejected: "
+            "active Range, Pending Upload or GPU use remains");
+    }
+    if (gpu_upload_queue_) {
+        gpu_upload_queue_->shutdown();
+        gpu_upload_queue_.reset();
+    }
 
     if (descriptor_set_layout_ != VK_NULL_HANDLE) {
         vkDestroyDescriptorSetLayout(device, descriptor_set_layout_, nullptr);
         descriptor_set_layout_ = VK_NULL_HANDLE;
     }
-    if (texture_descriptor_set_layout_ != VK_NULL_HANDLE) {
-        vkDestroyDescriptorSetLayout(
-            device, texture_descriptor_set_layout_, nullptr);
-        texture_descriptor_set_layout_ = VK_NULL_HANDLE;
-    }
-
     if (command_pool_ != VK_NULL_HANDLE) {
         vkDestroyCommandPool(device, command_pool_, nullptr);
         command_pool_ = VK_NULL_HANDLE;
@@ -302,11 +457,15 @@ void VulkanRenderer::cleanup() {
 }
 
 void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
-    if (is_drawing_) {
+    if (shutting_down_ || is_drawing_) {
         return;
     }
 
     DrawingScope drawing_scope(is_drawing_);
+    visibility_system_.begin_render_frame();
+    frame_draw_calls_ = 0;
+    scene_frame_draw_calls_ = 0;
+    scene_visible_chunks_ = 0;
 
     VkDevice device = context_->device();
     VkFence current_fence = in_flight_fences_[current_frame_];
@@ -315,7 +474,44 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
 
     check_vk(vkWaitForFences(device, 1, &current_fence, VK_TRUE, UINT64_MAX),
         "Failed to wait for in-flight fence");
+    model_runtime_resource_references_.remove_owner(
+        ModelRuntimeReferenceClass::RendererInFlight,
+        "frame:" + std::to_string(current_frame_));
+    ++gpu_cache_epoch_;
+    process_runtime_resource_cleanup();
+    scene_.asset_manager().cpu_asset_cache().set_current_frame(
+        gpu_cache_epoch_);
+    const uint64_t texture_lifetime_generation =
+        scene_.lifetime_generation();
+    texture_system_.notify_scene_changed(
+        texture_lifetime_generation);
+    const uint64_t registry_generation =
+        scene_.asset_manager().artifact_registry_generation();
+    if (registry_generation != processed_artifact_registry_generation_) {
+        for (const auto& change :
+             scene_.asset_manager().last_artifact_registry_changes()) {
+            if (change.type !=
+                    nexus::assets::AssetRegistryChangeType::Removed &&
+                change.type !=
+                    nexus::assets::AssetRegistryChangeType::Modified &&
+                !change.content_modified) {
+                continue;
+            }
+            const std::string uuid = change.uuid();
+            gpu_mesh_cache_.invalidate(uuid, gpu_cache_epoch_);
+            if (uuid != "texture:white")
+                texture_system_.invalidate(
+                    uuid,
+                    "Texture upload cancelled because the Asset changed");
+        }
+        processed_artifact_registry_generation_ = registry_generation;
+    }
+    texture_system_.begin_frame(gpu_cache_epoch_);
+    if (gpu_cache_epoch_ % 300 == 0)
+        log_residency_statistics();
+    process_asset_load_jobs();
     process_model_uploads();
+    ensure_primitive_gpu_resources();
 
     if (framebuffer_resized) {
         framebuffer_resized = false;
@@ -380,19 +576,37 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     }
     float delta_time = static_cast<float>(current_time - last_frame_time_);
     last_frame_time_ = current_time;
+    hi_z_requested_ = imgui_layer_.hi_z_occlusion_enabled();
+    if (hi_z_requested_ != previous_hi_z_requested_) {
+        previous_hi_z_requested_ = hi_z_requested_;
+        hi_z_benchmark_warmup_frames_ = 30;
+        if (hi_z_requested_) {
+            scene_hiz_.invalidate();
+            game_hiz_.invalidate();
+        }
+        visibility_system_.invalidate_depth_history();
+        NEXUS_INFO(
+            "Hi-Z benchmark mode changed: {} (30 warm-up frames)",
+            hi_z_requested_ ? "Enabled" : "Disabled");
+    }
 
     std::optional<glm::vec3> focus_position = imgui_layer_.scene_focus_position();
     const bool scene_camera_input_enabled =
         imgui_layer_.is_scene_viewport_hovered() &&
         !imgui_layer_.is_scene_camera_input_blocked();
 
-    editor_camera_.update(
-        window_,
-        scene_camera_input_enabled,
-        delta_time,
-        scene_camera_input_enabled ? imgui_layer_.scene_viewport_mouse_wheel_delta() : 0.0f,
-        scene_camera_input_enabled && imgui_layer_.scene_focus_requested(),
-        focus_position ? &(*focus_position) : nullptr);
+    if (!performance_baseline_enabled_) {
+        editor_camera_.update(
+            window_,
+            scene_camera_input_enabled,
+            delta_time,
+            scene_camera_input_enabled
+                ? imgui_layer_.scene_viewport_mouse_wheel_delta() : 0.0f,
+            imgui_layer_.is_scene_hand_tool_active(),
+            scene_camera_input_enabled &&
+                imgui_layer_.scene_focus_requested(),
+            focus_position ? &(*focus_position) : nullptr);
+    }
 
     VkExtent2D scene_extent = offscreen_render_target_.extent();
     float scene_aspect_ratio =
@@ -411,12 +625,18 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
         if (!instantiate_artifact_model(
                 pending.model_ref,
                 pending.transform,
-                pending.name)) {
+                pending.name,
+                pending.active,
+                pending.game_object_id,
+                pending.parent_id,
+                pending.transform_is_local)) {
             scene_.mark_model_missing(pending);
         }
     }
     imgui_layer_.end_frame();
+    sync_runtime_resource_references();
     record_command_buffer(command_buffers_[image_index], image_index);
+    retain_renderer_in_flight_references(current_frame_);
 
     VkSemaphore wait_semaphores[] = {
         image_available_semaphore
@@ -472,118 +692,179 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
         NEXUS_ERROR("vkQueuePresentKHR failed: {}", vk_result_to_string(present_result));
         throw std::runtime_error("Failed to present Vulkan swapchain image");
     }
+    finish_performance_baselines();
 
     current_frame_ = (current_frame_ + 1) % kMaxFramesInFlight;
+
+    visibility_system_.finish_render_frame(
+        kEnableAutomaticModelLod,
+        kEnableMeshletVisibility,
+        hi_z_requested_);
+    update_model_delete_performance(delta_time);
+
+    if (hi_z_benchmark_warmup_frames_ > 0) {
+        --hi_z_benchmark_warmup_frames_;
+    } else if (delta_time > 0.0f && delta_time < 1.0f) {
+        HiZBenchmarkAccumulator& samples =
+            hi_z_requested_ ? hi_z_on_samples_ : hi_z_off_samples_;
+        samples.seconds += delta_time;
+        ++samples.frames;
+        samples.draw_calls += frame_draw_calls_;
+        if (samples.seconds >= 5.0) {
+            HiZBenchmarkResult result;
+            result.fps = samples.frames / samples.seconds;
+            result.frame_milliseconds =
+                samples.seconds * 1000.0 / samples.frames;
+            result.draw_calls =
+                static_cast<double>(samples.draw_calls) / samples.frames;
+            if (hi_z_requested_) hi_z_on_result_ = result;
+            else hi_z_off_result_ = result;
+            NEXUS_INFO(
+                "Hi-Z Benchmark [{}]: samples={}, FPS={:.2f}, "
+                "Frame={:.3f} ms, DrawCalls/frame={:.2f}",
+                hi_z_requested_ ? "Enabled" : "Disabled",
+                samples.frames,
+                result.fps,
+                result.frame_milliseconds,
+                result.draw_calls);
+            samples = {};
+            if (hi_z_off_result_ && hi_z_on_result_) {
+                const double fps_change =
+                    (hi_z_on_result_->fps / hi_z_off_result_->fps - 1.0) *
+                    100.0;
+                const double draw_change =
+                    (hi_z_on_result_->draw_calls /
+                        std::max(hi_z_off_result_->draw_calls, 0.001) -
+                     1.0) * 100.0;
+                NEXUS_INFO(
+                    "Hi-Z Benchmark [Comparison]: FPS {:+.2f}%, "
+                    "DrawCalls {:+.2f}% | Off {:.2f} FPS/{:.2f} draws, "
+                    "On {:.2f} FPS/{:.2f} draws",
+                    fps_change,
+                    draw_change,
+                    hi_z_off_result_->fps,
+                    hi_z_off_result_->draw_calls,
+                    hi_z_on_result_->fps,
+                    hi_z_on_result_->draw_calls);
+            }
+        }
+    }
 }
 
 bool VulkanRenderer::instantiate_project_model(
     const std::filesystem::path& source_path) {
-    const auto total_begin = std::chrono::steady_clock::now();
-    nexus::assets::ModelImportService import_service;
-    nexus::assets::ModelImportRequest request;
-    request.source_path = source_path;
-    request.asset_root = "assets";
-    nexus::assets::ModelImportServiceResult imported =
-        import_service.import_model(request);
-    const auto import_end = std::chrono::steady_clock::now();
-    if (!imported.success() || !imported.import_result.model) {
-        for (const nexus::assets::ImportMessage& message :
-             imported.import_result.messages) {
-            if (message.severity == nexus::assets::ImportSeverity::Error) {
-                NEXUS_ERROR("{}: {}", message.code, message.message);
-            }
-        }
-        NEXUS_ERROR(
-            "Cannot instantiate Project model '{}'",
-            source_path.string());
-        return false;
-    }
+    if (shutting_down_) return false;
     nexus::assets::ModelSourceMeta source_meta;
     std::string metadata_error;
-    if (!nexus::assets::prepare_model_source_meta(
-            imported.project_source_path,
-            request.settings,
-            imported.import_result,
+    const std::filesystem::path meta_path =
+        nexus::assets::model_meta_path(source_path);
+    if (!nexus::assets::load_model_source_meta(
+            meta_path,
             source_meta,
             &metadata_error)) {
         NEXUS_ERROR(
-            "Cannot resolve stable Model UUIDs from .meta for '{}': {}",
+            "Cannot instantiate Project model '{}': Model .meta is "
+            "missing or invalid: {}. Use Reimport to rebuild Artifacts.",
             source_path.string(),
             metadata_error);
         return false;
     }
-
-    auto pending = std::make_unique<PendingModelUpload>();
-    pending->create_info.model = imported.import_result.model;
-    pending->create_info.materials = imported.import_result.materials;
-    pending->create_info.textures = imported.import_result.textures;
-    pending->source_label = source_path.string();
-    pending->cpu_load_milliseconds =
-        std::chrono::duration<double, std::milli>(
-            import_end - total_begin).count();
-    pending->queued_at = std::chrono::steady_clock::now();
-    const auto upload_begin = std::chrono::steady_clock::now();
-    uint64_t uploaded_bytes = 0;
-    for (const std::shared_ptr<nexus::assets::MeshAsset>& cpu_mesh :
-         imported.import_result.meshes) {
-        if (!cpu_mesh) continue;
-        const auto& streams = cpu_mesh->geometry.vertices;
-        uploaded_bytes += streams.positions.size() * sizeof(glm::vec3);
-        uploaded_bytes += streams.normals.size() * sizeof(glm::vec3);
-        uploaded_bytes += streams.tangents.size() * sizeof(glm::vec4);
-        uploaded_bytes += streams.texcoord0.size() * sizeof(glm::vec2);
-        uploaded_bytes += streams.texcoord1.size() * sizeof(glm::vec2);
-        uploaded_bytes += streams.colors0.size() * sizeof(glm::vec4);
-        uploaded_bytes += streams.bone_indices.size() * sizeof(glm::uvec4);
-        uploaded_bytes += streams.bone_weights.size() * sizeof(glm::vec4);
-        uploaded_bytes +=
-            cpu_mesh->geometry.indices.size() * sizeof(uint32_t);
-        std::string upload_error;
-        auto uploaded =
-            std::make_shared<nexus::rhi::vulkan::GpuMesh>();
-        if (!uploaded->enqueue_upload(
-                context_->physical_device(),
-                context_->device(),
-                *gpu_upload_queue_,
-                *cpu_mesh,
-                &upload_error)) {
-            NEXUS_ERROR(
-                "Cannot queue model Mesh '{}' for Vulkan upload: {}",
-                cpu_mesh->name,
-                upload_error);
-            pending->cancelled = true;
-            pending->error = upload_error;
-            pending_model_uploads_.push_back(std::move(pending));
-            return false;
-        }
-        pending->create_info.gpu_meshes.emplace(
-            cpu_mesh->handle.uuid,
-            std::move(uploaded));
+    if (source_meta.model_artifact_uuid.empty()) {
+        NEXUS_ERROR(
+            "Cannot instantiate Project model '{}': Model .meta has no "
+            "Model Artifact UUID. Use Reimport to rebuild Artifacts.",
+            source_path.string());
+        return false;
     }
-    pending->upload_bytes = uploaded_bytes;
-    const double queue_milliseconds =
-        std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - upload_begin).count();
-    pending_model_uploads_.push_back(std::move(pending));
-    NEXUS_INFO(
-        "Model GPU upload queued [Source]: source='{}', meshes={}, "
-        "vertices={}, indices={}, uploadBytes={}, ParseAndConvert={:.2f} ms, "
-        "Queue={:.2f} ms",
-        source_path.string(),
-        imported.import_result.statistics.mesh_count,
-        imported.import_result.statistics.vertex_count,
-        imported.import_result.statistics.index_count,
-        uploaded_bytes,
-        std::chrono::duration<double, std::milli>(
-            import_end - total_begin).count(),
-        queue_milliseconds);
-    return true;
+
+    AssetHandle model_ref;
+    model_ref.uuid = source_meta.model_artifact_uuid;
+    return instantiate_artifact_model(
+        model_ref,
+        Transform{},
+        source_path.stem().string(),
+        true);
 }
 
 bool VulkanRenderer::instantiate_artifact_model(
     const AssetHandle& model_ref,
     const Transform& transform,
-    const std::string& instance_name) {
+    const std::string& instance_name,
+    bool active,
+    GameObjectId game_object_id,
+    GameObjectId parent_id,
+    bool transform_is_local) {
+    if (shutting_down_) return false;
+    constexpr const char* artifact_root = "Library/Artifacts";
+    const auto& registry = scene_.asset_manager().artifact_registry();
+    const auto model_relative_path =
+        registry.relative_path_for_uuid(model_ref.uuid);
+    if (!model_relative_path) {
+        NEXUS_ERROR(
+            "Missing Asset: type=Model uuid='{}' object='{}' fallback=None",
+            model_ref.uuid,
+            instance_name);
+        return false;
+    }
+
+    // RuntimeDetached describes instances which existed when deletion was
+    // requested; it must not permanently blacklist the Model Asset UUID.
+    // A later explicit instantiate request creates a new lifetime and is
+    // allowed to reuse the CPU/GPU warm cache.
+    runtime_detached_model_uuids_.erase(model_ref.uuid);
+
+    nexus::assets::ModelAssetLoadRequest request;
+    request.model_uuid = model_ref.uuid;
+    request.model_artifact_path =
+        std::filesystem::path(artifact_root) / *model_relative_path;
+    request.registry_generation =
+        scene_.asset_manager().artifact_registry_generation();
+    for (const auto& entry : registry.entries()) {
+        request.artifact_paths.emplace(
+            entry.handle.uuid,
+            std::filesystem::path(artifact_root) / entry.relative_path);
+    }
+
+    auto pending = std::make_unique<PendingAssetLoad>();
+    pending->job = std::make_unique<nexus::assets::AssetLoadJob>();
+    pending->model_ref = model_ref;
+    pending->transform = transform;
+    pending->instance_name = instance_name;
+    pending->active = active;
+    pending->game_object_id = std::move(game_object_id);
+    pending->parent_id = std::move(parent_id);
+    pending->transform_is_local = transform_is_local;
+    pending->registry_generation = request.registry_generation;
+    std::string start_error;
+    if (!pending->job->start_model(
+            scene_.asset_manager().cpu_asset_cache(),
+            std::move(request),
+            &start_error)) {
+        NEXUS_ERROR(
+            "Cannot queue Model Artifact load uuid='{}': {}",
+            model_ref.uuid,
+            start_error);
+        return false;
+    }
+    NEXUS_INFO(
+        "Model Artifact background load queued: uuid='{}' object='{}' "
+        "registryGeneration={}",
+        model_ref.uuid,
+        instance_name,
+        pending->registry_generation);
+    pending_asset_loads_.push_back(std::move(pending));
+    return true;
+}
+
+bool VulkanRenderer::commit_artifact_model(
+    const AssetHandle& model_ref,
+    const Transform& transform,
+    const std::string& instance_name,
+    bool active,
+    GameObjectId game_object_id,
+    GameObjectId parent_id,
+    bool transform_is_local,
+    const nexus::assets::ModelAssetLoadResult* loaded_result) {
     constexpr const char* artifact_root = "Library/Artifacts";
     const auto total_begin = std::chrono::steady_clock::now();
     double artifact_read_milliseconds = 0.0;
@@ -599,14 +880,25 @@ bool VulkanRenderer::instantiate_artifact_model(
             instance_name);
         return false;
     }
+    runtime_detached_model_uuids_.erase(model_ref.uuid);
 
-    auto model = std::make_shared<nexus::assets::ModelAsset>();
+    const std::filesystem::path model_artifact_path =
+        std::filesystem::path(artifact_root) / *model_relative_path;
+    nexus::assets::ArtifactLoadStatistics artifact_statistics;
     std::string read_error;
     auto read_begin = std::chrono::steady_clock::now();
-    if (!nexus::assets::ModelArtifactReader::read(
-            std::filesystem::path(artifact_root) / *model_relative_path,
-            *model,
-            &read_error)) {
+    bool model_cache_hit = loaded_result
+        ? loaded_result->cache_hit
+        : false;
+    auto model = loaded_result
+        ? loaded_result->model
+        : scene_.asset_manager().load_cpu_model_asset(
+            model_artifact_path,
+            &artifact_statistics,
+            &model_cache_hit,
+            &read_error);
+    if (loaded_result) artifact_statistics = loaded_result->statistics;
+    if (!model) {
         NEXUS_ERROR(
             "Cannot load Model Artifact uuid='{}': {}",
             model_ref.uuid,
@@ -620,11 +912,21 @@ bool VulkanRenderer::instantiate_artifact_model(
     auto pending = std::make_unique<PendingModelUpload>();
     pending->create_info.model = model;
     pending->create_info.transform = transform;
+    pending->create_info.active = active;
+    pending->create_info.game_object_id =
+        std::move(game_object_id);
+    pending->create_info.parent_id = std::move(parent_id);
+    pending->create_info.transform_is_local =
+        transform_is_local;
     pending->display_name = instance_name;
     pending->source_label = model_ref.uuid;
     pending->model_ref = model_ref;
     pending->restore = true;
+    pending->started_at = total_begin;
     pending->queued_at = std::chrono::steady_clock::now();
+    pending->gpu_statistics_begin = gpu_upload_queue_->statistics();
+    pending->artifact_path = model_artifact_path.string();
+    pending->cache_hit = model_cache_hit;
     for (const AssetHandle& mesh_ref : model->mesh_refs) {
         const auto relative_path =
             registry.relative_path_for_uuid(mesh_ref.uuid);
@@ -638,12 +940,26 @@ bool VulkanRenderer::instantiate_artifact_model(
             pending_model_uploads_.push_back(std::move(pending));
             return false;
         }
-        nexus::assets::MeshAsset cpu_mesh;
+        bool mesh_cache_hit = loaded_result != nullptr;
         read_begin = std::chrono::steady_clock::now();
-        if (!nexus::assets::ModelArtifactReader::read(
+        std::shared_ptr<nexus::assets::MeshAsset> cpu_mesh;
+        if (loaded_result) {
+            const auto found = std::find_if(
+                loaded_result->meshes.begin(),
+                loaded_result->meshes.end(),
+                [&mesh_ref](const auto& candidate) {
+                    return candidate &&
+                        candidate->handle.uuid == mesh_ref.uuid;
+                });
+            if (found != loaded_result->meshes.end()) cpu_mesh = *found;
+        } else {
+            cpu_mesh = scene_.asset_manager().load_cpu_mesh_asset(
                 std::filesystem::path(artifact_root) / *relative_path,
-                cpu_mesh,
-                &read_error)) {
+                &artifact_statistics,
+                &mesh_cache_hit,
+                &read_error);
+        }
+        if (!cpu_mesh) {
             NEXUS_ERROR(
                 "Cannot load Mesh Artifact uuid='{}': {}",
                 mesh_ref.uuid,
@@ -656,25 +972,59 @@ bool VulkanRenderer::instantiate_artifact_model(
         artifact_read_milliseconds +=
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - read_begin).count();
-        const auto& streams = cpu_mesh.geometry.vertices;
-        uploaded_bytes += streams.positions.size() * sizeof(glm::vec3);
-        uploaded_bytes += streams.normals.size() * sizeof(glm::vec3);
-        uploaded_bytes += streams.tangents.size() * sizeof(glm::vec4);
-        uploaded_bytes += streams.texcoord0.size() * sizeof(glm::vec2);
-        uploaded_bytes += streams.texcoord1.size() * sizeof(glm::vec2);
-        uploaded_bytes += streams.colors0.size() * sizeof(glm::vec4);
-        uploaded_bytes += streams.bone_indices.size() * sizeof(glm::uvec4);
-        uploaded_bytes += streams.bone_weights.size() * sizeof(glm::vec4);
-        uploaded_bytes +=
-            cpu_mesh.geometry.indices.size() * sizeof(uint32_t);
-        auto uploaded =
-            std::make_shared<nexus::rhi::vulkan::GpuMesh>();
-        if (!uploaded->enqueue_upload(
-                context_->physical_device(),
-                context_->device(),
-                *gpu_upload_queue_,
-                cpu_mesh,
-                &read_error)) {
+        pending->cache_hit = pending->cache_hit && mesh_cache_hit;
+        accumulate_mesh_topology(
+            *cpu_mesh,
+            pending->chunk_count,
+            pending->lod_count,
+            pending->meshlet_count);
+        const auto& streams = cpu_mesh->geometry.vertices;
+        uint64_t mesh_gpu_bytes =
+            streams.positions.size() * sizeof(glm::vec3);
+        mesh_gpu_bytes += streams.normals.size() * sizeof(glm::vec3);
+        mesh_gpu_bytes += streams.tangents.size() * sizeof(glm::vec4);
+        mesh_gpu_bytes += streams.texcoord0.size() * sizeof(glm::vec2);
+        mesh_gpu_bytes += streams.texcoord1.size() * sizeof(glm::vec2);
+        mesh_gpu_bytes += streams.colors0.size() * sizeof(glm::vec4);
+        mesh_gpu_bytes += streams.bone_indices.size() * sizeof(glm::uvec4);
+        mesh_gpu_bytes += streams.bone_weights.size() * sizeof(glm::vec4);
+        mesh_gpu_bytes +=
+            cpu_mesh->geometry.indices.size() * sizeof(uint32_t);
+        std::string artifact_version =
+            std::to_string(nexus::assets::kMeshArtifactFormatVersion);
+        if (loaded_result) {
+            const auto key = loaded_result->mesh_keys.find(mesh_ref.uuid);
+            if (key != loaded_result->mesh_keys.end()) {
+                artifact_version =
+                    std::to_string(
+                        key->second.artifact_format_version) +
+                    ":" + key->second.content_hash;
+            }
+        }
+        const nexus::rhi::vulkan::GpuMeshCacheKey gpu_key{
+            mesh_ref.uuid,
+            artifact_version,
+            nexus::rhi::vulkan::kGpuMeshLayoutVersion};
+        bool gpu_cache_hit = false;
+        auto uploaded = gpu_mesh_cache_.acquire(
+            gpu_key,
+            mesh_gpu_bytes,
+            gpu_cache_epoch_,
+            [&]() -> std::shared_ptr<nexus::rhi::vulkan::GpuMesh> {
+                auto created =
+                    std::make_shared<nexus::rhi::vulkan::GpuMesh>();
+                if (!created->enqueue_upload(
+                        context_->physical_device(),
+                        context_->device(),
+                        *gpu_upload_queue_,
+                        gpu_buffer_page_pool_,
+                        *cpu_mesh,
+                        &read_error))
+                    return nullptr;
+                return created;
+            },
+            &gpu_cache_hit);
+        if (!uploaded) {
             NEXUS_ERROR(
                 "Cannot queue Mesh Artifact uuid='{}' for Vulkan upload: {}",
                 mesh_ref.uuid,
@@ -684,12 +1034,21 @@ bool VulkanRenderer::instantiate_artifact_model(
             pending_model_uploads_.push_back(std::move(pending));
             return false;
         }
+        if (!gpu_cache_hit)
+            uploaded_bytes += uploaded->complete_gpu_payload_bytes();
         pending->create_info.gpu_meshes.emplace(
             mesh_ref.uuid,
             std::move(uploaded));
     }
 
-    for (const AssetHandle& material_ref : model->material_refs) {
+    if (loaded_result) {
+        pending->create_info.materials = loaded_result->materials;
+        pending->create_info.textures = loaded_result->textures;
+    }
+    for (const AssetHandle& material_ref :
+         loaded_result
+             ? std::vector<AssetHandle>{}
+             : model->material_refs) {
         const auto relative_path =
             registry.relative_path_for_uuid(material_ref.uuid);
         if (!relative_path) {
@@ -756,27 +1115,225 @@ bool VulkanRenderer::instantiate_artifact_model(
     }
 
     pending->upload_bytes = uploaded_bytes;
-    pending->cpu_load_milliseconds = artifact_read_milliseconds;
+    if (!loaded_result) {
+        artifact_statistics.cpu_load_total_milliseconds =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - total_begin).count();
+    }
+    pending->cpu_load_milliseconds =
+        artifact_statistics.cpu_load_total_milliseconds;
+    pending->cpu_statistics = artifact_statistics;
     pending_model_uploads_.push_back(std::move(pending));
+    const auto cpu_cache_statistics =
+        scene_.asset_manager().cpu_asset_cache_statistics();
     NEXUS_INFO(
         "Model GPU upload queued [Artifact]: name='{}', uuid='{}', "
-        "meshes={}, uploadBytes={}, ArtifactRead={:.2f} ms",
+        "artifact='{}', cacheHit={}, "
+        "meshes={}, chunks={}, lods={}, meshlets={}, uploadBytes={}, "
+        "FileOpenCount={}, ReadCallCount={}, ReadBytes={}, "
+        "FileReadMs={:.2f}, DeserializeMs={:.2f}, "
+        "MetadataParse={:.2f} ms, "
+        "ModelDeserialize={:.2f} ms, MeshDeserialize={:.2f} ms, "
+        "ChunkDeserialize={:.2f} ms, LodDeserialize={:.2f} ms, "
+        "MeshletDeserialize={:.2f} ms, BoundsBuild={:.2f} ms, "
+        "CpuLoadTotal={:.2f} ms",
         instance_name,
         model_ref.uuid,
+        model_artifact_path.string(),
+        pending_model_uploads_.back()->cache_hit,
         model->mesh_refs.size(),
+        pending_model_uploads_.back()->chunk_count,
+        pending_model_uploads_.back()->lod_count,
+        pending_model_uploads_.back()->meshlet_count,
         uploaded_bytes,
-        artifact_read_milliseconds);
+        artifact_statistics.file_open_count,
+        artifact_statistics.read_call_count,
+        artifact_statistics.read_bytes,
+        artifact_statistics.file_read_milliseconds,
+        artifact_statistics.deserialize_milliseconds(),
+        artifact_statistics.metadata_parse_milliseconds,
+        artifact_statistics.model_deserialize_milliseconds,
+        artifact_statistics.mesh_deserialize_milliseconds,
+        artifact_statistics.chunk_deserialize_milliseconds,
+        artifact_statistics.lod_deserialize_milliseconds,
+        artifact_statistics.meshlet_deserialize_milliseconds,
+        artifact_statistics.bounds_build_milliseconds,
+        artifact_statistics.cpu_load_total_milliseconds);
+    NEXUS_INFO(
+        "CPU Asset Cache: hits={}, misses={}, loads={}, residentBytes={}, "
+        "evictions={}, models={}, meshes={}",
+        cpu_cache_statistics.cache_hits,
+        cpu_cache_statistics.cache_misses,
+        cpu_cache_statistics.load_count,
+        cpu_cache_statistics.resident_bytes,
+        cpu_cache_statistics.eviction_count,
+        cpu_cache_statistics.model_entries,
+        cpu_cache_statistics.mesh_entries);
+    const auto gpu_cache_statistics = gpu_mesh_cache_.statistics();
+    NEXUS_INFO(
+        "GPU Mesh Cache: hits={}, misses={}, references={}, "
+        "residentBytes={}, uploads={}, evictions={}, active={}, retired={}",
+        gpu_cache_statistics.cache_hits,
+        gpu_cache_statistics.cache_misses,
+        gpu_cache_statistics.reference_count,
+        gpu_cache_statistics.resident_bytes,
+        gpu_cache_statistics.upload_count,
+        gpu_cache_statistics.eviction_count,
+        gpu_cache_statistics.active_entries,
+        gpu_cache_statistics.retired_entries);
     return true;
 }
 
+void VulkanRenderer::process_asset_load_jobs() {
+    if (shutting_down_) return;
+    if (pending_asset_loads_.empty()) {
+        imgui_layer_.set_asset_load_progress(false, 0.0f, {});
+    } else {
+        const auto ticket = pending_asset_loads_.front()->job->ticket();
+        imgui_layer_.set_asset_load_progress(
+            true,
+            ticket ? ticket->progress() : 0.0f,
+            ticket
+                ? std::string("Loading ") +
+                    pending_asset_loads_.front()->instance_name
+                : "Loading Asset");
+    }
+    auto iterator = pending_asset_loads_.begin();
+    while (iterator != pending_asset_loads_.end()) {
+        PendingAssetLoad& pending = **iterator;
+        const auto ticket = pending.job
+            ? pending.job->ticket() : nullptr;
+        if (ticket && ticket->state() ==
+                nexus::assets::AssetLoadState::Cancelled) {
+            // Do not destroy a job while its worker is still running because
+            // AssetLoadJob's destructor joins the future. Wait until the
+            // worker observes cancellation, then discard it without creating
+            // a Missing Model placeholder for an intentionally deleted
+            // instance.
+            if (!pending.job->result_ready()) {
+                ++iterator;
+                continue;
+            }
+            (void)pending.job->take_result();
+            iterator = pending_asset_loads_.erase(iterator);
+            continue;
+        }
+        if (runtime_detached_model_uuids_.contains(pending.model_ref.uuid)) {
+            if (pending.job) pending.job->cancel();
+            NEXUS_WARN(
+                "Model Artifact background load cancelled after "
+                "RuntimeDetached: uuid='{}' object='{}'",
+                pending.model_ref.uuid,
+                pending.instance_name);
+            iterator = pending_asset_loads_.erase(iterator);
+            continue;
+        }
+        if (pending.registry_generation !=
+            scene_.asset_manager().artifact_registry_generation()) {
+            pending.job->cancel();
+        }
+        if (!pending.job || !pending.job->result_ready()) {
+            ++iterator;
+            continue;
+        }
+        auto result = pending.job->take_result();
+        bool accepted = result.has_value() && result->model;
+        std::string rejection;
+        if (!result) {
+            accepted = false;
+            rejection = "Background load returned no result";
+        } else if (!result->error.empty()) {
+            accepted = false;
+            rejection = result->error;
+        } else if (
+            result->registry_generation !=
+            scene_.asset_manager().artifact_registry_generation()) {
+            accepted = false;
+            rejection = "Registry generation changed while loading";
+        } else if (result->model_key.uuid != pending.model_ref.uuid) {
+            accepted = false;
+            rejection = "Loaded resource UUID changed while loading";
+        } else {
+            nexus::assets::CpuAssetCacheKey current_key;
+            std::string key_error;
+            const auto relative_path =
+                scene_.asset_manager().artifact_registry()
+                    .relative_path_for_uuid(pending.model_ref.uuid);
+            const std::filesystem::path current_path =
+                relative_path
+                    ? std::filesystem::path("Library/Artifacts") /
+                        *relative_path
+                    : std::filesystem::path{};
+            if (!relative_path ||
+                !scene_.asset_manager().cpu_artifact_key(
+                    current_path,
+                    nexus::assets::AssetType::Model,
+                    current_key,
+                    &key_error) ||
+                current_key.uuid != result->model_key.uuid ||
+                current_key.artifact_format_version !=
+                    result->model_key.artifact_format_version ||
+                current_key.content_hash != result->model_key.content_hash) {
+                accepted = false;
+                rejection = relative_path
+                    ? "Artifact content or format changed while loading: " +
+                        key_error
+                    : "Model Artifact was deleted while loading";
+            }
+        }
+
+        if (accepted) {
+            if (commit_artifact_model(
+                    pending.model_ref,
+                    pending.transform,
+                    pending.instance_name,
+                    pending.active,
+                    pending.game_object_id,
+                    pending.parent_id,
+                    pending.transform_is_local,
+                    &*result)) {
+                pending.job->mark_completed();
+            } else {
+                pending.job->mark_failed();
+            }
+        } else {
+            pending.job->mark_failed();
+            NEXUS_WARN(
+                "Model Artifact background result rejected: uuid='{}' "
+                "object='{}' reason='{}'",
+                pending.model_ref.uuid,
+                pending.instance_name,
+                rejection);
+            Scene::PendingModelInstance missing;
+            missing.model_ref = pending.model_ref;
+            missing.name = pending.instance_name;
+            missing.transform = pending.transform;
+            missing.active = pending.active;
+            missing.game_object_id = pending.game_object_id;
+            missing.parent_id = pending.parent_id;
+            missing.transform_is_local = pending.transform_is_local;
+            scene_.mark_model_missing(std::move(missing));
+        }
+        iterator = pending_asset_loads_.erase(iterator);
+    }
+}
+
 void VulkanRenderer::process_model_uploads() {
-    if (!gpu_upload_queue_) return;
+    if (shutting_down_ || !gpu_upload_queue_) return;
     update_chunk_streaming();
-    gpu_upload_queue_->process_frame();
+    if (chunk_upload_scheduler_)
+        chunk_upload_scheduler_->process_frame();
+    else
+        gpu_upload_queue_->process_frame();
 
     auto pending = pending_model_uploads_.begin();
     while (pending != pending_model_uploads_.end()) {
         PendingModelUpload& model_upload = **pending;
+        if (runtime_detached_model_uuids_.contains(
+                model_upload.model_ref.uuid)) {
+            model_upload.cancelled = true;
+            model_upload.error = "RuntimeDetached";
+        }
         bool complete = true;
         bool failed = model_upload.cancelled;
         std::string failure = model_upload.error;
@@ -798,20 +1355,37 @@ void VulkanRenderer::process_model_uploads() {
             continue;
         }
         if (failed) {
-            NEXUS_ERROR(
-                "Model asynchronous GPU upload failed: '{}': {}",
-                model_upload.source_label,
-                failure);
+            if (failure == "RuntimeDetached") {
+                NEXUS_WARN(
+                    "Model asynchronous GPU upload cancelled after "
+                    "RuntimeDetached: '{}'",
+                    model_upload.source_label);
+            } else {
+                NEXUS_ERROR(
+                    "Model asynchronous GPU upload failed: '{}': {}",
+                    model_upload.source_label,
+                    failure);
+            }
+            model_runtime_resource_references_.remove_owner(
+                ModelRuntimeReferenceClass::PendingUpload,
+                "pending:" + std::to_string(
+                    reinterpret_cast<uintptr_t>(pending->get())));
             pending = pending_model_uploads_.erase(pending);
             continue;
         }
         for (const auto& texture : model_upload.create_info.textures) {
-            cache_texture(texture);
+            texture_system_.register_texture(texture);
         }
 
         std::string create_error;
+        const auto instance_build_started =
+            std::chrono::steady_clock::now();
         ModelInstance* instance = scene_.create_model_instance(
             std::move(model_upload.create_info), &create_error);
+        model_upload.cpu_statistics.model_instance_build_milliseconds +=
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() -
+                instance_build_started).count();
         if (!instance) {
             NEXUS_ERROR(
                 "Cannot create Model Instance for '{}': {}",
@@ -822,6 +1396,7 @@ void VulkanRenderer::process_model_uploads() {
         }
         if (!model_upload.display_name.empty()) {
             instance->set_name(model_upload.display_name);
+            scene_.sync_game_object_from_model_instance(*instance);
         }
         if (model_upload.restore) {
             NEXUS_INFO(
@@ -834,166 +1409,588 @@ void VulkanRenderer::process_model_uploads() {
                 instance->name(),
                 instance->nodes().size());
         }
+        const auto gpu_statistics = upload_statistics_delta(
+            gpu_upload_queue_->statistics(),
+            model_upload.gpu_statistics_begin);
+        const double gpu_upload_total =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() -
+                model_upload.queued_at).count();
         NEXUS_INFO(
-            "Model Load Baseline [Async GPU]: source='{}', "
-            "uploadBytes={}, CpuLoad={:.2f} ms, QueuedToReady={:.2f} ms",
+            "Model Load Baseline [Async GPU]: source='{}', uuid='{}', "
+            "artifact='{}', cacheHit={}, "
+            "uploadBytes={}, chunks={}, lods={}, meshlets={}, "
+            "ModelInstanceBuild={:.2f} ms, "
+            "BufferAllocate={:.2f} ms, StagingCopy={:.2f} ms, "
+            "CommandRecord={:.2f} ms, QueueSubmit={:.2f} ms, "
+            "FenceOrTimelineWait={:.2f} ms, GpuUploadTotal={:.2f} ms, "
+            "BufferCount={}, SubmitCount={}, MemoryAllocationCount={}, "
+            "DataCopyBytes={}, DataCopyCount={}, "
+            "PayloadPrepareCopyBytes={}, PayloadPrepareCopyCount={}, "
+            "StagingCopyBytes={}, StagingCopyCount={}, "
+            "CopyToUploadRatio={:.3f}, CpuLoadTotal={:.2f} ms, "
+            "LoadToGpuReady={:.2f} ms",
             model_upload.source_label,
+            model_upload.model_ref.uuid,
+            model_upload.artifact_path,
+            model_upload.cache_hit,
             model_upload.upload_bytes,
+            model_upload.chunk_count,
+            model_upload.lod_count,
+            model_upload.meshlet_count,
+            model_upload.cpu_statistics.model_instance_build_milliseconds,
+            gpu_statistics.buffer_allocate_milliseconds,
+            gpu_statistics.staging_copy_milliseconds,
+            gpu_statistics.command_record_milliseconds,
+            gpu_statistics.queue_submit_milliseconds,
+            gpu_statistics.fence_or_timeline_wait_milliseconds,
+            gpu_upload_total,
+            gpu_statistics.buffer_count,
+            gpu_statistics.submission_count,
+            gpu_statistics.memory_allocation_count,
+            gpu_statistics.data_copy_bytes,
+            gpu_statistics.data_copy_count,
+            gpu_statistics.payload_prepare_copy_bytes,
+            gpu_statistics.payload_prepare_copy_count,
+            gpu_statistics.staging_copy_bytes,
+            gpu_statistics.staging_copy_count,
+            model_upload.upload_bytes > 0
+                ? static_cast<double>(
+                    gpu_statistics.data_copy_bytes) /
+                    model_upload.upload_bytes
+                : 0.0,
             model_upload.cpu_load_milliseconds,
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() -
-                model_upload.queued_at).count());
+                model_upload.started_at).count());
+        PendingFirstFrame first_frame;
+        first_frame.instance = instance;
+        first_frame.source_label = model_upload.source_label;
+        first_frame.model_uuid = model_upload.model_ref.uuid;
+        first_frame.artifact_path = model_upload.artifact_path;
+        first_frame.cache_hit = model_upload.cache_hit;
+        first_frame.gpu_statistics_begin =
+            model_upload.gpu_statistics_begin;
+        first_frame.started_at = model_upload.started_at;
+        first_frame.upload_started_at = model_upload.queued_at;
+        first_frame.gpu_ready_at = std::chrono::steady_clock::now();
+        first_frame.cpu_statistics = model_upload.cpu_statistics;
+        first_frame.upload_bytes = model_upload.upload_bytes;
+        first_frame.total_chunks = model_upload.chunk_count;
+        first_frame.total_lods = model_upload.lod_count;
+        first_frame.total_meshlets = model_upload.meshlet_count;
+        pending_first_frames_.push_back(std::move(first_frame));
         pending = pending_model_uploads_.erase(pending);
     }
-}
-
-void VulkanRenderer::update_chunk_streaming() {
-    if (!gpu_upload_queue_) return;
-    constexpr uint64_t kChunkGpuBudget = 512ull * 1024ull * 1024ull;
-    constexpr size_t kMaximumNewChunksPerFrame = 8;
-    const VkExtent2D streaming_extent = offscreen_render_target_.extent();
-    const float streaming_aspect =
-        static_cast<float>(streaming_extent.width) /
-        static_cast<float>(streaming_extent.height);
-    const Frustum streaming_frustum = Frustum::from_view_projection(
-        editor_camera_.projection_matrix(streaming_aspect) *
-        editor_camera_.view_matrix());
-    const VkExtent2D game_streaming_extent = game_render_target_.extent();
-    const float game_streaming_aspect =
-        static_cast<float>(game_streaming_extent.width) /
-        static_cast<float>(game_streaming_extent.height);
-    const CameraObject& game_streaming_camera = scene_.game_camera();
-    const Frustum game_streaming_frustum = Frustum::from_view_projection(
-        game_streaming_camera.projection_matrix(game_streaming_aspect) *
-        game_streaming_camera.view_matrix());
-    struct Candidate {
-        std::shared_ptr<nexus::rhi::vulkan::GpuMesh> mesh;
-        size_t chunk = 0;
-        float distance = std::numeric_limits<float>::max();
-        uint64_t bytes = 0;
-        bool desired = false;
-        bool visible = false;
-    };
-    std::unordered_map<nexus::rhi::vulkan::GpuMesh*, size_t> mesh_offsets;
-    std::vector<Candidate> candidates;
-    for (const std::unique_ptr<ModelInstance>& instance :
-         scene_.model_instances()) {
-        if (!instance) continue;
+    update_model_initial_coverage();
+    uint32_t detail_upgrade_budget = 2;
+    std::unordered_set<nexus::rhi::vulkan::GpuMesh*> upgraded_meshes;
+    for (const auto& owner : scene_.model_instances()) {
+        ModelInstance* instance = owner.get();
+        if (!instance || !instance->render_ready()) continue;
         for (const ModelInstanceNode& node : instance->nodes()) {
             for (const ModelInstanceMeshBinding& binding : node.meshes) {
-                if (!binding.gpu_mesh ||
-                    !binding.gpu_mesh->uses_chunk_resources()) continue;
-                size_t offset = 0;
-                const auto found =
-                    mesh_offsets.find(binding.gpu_mesh.get());
-                if (found == mesh_offsets.end()) {
-                    offset = candidates.size();
-                    mesh_offsets.emplace(binding.gpu_mesh.get(), offset);
-                    for (size_t chunk = 0;
-                         chunk < binding.gpu_mesh->chunks().size();
-                         ++chunk) {
-                        candidates.push_back({
-                            binding.gpu_mesh,
-                            chunk,
-                            std::numeric_limits<float>::max(),
-                            binding.gpu_mesh->chunk_gpu_bytes(chunk),
-                            false,
-                            false,
-                        });
-                    }
-                } else {
-                    offset = found->second;
-                }
-                for (size_t chunk = 0;
-                     chunk < binding.gpu_mesh->chunks().size();
-                     ++chunk) {
-                    const Aabb world_bounds =
-                        binding.gpu_mesh->chunks()[chunk].bounds.transformed(
-                            node.world_transform);
-                    const bool scene_visible =
-                        streaming_frustum.intersects(world_bounds);
-                    const bool game_visible =
-                        game_streaming_frustum.intersects(world_bounds);
-                    if (scene_visible || game_visible) {
-                        float distance = std::numeric_limits<float>::max();
-                        if (scene_visible) {
-                            distance = glm::length(
-                                world_bounds.center() -
-                                editor_camera_.position());
-                        }
-                        if (game_visible) {
-                            distance = std::min(
-                                distance,
-                                glm::length(
-                                    world_bounds.center() -
-                                    game_streaming_camera.transform.position));
-                        }
-                        candidates[offset + chunk].visible = true;
-                        candidates[offset + chunk].distance =
-                            std::min(
-                                candidates[offset + chunk].distance,
-                                distance);
-                    }
+                if (detail_upgrade_budget == 0 || !binding.gpu_mesh ||
+                    !binding.gpu_mesh->staged_outline() ||
+                    !upgraded_meshes.insert(
+                        binding.gpu_mesh.get()).second)
+                    continue;
+                std::string upgrade_error;
+                const uint32_t started =
+                    binding.gpu_mesh->request_full_detail(
+                        detail_upgrade_budget,
+                        *gpu_upload_queue_,
+                        &upgrade_error);
+                detail_upgrade_budget -=
+                    std::min(detail_upgrade_budget, started);
+                if (!upgrade_error.empty()) {
+                    NEXUS_WARN(
+                        "Full LOD background upgrade deferred: mesh='{}' "
+                        "reason='{}'",
+                        binding.mesh_ref.uuid, upgrade_error);
                 }
             }
         }
     }
-    std::sort(
-        candidates.begin(),
-        candidates.end(),
-        [](const Candidate& left, const Candidate& right) {
-            return left.distance < right.distance;
-        });
-    uint64_t selected_bytes = 0;
-    for (Candidate& candidate : candidates) {
-        candidate.desired = candidate.visible &&
-            (selected_bytes + candidate.bytes <= kChunkGpuBudget ||
-             selected_bytes == 0);
-        if (candidate.desired) selected_bytes += candidate.bytes;
-    }
+}
 
-    size_t new_chunks = 0;
-    for (Candidate& candidate : candidates) {
-        bool desired = candidate.desired;
-        if (desired &&
-            !candidate.mesh->chunk_resident(candidate.chunk) &&
-            new_chunks >= kMaximumNewChunksPerFrame) {
+void VulkanRenderer::ensure_primitive_gpu_resources() {
+    const SceneRenderData render_data = scene_.extract_render_data();
+    for (const SceneMeshRenderData& mesh_data :
+         render_data.mesh_renderers) {
+        if (!mesh_data.component ||
+            !mesh_data.component->mesh().asset ||
+            mesh_data.component->mesh().asset->vulkan_mesh())
+            continue;
+        mesh_data.component->mesh().asset->create_gpu_resources(
+            context_->physical_device(), context_->device());
+    }
+}
+
+void VulkanRenderer::update_model_initial_coverage() {
+    for (const auto& instance_owner : scene_.model_instances()) {
+        ModelInstance* instance = instance_owner.get();
+        if (!instance ||
+            instance->initial_load_state() !=
+                ModelInitialLoadState::Loading)
+            continue;
+        const float progress_before =
+            instance->initial_load_progress();
+        for (const ModelInstanceNode& node : instance->nodes()) {
+            for (const ModelInstanceMeshBinding& binding : node.meshes) {
+                if (!binding.gpu_mesh) continue;
+                const auto& chunks = binding.gpu_mesh->chunks();
+                for (size_t chunk_index = 0;
+                     chunk_index < chunks.size();
+                     ++chunk_index) {
+                    if (chunks[chunk_index].residency ==
+                        nexus::rhi::vulkan::GpuMeshChunk::
+                            ResidencyState::Failed) {
+                        instance->fail_initial_load(
+                            "Initial Chunk GPU upload failed: mesh='" +
+                            binding.mesh_ref.uuid + "' chunk=" +
+                            std::to_string(chunk_index));
+                        break;
+                    }
+                    if (!binding.gpu_mesh->chunk_resident(chunk_index))
+                        continue;
+                    uint32_t resident_lod = 0;
+                    if (instance->initial_coverage_mode() ==
+                        InitialCoverageMode::VisibleLowLodOutline) {
+                        for (const auto& lod : chunks[chunk_index].lods)
+                            resident_lod =
+                                std::max(resident_lod, lod.level);
+                    }
+                    instance->mark_initial_chunk_resident(
+                        binding.mesh_ref.uuid,
+                        static_cast<uint32_t>(chunk_index),
+                        resident_lod);
+                }
+                if (instance->initial_load_state() !=
+                    ModelInitialLoadState::Loading)
+                    break;
+            }
+            if (instance->initial_load_state() !=
+                ModelInitialLoadState::Loading)
+                break;
+        }
+        if (instance->render_ready()) {
+            NEXUS_INFO(
+                "Model InitialCoverage ready: object='{}' progress=100%",
+                instance->name());
+        } else if (instance->initial_load_state() ==
+                       ModelInitialLoadState::Failed) {
+            NEXUS_ERROR(
+                "Model InitialCoverage failed: object='{}'",
+                instance->name());
+        } else if (instance->initial_load_progress() >
+                   progress_before) {
+            NEXUS_TRACE(
+                "Model InitialCoverage progress: object='{}' {:.0f}%",
+                instance->name(),
+                instance->initial_load_progress() * 100.0f);
+        }
+    }
+}
+
+void VulkanRenderer::mark_model_first_frame(
+    const ModelInstance* instance) {
+    if (!instance) return;
+    const auto found = std::find_if(
+        pending_first_frames_.begin(),
+        pending_first_frames_.end(),
+        [instance](const PendingFirstFrame& pending) {
+            return pending.instance == instance;
+        });
+    if (found == pending_first_frames_.end()) return;
+    if (found->first_frame_seen) return;
+    found->first_frame_seen = true;
+    found->first_frame_at = std::chrono::steady_clock::now();
+}
+
+void VulkanRenderer::finish_performance_baselines() {
+    const auto now = std::chrono::steady_clock::now();
+    for (auto iterator = pending_first_frames_.begin();
+         iterator != pending_first_frames_.end();) {
+        if (!iterator->first_frame_seen) {
+            ++iterator;
             continue;
         }
-        if (desired && !candidate.mesh->chunk_resident(candidate.chunk))
-            ++new_chunks;
-        std::string error;
-        if (!candidate.mesh->set_chunk_resident(
-                candidate.chunk,
-                desired,
-                context_->physical_device(),
-                context_->device(),
-                *gpu_upload_queue_,
-                &error)) {
-            NEXUS_ERROR(
-                "Chunk streaming failed: mesh='{}' chunk={}: {}",
-                candidate.mesh->name(),
-                candidate.chunk,
-                error);
+        bool full_lod_ready = iterator->instance != nullptr;
+        if (iterator->instance) {
+            for (const ModelInstanceNode& node :
+                 iterator->instance->nodes()) {
+                for (const ModelInstanceMeshBinding& binding :
+                     node.meshes) {
+                    full_lod_ready =
+                        full_lod_ready && binding.gpu_mesh &&
+                        binding.gpu_mesh->full_detail_ready();
+                }
+            }
+        }
+        if (!iterator->outline_reported) {
+            NEXUS_INFO(
+                "Model FirstCompleteOutline: uuid='{}' "
+                "HeaderRead={:.2f} ms, LowLodRead={:.2f} ms, "
+                "LowLodUpload={:.2f} ms, "
+                "FirstCompleteOutline={:.2f} ms",
+                iterator->model_uuid,
+                iterator->cpu_statistics.header_read_milliseconds,
+                iterator->cpu_statistics.low_lod_read_milliseconds,
+                std::chrono::duration<double, std::milli>(
+                    iterator->gpu_ready_at -
+                    iterator->upload_started_at).count(),
+                std::chrono::duration<double, std::milli>(
+                    iterator->first_frame_at -
+                    iterator->started_at).count());
+            iterator->outline_reported = true;
+        }
+        if (!full_lod_ready) {
+            ++iterator;
+            continue;
+        }
+        NEXUS_INFO(
+            "Model FullLodReady: uuid='{}' FullLodReady={:.2f} ms",
+            iterator->model_uuid,
+            std::chrono::duration<double, std::milli>(
+                now - iterator->started_at).count());
+        const auto gpu = upload_statistics_delta(
+            gpu_upload_queue_->statistics(),
+            iterator->gpu_statistics_begin);
+        const auto cpu =
+            scene_.asset_manager().cpu_asset_cache_statistics();
+        const auto page_residency =
+            gpu_buffer_page_pool_.statistics();
+#ifdef NDEBUG
+        constexpr const char* build_configuration = "Release";
+#else
+        constexpr const char* build_configuration = "Debug";
+#endif
+        const auto& load = iterator->cpu_statistics;
+        const nlohmann::json result{
+            {"event", "LargeModelPerformanceBaseline"},
+            {"schemaVersion", 1},
+            {"build", build_configuration},
+            {"scene", performance_baseline_scene_.generic_string()},
+            {"sceneViewWidth", offscreen_render_target_.extent().width},
+            {"sceneViewHeight", offscreen_render_target_.extent().height},
+            {"modelUuid", iterator->model_uuid},
+            {"artifactPath", iterator->artifact_path},
+            {"cacheHit", iterator->cache_hit},
+            {"artifactFileReadMs", load.file_read_milliseconds},
+            {"fileOpenCount", load.file_open_count},
+            {"readCallCount", load.read_call_count},
+            {"readBytes", load.read_bytes},
+            {"deserializeMs", load.deserialize_milliseconds()},
+            {"artifactFileCacheHit", load.file_cache_hit},
+            {"headerReadMs", load.header_read_milliseconds},
+            {"lowLodReadMs", load.low_lod_read_milliseconds},
+            {"metadataParseMs", load.metadata_parse_milliseconds},
+            {"modelDeserializeMs", load.model_deserialize_milliseconds},
+            {"meshDeserializeMs", load.mesh_deserialize_milliseconds},
+            {"chunkDeserializeMs", load.chunk_deserialize_milliseconds},
+            {"lodDeserializeMs", load.lod_deserialize_milliseconds},
+            {"meshletDeserializeMs", load.meshlet_deserialize_milliseconds},
+            {"boundsBuildMs", load.bounds_build_milliseconds},
+            {"cpuLoadTotalMs", load.cpu_load_total_milliseconds},
+            {"modelInstanceBuildMs",
+                load.model_instance_build_milliseconds},
+            {"gpuBufferAllocateMs", gpu.buffer_allocate_milliseconds},
+            {"gpuStagingCopyMs", gpu.staging_copy_milliseconds},
+            {"gpuCommandRecordMs", gpu.command_record_milliseconds},
+            {"gpuQueueSubmitMs", gpu.queue_submit_milliseconds},
+            {"gpuWaitMs", gpu.fence_or_timeline_wait_milliseconds},
+            {"gpuUploadMs", std::chrono::duration<double, std::milli>(
+                iterator->gpu_ready_at -
+                iterator->upload_started_at).count()},
+            {"firstFrameMs", std::chrono::duration<double, std::milli>(
+                now - iterator->started_at).count()},
+            {"firstCompleteOutlineMs",
+                std::chrono::duration<double, std::milli>(
+                    iterator->first_frame_at -
+                    iterator->started_at).count()},
+            {"fullLodReadyMs",
+                std::chrono::duration<double, std::milli>(
+                    now - iterator->started_at).count()},
+            {"gpuUploadBytes", iterator->upload_bytes},
+            {"cpuResidentBytes", cpu.resident_bytes},
+            {"gpuResidentBytes", page_residency.used_bytes},
+            {"gpuPageAllocatedBytes", page_residency.allocated_bytes},
+            {"gpuPageCount", page_residency.page_count},
+            {"gpuPageFragmentedBytes",
+                page_residency.fragmented_bytes},
+            {"bufferCount", gpu.buffer_count},
+            {"allocationCount", gpu.memory_allocation_count},
+            {"queueSubmitCount", gpu.submission_count},
+            {"dataCopyBytes", gpu.data_copy_bytes},
+            {"dataCopyCount", gpu.data_copy_count},
+            {"payloadPrepareCopyBytes",
+                gpu.payload_prepare_copy_bytes},
+            {"payloadPrepareCopyCount",
+                gpu.payload_prepare_copy_count},
+            {"stagingCopyBytes", gpu.staging_copy_bytes},
+            {"stagingCopyCount", gpu.staging_copy_count},
+            {"copyToUploadRatio",
+                iterator->upload_bytes > 0
+                    ? static_cast<double>(gpu.data_copy_bytes) /
+                        iterator->upload_bytes
+                    : 0.0},
+            {"sceneDrawCalls", scene_frame_draw_calls_},
+            {"visibleChunks", scene_visible_chunks_},
+            {"totalChunks", iterator->total_chunks},
+            {"totalLods", iterator->total_lods},
+            {"totalMeshlets", iterator->total_meshlets},
+        };
+        NEXUS_INFO("NEXUS_PERF_JSON {}", result.dump());
+        iterator = pending_first_frames_.erase(iterator);
+    }
+}
+
+std::vector<ModelRuntimeResourceKey>
+VulkanRenderer::model_runtime_resources(
+    const ModelInstance& instance) const {
+    std::vector<ModelRuntimeResourceKey> resources;
+    for (const ModelInstanceNode& node : instance.nodes()) {
+        for (const ModelInstanceMeshBinding& binding : node.meshes) {
+            if (binding.mesh_ref.uuid.empty()) continue;
+            resources.push_back({
+                ModelRuntimeResourceType::Mesh,
+                binding.mesh_ref.uuid});
+            if (!binding.gpu_mesh) continue;
+            for (size_t chunk = 0;
+                 chunk < binding.gpu_mesh->chunks().size();
+                 ++chunk) {
+                resources.push_back({
+                    ModelRuntimeResourceType::Chunk,
+                    binding.mesh_ref.uuid,
+                    static_cast<uint32_t>(chunk)});
+            }
         }
     }
+    for (const auto& texture : instance.textures()) {
+        if (texture && texture->handle.valid()) {
+            resources.push_back({
+                ModelRuntimeResourceType::Texture,
+                texture->handle.uuid});
+        }
+    }
+    return resources;
+}
+
+std::vector<ModelRuntimeResourceKey>
+VulkanRenderer::pending_runtime_resources(
+    const PendingModelUpload& pending) const {
+    std::vector<ModelRuntimeResourceKey> resources;
+    for (const auto& [mesh_uuid, mesh] :
+         pending.create_info.gpu_meshes) {
+        if (mesh_uuid.empty()) continue;
+        resources.push_back({
+            ModelRuntimeResourceType::Mesh, mesh_uuid});
+        if (!mesh) continue;
+        for (size_t chunk = 0;
+             chunk < mesh->chunks().size();
+             ++chunk) {
+            resources.push_back({
+                ModelRuntimeResourceType::Chunk,
+                mesh_uuid,
+                static_cast<uint32_t>(chunk)});
+        }
+    }
+    for (const auto& texture : pending.create_info.textures) {
+        if (texture && texture->handle.valid()) {
+            resources.push_back({
+                ModelRuntimeResourceType::Texture,
+                texture->handle.uuid});
+        }
+    }
+    return resources;
+}
+
+void VulkanRenderer::sync_runtime_resource_references() {
+    std::set<std::string> instance_owners;
+    const SceneRenderData render_data = scene_.extract_render_data();
+    for (const SceneModelRenderData& model : render_data.models) {
+        if (!model.runtime_instance) continue;
+        const std::string owner =
+            "instance:" + model.game_object_id.value();
+        instance_owners.insert(owner);
+        model_runtime_resource_references_.set_owner_references(
+            ModelRuntimeReferenceClass::Instance,
+            owner,
+            model_runtime_resources(*model.runtime_instance));
+    }
+    model_runtime_resource_references_.retain_owners(
+        ModelRuntimeReferenceClass::Instance,
+        instance_owners);
+
+    std::set<std::string> pending_owners;
+    for (const auto& pending : pending_model_uploads_) {
+        if (!pending || pending->cancelled) continue;
+        const std::string owner =
+            "pending:" +
+            std::to_string(reinterpret_cast<uintptr_t>(pending.get()));
+        pending_owners.insert(owner);
+        model_runtime_resource_references_.set_owner_references(
+            ModelRuntimeReferenceClass::PendingUpload,
+            owner,
+            pending_runtime_resources(*pending));
+    }
+    model_runtime_resource_references_.retain_owners(
+        ModelRuntimeReferenceClass::PendingUpload,
+        pending_owners);
+
+    std::set<std::string> warm_owners;
+    for (const auto& mesh : gpu_mesh_cache_.snapshot()) {
+        if (!mesh) continue;
+        const std::string uuid = mesh->source_handle().uuid.empty()
+            ? "ptr:" + std::to_string(
+                  reinterpret_cast<uintptr_t>(mesh.get()))
+            : mesh->source_handle().uuid;
+        const std::string owner = "warm-mesh:" + uuid;
+        warm_owners.insert(owner);
+        std::vector<ModelRuntimeResourceKey> resources{{
+            ModelRuntimeResourceType::Mesh, uuid}};
+        for (size_t chunk = 0; chunk < mesh->chunks().size(); ++chunk) {
+            resources.push_back({
+                ModelRuntimeResourceType::Chunk,
+                uuid,
+                static_cast<uint32_t>(chunk)});
+        }
+        model_runtime_resource_references_.set_owner_references(
+            ModelRuntimeReferenceClass::CacheWarm,
+            owner,
+            std::move(resources));
+    }
+    for (const std::string& uuid :
+         texture_system_.resident_texture_uuids()) {
+        if (uuid.empty()) continue;
+        const std::string owner = "warm-texture:" + uuid;
+        warm_owners.insert(owner);
+        model_runtime_resource_references_.set_owner_references(
+            ModelRuntimeReferenceClass::CacheWarm,
+            owner,
+            {{ModelRuntimeResourceType::Texture, uuid}});
+    }
+    model_runtime_resource_references_.retain_owners(
+        ModelRuntimeReferenceClass::CacheWarm,
+        warm_owners);
+}
+
+void VulkanRenderer::retain_renderer_in_flight_references(
+    uint32_t frame_slot) {
+    std::vector<ModelRuntimeResourceKey> resources;
+    const SceneRenderData render_data = scene_.extract_render_data();
+    for (const SceneModelRenderData& model : render_data.models) {
+        if (!model.active || !model.runtime_instance ||
+            !model.runtime_instance->active() ||
+            !model.runtime_instance->render_ready()) {
+            continue;
+        }
+        auto instance_resources =
+            model_runtime_resources(*model.runtime_instance);
+        resources.insert(
+            resources.end(),
+            std::make_move_iterator(instance_resources.begin()),
+            std::make_move_iterator(instance_resources.end()));
+    }
+    model_runtime_resource_references_.set_owner_references(
+        ModelRuntimeReferenceClass::RendererInFlight,
+        "frame:" + std::to_string(frame_slot),
+        std::move(resources));
+}
+
+void VulkanRenderer::update_chunk_streaming() {
+    if (!gpu_upload_queue_ || !kEnableChunkStreaming) return;
+    const SceneRenderData render_data = scene_.extract_render_data();
+    const VkExtent2D scene_extent = offscreen_render_target_.extent();
+    const VkExtent2D game_extent = game_render_target_.extent();
+
+    const glm::vec3 scene_position = editor_camera_.position();
+    glm::vec3 game_position{0.0f};
+
+    nexus::rhi::vulkan::VulkanVisibilityFrameInput input;
+    input.scene = &render_data;
+    input.frame = gpu_cache_epoch_;
+    input.warm_cache_meshes =
+        gpu_mesh_cache_.statistics().active_entries;
+    input.runtime_detached_models =
+        runtime_detached_model_uuids_.size();
+    input.selected_game_object =
+        imgui_layer_.selected_game_object_id();
+
+    input.scene_view.enabled =
+        imgui_layer_.scene_view_render_required() &&
+        scene_extent.width > 0 && scene_extent.height > 0;
+    if (input.scene_view.enabled) {
+        const float aspect =
+            static_cast<float>(scene_extent.width) /
+            static_cast<float>(scene_extent.height);
+        input.scene_view.view_projection =
+            editor_camera_.projection_matrix(aspect) *
+            editor_camera_.view_matrix();
+    }
+    input.scene_view.camera_position = scene_position;
+    input.scene_view.viewport_width = scene_extent.width;
+    input.scene_view.viewport_height = scene_extent.height;
+
+    input.game_view.enabled =
+        imgui_layer_.game_view_render_required() &&
+        render_data.camera.game_object_id.valid() &&
+        game_extent.width > 0 && game_extent.height > 0;
+    if (input.game_view.enabled) {
+        game_position = render_data.camera.transform.position;
+        const float aspect =
+            static_cast<float>(game_extent.width) /
+            static_cast<float>(game_extent.height);
+        input.game_view.view_projection =
+            render_data.camera.projection_matrix(aspect) *
+            render_data.camera.view_matrix();
+    }
+    input.game_view.camera_position = game_position;
+    input.game_view.viewport_width = game_extent.width;
+    input.game_view.viewport_height = game_extent.height;
+
+    for (const auto& pending : pending_model_uploads_) {
+        if (!pending || pending->cancelled) continue;
+        if (runtime_detached_model_uuids_.contains(
+                pending->model_ref.uuid)) {
+            pending->cancelled = true;
+            model_runtime_resource_references_.remove_owner(
+                ModelRuntimeReferenceClass::PendingUpload,
+                "pending:" + std::to_string(
+                    reinterpret_cast<uintptr_t>(pending.get())));
+            continue;
+        }
+        for (const auto& [mesh_uuid, mesh] :
+             pending->create_info.gpu_meshes) {
+            (void)mesh_uuid;
+            input.external_demands.push_back({
+                mesh,
+                ChunkDemandSource::PendingUpload,
+                true,
+                true,
+            });
+        }
+    }
+    visibility_system_.update(input);
 }
 
 void VulkanRenderer::recreate_swapchain() {
     NEXUS_INFO("Recreating Vulkan swapchain and dependent renderer resources");
 
     vkDeviceWaitIdle(context_->device());
+    scene_resize_debounce_.reset();
+    game_resize_debounce_.reset();
 
     free_command_buffers();
     cleanup_graphics_pipeline();
     cleanup_render_finished_semaphores();
     cleanup_descriptor_pool();
     cleanup_uniform_buffers();
-    cleanup_instance_buffers();
-    cleanup_occlusion_resources();
-    cleanup_indirect_buffers();
-    imgui_layer_.clear_scene_texture();
-    imgui_layer_.clear_game_texture();
+    model_draw_pass_.cleanup();
+    imgui_layer_.retire_scene_texture(gpu_cache_epoch_);
+    imgui_layer_.retire_game_texture(gpu_cache_epoch_);
+    imgui_layer_.collect_retired_textures(gpu_cache_epoch_);
     swapchain_->recreate();
     offscreen_render_target_.recreate(
         swapchain_->extent().width,
@@ -1007,12 +2004,17 @@ void VulkanRenderer::recreate_swapchain() {
     game_hiz_.recreate(
         game_render_target_.extent(),
         game_render_target_.depth_image_view());
-    scene_occlusion_history_initialized_ = false;
-    game_occlusion_history_initialized_ = false;
+    visibility_system_.invalidate_depth_history();
     create_uniform_buffers();
-    create_instance_buffers();
-    create_indirect_buffers();
-    create_occlusion_resources();
+    model_draw_pass_.init(
+        context_->physical_device(),
+        context_->device(),
+        swapchain_->framebuffers().size(),
+        &scene_hiz_,
+        &game_hiz_,
+        context_->multi_draw_indirect_enabled(),
+        context_->draw_indirect_count_enabled(),
+        context_->draw_indirect_count_uses_khr());
     create_descriptor_pool();
     create_descriptor_sets();
     create_graphics_pipeline();
@@ -1138,118 +2140,463 @@ void VulkanRenderer::create_descriptor_set_layout() {
         &descriptor_set_layout_),
         "Failed to create Vulkan descriptor set layout");
 
-    VkDescriptorSetLayoutBinding texture_binding{};
-    texture_binding.binding = 0;
-    texture_binding.descriptorType =
-        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    texture_binding.descriptorCount = 1;
-    texture_binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    layout_info.pBindings = &texture_binding;
-    check_vk(vkCreateDescriptorSetLayout(
-        context_->device(), &layout_info, nullptr,
-        &texture_descriptor_set_layout_),
-        "Failed to create texture descriptor set layout");
-
     NEXUS_INFO("Descriptor set layout created successfully");
 }
 
-void VulkanRenderer::create_texture_resources() {
-    VkDescriptorPoolSize pool_size{
-        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096};
-    VkDescriptorPoolCreateInfo pool_info{};
-    pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_info.maxSets = 4096;
-    pool_info.poolSizeCount = 1;
-    pool_info.pPoolSizes = &pool_size;
-    check_vk(vkCreateDescriptorPool(
-        context_->device(), &pool_info, nullptr,
-        &texture_descriptor_pool_),
-        "Failed to create texture descriptor pool");
-
-    auto fallback = std::make_shared<nexus::assets::TextureAsset>();
-    fallback->handle.uuid = "texture:white";
-    fallback->name = "Default White";
-    fallback->format = nexus::assets::PixelFormat::Rgba8Srgb;
-    fallback->color_space = nexus::assets::ColorSpace::Srgb;
-    fallback->usage = nexus::assets::TextureUsage::Color;
-    fallback->width = fallback->height = 1;
-    fallback->mip_count = 1;
-    fallback->data = {
-        std::byte{0xff}, std::byte{0xff},
-        std::byte{0xff}, std::byte{0xff}};
-    fallback->mip_levels.push_back({1, 1, 1, 0, 0, 0, 4});
-    if (!cache_texture(fallback)) {
-        throw std::runtime_error("Failed to create fallback GPU texture");
-    }
-    fallback_texture_ = gpu_textures_.at(fallback->handle.uuid);
-    fallback_texture_descriptor_ =
-        texture_descriptors_.at(fallback->handle.uuid);
+void VulkanRenderer::log_residency_statistics() {
+    const auto cpu =
+        scene_.asset_manager().cpu_asset_cache_statistics();
+    const auto gpu = gpu_mesh_cache_.statistics();
+    const auto staging = gpu_upload_queue_
+        ? gpu_upload_queue_->staging_pool_statistics()
+        : nexus::rhi::vulkan::StagingBufferPoolStatistics{};
+    const auto pages = gpu_buffer_page_pool_.statistics();
+    const auto chunk_uploads = chunk_upload_scheduler_
+        ? chunk_upload_scheduler_->statistics()
+        : nexus::rhi::vulkan::ChunkGpuUploadStatistics{};
+    const auto texture =
+        texture_system_.statistics().residency;
+    NEXUS_TRACE(
+        "Memory Residency: frame={}, "
+        "CpuMesh={}/{} bytes refs={} pending={} evictions={} reloads={}; "
+        "GpuMesh={}/{} bytes refs={} pending={} evictions={} reloads={}; "
+        "Texture={}/{} bytes entries={} pending={} evictions={} "
+        "mipEvictions={} reloads={} failed={}; "
+        "Staging={}/{} bytes peak={} allocations={} reuse={} discard={}; "
+        "BufferPages={} pages allocated={} used={} free={} "
+        "largestFree={} fragmented={} allocations={} reuse={}; "
+        "ChunkUploads={} bytes={} pageAllocations={} submits={} "
+        "timeline={} waitMs={:.3f} failed={}; "
+        "TextureUploads={} bytes={} cancelled={}",
+        gpu_cache_epoch_,
+        cpu.mesh_resident_bytes, cpu.budget_bytes, cpu.reference_count,
+        pending_model_uploads_.size() + pending_asset_loads_.size(),
+        cpu.eviction_count, cpu.reload_count,
+        gpu.resident_bytes, gpu.budget_bytes, gpu.reference_count,
+        gpu.pending_upload_count, gpu.eviction_count, gpu.reload_count,
+        texture.resident_bytes, texture.budget_bytes,
+        texture.entry_count, texture.pending_count,
+        texture.eviction_count, texture.mip_eviction_count,
+        texture.reload_count, texture.failed_count,
+        staging.current_bytes,
+        nexus::rhi::vulkan::kDefaultStagingPoolBudget,
+        staging.peak_bytes,
+        staging.allocation_count, staging.reuse_count,
+        staging.discard_count,
+        pages.page_count, pages.allocated_bytes, pages.used_bytes,
+        pages.free_bytes, pages.largest_free_range,
+        pages.fragmented_bytes, pages.allocation_count,
+        pages.reuse_count,
+        chunk_uploads.chunk_upload_count,
+        chunk_uploads.upload_bytes,
+        chunk_uploads.page_allocation_count,
+        chunk_uploads.queue_submit_count,
+        chunk_uploads.timeline_value,
+        chunk_uploads.wait_milliseconds,
+        chunk_uploads.failed_upload_count,
+        gpu_upload_queue_
+            ? gpu_upload_queue_->statistics().image_upload_count : 0,
+        gpu_upload_queue_
+            ? gpu_upload_queue_->statistics().image_upload_bytes : 0,
+        gpu_upload_queue_
+            ? gpu_upload_queue_->statistics().image_upload_cancel_count : 0);
 }
 
-bool VulkanRenderer::cache_texture(
-    const std::shared_ptr<nexus::assets::TextureAsset>& texture) {
-    if (!texture || !texture->handle.valid()) return false;
-    if (gpu_textures_.contains(texture->handle.uuid)) return true;
-    auto gpu_texture =
-        std::make_shared<nexus::rhi::vulkan::GpuTexture>();
-    std::string error;
-    if (!gpu_texture->upload(
-            context_->physical_device(), context_->device(), command_pool_,
-            context_->graphics_queue(), *texture, &error)) {
-        NEXUS_WARN(
-            "Texture GPU upload failed: uuid='{}' name='{}': {}; "
-            "using white fallback",
-            texture->handle.uuid, texture->name, error);
-        return false;
+void VulkanRenderer::log_model_instance_deletion_lifecycle(
+    bool before,
+    Scene::ModelInstanceDeletionContext& context,
+    double elapsed_milliseconds) {
+    if (before)
+        context.cleanup_queued =
+            detach_model_runtime_resources(context);
+    if (!before) sync_runtime_resource_references();
+    const SceneRenderData render_data = scene_.extract_render_data();
+    const auto gpu_cache = gpu_mesh_cache_.statistics();
+    const auto chunks =
+        visibility_system_.chunk_residency_manager().statistics();
+    const auto visibility = visibility_system_.statistics();
+    const auto pages = gpu_buffer_page_pool_.statistics();
+    const auto textures =
+        texture_system_.statistics().residency;
+    const uint64_t hi_z_history_entries =
+        static_cast<uint64_t>(scene_hiz_.depth_history_valid()) +
+        static_cast<uint64_t>(game_hiz_.depth_history_valid());
+    uint64_t runtime_instance_references = 0;
+    uint64_t runtime_pending_references = 0;
+    uint64_t runtime_in_flight_references = 0;
+    uint64_t runtime_warm_references = 0;
+    const std::set<std::string> deleted_meshes(
+        context.mesh_uuids.begin(), context.mesh_uuids.end());
+    for (const auto& reference :
+         model_runtime_resource_references_.snapshot()) {
+        if (reference.key.type !=
+                ModelRuntimeResourceType::Mesh ||
+            !deleted_meshes.contains(reference.key.uuid)) {
+            continue;
+        }
+        runtime_instance_references += reference.instance_references;
+        runtime_pending_references +=
+            reference.pending_upload_references;
+        runtime_in_flight_references +=
+            reference.renderer_in_flight_references;
+        runtime_warm_references += reference.cache_warm_references;
     }
-    VkDescriptorSetAllocateInfo allocate{};
-    allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocate.descriptorPool = texture_descriptor_pool_;
-    allocate.descriptorSetCount = 1;
-    allocate.pSetLayouts = &texture_descriptor_set_layout_;
-    VkDescriptorSet descriptor = VK_NULL_HANDLE;
-    if (vkAllocateDescriptorSets(
-            context_->device(), &allocate, &descriptor) != VK_SUCCESS) {
-        NEXUS_WARN("Texture descriptor allocation failed: uuid='{}'",
-            texture->handle.uuid);
-        return false;
+
+    nlohmann::json mesh_uuids = nlohmann::json::array();
+    for (const std::string& mesh_uuid : context.mesh_uuids)
+        mesh_uuids.push_back(mesh_uuid);
+
+    const nlohmann::json diagnostic{
+        {"event", "ModelInstanceDeletionLifecycle"},
+        {"phase", before ? "Before" : "After"},
+        {"gameObjectId", context.game_object_id.value()},
+        {"modelUuid", context.model_uuid},
+        {"meshUuids", std::move(mesh_uuids)},
+        {"instanceName", context.instance_name},
+        {"sceneModelInstances", scene_.model_instances().size()},
+        {"sceneRenderDataModels", render_data.models.size()},
+        {"pendingModelUploads", pending_model_uploads_.size()},
+        {"assetLoadJobs", pending_asset_loads_.size()},
+        {"gpuMeshCacheActive", gpu_cache.active_entries},
+        {"gpuMeshCacheRetired", gpu_cache.retired_entries},
+        {"gpuMeshCacheReferences", gpu_cache.reference_count},
+        {"chunkStates",
+         {{"unloaded", chunks.unloaded},
+          {"queuedForRead", chunks.queued_for_read},
+          {"readingArtifact", chunks.reading_artifact},
+          {"readyForUpload", chunks.ready_for_upload},
+          {"uploading", chunks.uploading},
+          {"resident", chunks.resident},
+          {"queuedForEviction", chunks.queued_for_eviction},
+          {"failed", chunks.failed}}},
+        {"residentChunks", chunks.resident},
+        {"chunkResidentBytes", chunks.resident_bytes},
+        {"chunkReferences", chunks.reference_count},
+        {"gpuPageUsedBytes", pages.used_bytes},
+        {"textureReferences", textures.reference_count},
+        {"runtimeInstanceReferences", runtime_instance_references},
+        {"runtimePendingReferences", runtime_pending_references},
+        {"runtimeInFlightReferences", runtime_in_flight_references},
+        {"runtimeWarmReferences", runtime_warm_references},
+        {"meshletHistoryEntries",
+         visibility.visibility_history_entries},
+        {"chunkRequestHistoryEntries",
+         visibility.request_history_entries},
+        {"hiZHistoryEntries", hi_z_history_entries},
+        {"deleteElapsedMs", elapsed_milliseconds},
+    };
+    // This diagnostic contains per-Mesh UUID detail and can be very large for
+    // industrial models. Keep it in the full Trace log instead of blocking
+    // the editor console and UI thread.
+    NEXUS_TRACE("MODEL_DELETE_DIAGNOSTIC {}", diagnostic.dump());
+}
+
+size_t VulkanRenderer::detach_model_runtime_resources(
+    Scene::ModelInstanceDeletionContext& context) {
+    if (context.model_uuid.empty()) return 0;
+    runtime_detached_model_uuids_.insert(context.model_uuid);
+
+    if (context.game_object_id.valid()) {
+        model_runtime_resource_references_.remove_owner(
+            ModelRuntimeReferenceClass::Instance,
+            "instance:" + context.game_object_id.value());
     }
-    VkDescriptorImageInfo image_info{
-        gpu_texture->sampler(), gpu_texture->image_view(),
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptor;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &image_info;
-    vkUpdateDescriptorSets(context_->device(), 1, &write, 0, nullptr);
-    gpu_textures_.emplace(texture->handle.uuid, std::move(gpu_texture));
-    texture_descriptors_.emplace(texture->handle.uuid, descriptor);
+
+    size_t cancelled_pending_uploads = 0;
+    for (const auto& pending : pending_model_uploads_) {
+        if (!pending || pending->model_ref.uuid != context.model_uuid)
+            continue;
+        pending->cancelled = true;
+        pending->error = "RuntimeDetached";
+        model_runtime_resource_references_.remove_owner(
+            ModelRuntimeReferenceClass::PendingUpload,
+            "pending:" + std::to_string(
+                reinterpret_cast<uintptr_t>(pending.get())));
+        ++cancelled_pending_uploads;
+    }
+
+    size_t cancelled_asset_loads = 0;
+    for (const auto& pending : pending_asset_loads_) {
+        if (!pending || pending->model_ref.uuid != context.model_uuid)
+            continue;
+        if (pending->job) pending->job->cancel();
+        ++cancelled_asset_loads;
+    }
+
+    std::unordered_set<std::string> deleted_meshes(
+        context.mesh_uuids.begin(), context.mesh_uuids.end());
+    size_t cleanup_chunks_queued = 0;
+    uint64_t cleanup_bytes_queued = 0;
+    for (const auto& mesh : gpu_mesh_cache_.snapshot()) {
+        if (!mesh ||
+            !deleted_meshes.contains(mesh->source_handle().uuid))
+            continue;
+        for (uint32_t chunk = 0;
+             chunk < mesh->chunks().size();
+             ++chunk) {
+            const auto duplicate = std::find_if(
+                pending_chunk_cleanup_.begin(),
+                pending_chunk_cleanup_.end(),
+                [&](const PendingChunkCleanup& pending) {
+                    return pending.mesh_uuid ==
+                            mesh->source_handle().uuid &&
+                        pending.chunk_index == chunk;
+                });
+            if (duplicate != pending_chunk_cleanup_.end())
+                continue;
+            pending_chunk_cleanup_.push_back({
+                mesh,
+                mesh->source_handle().uuid,
+                chunk,
+                gpu_cache_epoch_ + kMaxFramesInFlight});
+            ++cleanup_chunks_queued;
+            cleanup_bytes_queued += mesh->chunk_gpu_bytes(chunk);
+        }
+    }
+    runtime_cleanup_statistics_.pending_chunks =
+        pending_chunk_cleanup_.size();
+    if (!model_delete_performance_.active ||
+        model_delete_performance_.model_uuid != context.model_uuid) {
+        model_delete_performance_ = {};
+        model_delete_performance_.model_uuid = context.model_uuid;
+        model_delete_performance_.active = true;
+    }
+    model_delete_performance_.cleanup_queued_bytes +=
+        cleanup_bytes_queued;
+    context.cleanup_queued_bytes = cleanup_bytes_queued;
+
     NEXUS_INFO(
-        "GpuTexture uploaded: '{}' {}x{} mips={} bytes={}",
-        texture->name, texture->width, texture->height,
-        texture->mip_count, texture->data.size());
-    return true;
+        "Model RuntimeDetached: model_uuid='{}' gameObjectId='{}' "
+        "instance='{}' meshes={} cancelledAssetLoads={} "
+        "cancelledPendingUploads={} cleanupChunksQueued={}",
+        context.model_uuid,
+        context.game_object_id.value(),
+        context.instance_name,
+        context.mesh_uuids.size(),
+        cancelled_asset_loads,
+        cancelled_pending_uploads,
+        cleanup_chunks_queued);
+    return cleanup_chunks_queued;
 }
 
-VkDescriptorSet VulkanRenderer::texture_descriptor(
-    const AssetHandle& texture_ref) const {
-    const auto found = texture_descriptors_.find(texture_ref.uuid);
-    return found == texture_descriptors_.end()
-        ? fallback_texture_descriptor_ : found->second;
+void VulkanRenderer::update_model_delete_performance(
+    float delta_time) {
+    if (!model_delete_performance_.active ||
+        delta_time <= 0.0f || delta_time >= 1.0f)
+        return;
+    auto& performance = model_delete_performance_;
+    const double frame_ms =
+        static_cast<double>(delta_time) * 1000.0;
+    const auto visibility = visibility_system_.statistics();
+    performance.chunk_candidate_after_delete =
+        visibility.demand.chunk_candidates;
+    if (performance.cleaning) {
+        performance.during_seconds += delta_time;
+        ++performance.during_frames;
+        performance.during_max_milliseconds = std::max(
+            performance.during_max_milliseconds, frame_ms);
+        if (pending_chunk_cleanup_.empty() &&
+            visibility.demand.chunk_candidates == 0) {
+            performance.cleaning = false;
+            NEXUS_INFO(
+                "MODEL_DELETE_PERF phase=RuntimeClean "
+                "model_uuid='{}' ChunkCandidateAfterDelete={} "
+                "FrameTimeDuringDeleteAvg={:.3f} ms "
+                "FrameTimeDuringDeleteMax={:.3f} ms",
+                performance.model_uuid,
+                performance.chunk_candidate_after_delete,
+                performance.during_frames > 0
+                    ? performance.during_seconds * 1000.0 /
+                        performance.during_frames : 0.0,
+                performance.during_max_milliseconds);
+        }
+        return;
+    }
+    performance.after_seconds += delta_time;
+    ++performance.after_frames;
+    performance.after_max_milliseconds = std::max(
+        performance.after_max_milliseconds, frame_ms);
+    if (performance.after_frames < 120) return;
+    const nlohmann::json result{
+        {"event", "ModelDeletePerformance"},
+        {"modelUuid", performance.model_uuid},
+        {"cleanupQueuedBytes", performance.cleanup_queued_bytes},
+        {"gpuResourceReleasedBytes", performance.gpu_released_bytes},
+        {"chunkCandidateAfterDelete",
+            performance.chunk_candidate_after_delete},
+        {"frameTimeDuringDeleteMs",
+            performance.during_frames > 0
+                ? performance.during_seconds * 1000.0 /
+                    performance.during_frames : 0.0},
+        {"frameTimeDuringDeleteMaxMs",
+            performance.during_max_milliseconds},
+        {"frameTimeAfterDeleteMs",
+            performance.after_seconds * 1000.0 /
+                performance.after_frames},
+        {"frameTimeAfterDeleteMaxMs",
+            performance.after_max_milliseconds},
+        {"afterSampleFrames", performance.after_frames},
+    };
+    NEXUS_INFO("MODEL_DELETE_PERF_JSON {}", result.dump());
+    performance.active = false;
 }
 
-void VulkanRenderer::cleanup_texture_resources() {
-    texture_descriptors_.clear();
-    gpu_textures_.clear();
-    fallback_texture_.reset();
-    fallback_texture_descriptor_ = VK_NULL_HANDLE;
-    if (texture_descriptor_pool_ != VK_NULL_HANDLE) {
-        vkDestroyDescriptorPool(
-            context_->device(), texture_descriptor_pool_, nullptr);
-        texture_descriptor_pool_ = VK_NULL_HANDLE;
+void VulkanRenderer::process_runtime_resource_cleanup() {
+    constexpr uint64_t kMaximumChunkRangesPerFrame = 32;
+    constexpr uint64_t kMaximumVulkanResourcesPerFrame = 16;
+    constexpr uint64_t kMaximumBytesPerFrame =
+        64ull * 1024ull * 1024ull;
+
+    uint64_t frame_ranges = 0;
+    uint64_t frame_vulkan_resources = 0;
+    uint64_t frame_bytes = 0;
+
+    for (auto iterator = pending_chunk_cleanup_.begin();
+         iterator != pending_chunk_cleanup_.end();) {
+        if (iterator->release_after_epoch > gpu_cache_epoch_) {
+            ++iterator;
+            continue;
+        }
+        const ModelRuntimeResourceKey key{
+            ModelRuntimeResourceType::Chunk,
+            iterator->mesh_uuid,
+            iterator->chunk_index};
+        const auto references =
+            model_runtime_resource_references_.find(key);
+        if (references.instance_references > 0 ||
+            references.pending_upload_references > 0) {
+            iterator = pending_chunk_cleanup_.erase(iterator);
+            continue;
+        }
+        if (references.renderer_in_flight_references > 0) {
+            ++iterator;
+            continue;
+        }
+        const auto mesh = iterator->mesh.lock();
+        if (!mesh || iterator->chunk_index >= mesh->chunks().size()) {
+            iterator = pending_chunk_cleanup_.erase(iterator);
+            continue;
+        }
+        const uint64_t chunk_bytes =
+            mesh->chunk_gpu_bytes(iterator->chunk_index);
+        const uint32_t range_count =
+            mesh->chunk_allocation_count(iterator->chunk_index);
+        if (range_count == 0) {
+            iterator = pending_chunk_cleanup_.erase(iterator);
+            continue;
+        }
+        if (frame_ranges + range_count >
+                kMaximumChunkRangesPerFrame ||
+            frame_vulkan_resources + range_count >
+                kMaximumVulkanResourcesPerFrame ||
+            frame_bytes + chunk_bytes > kMaximumBytesPerFrame)
+            break;
+
+        nexus::rhi::vulkan::GpuMeshChunkReleaseResult released;
+        std::string error;
+        if (!mesh->set_chunk_resident(
+                iterator->chunk_index,
+                false,
+                context_->physical_device(),
+                context_->device(),
+                *gpu_upload_queue_,
+                &error,
+                &released)) {
+            NEXUS_WARN(
+                "Runtime cleanup deferred: mesh_uuid='{}' chunk={} {}",
+                iterator->mesh_uuid,
+                iterator->chunk_index,
+                error);
+            ++iterator;
+            continue;
+        }
+        if (!released.released_anything()) {
+            ++iterator;
+            continue;
+        }
+        frame_ranges += released.range_count;
+        frame_vulkan_resources += released.range_count;
+        frame_bytes += released.bytes;
+        iterator = pending_chunk_cleanup_.erase(iterator);
+    }
+
+    const auto cpu_before =
+        scene_.asset_manager().cpu_asset_cache_statistics();
+    const uint64_t cpu_released =
+        scene_.asset_manager().cpu_asset_cache().collect_unused(
+            gpu_cache_epoch_,
+            kMaximumVulkanResourcesPerFrame -
+                std::min(
+                    frame_vulkan_resources,
+                    kMaximumVulkanResourcesPerFrame),
+            kMaximumBytesPerFrame - frame_bytes);
+    const auto cpu_after =
+        scene_.asset_manager().cpu_asset_cache_statistics();
+    const uint64_t cpu_bytes =
+        cpu_before.resident_bytes > cpu_after.resident_bytes
+        ? cpu_before.resident_bytes - cpu_after.resident_bytes : 0;
+    frame_bytes += cpu_bytes;
+
+    const uint64_t remaining_resources =
+        kMaximumVulkanResourcesPerFrame -
+        std::min(
+            frame_vulkan_resources,
+            kMaximumVulkanResourcesPerFrame);
+    const uint64_t remaining_bytes =
+        kMaximumBytesPerFrame -
+        std::min(frame_bytes, kMaximumBytesPerFrame);
+    const auto gpu_retired = gpu_mesh_cache_.collect_garbage(
+        gpu_cache_epoch_, remaining_resources, remaining_bytes);
+    frame_vulkan_resources += gpu_retired.resources;
+    frame_bytes += gpu_retired.bytes;
+
+    const auto gpu_unused = gpu_mesh_cache_.collect_unused(
+        gpu_cache_epoch_,
+        kMaximumVulkanResourcesPerFrame -
+            std::min(
+                frame_vulkan_resources,
+                kMaximumVulkanResourcesPerFrame),
+        kMaximumBytesPerFrame -
+            std::min(frame_bytes, kMaximumBytesPerFrame));
+    frame_vulkan_resources += gpu_unused.resources;
+    frame_bytes += gpu_unused.bytes;
+
+    runtime_cleanup_statistics_.pending_chunks =
+        pending_chunk_cleanup_.size();
+    runtime_cleanup_statistics_.chunk_ranges_released += frame_ranges;
+    runtime_cleanup_statistics_.vulkan_resources_released +=
+        frame_vulkan_resources;
+    runtime_cleanup_statistics_.bytes_released += frame_bytes;
+    runtime_cleanup_statistics_.cpu_resources_released += cpu_released;
+    if (model_delete_performance_.active && frame_bytes > 0) {
+        model_delete_performance_.gpu_released_bytes += frame_bytes;
+        NEXUS_TRACE(
+            "MODEL_DELETE_PERF GpuResourceReleasedPerFrame: "
+            "frame={} model_uuid='{}' resources={} bytes={}",
+            gpu_cache_epoch_,
+            model_delete_performance_.model_uuid,
+            frame_vulkan_resources,
+            frame_bytes);
+    }
+
+    if (frame_ranges > 0 || frame_vulkan_resources > 0 ||
+        cpu_released > 0 || gpu_cache_epoch_ % 300 == 0) {
+        const auto texture = texture_system_.statistics();
+        NEXUS_TRACE(
+            "RuntimeResourceCleanup: frame={} PendingChunk={} "
+            "ChunkRangeReleased={} VulkanResourceReleased={} "
+            "CpuResourceReleased={} BytesReleased={} "
+            "TextureRetired={} TextureCleanupResources={} "
+            "TextureCleanupBytes={}",
+            gpu_cache_epoch_,
+            pending_chunk_cleanup_.size(),
+            frame_ranges,
+            frame_vulkan_resources,
+            cpu_released,
+            frame_bytes,
+            texture.retired_textures,
+            texture.cleanup_resources,
+            texture.cleanup_bytes);
     }
 }
 
@@ -1292,7 +2639,7 @@ void VulkanRenderer::create_graphics_pipeline() {
     binding_descriptions[1].stride = sizeof(GpuInstanceData);
     binding_descriptions[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
 
-    std::array<VkVertexInputAttributeDescription, 14> attribute_descriptions{};
+    std::array<VkVertexInputAttributeDescription, 15> attribute_descriptions{};
     attribute_descriptions[0].binding = 0;
     attribute_descriptions[0].location = 0;
     attribute_descriptions[0].format = VK_FORMAT_R32G32B32_SFLOAT;
@@ -1310,18 +2657,22 @@ void VulkanRenderer::create_graphics_pipeline() {
     attribute_descriptions[3].binding = 0;
     attribute_descriptions[3].location = 3;
     attribute_descriptions[3].format = VK_FORMAT_R32G32_SFLOAT;
-    attribute_descriptions[3].offset = offsetof(Vertex, texcoord);
+    attribute_descriptions[3].offset = offsetof(Vertex, texcoord0);
+    attribute_descriptions[4].binding = 0;
+    attribute_descriptions[4].location = 4;
+    attribute_descriptions[4].format = VK_FORMAT_R32G32_SFLOAT;
+    attribute_descriptions[4].offset = offsetof(Vertex, texcoord1);
     for (uint32_t column = 0; column < 4; ++column) {
-        attribute_descriptions[4 + column] = {
-            4 + column,
+        attribute_descriptions[5 + column] = {
+            5 + column,
             1,
             VK_FORMAT_R32G32B32A32_SFLOAT,
             static_cast<uint32_t>(
                 offsetof(GpuInstanceData, model) +
                 column * sizeof(glm::vec4)),
         };
-        attribute_descriptions[8 + column] = {
-            8 + column,
+        attribute_descriptions[9 + column] = {
+            9 + column,
             1,
             VK_FORMAT_R32G32B32A32_SFLOAT,
             static_cast<uint32_t>(
@@ -1329,11 +2680,11 @@ void VulkanRenderer::create_graphics_pipeline() {
                 column * sizeof(glm::vec4)),
         };
     }
-    attribute_descriptions[12] = {
-        12, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
-        offsetof(GpuInstanceData, base_color)};
     attribute_descriptions[13] = {
         13, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
+        offsetof(GpuInstanceData, base_color)};
+    attribute_descriptions[14] = {
+        14, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
         offsetof(GpuInstanceData, material_factors)};
 
     VkPipelineVertexInputStateCreateInfo vertex_input{};
@@ -1348,18 +2699,6 @@ void VulkanRenderer::create_graphics_pipeline() {
     input_assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     input_assembly.primitiveRestartEnable = VK_FALSE;
-
-    VkViewport viewport{};
-    viewport.x = 0.0f;
-    viewport.y = 0.0f;
-    viewport.width = static_cast<float>(offscreen_render_target_.extent().width);
-    viewport.height = static_cast<float>(offscreen_render_target_.extent().height);
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-
-    VkRect2D scissor{};
-    scissor.offset = {0, 0};
-    scissor.extent = offscreen_render_target_.extent();
 
     VkPipelineViewportStateCreateInfo viewport_state{};
     viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
@@ -1418,7 +2757,8 @@ void VulkanRenderer::create_graphics_pipeline() {
     VkPipelineLayoutCreateInfo pipeline_layout_info{};
     pipeline_layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     const std::array<VkDescriptorSetLayout, 2> descriptor_layouts{
-        descriptor_set_layout_, texture_descriptor_set_layout_};
+        descriptor_set_layout_,
+        texture_system_.descriptor_set_layout()};
     pipeline_layout_info.setLayoutCount =
         static_cast<uint32_t>(descriptor_layouts.size());
     pipeline_layout_info.pSetLayouts = descriptor_layouts.data();
@@ -1595,308 +2935,6 @@ void VulkanRenderer::cleanup_uniform_buffers() {
         game_uniform_buffers_mapped_);
 }
 
-void VulkanRenderer::create_instance_buffers() {
-    const size_t count = swapchain_->framebuffers().size();
-    instance_buffers_.resize(count, VK_NULL_HANDLE);
-    instance_buffer_memories_.resize(count, VK_NULL_HANDLE);
-    instance_buffers_mapped_.resize(count, nullptr);
-    const VkDeviceSize bytes =
-        sizeof(GpuInstanceData) * kMaximumGpuInstances;
-    for (size_t index = 0; index < count; ++index) {
-        create_vulkan_buffer(
-            context_->physical_device(),
-            context_->device(),
-            bytes,
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            instance_buffers_[index],
-            instance_buffer_memories_[index]);
-        check_vk(
-            vkMapMemory(
-                context_->device(),
-                instance_buffer_memories_[index],
-                0,
-                bytes,
-                0,
-                &instance_buffers_mapped_[index]),
-            "Failed to map GPU instance buffer");
-    }
-    NEXUS_INFO(
-        "GPU instance buffers created: {} instances per swapchain image",
-        kMaximumGpuInstances);
-}
-
-void VulkanRenderer::cleanup_instance_buffers() {
-    VkDevice device = context_->device();
-    for (size_t index = 0; index < instance_buffers_.size(); ++index) {
-        if (index < instance_buffers_mapped_.size() &&
-            instance_buffers_mapped_[index] != nullptr) {
-            vkUnmapMemory(device, instance_buffer_memories_[index]);
-        }
-        if (instance_buffers_[index] != VK_NULL_HANDLE)
-            vkDestroyBuffer(device, instance_buffers_[index], nullptr);
-        if (instance_buffer_memories_[index] != VK_NULL_HANDLE)
-            vkFreeMemory(device, instance_buffer_memories_[index], nullptr);
-    }
-    instance_buffers_.clear();
-    instance_buffer_memories_.clear();
-    instance_buffers_mapped_.clear();
-}
-
-void VulkanRenderer::create_indirect_buffers() {
-    const size_t count = swapchain_->framebuffers().size();
-    indirect_buffers_.resize(count, VK_NULL_HANDLE);
-    indirect_buffer_memories_.resize(count, VK_NULL_HANDLE);
-    indirect_buffers_mapped_.resize(count, nullptr);
-    const VkDeviceSize bytes =
-        sizeof(VkDrawIndexedIndirectCommand) *
-        kMaximumMeshletDrawCommands;
-    for (size_t index = 0; index < count; ++index) {
-        create_vulkan_buffer(
-            context_->physical_device(), context_->device(), bytes,
-            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            indirect_buffers_[index],
-            indirect_buffer_memories_[index]);
-        check_vk(vkMapMemory(
-            context_->device(), indirect_buffer_memories_[index],
-            0, bytes, 0, &indirect_buffers_mapped_[index]),
-            "Failed to map Meshlet indirect buffer");
-    }
-    NEXUS_INFO(
-        "Meshlet indirect buffers created: {} commands per frame",
-        kMaximumMeshletDrawCommands);
-}
-
-void VulkanRenderer::cleanup_indirect_buffers() {
-    if (!context_) return;
-    const VkDevice device = context_->device();
-    for (size_t index = 0; index < indirect_buffers_.size(); ++index) {
-        if (index < indirect_buffers_mapped_.size() &&
-            indirect_buffers_mapped_[index])
-            vkUnmapMemory(device, indirect_buffer_memories_[index]);
-        if (indirect_buffers_[index])
-            vkDestroyBuffer(device, indirect_buffers_[index], nullptr);
-        if (indirect_buffer_memories_[index])
-            vkFreeMemory(device, indirect_buffer_memories_[index], nullptr);
-    }
-    indirect_buffers_.clear();
-    indirect_buffer_memories_.clear();
-    indirect_buffers_mapped_.clear();
-}
-
-void VulkanRenderer::create_occlusion_resources() {
-    const size_t count = swapchain_->framebuffers().size();
-    occlusion_candidate_buffers_.resize(count, VK_NULL_HANDLE);
-    occlusion_candidate_memories_.resize(count, VK_NULL_HANDLE);
-    occlusion_candidate_mapped_.resize(count, nullptr);
-    occlusion_visibility_buffers_.resize(count, VK_NULL_HANDLE);
-    occlusion_visibility_memories_.resize(count, VK_NULL_HANDLE);
-    const VkDeviceSize candidate_bytes =
-        sizeof(GpuOcclusionCandidate) * kMaximumMeshletDrawCommands;
-    for (size_t index = 0; index < count; ++index) {
-        create_vulkan_buffer(
-            context_->physical_device(), context_->device(),
-            candidate_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            occlusion_candidate_buffers_[index],
-            occlusion_candidate_memories_[index]);
-        check_vk(vkMapMemory(
-            context_->device(), occlusion_candidate_memories_[index],
-            0, candidate_bytes, 0,
-            &occlusion_candidate_mapped_[index]),
-            "Failed to map occlusion candidate buffer");
-        create_vulkan_buffer(
-            context_->physical_device(), context_->device(),
-            sizeof(uint32_t) * kMaximumMeshletDrawCommands,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-            occlusion_visibility_buffers_[index],
-            occlusion_visibility_memories_[index]);
-    }
-
-    std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
-    bindings[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    bindings[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    bindings[2] = {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    bindings[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo layout{};
-    layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layout.bindingCount = static_cast<uint32_t>(bindings.size());
-    layout.pBindings = bindings.data();
-    check_vk(vkCreateDescriptorSetLayout(
-        context_->device(), &layout, nullptr,
-        &occlusion_descriptor_layout_),
-        "Failed to create occlusion descriptor layout");
-    std::array<VkDescriptorPoolSize, 2> pool_sizes{{
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            static_cast<uint32_t>(count * 2)},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            static_cast<uint32_t>(count * 6)},
-    }};
-    VkDescriptorPoolCreateInfo pool{};
-    pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool.maxSets = static_cast<uint32_t>(count * 2);
-    pool.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
-    pool.pPoolSizes = pool_sizes.data();
-    check_vk(vkCreateDescriptorPool(
-        context_->device(), &pool, nullptr,
-        &occlusion_descriptor_pool_),
-        "Failed to create occlusion descriptor pool");
-    std::vector<VkDescriptorSetLayout> layouts(
-        count * 2, occlusion_descriptor_layout_);
-    std::vector<VkDescriptorSet> sets(count * 2);
-    VkDescriptorSetAllocateInfo allocate{};
-    allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocate.descriptorPool = occlusion_descriptor_pool_;
-    allocate.descriptorSetCount = static_cast<uint32_t>(sets.size());
-    allocate.pSetLayouts = layouts.data();
-    check_vk(vkAllocateDescriptorSets(
-        context_->device(), &allocate, sets.data()),
-        "Failed to allocate occlusion descriptor sets");
-    scene_occlusion_descriptor_sets_.assign(
-        sets.begin(), sets.begin() + count);
-    game_occlusion_descriptor_sets_.assign(
-        sets.begin() + count, sets.end());
-
-    VkPushConstantRange push{
-        VK_SHADER_STAGE_COMPUTE_BIT, 0,
-        sizeof(OcclusionPushConstants)};
-    VkPipelineLayoutCreateInfo pipeline_layout{};
-    pipeline_layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pipeline_layout.setLayoutCount = 1;
-    pipeline_layout.pSetLayouts = &occlusion_descriptor_layout_;
-    pipeline_layout.pushConstantRangeCount = 1;
-    pipeline_layout.pPushConstantRanges = &push;
-    check_vk(vkCreatePipelineLayout(
-        context_->device(), &pipeline_layout, nullptr,
-        &occlusion_pipeline_layout_),
-        "Failed to create occlusion pipeline layout");
-    const std::vector<char> shader = read_file(
-        std::string(NEXUS_SHADER_DIR) + "/occlusion_cull.comp.spv");
-    const VkShaderModule module = create_shader_module(shader);
-    VkComputePipelineCreateInfo pipeline{};
-    pipeline.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-    pipeline.stage.sType =
-        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    pipeline.stage.module = module;
-    pipeline.stage.pName = "main";
-    pipeline.layout = occlusion_pipeline_layout_;
-    check_vk(vkCreateComputePipelines(
-        context_->device(), VK_NULL_HANDLE, 1, &pipeline,
-        nullptr, &occlusion_pipeline_),
-        "Failed to create occlusion compute pipeline");
-    vkDestroyShaderModule(context_->device(), module, nullptr);
-    update_occlusion_descriptors();
-    NEXUS_INFO(
-        "GPU Hi-Z occlusion resources created: {} candidates per frame",
-        kMaximumMeshletDrawCommands);
-}
-
-void VulkanRenderer::update_occlusion_descriptors() {
-    if (occlusion_descriptor_pool_ == VK_NULL_HANDLE) return;
-    const VkDeviceSize candidate_range =
-        sizeof(GpuOcclusionCandidate) * kMaximumMeshletDrawCommands;
-    const VkDeviceSize indirect_range =
-        sizeof(VkDrawIndexedIndirectCommand) *
-        kMaximumMeshletDrawCommands;
-    for (size_t index = 0;
-         index < scene_occlusion_descriptor_sets_.size();
-         ++index) {
-        for (uint32_t view = 0; view < 2; ++view) {
-            VkDescriptorSet set = view == 0
-                ? scene_occlusion_descriptor_sets_[index]
-                : game_occlusion_descriptor_sets_[index];
-            const auto& hiz = view == 0 ? scene_hiz_ : game_hiz_;
-            VkDescriptorImageInfo image{
-                hiz.sampler(), hiz.image_view(),
-                VK_IMAGE_LAYOUT_GENERAL};
-            VkDescriptorBufferInfo candidates{
-                occlusion_candidate_buffers_[index], 0, candidate_range};
-            VkDescriptorBufferInfo indirect{
-                indirect_buffers_[index], 0, indirect_range};
-            VkDescriptorBufferInfo visibility{
-                occlusion_visibility_buffers_[index], 0,
-                sizeof(uint32_t) * kMaximumMeshletDrawCommands};
-            std::array<VkWriteDescriptorSet, 4> writes{};
-            writes[0] = {
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0,
-                1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                &image, nullptr, nullptr};
-            writes[1] = {
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0,
-                1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                nullptr, &candidates, nullptr};
-            writes[2] = {
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0,
-                1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                nullptr, &indirect, nullptr};
-            writes[3] = {
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 3, 0,
-                1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                nullptr, &visibility, nullptr};
-            vkUpdateDescriptorSets(
-                context_->device(), static_cast<uint32_t>(writes.size()),
-                writes.data(), 0, nullptr);
-        }
-    }
-}
-
-void VulkanRenderer::cleanup_occlusion_resources() {
-    if (!context_) return;
-    const VkDevice device = context_->device();
-    if (occlusion_pipeline_)
-        vkDestroyPipeline(device, occlusion_pipeline_, nullptr);
-    if (occlusion_pipeline_layout_)
-        vkDestroyPipelineLayout(
-            device, occlusion_pipeline_layout_, nullptr);
-    if (occlusion_descriptor_pool_)
-        vkDestroyDescriptorPool(
-            device, occlusion_descriptor_pool_, nullptr);
-    if (occlusion_descriptor_layout_)
-        vkDestroyDescriptorSetLayout(
-            device, occlusion_descriptor_layout_, nullptr);
-    for (size_t index = 0;
-         index < occlusion_candidate_buffers_.size();
-         ++index) {
-        if (index < occlusion_candidate_mapped_.size() &&
-            occlusion_candidate_mapped_[index])
-            vkUnmapMemory(device, occlusion_candidate_memories_[index]);
-        if (occlusion_candidate_buffers_[index])
-            vkDestroyBuffer(
-                device, occlusion_candidate_buffers_[index], nullptr);
-        if (occlusion_candidate_memories_[index])
-            vkFreeMemory(
-                device, occlusion_candidate_memories_[index], nullptr);
-        if (occlusion_visibility_buffers_[index])
-            vkDestroyBuffer(
-                device, occlusion_visibility_buffers_[index], nullptr);
-        if (occlusion_visibility_memories_[index])
-            vkFreeMemory(
-                device, occlusion_visibility_memories_[index], nullptr);
-    }
-    occlusion_candidate_buffers_.clear();
-    occlusion_candidate_memories_.clear();
-    occlusion_candidate_mapped_.clear();
-    occlusion_visibility_buffers_.clear();
-    occlusion_visibility_memories_.clear();
-    scene_occlusion_descriptor_sets_.clear();
-    game_occlusion_descriptor_sets_.clear();
-    occlusion_pipeline_ = VK_NULL_HANDLE;
-    occlusion_pipeline_layout_ = VK_NULL_HANDLE;
-    occlusion_descriptor_pool_ = VK_NULL_HANDLE;
-    occlusion_descriptor_layout_ = VK_NULL_HANDLE;
-}
-
 void VulkanRenderer::create_descriptor_pool() {
     VkDescriptorPoolSize pool_size{};
     pool_size.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1985,7 +3023,13 @@ void VulkanRenderer::update_uniform_buffer(uint32_t image_index) {
 }
 
 void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
-    const LightObject& directional_light = scene_.directional_light();
+    const SceneRenderData render_data = scene_.extract_render_data();
+    if (!render_data.camera.game_object_id.valid() ||
+        !render_data.directional_light.game_object_id.valid()) {
+        return;
+    }
+    const SceneDirectionalLightRenderData& directional_light =
+        render_data.directional_light;
     glm::vec3 light_direction = glm::normalize(
         directional_light.transform.rotation * glm::vec3(0.0f, 0.0f, -1.0f));
     glm::vec3 light_color = directional_light.color * directional_light.intensity;
@@ -2005,7 +3049,8 @@ void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
     float game_aspect_ratio =
         static_cast<float>(game_extent.width) / static_cast<float>(game_extent.height);
 
-    const CameraObject& game_camera = scene_.game_camera();
+    const SceneCameraRenderData& game_camera =
+        render_data.camera;
     UniformBufferObject game_ubo{};
     game_ubo.view = game_camera.view_matrix();
     game_ubo.projection = game_camera.projection_matrix(game_aspect_ratio);
@@ -2072,29 +3117,60 @@ void VulkanRenderer::cleanup_camera_uniform_buffers(
 }
 
 void VulkanRenderer::resize_offscreen_render_target_if_needed() {
+    if (!imgui_layer_.scene_view_render_required()) {
+        scene_resize_debounce_.reset();
+        return;
+    }
     ImVec2 viewport_size = imgui_layer_.scene_viewport_size();
-    if (viewport_size.x <= 1.0f || viewport_size.y <= 1.0f) {
-        return;
+    if (performance_baseline_enabled_) {
+        viewport_size = ImVec2(
+            static_cast<float>(performance_baseline_extent_.width),
+            static_cast<float>(performance_baseline_extent_.height));
     }
-
-    uint32_t width = static_cast<uint32_t>(viewport_size.x);
-    uint32_t height = static_cast<uint32_t>(viewport_size.y);
-    VkExtent2D current_extent = offscreen_render_target_.extent();
-
-    if (current_extent.width == width && current_extent.height == height) {
-        return;
-    }
-
-    vkDeviceWaitIdle(context_->device());
-    imgui_layer_.clear_scene_texture();
-    cleanup_graphics_pipeline();
-    offscreen_render_target_.recreate(width, height);
+    const VkExtent2D current_extent =
+        offscreen_render_target_.extent();
+    const uint64_t now_milliseconds =
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()
+                    .time_since_epoch())
+                .count());
+    const auto ready = scene_resize_debounce_.update(
+        {
+            viewport_size.x > 0.0f
+                ? static_cast<uint32_t>(viewport_size.x)
+                : 0,
+            viewport_size.y > 0.0f
+                ? static_cast<uint32_t>(viewport_size.y)
+                : 0,
+        },
+        {current_extent.width, current_extent.height},
+        now_milliseconds);
+    if (!ready) return;
+    const auto previous_compatibility =
+        render_target_pipeline_compatibility(
+            offscreen_render_target_);
+    imgui_layer_.retire_scene_texture(gpu_cache_epoch_);
+    wait_for_view_texture_users();
+    imgui_layer_.collect_retired_textures(gpu_cache_epoch_);
+    offscreen_render_target_.recreate(
+        ready->width, ready->height);
     scene_hiz_.recreate(
         offscreen_render_target_.extent(),
         offscreen_render_target_.depth_image_view());
-    scene_occlusion_history_initialized_ = false;
-    update_occlusion_descriptors();
-    create_graphics_pipeline();
+    visibility_system_.invalidate_depth_history();
+    model_draw_pass_.update_hi_z_descriptors();
+    const auto current_compatibility =
+        render_target_pipeline_compatibility(
+            offscreen_render_target_);
+    if (!(previous_compatibility ==
+          current_compatibility)) {
+        cleanup_graphics_pipeline();
+        create_graphics_pipeline();
+        NEXUS_INFO(
+            "Graphics pipeline recreated after incompatible "
+            "Scene Render Target format/sample change");
+    }
     imgui_layer_.set_scene_texture(
         offscreen_render_target_.sampler(),
         offscreen_render_target_.color_image_view(),
@@ -2102,31 +3178,87 @@ void VulkanRenderer::resize_offscreen_render_target_if_needed() {
 }
 
 void VulkanRenderer::resize_game_render_target_if_needed() {
+    if (!imgui_layer_.game_view_render_required()) {
+        game_resize_debounce_.reset();
+        return;
+    }
     ImVec2 viewport_size = imgui_layer_.game_viewport_size();
-    if (viewport_size.x <= 1.0f || viewport_size.y <= 1.0f) {
-        return;
-    }
-
-    uint32_t width = static_cast<uint32_t>(viewport_size.x);
-    uint32_t height = static_cast<uint32_t>(viewport_size.y);
-    VkExtent2D current_extent = game_render_target_.extent();
-
-    if (current_extent.width == width && current_extent.height == height) {
-        return;
-    }
-
-    vkDeviceWaitIdle(context_->device());
-    imgui_layer_.clear_game_texture();
-    game_render_target_.recreate(width, height);
+    const VkExtent2D current_extent =
+        game_render_target_.extent();
+    const uint64_t now_milliseconds =
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()
+                    .time_since_epoch())
+                .count());
+    const auto ready = game_resize_debounce_.update(
+        {
+            viewport_size.x > 0.0f
+                ? static_cast<uint32_t>(viewport_size.x)
+                : 0,
+            viewport_size.y > 0.0f
+                ? static_cast<uint32_t>(viewport_size.y)
+                : 0,
+        },
+        {current_extent.width, current_extent.height},
+        now_milliseconds);
+    if (!ready) return;
+    const auto previous_compatibility =
+        render_target_pipeline_compatibility(
+            game_render_target_);
+    imgui_layer_.retire_game_texture(gpu_cache_epoch_);
+    wait_for_view_texture_users();
+    imgui_layer_.collect_retired_textures(gpu_cache_epoch_);
+    game_render_target_.recreate(
+        ready->width, ready->height);
     game_hiz_.recreate(
         game_render_target_.extent(),
         game_render_target_.depth_image_view());
-    game_occlusion_history_initialized_ = false;
-    update_occlusion_descriptors();
+    visibility_system_.invalidate_depth_history();
+    model_draw_pass_.update_hi_z_descriptors();
+    const auto current_compatibility =
+        render_target_pipeline_compatibility(
+            game_render_target_);
+    if (!(previous_compatibility ==
+          current_compatibility)) {
+        cleanup_graphics_pipeline();
+        create_graphics_pipeline();
+        NEXUS_INFO(
+            "Graphics pipeline recreated after incompatible "
+            "Game Render Target format/sample change");
+    }
     imgui_layer_.set_game_texture(
         game_render_target_.sampler(),
         game_render_target_.color_image_view(),
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void VulkanRenderer::wait_for_view_texture_users() {
+    std::vector<VkFence> fences;
+    fences.reserve(in_flight_fences_.size());
+    for (const VkFence fence : in_flight_fences_) {
+        if (fence != VK_NULL_HANDLE) fences.push_back(fence);
+    }
+    if (fences.empty()) return;
+    check_vk(
+        vkWaitForFences(
+            context_->device(),
+            static_cast<uint32_t>(fences.size()),
+            fences.data(),
+            VK_TRUE,
+            UINT64_MAX),
+        "Failed to wait for Scene/Game texture users");
+}
+
+nexus::rhi::vulkan::RenderTargetPipelineCompatibility
+VulkanRenderer::render_target_pipeline_compatibility(
+    const VulkanOffscreenRenderTarget& target) const {
+    return {
+        static_cast<uint32_t>(target.color_format()),
+        static_cast<uint32_t>(target.depth_format()),
+        static_cast<uint32_t>(target.sample_count()),
+        1,
+    };
 }
 
 void VulkanRenderer::free_command_buffers() {
@@ -2149,15 +3281,61 @@ void VulkanRenderer::record_command_buffer(
     check_vk(vkBeginCommandBuffer(command_buffer, &begin_info),
         "Failed to begin recording Vulkan command buffer");
 
-    instance_write_cursor_ = 0;
-    indirect_write_cursor_ = 0;
-    occlusion_candidate_cursor_ = 0;
-    record_scene_view_pass(command_buffer, image_index);
-    record_game_view_pass(command_buffer, image_index);
+    model_draw_pass_.begin_frame();
+    const uint32_t draw_calls_before_scene = frame_draw_calls_;
+    const bool scene_required =
+        imgui_layer_.scene_view_render_required();
+    const bool game_required =
+        imgui_layer_.game_view_render_required();
+    if (scene_required)
+        record_scene_view_pass(command_buffer, image_index);
+    scene_frame_draw_calls_ =
+        frame_draw_calls_ - draw_calls_before_scene;
+    if (game_required)
+        record_game_view_pass(command_buffer, image_index);
+    record_view_render_statistics(scene_required, game_required);
+    model_draw_pass_.finish_frame();
     record_swapchain_imgui_pass(command_buffer, image_index);
 
     check_vk(vkEndCommandBuffer(command_buffer),
         "Failed to record Vulkan command buffer");
+}
+
+void VulkanRenderer::record_view_render_statistics(
+    bool scene_required,
+    bool game_required) {
+    auto& statistics = view_render_statistics_;
+    ++statistics.frames;
+    switch (nexus::rhi::vulkan::classify_view_render_mode(
+        scene_required, game_required)) {
+    case nexus::rhi::vulkan::ViewRenderMode::SceneOnly:
+        ++statistics.scene_only;
+        break;
+    case nexus::rhi::vulkan::ViewRenderMode::GameOnly:
+        ++statistics.game_only;
+        break;
+    case nexus::rhi::vulkan::ViewRenderMode::DualView:
+        ++statistics.dual_view;
+        break;
+    case nexus::rhi::vulkan::ViewRenderMode::HiddenView:
+        ++statistics.hidden_view;
+        break;
+    }
+    if (scene_required) ++statistics.scene_draw_list_builds;
+    if (game_required) ++statistics.game_draw_list_builds;
+    if (statistics.frames < 120) return;
+    NEXUS_INFO(
+        "View Render Classification [{} frames]: "
+        "SceneOnly={} GameOnly={} DualView={} HiddenView={} "
+        "SceneDrawListBuild={} GameDrawListBuild={}",
+        statistics.frames,
+        statistics.scene_only,
+        statistics.game_only,
+        statistics.dual_view,
+        statistics.hidden_view,
+        statistics.scene_draw_list_builds,
+        statistics.game_draw_list_builds);
+    statistics = {};
 }
 
 void VulkanRenderer::record_scene_view_pass(
@@ -2191,6 +3369,8 @@ void VulkanRenderer::record_scene_objects_pass(
     VkDescriptorSet descriptor_set,
     bool scene_view,
     bool draw_editor_grid) {
+    const SceneRenderData render_data = scene_.extract_render_data();
+    if (!render_data.camera.game_object_id.valid()) return;
     const float aspect =
         static_cast<float>(render_target.extent().width) /
         static_cast<float>(render_target.extent().height);
@@ -2202,7 +3382,7 @@ void VulkanRenderer::record_scene_objects_pass(
             editor_camera_.projection_matrix(aspect) *
             editor_camera_.view_matrix();
     } else {
-        const CameraObject& camera = scene_.game_camera();
+        const SceneCameraRenderData& camera = render_data.camera;
         render_camera_position = camera.transform.position;
         view_projection =
             camera.projection_matrix(aspect) * camera.view_matrix();
@@ -2210,40 +3390,41 @@ void VulkanRenderer::record_scene_objects_pass(
     std::optional<Frustum> render_frustum =
         Frustum::from_view_projection(view_projection);
     auto& hiz = scene_view ? scene_hiz_ : game_hiz_;
-    glm::vec3& previous_position = scene_view
-        ? previous_scene_camera_position_
-        : previous_game_camera_position_;
-    glm::mat4& previous_view_projection = scene_view
-        ? previous_scene_view_projection_
-        : previous_game_view_projection_;
-    bool& history_initialized = scene_view
-        ? scene_occlusion_history_initialized_
-        : game_occlusion_history_initialized_;
-    uint32_t& disable_frames = scene_view
-        ? scene_occlusion_disable_frames_
-        : game_occlusion_disable_frames_;
-    float maximum_matrix_delta = 0.0f;
-    for (int column = 0; column < 4; ++column)
-        for (int row = 0; row < 4; ++row)
-            maximum_matrix_delta = std::max(
-                maximum_matrix_delta,
-                std::abs(
-                    view_projection[column][row] -
-                    previous_view_projection[column][row]));
-    const bool rapid_camera_motion =
-        history_initialized &&
-        (glm::length(render_camera_position - previous_position) > 1.0f ||
-         maximum_matrix_delta > 0.35f);
-    if (rapid_camera_motion) {
-        disable_frames = 2;
-        hiz.invalidate();
-    }
+    nexus::rhi::vulkan::VisibilityView visibility_view;
+    visibility_view.enabled = true;
+    visibility_view.view_projection = view_projection;
+    visibility_view.camera_position = render_camera_position;
+    visibility_view.viewport_width =
+        render_target.extent().width;
+    visibility_view.viewport_height =
+        render_target.extent().height;
+    const auto view_kind = scene_view
+        ? nexus::rhi::vulkan::VisibilityViewKind::Scene
+        : nexus::rhi::vulkan::VisibilityViewKind::Game;
+    const auto visible_draws =
+        visibility_system_.build_visible_draw_list(
+            render_data,
+            {
+                view_kind,
+                visibility_view,
+                hi_z_requested_,
+                hiz.depth_history_valid(),
+                scene_.content_generation(),
+            });
+    const auto& occlusion_decision = visible_draws.hi_z;
+    if (occlusion_decision.invalidate_depth) hiz.invalidate();
+    if (occlusion_decision.reset_confirmation)
+        model_draw_pass_.reset_hi_z_confirmation(
+            command_buffer, image_index, scene_view);
+    const bool occlusion_resources_valid =
+        model_draw_pass_.occlusion_resources_valid(
+            image_index, scene_view);
+    const bool occlusion_resource_invalid =
+        occlusion_decision.enabled && !occlusion_resources_valid;
     const bool occlusion_enabled =
-        history_initialized && disable_frames == 0 &&
-        hiz.depth_history_valid();
-    if (occlusion_enabled) hiz.record_build(command_buffer);
-    previous_position = render_camera_position;
-    previous_view_projection = view_projection;
+        occlusion_decision.enabled && occlusion_resources_valid;
+    if (occlusion_enabled)
+        hiz.record_build(command_buffer, image_index);
 
     std::array<VkClearValue, 2> clear_values{};
     clear_values[0].color = {
@@ -2292,7 +3473,7 @@ void VulkanRenderer::record_scene_objects_pass(
         0,
         nullptr);
     VkDescriptorSet bound_texture_descriptor =
-        fallback_texture_descriptor_;
+        texture_system_.fallback_handle().bindable_descriptor();
     vkCmdBindDescriptorSets(
         command_buffer,
         VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -2302,15 +3483,11 @@ void VulkanRenderer::record_scene_objects_pass(
         &bound_texture_descriptor,
         0,
         nullptr);
-    const VkDeviceSize instance_offset = 0;
-    vkCmdBindVertexBuffers(
-        command_buffer,
-        1,
-        1,
-        &instance_buffers_[image_index],
-        &instance_offset);
-
-    if (draw_editor_grid && editor_grid_mesh_) {
+    const bool instance_binding_valid =
+        model_draw_pass_.bind_compatibility_instance_buffer(
+            command_buffer, image_index);
+    if (draw_editor_grid && editor_grid_mesh_ &&
+        instance_binding_valid) {
         PushConstantObject push_constant{};
         push_constant.model = editor_grid_model_matrix(
             editor_camera_.position(),
@@ -2329,20 +3506,28 @@ void VulkanRenderer::record_scene_objects_pass(
 
         editor_grid_mesh_->bind(command_buffer);
         editor_grid_mesh_->draw(command_buffer);
+        ++frame_draw_calls_;
+        model_draw_pass_.record_primitive_draw(
+            "editor:grid", true);
     }
 
     // Each object gets its own model matrix through push constants.
-    for (const RenderObject& object : scene_.render_objects()) {
-        if (!object.mesh.asset || object.mesh.asset->vulkan_mesh() == nullptr) {
+    for (const SceneMeshRenderData& mesh_data :
+         visible_draws.mesh_renderers) {
+        if (!instance_binding_valid) break;
+        const MeshRendererComponent* renderer = mesh_data.component;
+        if (!mesh_data.active || renderer == nullptr ||
+            !renderer->mesh().asset ||
+            renderer->mesh().asset->vulkan_mesh() == nullptr) {
             continue;
         }
 
         PushConstantObject push_constant{};
-        push_constant.model = object.transform.matrix();
+        push_constant.model = mesh_data.world_transform;
         push_constant.normal_matrix = glm::transpose(glm::inverse(push_constant.model));
-        const Material& material = object.material_ref.asset
-            ? object.material_ref.asset->material
-            : object.material;
+        const Material& material = renderer->material_ref().asset
+            ? renderer->material_ref().asset->material
+            : renderer->material();
         push_constant.base_color = glm::vec4(material.base_color, 1.0f);
         push_constant.material_factors =
             glm::vec4(material.metallic, material.roughness, 0.5f, 0.0f);
@@ -2355,486 +3540,57 @@ void VulkanRenderer::record_scene_objects_pass(
             sizeof(PushConstantObject),
             &push_constant);
 
-        VulkanMesh* mesh = object.mesh.asset->vulkan_mesh();
+        VulkanMesh* mesh =
+            renderer->mesh().asset->vulkan_mesh();
         mesh->bind(command_buffer);
         mesh->draw(command_buffer);
+        ++frame_draw_calls_;
+        model_draw_pass_.record_primitive_draw(
+            renderer->mesh().asset->handle().uuid,
+            scene_view);
     }
 
-    struct ChunkInstanceBatch {
-        std::shared_ptr<nexus::rhi::vulkan::GpuMesh> mesh;
-        size_t chunk = 0;
-        size_t lod = 0;
-        VkPipeline pipeline = VK_NULL_HANDLE;
-        VkDescriptorSet texture_descriptor = VK_NULL_HANDLE;
-        std::vector<GpuInstanceData> instances;
-        uint32_t occlusion_first_command = 0;
-        uint32_t occlusion_command_count = 0;
-    };
-    std::vector<ChunkInstanceBatch> instance_batches;
-    std::unordered_map<std::string, size_t> instance_batch_lookup;
-    for (const std::unique_ptr<ModelInstance>& instance :
-         scene_.model_instances()) {
-        if (!instance) continue;
-        for (const ModelInstanceNode& node : instance->nodes()) {
-            for (const ModelInstanceMeshBinding& binding : node.meshes) {
-                if (!binding.gpu_mesh ||
-                    !binding.gpu_mesh->valid() ||
-                    !binding.gpu_mesh->uses_chunk_resources()) continue;
-                const auto& chunks = binding.gpu_mesh->chunks();
-                for (size_t chunk_index = 0;
-                     chunk_index < chunks.size();
-                     ++chunk_index) {
-                    if (!binding.gpu_mesh->chunk_resident(chunk_index))
-                        continue;
-                    const auto& chunk = chunks[chunk_index];
-                    const Aabb world_bounds =
-                        chunk.bounds.transformed(node.world_transform);
-                    if (render_frustum &&
-                        !render_frustum->intersects(world_bounds)) continue;
-                    const ModelInstanceMaterial& material =
-                        instance->material(chunk.material_ref);
-                    VkPipeline pipeline = graphics_pipeline_;
-                    if (material.alpha_mode ==
-                        nexus::assets::AlphaMode::Blend) {
-                        pipeline = material.double_sided
-                            ? blend_double_sided_pipeline_
-                            : blend_pipeline_;
-                    } else if (material.double_sided) {
-                        pipeline = double_sided_pipeline_;
-                    }
-                    const float radius = std::max(
-                        glm::length(world_bounds.extent()), 0.01f);
-                    const float distance = std::max(
-                        glm::length(
-                            world_bounds.center() -
-                            render_camera_position),
-                        0.01f);
-                    const float local_radius = std::max(
-                        glm::length(chunk.bounds.extent()), 0.01f);
-                    const float world_scale = radius / local_radius;
-                    const float viewport_height =
-                        static_cast<float>(render_target.extent().height);
-                    size_t lod_level = 0;
-                    for (size_t candidate = 1;
-                         candidate < chunk.lods.size();
-                         ++candidate) {
-                        const float projected_error =
-                            chunk.lods[candidate].geometric_error *
-                            world_scale * viewport_height / distance;
-                        if (projected_error <= 2.0f) lod_level = candidate;
-                    }
-                    const std::string key =
-                        std::to_string(reinterpret_cast<uintptr_t>(
-                            binding.gpu_mesh.get())) + ":" +
-                        std::to_string(chunk_index) + ":" +
-                        std::to_string(lod_level) + ":" +
-                        chunk.material_ref.uuid + ":" +
-                        material.base_color_texture_ref.uuid + ":" +
-                        std::to_string(reinterpret_cast<uintptr_t>(pipeline));
-                    auto [found, inserted] =
-                        instance_batch_lookup.emplace(
-                            key, instance_batches.size());
-                    if (inserted) {
-                        instance_batches.push_back({
-                            binding.gpu_mesh,
-                            chunk_index,
-                            lod_level,
-                            pipeline,
-                            texture_descriptor(
-                                material.base_color_texture_ref),
-                            {},
-                        });
-                    }
-                    ChunkInstanceBatch& batch =
-                        instance_batches[found->second];
-                    const float alpha_mode =
-                        static_cast<float>(material.alpha_mode);
-                    batch.instances.push_back({
-                        node.world_transform,
-                        glm::transpose(glm::inverse(node.world_transform)),
-                        material.base_color,
-                        glm::vec4(
-                            material.metallic,
-                            material.roughness,
-                            material.alpha_cutoff,
-                            alpha_mode +
-                                (material.double_sided ? 4.0f : 0.0f) +
-                                (material.base_color_texture_ref.valid()
-                                    ? 16.0f : 0.0f)),
-                    });
-                }
-            }
-        }
-    }
-    if (occlusion_enabled && !instance_batches.empty()) {
-        vkCmdEndRenderPass(command_buffer);
-        VkMemoryBarrier host_barrier{};
-        host_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        host_barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-        host_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(
-            command_buffer, VK_PIPELINE_STAGE_HOST_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
-            1, &host_barrier, 0, nullptr, 0, nullptr);
-        vkCmdBindPipeline(
-            command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-            occlusion_pipeline_);
-        const VkDescriptorSet occlusion_set = scene_view
-            ? scene_occlusion_descriptor_sets_[image_index]
-            : game_occlusion_descriptor_sets_[image_index];
-        vkCmdBindDescriptorSets(
-            command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-            occlusion_pipeline_layout_, 0, 1, &occlusion_set,
-            0, nullptr);
-        uint32_t simulated_instance_cursor = instance_write_cursor_;
-        auto* candidates = static_cast<GpuOcclusionCandidate*>(
-            occlusion_candidate_mapped_[image_index]);
-        for (ChunkInstanceBatch& batch : instance_batches) {
-            const uint32_t available =
-                kMaximumGpuInstances - simulated_instance_cursor;
-            const uint32_t instance_count = std::min<uint32_t>(
-                available,
-                static_cast<uint32_t>(batch.instances.size()));
-            if (instance_count == 0) continue;
-            const auto& chunk = batch.mesh->chunks()[batch.chunk];
-            if (batch.lod >= chunk.lods.size() ||
-                chunk.lods[batch.lod].meshlets.empty()) {
-                simulated_instance_cursor += instance_count;
-                continue;
-            }
-            const auto& meshlets = chunk.lods[batch.lod].meshlets;
-            const uint32_t candidate_first = occlusion_candidate_cursor_;
-            const uint32_t command_first = indirect_write_cursor_;
-            for (const auto& meshlet : meshlets) {
-                if (occlusion_candidate_cursor_ >=
-                        kMaximumMeshletDrawCommands ||
-                    indirect_write_cursor_ >=
-                        kMaximumMeshletDrawCommands)
-                    break;
-                glm::vec3 minimum(
-                    std::numeric_limits<float>::max());
-                glm::vec3 maximum(
-                    -std::numeric_limits<float>::max());
-                bool cpu_visible = false;
-                for (uint32_t index = 0;
-                     index < instance_count;
-                     ++index) {
-                    const glm::mat4& model =
-                        batch.instances[index].model;
-                    if (!meshlet_visible(
-                            meshlet, model,
-                            render_camera_position,
-                            render_frustum ? &*render_frustum : nullptr,
-                            batch.pipeline == double_sided_pipeline_ ||
-                                batch.pipeline ==
-                                    blend_double_sided_pipeline_))
-                        continue;
-                    cpu_visible = true;
-                    const glm::vec3 center = glm::vec3(
-                        model * glm::vec4(meshlet.center, 1.0f));
-                    const float scale = std::max({
-                        glm::length(glm::vec3(model[0])),
-                        glm::length(glm::vec3(model[1])),
-                        glm::length(glm::vec3(model[2]))});
-                    const float radius = meshlet.radius * scale;
-                    minimum = glm::min(
-                        minimum, center - glm::vec3(radius));
-                    maximum = glm::max(
-                        maximum, center + glm::vec3(radius));
-                }
-                if (!cpu_visible) continue;
-                const glm::vec3 center = (minimum + maximum) * 0.5f;
-                const float radius =
-                    glm::length(maximum - center);
-                candidates[occlusion_candidate_cursor_++] = {
-                    glm::vec4(center, radius),
-                    glm::uvec4(
-                        meshlet.index_count,
-                        instance_count,
-                        meshlet.first_index,
-                        0),
-                    glm::uvec4(
-                        simulated_instance_cursor, 0, 0, 0),
-                };
-                ++indirect_write_cursor_;
-            }
-            const uint32_t candidate_count =
-                occlusion_candidate_cursor_ - candidate_first;
-            if (candidate_count > 0) {
-                batch.occlusion_first_command = command_first;
-                batch.occlusion_command_count = candidate_count;
-                OcclusionPushConstants constants{
-                    view_projection,
-                    glm::uvec4(
-                        candidate_first,
-                        command_first,
-                        candidate_count,
-                        hiz.mip_count()),
-                    glm::vec4(
-                        render_target.extent().width,
-                        render_target.extent().height,
-                        0.0015f,
-                        0.0f),
-                };
-                vkCmdPushConstants(
-                    command_buffer, occlusion_pipeline_layout_,
-                    VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                    sizeof(constants), &constants);
-                vkCmdDispatch(
-                    command_buffer, (candidate_count + 63) / 64, 1, 1);
-            }
-            simulated_instance_cursor += instance_count;
-        }
-        VkMemoryBarrier indirect_barrier{};
-        indirect_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        indirect_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        indirect_barrier.dstAccessMask =
-            VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-        vkCmdPipelineBarrier(
-            command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0,
-            1, &indirect_barrier, 0, nullptr, 0, nullptr);
-
-        render_pass_info.renderPass =
-            render_target.load_render_pass();
-        render_pass_info.clearValueCount = 0;
-        render_pass_info.pClearValues = nullptr;
-        vkCmdBeginRenderPass(
-            command_buffer, &render_pass_info,
-            VK_SUBPASS_CONTENTS_INLINE);
-        vkCmdSetViewport(command_buffer, 0, 1, &viewport);
-        vkCmdSetScissor(command_buffer, 0, 1, &scissor);
-        vkCmdBindPipeline(
-            command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-            graphics_pipeline_);
-        bound_pipeline = graphics_pipeline_;
-        vkCmdBindDescriptorSets(
-            command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-            pipeline_layout_, 0, 1, &descriptor_set, 0, nullptr);
-        bound_texture_descriptor = fallback_texture_descriptor_;
-        vkCmdBindDescriptorSets(
-            command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-            pipeline_layout_, 1, 1, &bound_texture_descriptor,
-            0, nullptr);
-        vkCmdBindVertexBuffers(
-            command_buffer, 1, 1,
-            &instance_buffers_[image_index], &instance_offset);
-    }
-
-    for (ChunkInstanceBatch& batch : instance_batches) {
-        if (batch.instances.empty()) continue;
-        const uint32_t available =
-            kMaximumGpuInstances - instance_write_cursor_;
-        const uint32_t instance_count = std::min<uint32_t>(
-            available,
-            static_cast<uint32_t>(batch.instances.size()));
-        if (bound_pipeline != batch.pipeline) {
-            vkCmdBindPipeline(
-                command_buffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                batch.pipeline);
-            bound_pipeline = batch.pipeline;
-        }
-        if (bound_texture_descriptor != batch.texture_descriptor) {
-            vkCmdBindDescriptorSets(
-                command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                pipeline_layout_, 1, 1, &batch.texture_descriptor,
-                0, nullptr);
-            bound_texture_descriptor = batch.texture_descriptor;
-        }
-        if (instance_count > 0) {
-            auto* destination = static_cast<GpuInstanceData*>(
-                instance_buffers_mapped_[image_index]) +
-                instance_write_cursor_;
-            std::memcpy(
-                destination,
-                batch.instances.data(),
-                instance_count * sizeof(GpuInstanceData));
-            PushConstantObject push_constant{};
-            push_constant.material_factors.w = 8.0f;
-            vkCmdPushConstants(
-                command_buffer,
-                pipeline_layout_,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0,
-                sizeof(PushConstantObject),
-                &push_constant);
-            batch.mesh->bind_chunk(command_buffer, batch.chunk);
-            const auto& gpu_chunk =
-                batch.mesh->chunks()[batch.chunk];
-            const auto* gpu_lod =
-                batch.lod < gpu_chunk.lods.size()
-                ? &gpu_chunk.lods[batch.lod] : nullptr;
-            if (batch.occlusion_command_count > 0) {
-                vkCmdDrawIndexedIndirect(
-                    command_buffer,
-                    indirect_buffers_[image_index],
-                    sizeof(VkDrawIndexedIndirectCommand) *
-                        batch.occlusion_first_command,
-                    batch.occlusion_command_count,
-                    sizeof(VkDrawIndexedIndirectCommand));
-            } else if (gpu_lod && !gpu_lod->meshlets.empty() &&
-                indirect_write_cursor_ < kMaximumMeshletDrawCommands) {
-                const uint32_t first_command = indirect_write_cursor_;
-                auto* commands =
-                    static_cast<VkDrawIndexedIndirectCommand*>(
-                        indirect_buffers_mapped_[image_index]);
-                for (const auto& meshlet : gpu_lod->meshlets) {
-                    bool visible = false;
-                    for (uint32_t instance_index = 0;
-                         instance_index < instance_count;
-                         ++instance_index) {
-                        if (meshlet_visible(
-                                meshlet,
-                                batch.instances[instance_index].model,
-                                render_camera_position,
-                                render_frustum
-                                    ? &*render_frustum : nullptr,
-                                batch.pipeline == double_sided_pipeline_ ||
-                                    batch.pipeline ==
-                                        blend_double_sided_pipeline_)) {
-                            visible = true;
-                            break;
-                        }
-                    }
-                    if (!visible) continue;
-                    if (indirect_write_cursor_ >=
-                        kMaximumMeshletDrawCommands) break;
-                    commands[indirect_write_cursor_++] = {
-                        meshlet.index_count,
-                        instance_count,
-                        meshlet.first_index,
-                        0,
-                        instance_write_cursor_,
-                    };
-                }
-                const uint32_t command_count =
-                    indirect_write_cursor_ - first_command;
-                if (command_count > 0) {
-                    vkCmdDrawIndexedIndirect(
-                        command_buffer,
-                        indirect_buffers_[image_index],
-                        sizeof(VkDrawIndexedIndirectCommand) *
-                            first_command,
-                        command_count,
-                        sizeof(VkDrawIndexedIndirectCommand));
-                }
-            } else {
-                batch.mesh->draw_chunk_instanced(
-                    command_buffer,
-                    batch.chunk,
-                    batch.lod,
-                    instance_count,
-                    instance_write_cursor_);
-            }
-            instance_write_cursor_ += instance_count;
-        }
-        for (size_t index = instance_count;
-             index < batch.instances.size();
-             ++index) {
-            const GpuInstanceData& source = batch.instances[index];
-            PushConstantObject push_constant{};
-            push_constant.model = source.model;
-            push_constant.normal_matrix = source.normal_matrix;
-            push_constant.base_color = source.base_color;
-            push_constant.material_factors = source.material_factors;
-            vkCmdPushConstants(
-                command_buffer,
-                pipeline_layout_,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0,
-                sizeof(PushConstantObject),
-                &push_constant);
-            batch.mesh->bind_chunk(command_buffer, batch.chunk);
-            batch.mesh->draw_chunk(
-                command_buffer, batch.chunk, batch.lod);
-        }
-    }
-
-    // Imported models retain their ModelNode hierarchy. Non-chunk legacy
-    // meshes keep the direct draw path; Chunk meshes were submitted above.
-    // instance nodes without converting them into flat Scene RenderObjects.
-    for (const std::unique_ptr<ModelInstance>& instance : scene_.model_instances()) {
-        if (!instance) continue;
-        for (const ModelInstanceNode& node : instance->nodes()) {
-            if (node.meshes.empty()) continue;
-            for (const ModelInstanceMeshBinding& binding : node.meshes) {
-                if (!binding.gpu_mesh || !binding.gpu_mesh->valid()) continue;
-                if (binding.gpu_mesh->uses_chunk_resources()) {
-                    continue;
-                }
-                binding.gpu_mesh->bind(command_buffer);
-                const auto& submeshes = binding.gpu_mesh->submeshes();
-                for (size_t submesh_index = 0;
-                     submesh_index < submeshes.size();
-                     ++submesh_index) {
-                    const ModelInstanceMaterial& material =
-                        instance->material(
-                            submeshes[submesh_index].material_ref);
-                    const bool alpha_blend =
-                        material.alpha_mode == nexus::assets::AlphaMode::Blend;
-                    VkPipeline material_pipeline = graphics_pipeline_;
-                    if (alpha_blend) {
-                        material_pipeline = material.double_sided
-                            ? blend_double_sided_pipeline_
-                            : blend_pipeline_;
-                    } else if (material.double_sided) {
-                        material_pipeline = double_sided_pipeline_;
-                    }
-                    if (bound_pipeline != material_pipeline) {
-                        vkCmdBindPipeline(
-                            command_buffer,
-                            VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            material_pipeline);
-                        bound_pipeline = material_pipeline;
-                    }
-                    const VkDescriptorSet material_texture_descriptor =
-                        texture_descriptor(
-                            material.base_color_texture_ref);
-                    if (bound_texture_descriptor !=
-                        material_texture_descriptor) {
-                        vkCmdBindDescriptorSets(
-                            command_buffer,
-                            VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            pipeline_layout_, 1, 1,
-                            &material_texture_descriptor, 0, nullptr);
-                        bound_texture_descriptor =
-                            material_texture_descriptor;
-                    }
-
-                    PushConstantObject push_constant{};
-                    push_constant.model = node.world_transform;
-                    push_constant.normal_matrix =
-                        glm::transpose(glm::inverse(push_constant.model));
-                    push_constant.base_color = material.base_color;
-                    const float alpha_mode =
-                        static_cast<float>(material.alpha_mode);
-                    push_constant.material_factors = glm::vec4(
-                        material.metallic,
-                        material.roughness,
-                        material.alpha_cutoff,
-                        alpha_mode +
-                            (material.double_sided ? 4.0f : 0.0f) +
-                            (material.base_color_texture_ref.valid()
-                                ? 16.0f : 0.0f));
-                    vkCmdPushConstants(
-                        command_buffer,
-                        pipeline_layout_,
-                        VK_SHADER_STAGE_VERTEX_BIT |
-                            VK_SHADER_STAGE_FRAGMENT_BIT,
-                        0,
-                        sizeof(PushConstantObject),
-                        &push_constant);
-                    binding.gpu_mesh->draw_submesh(command_buffer, submesh_index);
-                }
-            }
-        }
-    }
+    VkRenderPassBeginInfo model_load_pass = render_pass_info;
+    model_load_pass.renderPass = render_target.load_render_pass();
+    model_load_pass.clearValueCount = 0;
+    model_load_pass.pClearValues = nullptr;
+    const auto model_result = model_draw_pass_.execute({
+        command_buffer,
+        image_index,
+        &visible_draws,
+        &texture_system_,
+        &visibility_system_,
+        &hiz,
+        render_frustum,
+        render_camera_position,
+        view_projection,
+        render_target.extent(),
+        scene_view,
+        hi_z_requested_,
+        occlusion_decision.enabled,
+        occlusion_enabled,
+        occlusion_resource_invalid,
+        pipeline_layout_,
+        graphics_pipeline_,
+        double_sided_pipeline_,
+        blend_pipeline_,
+        blend_double_sided_pipeline_,
+        descriptor_set,
+        texture_system_.fallback_handle().bindable_descriptor(),
+        model_load_pass,
+        viewport,
+        scissor,
+        [this](const ModelInstance* instance) {
+            mark_model_first_frame(instance);
+        },
+    });
+    frame_draw_calls_ += model_result.draw_calls;
+    if (scene_view)
+        scene_visible_chunks_ += model_result.visible_chunks;
 
     vkCmdEndRenderPass(command_buffer);
     hiz.mark_depth_history_valid();
-    history_initialized = true;
-    if (disable_frames > 0) --disable_frames;
+    visibility_system_.end_view(view_kind, true);
 }
 
 void VulkanRenderer::record_swapchain_imgui_pass(

@@ -1,0 +1,7 @@
+model,engine,run_type,run_index,model_sha256,scene_sha256,commit,build,resolution,cold_start_ms,cached_start_ms,cpu_load_ms,gpu_upload_ms,first_complete_outline_ms,first_lod0_ms,peak_cpu_mb,peak_gpu_mb,stable_resident_mb,buffer_count,allocation_count,queue_submit_count,draw_call,average_fps,one_percent_low_fps,chunk_reload_count,incorrect_disappearance_count,status,raw_log
+整车,Nexus优化前,,,,,,,1280x720,,,,,,,,,,,,,,,,,,,NotCollected,
+整车,Nexus优化后,,,,b9f9d31+working-tree,Release,1280x720,,,,,,,,,,,,,,,,,,,NotCollected,
+整车,Infernux,,,,,,,1280x720,,,,,,,,,,,,,,,,,,,BlockedMissingEditor,
+zj,Nexus优化前,,,,,,,1280x720,,,,,,,,,,,,,,,,,,,NotCollected,
+zj,Nexus优化后,,,,b9f9d31+working-tree,Release,1280x720,,,,,,,,,,,,,,,,,,,NotCollected,
+zj,Infernux,,,,,,,1280x720,,,,,,,,,,,,,,,,,,,BlockedMissingEditor,

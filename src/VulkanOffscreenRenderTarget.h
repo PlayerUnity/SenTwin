@@ -18,6 +18,9 @@ public:
     VkImage depth_image() const { return depth_image_; }
     VkImageView depth_image_view() const { return depth_image_view_; }
     VkFormat depth_format() const { return depth_format_; }
+    VkSampleCountFlagBits sample_count() const {
+        return VK_SAMPLE_COUNT_1_BIT;
+    }
     VkSampler sampler() const { return sampler_; }
 
 private:

@@ -3,8 +3,10 @@
 #include "../AssetUuid.h"
 #include "../artifact/PersistentArtifactRegistry.h"
 #include "ModelSourceMeta.h"
+#include "ModelTextureDependency.h"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <set>
 
@@ -76,6 +78,8 @@ bool ModelAssetDeletionService::analyze(
     if (!load_model_source_meta(
             model_meta_path(project_source_path), meta, error))
         return false;
+    preview.source_uuid = meta.source_uuid;
+    preview.model_artifact_uuid = meta.model_artifact_uuid;
     PersistentArtifactRegistry registry;
     if (!registry.load(registry_path, error)) return false;
     const auto owned = registry.entries_for_source(meta.source_uuid);
@@ -84,7 +88,14 @@ bool ModelAssetDeletionService::analyze(
         return false;
     }
     std::set<std::string> owned_ids;
-    for (const auto& entry : owned) owned_ids.insert(entry.uuid);
+    for (const auto& entry : owned) {
+        owned_ids.insert(entry.uuid);
+        preview.owned_artifact_uuids.push_back(entry.uuid);
+        if (entry.type == AssetType::Mesh)
+            preview.mesh_artifact_uuids.push_back(entry.uuid);
+        if (entry.type == AssetType::Texture)
+            preview.texture_artifact_uuids.push_back(entry.uuid);
+    }
     for (const auto& entry : owned) {
         bool shared = false;
         for (const std::string& dependent : registry.dependents(entry.uuid))
@@ -175,7 +186,11 @@ bool ModelAssetDeletionService::remove(
         return false;
     }
 
+    const auto file_delete_begin = std::chrono::steady_clock::now();
     std::vector<MovedFile> moved;
+    const std::filesystem::path dependency_root =
+        project_model_texture_dependency_root(
+            project_source_path);
     if (!move_to_backup(
             project_source_path, transaction_root / "source" /
                 project_source_path.filename(),
@@ -186,6 +201,18 @@ bool ModelAssetDeletionService::remove(
             moved, error)) {
         rollback_moves(moved);
         std::filesystem::remove_all(transaction_root, filesystem_error);
+        return false;
+    }
+    if (std::filesystem::exists(
+            dependency_root, filesystem_error) &&
+        !move_to_backup(
+            dependency_root,
+            transaction_root / "source" /
+                dependency_root.filename(),
+            moved, error)) {
+        rollback_moves(moved);
+        std::filesystem::remove_all(
+            transaction_root, filesystem_error);
         return false;
     }
 
@@ -201,8 +228,23 @@ bool ModelAssetDeletionService::remove(
             return false;
         }
     }
+    result.file_delete_milliseconds =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - file_delete_begin).count();
 
-    registry.remove(deletable);
+    result.deleted_artifact_uuids.assign(
+        deletable.begin(), deletable.end());
+    const auto registry_commit_begin = std::chrono::steady_clock::now();
+    if (!registry.apply_delete_result(result)) {
+        rollback_moves(moved);
+        std::filesystem::copy_file(
+            registry_backup, registry_path,
+            std::filesystem::copy_options::overwrite_existing,
+            filesystem_error);
+        std::filesystem::remove_all(transaction_root, filesystem_error);
+        fail(error, "Cannot apply persistent Artifact deletion mutation");
+        return false;
+    }
     std::string save_error;
     if (!registry.save(registry_path, &save_error)) {
         rollback_moves(moved);
@@ -214,9 +256,10 @@ bool ModelAssetDeletionService::remove(
         fail(error, "Cannot commit Artifact Registry deletion: " + save_error);
         return false;
     }
+    result.registry_commit_milliseconds =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - registry_commit_begin).count();
 
-    result.deleted_artifact_uuids.assign(
-        deletable.begin(), deletable.end());
     std::filesystem::remove_all(transaction_root, filesystem_error);
     if (filesystem_error) {
         // The source, Artifacts, and Registry are already committed. Leaving

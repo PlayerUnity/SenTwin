@@ -7,11 +7,16 @@
 namespace nexus::assets {
 
 struct ModelAssetDeletionPreview {
+    std::string source_uuid;
+    std::string model_artifact_uuid;
     size_t models = 0;
     size_t meshes = 0;
     size_t materials = 0;
     size_t textures = 0;
     size_t shared_preserved = 0;
+    std::vector<std::string> owned_artifact_uuids;
+    std::vector<std::string> mesh_artifact_uuids;
+    std::vector<std::string> texture_artifact_uuids;
 };
 
 struct ModelAssetDeletionResult {
@@ -19,6 +24,8 @@ struct ModelAssetDeletionResult {
     std::string model_artifact_uuid;
     std::vector<std::string> deleted_artifact_uuids;
     std::vector<std::string> preserved_shared_artifact_uuids;
+    double file_delete_milliseconds = 0.0;
+    double registry_commit_milliseconds = 0.0;
 };
 
 class ModelAssetDeletionService {

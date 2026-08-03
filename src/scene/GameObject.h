@@ -1,0 +1,86 @@
+#pragma once
+
+#include "Component.h"
+#include "GameObjectId.h"
+
+#include <algorithm>
+#include <concepts>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+class GameObject {
+public:
+    explicit GameObject(
+        std::string name = "GameObject",
+        GameObjectId id = GameObjectId::generate());
+
+    GameObject(const GameObject&) = delete;
+    GameObject& operator=(const GameObject&) = delete;
+    GameObject(GameObject&&) noexcept = default;
+    GameObject& operator=(GameObject&&) noexcept = default;
+
+    const GameObjectId& id() const { return id_; }
+    const std::string& name() const { return name_; }
+    void set_name(std::string name) { name_ = std::move(name); }
+    bool active() const { return active_; }
+    void set_active(bool active) { active_ = active; }
+
+    const GameObjectId& parent_id() const { return parent_id_; }
+    bool set_parent_id(GameObjectId parent_id);
+    void clear_parent() { parent_id_ = {}; }
+
+    const std::vector<GameObjectId>& children() const { return children_; }
+    bool add_child_id(const GameObjectId& child_id);
+    bool remove_child_id(const GameObjectId& child_id);
+
+    Component* component(ComponentType type);
+    const Component* component(ComponentType type) const;
+    bool has_component(ComponentType type) const {
+        return component(type) != nullptr;
+    }
+    bool remove_component(ComponentType type);
+    size_t component_count() const { return components_.size(); }
+    std::unique_ptr<GameObject> clone(
+        GameObjectId new_id,
+        std::string new_name) const;
+
+    template <std::derived_from<Component> T, typename... Args>
+    T* add_component(Args&&... args) {
+        auto candidate = std::make_unique<T>(std::forward<Args>(args)...);
+        if (has_component(candidate->type())) return nullptr;
+        T* result = candidate.get();
+        components_.push_back(std::move(candidate));
+        return result;
+    }
+
+    Component* add_component(std::unique_ptr<Component> component);
+
+    template <std::derived_from<Component> T>
+    T* component() {
+        for (const std::unique_ptr<Component>& candidate : components_) {
+            if (T* result = dynamic_cast<T*>(candidate.get())) return result;
+        }
+        return nullptr;
+    }
+
+    template <std::derived_from<Component> T>
+    const T* component() const {
+        for (const std::unique_ptr<Component>& candidate : components_) {
+            if (const T* result =
+                    dynamic_cast<const T*>(candidate.get())) {
+                return result;
+            }
+        }
+        return nullptr;
+    }
+
+private:
+    GameObjectId id_;
+    std::string name_;
+    bool active_ = true;
+    GameObjectId parent_id_;
+    std::vector<GameObjectId> children_;
+    std::vector<std::unique_ptr<Component>> components_;
+};

@@ -1,4 +1,5 @@
 #include "PersistentArtifactRegistry.h"
+#include "../../core/Utf8Path.h"
 #include "ArtifactHeader.h"
 #include "ModelArtifact.h"
 #include "../import/ModelSourceMeta.h"
@@ -34,6 +35,7 @@ bool PersistentArtifactRegistry::load(
     std::string* error) {
     entries_.clear();
     dependents_by_uuid_.clear();
+    source_states_.clear();
     std::error_code filesystem_error;
     if (!std::filesystem::exists(path, filesystem_error)) return true;
     try {
@@ -48,9 +50,11 @@ bool PersistentArtifactRegistry::load(
             PersistentArtifactEntry entry;
             entry.uuid = value.value("uuid", "");
             entry.type = static_cast<AssetType>(value.value("type", 0u));
-            entry.relative_path = value.value("path", "");
+            entry.relative_path = nexus::core::path_from_utf8(
+                value.value("path", ""));
             entry.source_uuid = value.value("source_uuid", "");
-            entry.source_path = value.value("source_path", "");
+            entry.source_path = nexus::core::path_from_utf8(
+                value.value("source_path", ""));
             entry.dependencies =
                 value.value("dependencies", std::vector<std::string>{});
             entry.format_version = value.value("format_version", 0u);
@@ -63,12 +67,32 @@ bool PersistentArtifactRegistry::load(
             }
             entries_[entry.uuid] = std::move(entry);
         }
+        if (root.contains("sources") && root["sources"].is_array()) {
+            for (const nlohmann::json& value : root["sources"]) {
+                const std::string source_uuid =
+                    value.value("source_uuid", "");
+                if (!source_uuid.empty()) {
+                    source_states_[source_uuid] =
+                        static_cast<ArtifactLifecycleState>(
+                            value.value(
+                                "state",
+                                static_cast<uint8_t>(
+                                    ArtifactLifecycleState::Valid)));
+                }
+            }
+        }
+        for (const auto& [uuid, entry] : entries_) {
+            (void)uuid;
+            source_states_.try_emplace(
+                entry.source_uuid, entry.state);
+        }
         rebuild_reverse_dependencies();
         return true;
     } catch (const std::exception& exception) {
         fail(error, std::string("Cannot load Artifact Registry: ") + exception.what());
         entries_.clear();
         dependents_by_uuid_.clear();
+        source_states_.clear();
         return false;
     }
 }
@@ -83,17 +107,28 @@ bool PersistentArtifactRegistry::save(
             artifacts.push_back({
                 {"uuid", entry.uuid},
                 {"type", static_cast<uint8_t>(entry.type)},
-                {"path", entry.relative_path.generic_string()},
+                {"path", nexus::core::path_to_utf8(entry.relative_path)},
                 {"source_uuid", entry.source_uuid},
-                {"source_path", entry.source_path.generic_string()},
+                {"source_path", nexus::core::path_to_utf8(entry.source_path)},
                 {"dependencies", entry.dependencies},
                 {"format_version", entry.format_version},
                 {"state", static_cast<uint8_t>(entry.state)}
             });
         }
-        nlohmann::json root{{"version", kVersion}, {"artifacts", artifacts}};
+        nlohmann::json sources = nlohmann::json::array();
+        for (const auto& [source_uuid, state] : source_states_) {
+            sources.push_back({
+                {"source_uuid", source_uuid},
+                {"state", static_cast<uint8_t>(state)}
+            });
+        }
+        nlohmann::json root{
+            {"version", kVersion},
+            {"artifacts", artifacts},
+            {"sources", sources}};
         std::filesystem::create_directories(path.parent_path());
-        const std::filesystem::path temporary = path.string() + ".tmp";
+        std::filesystem::path temporary = path;
+        temporary += L".tmp";
         std::ofstream file(temporary, std::ios::trunc);
         file << root.dump(2);
         file.close();
@@ -118,6 +153,7 @@ void PersistentArtifactRegistry::update_model_import(
             ? entries_.erase(iterator)
             : std::next(iterator);
     }
+    source_states_[meta.source_uuid] = ArtifactLifecycleState::Valid;
     const auto add = [&](const AssetHandle& handle, AssetType type,
                          std::filesystem::path path,
                          std::vector<std::string> dependencies,
@@ -220,15 +256,85 @@ bool PersistentArtifactRegistry::is_shared(std::string_view uuid) const {
     return source_uuids.size() > 1;
 }
 
+bool PersistentArtifactRegistry::mark_source_deleting(
+    std::string_view source_uuid) {
+    if (source_uuid.empty()) return false;
+    set_source_state(source_uuid, ArtifactLifecycleState::Deleting);
+    return true;
+}
+
+size_t PersistentArtifactRegistry::remove_artifacts(
+    const std::set<std::string>& uuids) {
+    size_t removed = 0;
+    for (const std::string& uuid : uuids)
+        removed += entries_.erase(uuid);
+    if (!uuids.empty()) {
+        for (auto& [uuid, entry] : entries_) {
+            (void)uuid;
+            std::erase_if(
+                entry.dependencies,
+                [&uuids](const std::string& dependency) {
+                    return uuids.contains(dependency);
+                });
+        }
+    }
+    rebuild_reverse_dependencies();
+    return removed;
+}
+
+size_t PersistentArtifactRegistry::remove_artifacts(
+    const std::vector<std::string>& uuids) {
+    return remove_artifacts(
+        std::set<std::string>(uuids.begin(), uuids.end()));
+}
+
+bool PersistentArtifactRegistry::mark_source_deleted(
+    std::string_view source_uuid) {
+    if (source_uuid.empty()) return false;
+    set_source_state(source_uuid, ArtifactLifecycleState::Deleted);
+    return true;
+}
+
+bool PersistentArtifactRegistry::mark_source_missing(
+    std::string_view source_uuid) {
+    if (source_uuid.empty()) return false;
+    set_source_state(source_uuid, ArtifactLifecycleState::SourceMissing);
+    return true;
+}
+
+bool PersistentArtifactRegistry::apply_delete_result(
+    const ModelAssetDeletionResult& result) {
+    if (result.source_uuid.empty()) return false;
+    mark_source_deleting(result.source_uuid);
+    std::set<std::string> removed(
+        result.deleted_artifact_uuids.begin(),
+        result.deleted_artifact_uuids.end());
+    if (!result.model_artifact_uuid.empty())
+        removed.insert(result.model_artifact_uuid);
+    remove_artifacts(removed);
+    return mark_source_deleted(result.source_uuid);
+}
+
+std::optional<ArtifactLifecycleState>
+PersistentArtifactRegistry::source_state(
+    std::string_view source_uuid) const {
+    const auto found = source_states_.find(std::string(source_uuid));
+    if (found != source_states_.end()) return found->second;
+    for (const auto& [uuid, entry] : entries_) {
+        (void)uuid;
+        if (entry.source_uuid == source_uuid) return entry.state;
+    }
+    return std::nullopt;
+}
+
 void PersistentArtifactRegistry::remove(
     const std::set<std::string>& uuids) {
-    for (const std::string& uuid : uuids)
-        entries_.erase(uuid);
-    rebuild_reverse_dependencies();
+    remove_artifacts(uuids);
 }
 
 void PersistentArtifactRegistry::upsert(
     PersistentArtifactEntry entry) {
+    source_states_[entry.source_uuid] = entry.state;
     entries_[entry.uuid] = std::move(entry);
     rebuild_reverse_dependencies();
 }
@@ -261,6 +367,7 @@ bool PersistentArtifactRegistry::reconcile(
             : !source_exists
                 ? ArtifactLifecycleState::SourceMissing
                 : ArtifactLifecycleState::Valid;
+        source_states_[entry.source_uuid] = entry.state;
     }
     return true;
 }
@@ -353,6 +460,7 @@ bool PersistentArtifactRegistry::repair_from_disk(
     for (auto& [uuid, entry] : entries_) {
         if (!discovered.contains(uuid))
             entry.state = ArtifactLifecycleState::ArtifactMissing;
+        source_states_[entry.source_uuid] = entry.state;
     }
     rebuild_reverse_dependencies();
     return reconcile(artifact_root, error);
@@ -426,6 +534,8 @@ void PersistentArtifactRegistry::update_source_path(
 void PersistentArtifactRegistry::set_source_state(
     std::string_view source_uuid,
     ArtifactLifecycleState state) {
+    if (source_uuid.empty()) return;
+    source_states_[std::string(source_uuid)] = state;
     for (auto& [uuid, entry] : entries_) {
         (void)uuid;
         if (entry.source_uuid == source_uuid)

@@ -2,10 +2,33 @@
 
 #include "../../assets/texture/TextureAsset.h"
 #include "../../VulkanCommon.h"
+#include "GpuUploadQueue.h"
 
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace nexus::rhi::vulkan {
+
+VkFormat vulkan_texture_format(assets::PixelFormat format);
+
+struct TextureUploadTicket {
+    std::shared_ptr<GpuUploadTicket> gpu_ticket;
+
+    bool complete() const {
+        return gpu_ticket && gpu_ticket->complete;
+    }
+    bool failed() const {
+        return !gpu_ticket || gpu_ticket->failed;
+    }
+    uint64_t timeline_value() const {
+        return gpu_ticket ? gpu_ticket->timeline_value : 0;
+    }
+    const std::string& error() const {
+        static const std::string empty;
+        return gpu_ticket ? gpu_ticket->error : empty;
+    }
+};
 
 class GpuTexture {
 public:
@@ -14,11 +37,10 @@ public:
     GpuTexture& operator=(const GpuTexture&) = delete;
     GpuTexture() = default;
 
-    bool upload(
+    std::shared_ptr<TextureUploadTicket> enqueue_upload(
         VkPhysicalDevice physical_device,
         VkDevice device,
-        VkCommandPool command_pool,
-        VkQueue queue,
+        GpuUploadQueue& upload_queue,
         const assets::TextureAsset& texture,
         std::string* error = nullptr);
     void destroy();

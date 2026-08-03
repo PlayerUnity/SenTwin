@@ -11,6 +11,7 @@ struct Transform {
     glm::mat4 matrix() const;
     glm::vec3 euler_radians() const;
     glm::vec3 euler_degrees() const;
+    bool set_from_matrix(const glm::mat4& matrix);
     void set_euler_radians(const glm::vec3& radians);
     void set_euler_degrees(const glm::vec3& degrees);
     void set_rotation(const glm::quat& quaternion);

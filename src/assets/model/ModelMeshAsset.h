@@ -64,6 +64,7 @@ struct MeshAsset {
     std::vector<SubMesh> submeshes;
     std::vector<MeshChunk> chunks;
     Aabb bounds;
+    uint32_t gpu_layout_version = 4;
 
     void recalculate_bounds();
     bool validate(std::string* error = nullptr) const;

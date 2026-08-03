@@ -6,6 +6,7 @@
 #include "../assets/import/ModelAssetDeletionService.h"
 #include "../assets/import/ModelImportService.h"
 #include "../assets/import/ModelSourceMeta.h"
+#include "../assets/import/ModelTextureDependency.h"
 #include "../assets/artifact/PersistentArtifactRegistry.h"
 #include "../core/Log.h"
 
@@ -15,6 +16,7 @@
 #include <array>
 #include <cctype>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -85,6 +87,18 @@ bool is_model_source(const std::filesystem::path& path) {
         extension == ".gltf" || extension == ".glb";
 }
 
+std::string event_result_key(const std::filesystem::path& path) {
+    std::string result = path.lexically_normal().generic_string();
+#ifdef _WIN32
+    std::transform(
+        result.begin(), result.end(), result.begin(),
+        [](unsigned char character) {
+            return static_cast<char>(std::tolower(character));
+        });
+#endif
+    return result;
+}
+
 std::optional<std::filesystem::path> choose_model_source_file() {
 #ifdef _WIN32
     std::array<wchar_t, 32768> path_buffer{};
@@ -115,29 +129,35 @@ void EditorProjectPanel::set_asset_manager(AssetManager* asset_manager) {
 bool EditorProjectPanel::draw() {
     ensure_assets_directory();
     bool refreshed = false;
+    directory_cache_.update();
 
     ImGui::Begin("Project");
 
-    if (poll_model_import_job()) {
-        refreshed = true;
-    }
+    poll_model_import_job();
+    poll_model_delete_job();
+    if (process_asset_events()) refreshed = true;
     const bool import_busy = model_import_job_.busy();
-    ImGui::BeginDisabled(import_busy);
+    const bool delete_busy = model_delete_job_.busy();
+    const bool project_busy = import_busy || delete_busy;
+    ImGui::BeginDisabled(project_busy);
     if (ImGui::Button("Refresh")) {
         if (asset_manager_) {
             asset_manager_->reload_material_assets();
         }
+        directory_cache_.request_full_rebuild();
         refreshed = true;
-        initialized_ = false;
-        ensure_assets_directory();
         reload_selected_material();
     }
     ImGui::EndDisabled();
 
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", root_path_.string().c_str());
-    if (!import_busy) accept_material_drop(root_path_);
+    ImGui::TextDisabled(
+        "%s%s",
+        root_path_.string().c_str(),
+        directory_cache_.rebuilding() ? " (Refreshing...)" : "");
+    if (!project_busy) accept_material_drop(root_path_);
     draw_model_import_progress();
+    draw_model_delete_progress();
     ImGui::Separator();
 
     draw_directory_tree(root_path_);
@@ -145,8 +165,7 @@ bool EditorProjectPanel::draw() {
     draw_delete_confirmation();
     draw_rename_popup();
 
-    if (!import_busy && process_pending_file_operations()) {
-        refresh_registry_and_selection();
+    if (!project_busy && process_pending_file_operations()) {
         refreshed = true;
     }
 
@@ -162,7 +181,7 @@ const std::filesystem::path& EditorProjectPanel::selected_asset_path() const {
     return selected_asset_path_;
 }
 
-bool EditorProjectPanel::save_selected_material(std::string* error) const {
+bool EditorProjectPanel::save_selected_material(std::string* error) {
     if (!selected_material_ || selected_asset_path_.empty()) {
         if (error) {
             *error = "No Material asset is selected";
@@ -170,7 +189,15 @@ bool EditorProjectPanel::save_selected_material(std::string* error) const {
         return false;
     }
 
-    return MaterialAssetSerializer::save(*selected_material_, selected_asset_path_, error);
+    if (!MaterialAssetSerializer::save(
+            *selected_material_, selected_asset_path_, error))
+        return false;
+    submit_asset_event({
+        ProjectAssetEventType::Modified,
+        selected_asset_path_,
+        {},
+        selected_material_->handle.uuid});
+    return true;
 }
 
 bool EditorProjectPanel::rename_selected_material_file(std::string* error) {
@@ -204,8 +231,13 @@ bool EditorProjectPanel::rename_selected_material_file(std::string* error) {
     }
     NEXUS_INFO("Material file renamed: '{}' -> '{}' ({})",
         selected_asset_path_.string(), destination.string(), selected_material_->handle.uuid);
+    directory_cache_.move(selected_asset_path_, destination);
+    submit_asset_event({
+        ProjectAssetEventType::Moved,
+        selected_asset_path_,
+        destination,
+        selected_material_->handle.uuid});
     selected_asset_path_ = destination;
-    refresh_registry_and_selection();
     return true;
 }
 
@@ -256,9 +288,50 @@ std::vector<std::string> EditorProjectPanel::take_deleted_model_uuids() {
     return result;
 }
 
+void EditorProjectPanel::report_model_runtime_detached(
+    const std::string& model_uuid,
+    double milliseconds,
+    size_t cleanup_queued,
+    uint64_t cleanup_queued_bytes) {
+    if (model_uuid != delete_ui_model_uuid_) return;
+    delete_runtime_detach_milliseconds_ = milliseconds;
+    delete_cleanup_queued_ = cleanup_queued;
+    delete_cleanup_queued_bytes_ = cleanup_queued_bytes;
+    if (delete_click_time_ !=
+            std::chrono::steady_clock::time_point{}) {
+        delete_click_to_runtime_detach_milliseconds_ =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() -
+                delete_click_time_).count();
+    }
+    if (model_delete_job_.busy())
+        delete_ui_state_ = ModelDeleteUiState::DeletingFiles;
+}
+
+std::optional<std::filesystem::path>
+EditorProjectPanel::take_scene_open_request() {
+    auto request = std::move(pending_scene_open_);
+    pending_scene_open_.reset();
+    return request;
+}
+
+bool EditorProjectPanel::take_scene_create_request() {
+    return std::exchange(pending_scene_create_, false);
+}
+
 void EditorProjectPanel::clear_selection() {
     selected_asset_path_.clear();
     selected_material_.reset();
+}
+
+void EditorProjectPanel::notify_asset_created(
+    const std::filesystem::path& path) {
+    submit_asset_event({ProjectAssetEventType::Created, path});
+}
+
+bool EditorProjectPanel::submit_asset_event(
+    ProjectAssetEvent event) {
+    return asset_event_queue_.submit(std::move(event));
 }
 
 void EditorProjectPanel::ensure_assets_directory() {
@@ -280,6 +353,7 @@ void EditorProjectPanel::ensure_assets_directory() {
     }
 
     initialized_ = true;
+    directory_cache_.set_root(root_path_);
 }
 
 void EditorProjectPanel::draw_context_menu() {
@@ -289,9 +363,12 @@ void EditorProjectPanel::draw_context_menu() {
         return;
     }
 
-    const bool import_busy = model_import_job_.busy();
-    ImGui::BeginDisabled(import_busy);
+    const bool project_busy = model_import_job_.busy() || model_delete_job_.busy();
+    ImGui::BeginDisabled(project_busy);
     if (ImGui::BeginMenu("Create")) {
+        if (ImGui::MenuItem("Scene")) {
+            pending_scene_create_ = true;
+        }
         if (ImGui::MenuItem("Material")) {
             create_material_asset();
         }
@@ -311,6 +388,10 @@ void EditorProjectPanel::draw_context_menu() {
 
 void EditorProjectPanel::draw_delete_confirmation() {
     if (delete_candidate_path_.empty()) {
+        delete_preview_ready_ = false;
+        delete_preview_success_ = false;
+        delete_preview_ = {};
+        delete_preview_error_.clear();
         return;
     }
     ImGui::OpenPopup("Delete Project Asset?");
@@ -323,38 +404,67 @@ void EditorProjectPanel::draw_delete_confirmation() {
                 "will be removed.");
             ImGui::TextDisabled(
                 "Scene references will become Missing Model references.");
-            nexus::assets::ModelAssetDeletionPreview preview;
-            std::string preview_error;
-            nexus::assets::ModelAssetDeletionService service;
-            if (service.analyze(
-                    delete_candidate_path_, preview, &preview_error)) {
+            if (!delete_preview_ready_) {
+                nexus::assets::ModelAssetDeletionService service;
+                delete_preview_ = {};
+                delete_preview_error_.clear();
+                delete_preview_success_ = service.analyze(
+                    delete_candidate_path_,
+                    delete_preview_,
+                    &delete_preview_error_);
+                delete_preview_ready_ = true;
+            }
+            if (delete_preview_success_) {
                 ImGui::Separator();
                 ImGui::Text(
                     "Artifacts: %zu Model, %zu Mesh, %zu Material, "
                     "%zu Texture",
-                    preview.models, preview.meshes,
-                    preview.materials, preview.textures);
+                    delete_preview_.models, delete_preview_.meshes,
+                    delete_preview_.materials, delete_preview_.textures);
                 ImGui::Text(
                     "Shared Artifacts preserved: %zu",
-                    preview.shared_preserved);
+                    delete_preview_.shared_preserved);
             } else {
                 ImGui::TextColored(
                     ImVec4(1.0f, 0.4f, 0.3f, 1.0f),
                     "Cannot analyze deletion: %s",
-                    preview_error.c_str());
+                    delete_preview_error_.c_str());
             }
         } else {
             ImGui::TextDisabled(
                 "This removes the file from disk and cannot be undone here.");
         }
+        const bool can_delete =
+            !is_model_source(delete_candidate_path_) || delete_preview_success_;
+        ImGui::BeginDisabled(!can_delete);
         if (ImGui::Button("Delete")) {
+            delete_click_time_ = std::chrono::steady_clock::now();
             pending_delete_path_ = delete_candidate_path_;
+            pending_delete_model_uuid_ =
+                is_model_source(delete_candidate_path_)
+                    ? delete_preview_.model_artifact_uuid
+                    : std::string{};
+            pending_delete_source_uuid_ =
+                is_model_source(delete_candidate_path_)
+                    ? delete_preview_.source_uuid
+                    : std::string{};
+            if (is_model_source(delete_candidate_path_))
+                directory_cache_.remove(delete_candidate_path_);
             delete_candidate_path_.clear();
+            delete_preview_ready_ = false;
+            delete_preview_success_ = false;
+            delete_preview_ = {};
+            delete_preview_error_.clear();
             ImGui::CloseCurrentPopup();
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) {
             delete_candidate_path_.clear();
+            delete_preview_ready_ = false;
+            delete_preview_success_ = false;
+            delete_preview_ = {};
+            delete_preview_error_.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -428,6 +538,14 @@ bool EditorProjectPanel::process_pending_file_operations() {
         std::string move_error;
         if (!source.empty() && is_model_source(source) &&
             move_model_asset(source, destination, &move_error)) {
+            directory_cache_.move(source, destination);
+            directory_cache_.move(
+                nexus::assets::model_meta_path(source),
+                nexus::assets::model_meta_path(destination));
+            submit_asset_event({
+                ProjectAssetEventType::Moved,
+                source,
+                destination});
             selected_asset_path_ = destination;
             changed = true;
         } else if (!move_error.empty()) {
@@ -470,6 +588,16 @@ bool EditorProjectPanel::process_pending_file_operations() {
                     NEXUS_ERROR("Cannot move Project asset '{}' to '{}': {}",
                         source.string(), destination.string(), error.message());
                 } else if (move_succeeded) {
+                    directory_cache_.move(source, destination);
+                    if (is_model_source(source)) {
+                        directory_cache_.move(
+                            nexus::assets::model_meta_path(source),
+                            nexus::assets::model_meta_path(destination));
+                    }
+                    submit_asset_event({
+                        ProjectAssetEventType::Moved,
+                        source,
+                        destination});
                     NEXUS_INFO("Project asset moved: '{}' -> '{}'",
                         source.string(), destination.string());
                     changed = true;
@@ -486,29 +614,54 @@ bool EditorProjectPanel::process_pending_file_operations() {
             NEXUS_ERROR("Cannot delete a file outside the Project asset root: '{}'",
                 path.string());
         } else if (is_model_source(path)) {
-            nexus::assets::ModelAssetDeletionService deletion_service;
-            nexus::assets::ModelAssetDeletionResult deletion_result;
+            bool runtime_detach_queued = false;
+            const std::string delete_model_uuid =
+                pending_delete_model_uuid_;
+            if (!pending_delete_model_uuid_.empty()) {
+                deleted_model_uuids_.push_back(pending_delete_model_uuid_);
+                runtime_detach_queued = true;
+                NEXUS_INFO(
+                    "Model runtime detach queued before asset deletion: "
+                    "'{}' uuid='{}'",
+                    path.string(),
+                    pending_delete_model_uuid_);
+                pending_delete_model_uuid_.clear();
+            }
+            ModelDeleteJobRequest request;
+            request.source_path = path;
+            delete_ui_state_ = ModelDeleteUiState::RuntimeDetached;
+            delete_ui_source_ = path;
+            delete_ui_model_uuid_ = delete_model_uuid;
+            delete_ui_source_uuid_ = pending_delete_source_uuid_;
+            pending_delete_source_uuid_.clear();
+            delete_ui_error_.clear();
+            delete_runtime_detach_milliseconds_ = 0.0;
+            delete_click_to_runtime_detach_milliseconds_ = 0.0;
+            delete_cleanup_queued_ = 0;
+            delete_cleanup_queued_bytes_ = 0;
             std::string deletion_error;
-            if (!deletion_service.remove(
-                    path, deletion_result, &deletion_error)) {
+            if (!model_delete_job_.start(std::move(request), &deletion_error)) {
                 NEXUS_ERROR(
-                    "Cannot delete Model Asset '{}': {}",
+                    "Cannot queue Model Asset delete '{}': {}",
                     path.string(),
                     deletion_error);
+                if (runtime_detach_queued && !deleted_model_uuids_.empty())
+                    deleted_model_uuids_.pop_back();
+                directory_cache_.insert(path);
+                delete_ui_state_ = ModelDeleteUiState::Failed;
+                delete_ui_error_ = deletion_error;
             } else {
-                deleted_model_uuids_.push_back(
-                    deletion_result.model_artifact_uuid);
-                NEXUS_WARN(
-                    "Model Asset deleted: '{}' source_uuid='{}', "
-                    "{} Artifacts removed, {} shared Artifacts preserved",
-                    path.string(),
-                    deletion_result.source_uuid,
-                    deletion_result.deleted_artifact_uuids.size(),
-                    deletion_result.preserved_shared_artifact_uuids.size());
+                active_delete_source_ = path;
+                NEXUS_INFO("Model delete queued: '{}'", path.string());
                 clear_selection();
-                changed = true;
             }
         } else if (std::filesystem::remove(path, error)) {
+            directory_cache_.remove(path);
+            submit_asset_event({
+                path.extension() == ".meta"
+                    ? ProjectAssetEventType::MetaDeleted
+                    : ProjectAssetEventType::Deleted,
+                path});
             NEXUS_WARN("Project asset deleted permanently: '{}'", path.string());
             changed = true;
         } else {
@@ -517,15 +670,6 @@ bool EditorProjectPanel::process_pending_file_operations() {
         }
     }
     return changed;
-}
-
-void EditorProjectPanel::refresh_registry_and_selection() {
-    if (asset_manager_) {
-        asset_manager_->reload_material_assets();
-    }
-    initialized_ = false;
-    ensure_assets_directory();
-    reload_selected_material();
 }
 
 void EditorProjectPanel::create_material_asset() {
@@ -555,9 +699,12 @@ void EditorProjectPanel::create_material_asset() {
     }
 
     NEXUS_INFO("Material asset created: '{}' ({})", asset_path.string(), asset.handle.uuid);
-    if (asset_manager_) {
-        asset_manager_->reload_material_assets();
-    }
+    directory_cache_.insert(asset_path);
+    submit_asset_event({
+        ProjectAssetEventType::Created,
+        asset_path,
+        {},
+        asset.handle.uuid});
     select_material(asset_path);
 }
 
@@ -607,6 +754,16 @@ bool EditorProjectPanel::poll_model_import_job() {
     return succeeded;
 }
 
+bool EditorProjectPanel::poll_model_delete_job() {
+    std::optional<ModelDeleteJobResult> completed =
+        model_delete_job_.take_result();
+    if (!completed) return false;
+    const bool succeeded = completed->success;
+    finish_model_delete(std::move(*completed));
+    active_delete_source_.clear();
+    return succeeded;
+}
+
 void EditorProjectPanel::draw_model_import_progress() {
     const ModelImportJobState state = model_import_job_.state();
     if (!model_import_job_.busy()) {
@@ -630,6 +787,73 @@ void EditorProjectPanel::draw_model_import_progress() {
     }
     ImGui::TextDisabled(
         "%s", active_import_source_.filename().string().c_str());
+}
+
+void EditorProjectPanel::draw_model_delete_progress() {
+    const ModelDeleteJobState state = model_delete_job_.state();
+    if (delete_ui_state_ == ModelDeleteUiState::Idle) return;
+    const char* label = "Idle";
+    float progress = 0.0f;
+    switch (delete_ui_state_) {
+    case ModelDeleteUiState::RuntimeDetached:
+        label = "RuntimeDetached"; progress = 0.15f; break;
+    case ModelDeleteUiState::DeletingFiles:
+        label = "DeletingFiles"; progress = 0.45f; break;
+    case ModelDeleteUiState::CommittingRegistry:
+        label = "CommittingRegistry"; progress = 0.72f; break;
+    case ModelDeleteUiState::CleaningRuntimeResources:
+        label = "CleaningRuntimeResources"; progress = 0.9f; break;
+    case ModelDeleteUiState::Completed:
+        label = "Completed"; progress = 1.0f; break;
+    case ModelDeleteUiState::Failed:
+        label = "Failed"; progress = 1.0f; break;
+    default: break;
+    }
+    const std::string progress_label =
+        std::string(label) + "##ModelDelete";
+    ImGui::ProgressBar(progress, ImVec2(-1.0f, 0.0f),
+        progress_label.c_str());
+    ImGui::TextDisabled("%s",
+        delete_ui_source_.filename().string().c_str());
+    if (delete_ui_state_ == ModelDeleteUiState::Failed) {
+        ImGui::TextWrapped("Delete failed: %s", delete_ui_error_.c_str());
+        if (ImGui::SmallButton("Retry Delete"))
+            retry_failed_model_delete();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Rebuild Registry"))
+            rebuild_registries();
+    } else if (delete_ui_state_ == ModelDeleteUiState::Completed &&
+               ++delete_ui_settle_frames_ > 180) {
+        delete_ui_state_ = ModelDeleteUiState::Idle;
+        delete_ui_settle_frames_ = 0;
+    } else if (delete_ui_state_ ==
+                   ModelDeleteUiState::CleaningRuntimeResources &&
+               ++delete_ui_settle_frames_ > 30) {
+        delete_ui_state_ = ModelDeleteUiState::Completed;
+        delete_ui_settle_frames_ = 0;
+    }
+    (void)state;
+}
+
+void EditorProjectPanel::retry_failed_model_delete() {
+    if (delete_ui_source_.empty() || model_delete_job_.busy()) return;
+    ModelDeleteJobRequest request;
+    request.source_path = delete_ui_source_;
+    std::string error;
+    if (!model_delete_job_.start(std::move(request), &error)) {
+        delete_ui_error_ = error;
+        return;
+    }
+    active_delete_source_ = delete_ui_source_;
+    delete_ui_error_.clear();
+    delete_ui_state_ = ModelDeleteUiState::DeletingFiles;
+}
+
+void EditorProjectPanel::rebuild_registries() {
+    if (!asset_manager_) return;
+    asset_manager_->reload_material_assets();
+    directory_cache_.request_full_rebuild();
+    NEXUS_INFO("Registry rebuild requested after failed Model deletion");
 }
 
 void EditorProjectPanel::finish_model_import(
@@ -680,7 +904,8 @@ void EditorProjectPanel::finish_model_import(
     NEXUS_INFO(
         "Model Import Baseline [CPU]: source='{}' size={} bytes, "
         "nodes={}, meshes={}, submeshes={}, vertices={}, indices={}, "
-        "materials={}, textures={}, AssimpParse={:.2f} ms, "
+        "materials={}, textures={}, chunks={}, lods={}, meshlets={}, "
+        "AssimpParse={:.2f} ms, "
         "CpuConvert={:.2f} ms, ImportServiceTotal={:.2f} ms",
         result.project_source_path.string(),
         statistics.source_file_bytes,
@@ -691,6 +916,9 @@ void EditorProjectPanel::finish_model_import(
         statistics.index_count,
         statistics.material_count,
         statistics.texture_count,
+        statistics.chunk_count,
+        statistics.lod_count,
+        statistics.meshlet_count,
         statistics.parse_milliseconds,
         statistics.convert_milliseconds,
         service_milliseconds);
@@ -726,9 +954,14 @@ void EditorProjectPanel::finish_model_import(
 
     selected_asset_path_ = result.project_source_path;
     selected_material_.reset();
-    if (asset_manager_) {
-        asset_manager_->reload_material_assets();
-    }
+    pending_import_commits_[
+        event_result_key(result.project_source_path)] =
+        commit_result.source_meta;
+    submit_asset_event({
+        ProjectAssetEventType::ImportCompleted,
+        result.project_source_path,
+        {},
+        commit_result.source_meta.source_uuid});
     last_import_status_ = "Completed";
     NEXUS_INFO(
         "Model imported: '{}' ({} meshes, {} materials, {} nodes)",
@@ -738,6 +971,206 @@ void EditorProjectPanel::finish_model_import(
         result.import_result.model
             ? result.import_result.model->nodes.size()
             : 0);
+}
+
+void EditorProjectPanel::finish_model_delete(
+    ModelDeleteJobResult result) {
+    if (!result.success) {
+        const std::filesystem::path path = result.source_path;
+        pending_delete_commits_[event_result_key(path)] =
+            std::move(result);
+        submit_asset_event({
+            ProjectAssetEventType::DeleteFailed,
+            path});
+        NEXUS_ERROR(
+            "Cannot delete Model Asset '{}': {}",
+            path.string(),
+            pending_delete_commits_[event_result_key(path)].error.empty()
+                ? "Unknown delete error"
+                : pending_delete_commits_[event_result_key(path)].error);
+        delete_ui_state_ = ModelDeleteUiState::Failed;
+        delete_ui_source_ = path;
+        delete_ui_error_ =
+            pending_delete_commits_[event_result_key(path)].error.empty()
+                ? "Unknown delete error"
+                : pending_delete_commits_[event_result_key(path)].error;
+        return;
+    }
+
+    delete_ui_state_ = ModelDeleteUiState::CommittingRegistry;
+    delete_ui_source_uuid_ = result.deletion.source_uuid;
+    delete_ui_model_uuid_ = result.deletion.model_artifact_uuid;
+    const std::filesystem::path path = result.source_path;
+    const std::string source_uuid = result.deletion.source_uuid;
+    pending_delete_commits_[event_result_key(path)] =
+        std::move(result);
+    submit_asset_event({
+        ProjectAssetEventType::DeleteCompleted,
+        path,
+        {},
+        source_uuid});
+}
+
+bool EditorProjectPanel::process_asset_events() {
+    bool changed = false;
+    for (ProjectAssetEvent& event :
+         asset_event_queue_.drain_ready(
+             32, std::chrono::milliseconds(2))) {
+        std::string error;
+        switch (event.type) {
+        case ProjectAssetEventType::Created:
+        case ProjectAssetEventType::Modified:
+            directory_cache_.insert(event.path);
+            directory_cache_.mark_dirty(event.path.parent_path());
+            if (asset_manager_ &&
+                !asset_manager_->
+                    apply_project_asset_created_or_modified(
+                        event.path, &error)) {
+                NEXUS_WARN(
+                    "Project Asset event commit failed: path='{}' {}",
+                    event.path.string(), error);
+            }
+            changed = true;
+            break;
+        case ProjectAssetEventType::Deleted: {
+            std::error_code filesystem_error;
+            if (std::filesystem::exists(
+                    event.path, filesystem_error)) {
+                directory_cache_.insert(event.path);
+                if (asset_manager_)
+                    asset_manager_->
+                        apply_project_asset_created_or_modified(
+                            event.path, &error);
+                break;
+            }
+            directory_cache_.remove(event.path);
+            directory_cache_.mark_dirty(event.path.parent_path());
+            if (asset_manager_)
+                asset_manager_->apply_project_asset_deleted(event.path);
+            changed = true;
+            break;
+        }
+        case ProjectAssetEventType::Moved:
+            directory_cache_.move(event.path, event.destination);
+            if (asset_manager_ &&
+                !asset_manager_->apply_project_asset_moved(
+                    event.path, event.destination, &error)) {
+                NEXUS_WARN(
+                    "Project Asset move event commit failed: '{}' -> "
+                    "'{}': {}",
+                    event.path.string(),
+                    event.destination.string(),
+                    error);
+            }
+            changed = true;
+            break;
+        case ProjectAssetEventType::MetaDeleted: {
+            std::error_code filesystem_error;
+            if (!std::filesystem::exists(
+                    event.path, filesystem_error)) {
+                directory_cache_.remove(event.path);
+                directory_cache_.mark_dirty(
+                    event.path.parent_path());
+                NEXUS_WARN(
+                    "Project Asset metadata missing after grace: '{}'",
+                    event.path.string());
+                if (asset_manager_) {
+                    std::filesystem::path owner = event.path;
+                    owner.replace_extension();
+                    asset_manager_->apply_project_asset_deleted(owner);
+                }
+                changed = true;
+            }
+            break;
+        }
+        case ProjectAssetEventType::ImportCompleted: {
+            const auto found = pending_import_commits_.find(
+                event_result_key(event.path));
+            if (found == pending_import_commits_.end()) break;
+            if (asset_manager_ &&
+                !asset_manager_->apply_model_import_completed(
+                    found->second, &error)) {
+                NEXUS_ERROR(
+                    "Model import Registry commit failed: '{}': {}",
+                    event.path.string(), error);
+            }
+            directory_cache_.insert(event.path);
+            directory_cache_.insert(
+                nexus::assets::model_meta_path(event.path));
+            directory_cache_.mark_dirty(event.path.parent_path());
+            directory_cache_.mark_dirty(root_path_ / "textures");
+            pending_import_commits_.erase(found);
+            changed = true;
+            break;
+        }
+        case ProjectAssetEventType::DeleteCompleted: {
+            // Keep the registry-commit phase visible for at least one frame.
+            if (delete_ui_state_ ==
+                    ModelDeleteUiState::CommittingRegistry &&
+                delete_ui_settle_frames_++ == 0) {
+                submit_asset_event(event);
+                break;
+            }
+            const auto found = pending_delete_commits_.find(
+                event_result_key(event.path));
+            if (found == pending_delete_commits_.end()) break;
+            if (asset_manager_) {
+                asset_manager_->apply_model_delete_result(
+                    event.path, found->second.deletion);
+            }
+            const ModelDeleteJobResult& delete_result = found->second;
+            NEXUS_WARN(
+                "Model Delete Summary: source_uuid='{}' model_uuid='{}' "
+                "artifacts={} runtimeDetach={:.2f} ms "
+                "fileDelete={:.2f} ms registryCommit={:.2f} ms "
+                "cleanupQueued={} cleanupQueuedBytes={}",
+                delete_result.deletion.source_uuid,
+                delete_result.deletion.model_artifact_uuid,
+                delete_result.deletion.deleted_artifact_uuids.size(),
+                delete_runtime_detach_milliseconds_,
+                delete_result.deletion.file_delete_milliseconds,
+                delete_result.deletion.registry_commit_milliseconds,
+                delete_cleanup_queued_,
+                delete_cleanup_queued_bytes_);
+            NEXUS_INFO(
+                "MODEL_DELETE_PERF DeleteClickToRuntimeDetach={:.3f} ms "
+                "RuntimeDetachToSceneClean={:.3f} ms "
+                "FileDeleteJobMs={:.3f} RegistryCommitMs={:.3f} "
+                "CleanupQueuedBytes={} source_uuid='{}' model_uuid='{}'",
+                delete_click_to_runtime_detach_milliseconds_,
+                delete_runtime_detach_milliseconds_,
+                delete_result.deletion.file_delete_milliseconds,
+                delete_result.deletion.registry_commit_milliseconds,
+                delete_cleanup_queued_bytes_,
+                delete_result.deletion.source_uuid,
+                delete_result.deletion.model_artifact_uuid);
+            directory_cache_.remove(event.path);
+            directory_cache_.remove(
+                nexus::assets::model_meta_path(event.path));
+            directory_cache_.mark_dirty(event.path.parent_path());
+            pending_delete_commits_.erase(found);
+            clear_selection();
+            delete_ui_state_ =
+                ModelDeleteUiState::CleaningRuntimeResources;
+            delete_ui_settle_frames_ = 0;
+            changed = true;
+            break;
+        }
+        case ProjectAssetEventType::DeleteFailed: {
+            const auto found = pending_delete_commits_.find(
+                event_result_key(event.path));
+            directory_cache_.insert(event.path);
+            directory_cache_.mark_dirty(event.path.parent_path());
+            if (found != pending_delete_commits_.end())
+                pending_delete_commits_.erase(found);
+            delete_ui_state_ = ModelDeleteUiState::Failed;
+            changed = true;
+            break;
+        }
+        }
+    }
+    if (changed) reload_selected_material();
+    return changed;
 }
 
 void EditorProjectPanel::clean_unused_artifacts() {
@@ -778,12 +1211,22 @@ bool EditorProjectPanel::move_model_asset(
         nexus::assets::model_meta_path(source);
     const std::filesystem::path new_meta =
         nexus::assets::model_meta_path(destination);
+    const std::filesystem::path old_dependency_root =
+        nexus::assets::project_model_texture_dependency_root(
+            source);
+    const std::filesystem::path new_dependency_root =
+        nexus::assets::project_model_texture_dependency_root(
+            destination);
     nexus::assets::ModelSourceMeta meta;
     if (!nexus::assets::load_model_source_meta(old_meta, meta, error))
         return false;
     std::error_code filesystem_error;
     if (std::filesystem::exists(destination, filesystem_error) ||
-        std::filesystem::exists(new_meta, filesystem_error)) {
+        std::filesystem::exists(new_meta, filesystem_error) ||
+        (std::filesystem::exists(
+             old_dependency_root, filesystem_error) &&
+         std::filesystem::exists(
+             new_dependency_root, filesystem_error))) {
         if (error) *error = "Destination Model or .meta already exists";
         return false;
     }
@@ -802,9 +1245,51 @@ bool EditorProjectPanel::move_model_asset(
             filesystem_error.message();
         return false;
     }
+    bool dependency_root_moved = false;
+    if (std::filesystem::exists(
+            old_dependency_root, filesystem_error)) {
+        filesystem_error.clear();
+        std::filesystem::rename(
+            old_dependency_root,
+            new_dependency_root,
+            filesystem_error);
+        if (filesystem_error) {
+            std::error_code rollback_error;
+            std::filesystem::rename(
+                new_meta, old_meta, rollback_error);
+            rollback_error.clear();
+            std::filesystem::rename(
+                destination, source, rollback_error);
+            if (error) *error =
+                "Cannot move Model texture dependencies: " +
+                filesystem_error.message();
+            return false;
+        }
+        dependency_root_moved = true;
+    }
 
     const std::filesystem::path previous_source_path = meta.source_path;
+    const std::vector<nexus::assets::ModelDependencyHash>
+        previous_dependencies = meta.dependencies;
     meta.source_path = destination.lexically_normal();
+    if (dependency_root_moved) {
+        for (auto& dependency : meta.dependencies) {
+            const std::filesystem::path old_absolute =
+                (source.parent_path() /
+                    dependency.path).lexically_normal();
+            const std::filesystem::path relative =
+                old_absolute.lexically_relative(
+                    old_dependency_root);
+            if (relative.empty() ||
+                (!relative.empty() &&
+                 *relative.begin() == ".."))
+                continue;
+            dependency.path =
+                (new_dependency_root / relative).
+                    lexically_relative(
+                        destination.parent_path());
+        }
+    }
     std::string update_error;
     nexus::assets::PersistentArtifactRegistry registry;
     const std::filesystem::path registry_path =
@@ -824,7 +1309,15 @@ bool EditorProjectPanel::move_model_asset(
 
 rollback:
     meta.source_path = previous_source_path;
+    meta.dependencies = previous_dependencies;
     nexus::assets::save_model_source_meta(meta, new_meta, nullptr);
+    if (dependency_root_moved) {
+        filesystem_error.clear();
+        std::filesystem::rename(
+            new_dependency_root,
+            old_dependency_root,
+            filesystem_error);
+    }
     std::filesystem::rename(new_meta, old_meta, filesystem_error);
     filesystem_error.clear();
     std::filesystem::rename(destination, source, filesystem_error);
@@ -877,53 +1370,35 @@ void EditorProjectPanel::reload_selected_material() {
     select_material(path);
 }
 
+void EditorProjectPanel::invalidate_directory_cache(
+    const std::filesystem::path& directory) {
+    if (directory.empty()) return;
+    directory_cache_.mark_dirty(directory);
+}
+
 void EditorProjectPanel::draw_directory_tree(const std::filesystem::path& path) {
-    std::error_code error;
-    if (!std::filesystem::exists(path, error)) {
-        ImGui::TextDisabled("Assets directory does not exist");
-        return;
-    }
-
-    std::vector<std::filesystem::directory_entry> entries;
-    for (const std::filesystem::directory_entry& entry :
-        std::filesystem::directory_iterator(path, error)) {
-        entries.push_back(entry);
-    }
-
-    if (error) {
-        ImGui::TextDisabled("Failed to read directory");
-        return;
-    }
-
-    std::sort(entries.begin(), entries.end(),
-        [](const std::filesystem::directory_entry& left,
-           const std::filesystem::directory_entry& right) {
-            if (left.is_directory() != right.is_directory()) {
-                return left.is_directory();
-            }
-
-            return left.path().filename().string() < right.path().filename().string();
-        });
-
-    for (const std::filesystem::directory_entry& entry : entries) {
+    for (const ProjectDirectoryCache::Entry& entry :
+         directory_cache_.entries(path)) {
         draw_entry(entry);
     }
 }
 
-void EditorProjectPanel::draw_entry(const std::filesystem::directory_entry& entry) {
-    const std::filesystem::path path = entry.path();
+void EditorProjectPanel::draw_entry(
+    const ProjectDirectoryCache::Entry& entry) {
+    const std::filesystem::path path = entry.path;
     const std::string name = path.filename().string();
-    if (entry.is_regular_file() && path.extension() == ".meta") {
+    if (entry.regular_file && path.extension() == ".meta") {
         return;
     }
 
-    if (entry.is_directory()) {
+    if (entry.directory) {
         ImGuiTreeNodeFlags flags =
             ImGuiTreeNodeFlags_OpenOnArrow |
             ImGuiTreeNodeFlags_SpanAvailWidth;
 
         bool open = ImGui::TreeNodeEx(name.c_str(), flags);
-        if (!model_import_job_.busy()) accept_material_drop(path);
+        if (!model_import_job_.busy() && !model_delete_job_.busy())
+            accept_material_drop(path);
         if (open) {
             draw_directory_tree(path);
             ImGui::TreePop();
@@ -935,6 +1410,7 @@ void EditorProjectPanel::draw_entry(const std::filesystem::directory_entry& entr
     const bool selected = path == selected_asset_path_;
     const bool is_material = path.extension() == MaterialAssetSerializer::kFileExtension;
     const bool is_model = is_model_source(path);
+    const bool is_scene = path.extension() == ".nscene";
     if (ImGui::Selectable(name.c_str(), selected)) {
         if (is_material) {
             select_material(path);
@@ -943,10 +1419,14 @@ void EditorProjectPanel::draw_entry(const std::filesystem::directory_entry& entr
             selected_asset_path_ = path;
         }
     }
+    if (is_scene && ImGui::IsItemHovered() &&
+        ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        pending_scene_open_ = path;
+    }
 
     if (ImGui::BeginPopupContextItem()) {
-        const bool import_busy = model_import_job_.busy();
-        ImGui::BeginDisabled(import_busy);
+        const bool project_busy = model_import_job_.busy() || model_delete_job_.busy();
+        ImGui::BeginDisabled(project_busy);
         if (is_model && ImGui::MenuItem("Reimport")) {
             import_model_asset_from_path(path);
         }
@@ -973,7 +1453,7 @@ void EditorProjectPanel::draw_entry(const std::filesystem::directory_entry& entr
         ImGui::Text("Material: %s", name.c_str());
         ImGui::EndDragDropSource();
     }
-    if (is_model && !model_import_job_.busy() &&
+    if (is_model && !model_import_job_.busy() && !model_delete_job_.busy() &&
         ImGui::BeginDragDropSource()) {
         const std::string path_text = path.string();
         ImGui::SetDragDropPayload(

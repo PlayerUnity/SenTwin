@@ -3,6 +3,7 @@
 #include "../VulkanCommon.h"
 #include "../VulkanContext.h"
 #include "../VulkanSwapchain.h"
+#include "../rhi/vulkan/DescriptorSetRetirementQueue.h"
 #include "EditorLayer.h"
 
 #include <glm/glm.hpp>
@@ -22,12 +23,13 @@ public:
         VkSampler sampler,
         VkImageView image_view,
         VkImageLayout image_layout);
-    void clear_scene_texture();
+    void retire_scene_texture(uint64_t last_use_serial);
     void set_game_texture(
         VkSampler sampler,
         VkImageView image_view,
         VkImageLayout image_layout);
-    void clear_game_texture();
+    void retire_game_texture(uint64_t last_use_serial);
+    void collect_retired_textures(uint64_t completed_serial);
 
     void recreate_vulkan_backend();
     void shutdown_vulkan_backend();
@@ -39,18 +41,29 @@ public:
 
     ImVec2 scene_viewport_size() const;
     ImVec2 game_viewport_size() const;
+    bool scene_view_render_required() const;
+    bool game_view_render_required() const;
     bool is_scene_viewport_hovered() const;
     bool is_scene_camera_input_blocked() const;
+    bool is_scene_hand_tool_active() const;
+    bool hi_z_occlusion_enabled() const;
     float scene_viewport_mouse_wheel_delta() const;
     bool scene_focus_requested() const;
     std::optional<glm::vec3> scene_focus_position() const;
     bool editor_grid_visible() const;
     float editor_grid_base_size() const;
     std::optional<std::filesystem::path> take_pending_model_drop();
+    const GameObjectId& selected_game_object_id() const {
+        return editor_layer_.selected_game_object_id();
+    }
+    void set_asset_load_progress(
+        bool active, float progress, std::string label);
 
 private:
     void create_descriptor_pool();
     void init_vulkan_backend();
+    void clear_scene_texture();
+    void clear_game_texture();
 
 private:
     GLFWwindow* window_ = nullptr;
@@ -60,6 +73,10 @@ private:
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
     VkDescriptorSet scene_texture_descriptor_ = VK_NULL_HANDLE;
     VkDescriptorSet game_texture_descriptor_ = VK_NULL_HANDLE;
+    nexus::rhi::vulkan::DescriptorSetRetirementQueue
+        retired_scene_textures_;
+    nexus::rhi::vulkan::DescriptorSetRetirementQueue
+        retired_game_textures_;
     EditorLayer editor_layer_;
     bool context_initialized_ = false;
     bool vulkan_backend_initialized_ = false;

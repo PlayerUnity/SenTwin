@@ -5,6 +5,8 @@
 #include "registry/AssetRegistryScanner.h"
 #include "registry/ArtifactRegistryScanner.h"
 #include "../core/Log.h"
+#include "../PrimitiveMeshFactory.h"
+#include "../scene/MeshAsset.h"
 
 #include <stdexcept>
 #include <set>
@@ -15,33 +17,19 @@ constexpr const char* kDefaultMaterialUuid = "material:default";
 
 } // namespace
 
-void AssetManager::init(VkPhysicalDevice physical_device, VkDevice device) {
-    physical_device_ = physical_device;
-    device_ = device;
+void AssetManager::init() {
     default_material_asset();
     reload_material_assets();
 }
 
 void AssetManager::cleanup() {
-    if (device_ != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(device_);
-    }
-
-    for (auto& [type, mesh] : primitive_meshes_) {
-        (void)type;
-        if (mesh) {
-            mesh->destroy_gpu_resources();
-        }
-    }
-
     primitive_meshes_.clear();
     material_assets_.clear();
     asset_registry_.clear();
     artifact_registry_.clear();
     persistent_artifact_registry_ = {};
+    cpu_asset_cache_.clear();
     last_asset_registry_changes_.clear();
-    physical_device_ = VK_NULL_HANDLE;
-    device_ = VK_NULL_HANDLE;
 }
 
 std::shared_ptr<MeshAsset> AssetManager::get_or_create_primitive_mesh(PrimitiveMeshType type) {
@@ -50,16 +38,10 @@ std::shared_ptr<MeshAsset> AssetManager::get_or_create_primitive_mesh(PrimitiveM
         return found->second;
     }
 
-    if (physical_device_ == VK_NULL_HANDLE || device_ == VK_NULL_HANDLE) {
-        throw std::runtime_error("AssetManager cannot create mesh before Vulkan device is set");
-    }
-
     auto mesh = std::make_shared<MeshAsset>(
         primitive_mesh_id(type),
         primitive_mesh_name(type),
         type);
-    mesh->create_gpu_resources(physical_device_, device_);
-
     primitive_meshes_[type] = mesh;
     NEXUS_INFO("MeshAsset created: {}", mesh->name());
     return mesh;
@@ -181,6 +163,341 @@ AssetManager::last_asset_registry_changes() const {
     return last_asset_registry_changes_;
 }
 
+const std::vector<nexus::assets::AssetRegistryChange>&
+AssetManager::last_artifact_registry_changes() const {
+    return last_artifact_registry_changes_;
+}
+
+std::shared_ptr<nexus::assets::ModelAsset>
+AssetManager::load_cpu_model_asset(
+    const std::filesystem::path& artifact_path,
+    nexus::assets::ArtifactLoadStatistics* statistics,
+    bool* cache_hit,
+    std::string* error) {
+    return cpu_asset_cache_.load_model(
+        artifact_path, statistics, cache_hit, error);
+}
+
+std::shared_ptr<nexus::assets::MeshAsset>
+AssetManager::load_cpu_mesh_asset(
+    const std::filesystem::path& artifact_path,
+    nexus::assets::ArtifactLoadStatistics* statistics,
+    bool* cache_hit,
+    std::string* error) {
+    return cpu_asset_cache_.load_mesh(
+        artifact_path, statistics, cache_hit, error);
+}
+
+void AssetManager::invalidate_cpu_asset(const std::string& asset_uuid) {
+    cpu_asset_cache_.invalidate(asset_uuid);
+}
+
+void AssetManager::apply_model_delete_result(
+    const std::filesystem::path& source_path,
+    const nexus::assets::ModelAssetDeletionResult& result) {
+    last_asset_registry_changes_.clear();
+    last_artifact_registry_changes_.clear();
+
+    const std::filesystem::path relative_source_path =
+        source_path.is_absolute()
+            ? source_path.lexically_relative("assets")
+            : source_path.lexically_normal();
+    if (!relative_source_path.empty()) {
+        if (const nexus::assets::AssetRegistryEntry* previous =
+                asset_registry_.find_by_path(relative_source_path)) {
+            nexus::assets::AssetRegistryChange change;
+            change.type = nexus::assets::AssetRegistryChangeType::Removed;
+            change.previous = *previous;
+            last_asset_registry_changes_.push_back(change);
+        }
+        asset_registry_.remove_path(relative_source_path);
+    }
+
+    std::set<std::string> removed_artifacts(
+        result.deleted_artifact_uuids.begin(),
+        result.deleted_artifact_uuids.end());
+    if (!result.model_artifact_uuid.empty())
+        removed_artifacts.insert(result.model_artifact_uuid);
+
+    for (const std::string& uuid : removed_artifacts) {
+        if (const nexus::assets::AssetRegistryEntry* previous =
+                artifact_registry_.find_by_uuid(uuid)) {
+            nexus::assets::AssetRegistryChange change;
+            change.type = nexus::assets::AssetRegistryChangeType::Removed;
+            change.previous = *previous;
+            last_artifact_registry_changes_.push_back(change);
+        }
+        artifact_registry_.remove_uuid(uuid);
+        cpu_asset_cache_.invalidate(uuid);
+    }
+    persistent_artifact_registry_.apply_delete_result(result);
+    if (!removed_artifacts.empty())
+        artifact_registry_generation_.fetch_add(1);
+
+    NEXUS_INFO(
+        "Model delete applied incrementally: source='{}' source_uuid='{}' "
+        "model_uuid='{}' artifacts_removed={}",
+        source_path.string(),
+        result.source_uuid,
+        result.model_artifact_uuid,
+        removed_artifacts.size());
+}
+
+bool AssetManager::apply_project_asset_created_or_modified(
+    const std::filesystem::path& path,
+    std::string* error) {
+    if (path.extension() != MaterialAssetSerializer::kFileExtension)
+        return true;
+    MaterialAsset material;
+    if (!MaterialAssetSerializer::load(path, material, error))
+        return false;
+    std::error_code filesystem_error;
+    nexus::assets::AssetRegistryEntry entry;
+    entry.handle = material.handle;
+    entry.type = nexus::assets::AssetType::Material;
+    entry.relative_path = path.is_absolute()
+        ? path.lexically_relative(std::filesystem::absolute("assets"))
+        : path.lexically_relative("assets");
+    entry.file_size = std::filesystem::file_size(path, filesystem_error);
+    if (filesystem_error) {
+        if (error) *error = filesystem_error.message();
+        return false;
+    }
+    entry.last_write_time =
+        std::filesystem::last_write_time(path, filesystem_error);
+    if (filesystem_error) {
+        if (error) *error = filesystem_error.message();
+        return false;
+    }
+
+    last_asset_registry_changes_.clear();
+    nexus::assets::AssetRegistryChange change;
+    if (const auto* previous =
+            asset_registry_.find_by_uuid(material.handle.uuid)) {
+        change.previous = *previous;
+        change.type = previous->relative_path == entry.relative_path
+            ? nexus::assets::AssetRegistryChangeType::Modified
+            : nexus::assets::AssetRegistryChangeType::Moved;
+    } else {
+        change.type = nexus::assets::AssetRegistryChangeType::Added;
+    }
+    change.current = entry;
+    nexus::assets::AssetRegistrationResult registration;
+    if (change.type == nexus::assets::AssetRegistryChangeType::Added)
+        registration = asset_registry_.apply_created(entry, error);
+    else if (change.type ==
+             nexus::assets::AssetRegistryChangeType::Moved)
+        registration = asset_registry_.apply_moved(entry, error);
+    else
+        registration = asset_registry_.apply_modified(entry, error);
+    if (registration ==
+            nexus::assets::AssetRegistrationResult::InvalidEntry ||
+        registration ==
+            nexus::assets::AssetRegistrationResult::ReservedUuid ||
+        registration ==
+            nexus::assets::AssetRegistrationResult::DuplicateUuid ||
+        registration ==
+            nexus::assets::AssetRegistrationResult::DuplicatePath)
+        return false;
+    last_asset_registry_changes_.push_back(std::move(change));
+    register_material_asset(material);
+    return true;
+}
+
+bool AssetManager::apply_project_asset_deleted(
+    const std::filesystem::path& path) {
+    const std::filesystem::path relative = path.is_absolute()
+        ? path.lexically_relative(std::filesystem::absolute("assets"))
+        : path.lexically_relative("assets");
+    const auto* previous = asset_registry_.find_by_path(relative);
+    if (!previous) {
+        bool source_state_changed = false;
+        for (const auto& [uuid, entry] :
+             persistent_artifact_registry_.entries()) {
+            (void)uuid;
+            if (entry.source_path.lexically_normal() !=
+                path.lexically_normal())
+                continue;
+            persistent_artifact_registry_.mark_source_missing(
+                entry.source_uuid);
+            source_state_changed = true;
+            break;
+        }
+        if (source_state_changed) {
+            persistent_artifact_registry_.save(
+                "Library/ArtifactRegistry.nregistry");
+            artifact_registry_generation_.fetch_add(1);
+        }
+        return true;
+    }
+    const nexus::assets::AssetRegistryEntry removed = *previous;
+    last_asset_registry_changes_.clear();
+    nexus::assets::AssetRegistryChange change;
+    change.type = nexus::assets::AssetRegistryChangeType::Removed;
+    change.previous = removed;
+    last_asset_registry_changes_.push_back(std::move(change));
+    asset_registry_.remove_uuid(removed.handle.uuid);
+    material_assets_.erase(removed.handle.uuid);
+    return true;
+}
+
+bool AssetManager::apply_project_asset_moved(
+    const std::filesystem::path& source,
+    const std::filesystem::path& destination,
+    std::string* error) {
+    const std::filesystem::path relative_source = source.is_absolute()
+        ? source.lexically_relative(std::filesystem::absolute("assets"))
+        : source.lexically_relative("assets");
+    if (const auto* previous =
+            asset_registry_.find_by_path(relative_source)) {
+        nexus::assets::AssetRegistryEntry moved = *previous;
+        moved.relative_path = destination.is_absolute()
+            ? destination.lexically_relative(
+                std::filesystem::absolute("assets"))
+            : destination.lexically_relative("assets");
+        std::error_code filesystem_error;
+        moved.file_size =
+            std::filesystem::file_size(destination, filesystem_error);
+        moved.last_write_time =
+            std::filesystem::last_write_time(
+                destination, filesystem_error);
+        if (filesystem_error) {
+            if (error) *error = filesystem_error.message();
+            return false;
+        }
+        if (asset_registry_.apply_moved(moved, error) !=
+            nexus::assets::AssetRegistrationResult::Updated)
+            return false;
+        return apply_project_asset_created_or_modified(
+            destination, error);
+    }
+
+    for (const auto& [uuid, entry] :
+         persistent_artifact_registry_.entries()) {
+        (void)uuid;
+        if (entry.source_path.lexically_normal() !=
+            source.lexically_normal())
+            continue;
+        persistent_artifact_registry_.update_source_path(
+            entry.source_uuid, destination);
+        persistent_artifact_registry_.save(
+            "Library/ArtifactRegistry.nregistry", error);
+        artifact_registry_generation_.fetch_add(1);
+        break;
+    }
+    apply_project_asset_deleted(source);
+    return apply_project_asset_created_or_modified(destination, error);
+}
+
+bool AssetManager::apply_model_import_completed(
+    const nexus::assets::ModelSourceMeta& source_meta,
+    std::string* error) {
+    nexus::assets::PersistentArtifactRegistry updated;
+    if (!updated.load("Library/ArtifactRegistry.nregistry", error))
+        return false;
+    const auto previous =
+        persistent_artifact_registry_.entries_for_source(
+            source_meta.source_uuid);
+    const auto current =
+        updated.entries_for_source(source_meta.source_uuid);
+    std::set<std::string> current_uuids;
+    for (const auto& entry : current)
+        current_uuids.insert(entry.uuid);
+
+    last_artifact_registry_changes_.clear();
+    for (const auto& entry : previous) {
+        if (current_uuids.contains(entry.uuid)) continue;
+        if (const auto* old = artifact_registry_.find_by_uuid(entry.uuid)) {
+            nexus::assets::AssetRegistryChange change;
+            change.type =
+                nexus::assets::AssetRegistryChangeType::Removed;
+            change.previous = *old;
+            last_artifact_registry_changes_.push_back(std::move(change));
+        }
+        artifact_registry_.remove_uuid(entry.uuid);
+        cpu_asset_cache_.invalidate(entry.uuid);
+    }
+    for (const auto& persistent : current) {
+        nexus::assets::AssetRegistryEntry entry;
+        entry.handle.uuid = persistent.uuid;
+        entry.type = persistent.type;
+        entry.relative_path = persistent.relative_path;
+        const std::filesystem::path artifact_path =
+            std::filesystem::path("Library/Artifacts") /
+            persistent.relative_path;
+        std::error_code filesystem_error;
+        entry.file_size =
+            std::filesystem::file_size(artifact_path, filesystem_error);
+        if (filesystem_error) {
+            if (error) *error = filesystem_error.message();
+            return false;
+        }
+        entry.last_write_time =
+            std::filesystem::last_write_time(
+                artifact_path, filesystem_error);
+        if (filesystem_error) {
+            if (error) *error = filesystem_error.message();
+            return false;
+        }
+        nexus::assets::AssetRegistryChange change;
+        if (const auto* old =
+                artifact_registry_.find_by_uuid(persistent.uuid)) {
+            change.previous = *old;
+            change.type = old->relative_path == entry.relative_path
+                ? nexus::assets::AssetRegistryChangeType::Modified
+                : nexus::assets::AssetRegistryChangeType::Moved;
+        } else {
+            change.type = nexus::assets::AssetRegistryChangeType::Added;
+        }
+        change.current = entry;
+        nexus::assets::AssetRegistrationResult mutation;
+        if (change.type ==
+            nexus::assets::AssetRegistryChangeType::Added)
+            mutation = artifact_registry_.apply_created(entry, error);
+        else if (change.type ==
+                 nexus::assets::AssetRegistryChangeType::Moved)
+            mutation = artifact_registry_.apply_moved(entry, error);
+        else
+            mutation = artifact_registry_.apply_modified(entry, error);
+        if (mutation ==
+                nexus::assets::AssetRegistrationResult::InvalidEntry ||
+            mutation ==
+                nexus::assets::AssetRegistrationResult::DuplicatePath ||
+            mutation ==
+                nexus::assets::AssetRegistrationResult::DuplicateUuid ||
+            mutation ==
+                nexus::assets::AssetRegistrationResult::NotFound)
+            return false;
+        last_artifact_registry_changes_.push_back(std::move(change));
+        cpu_asset_cache_.invalidate(persistent.uuid);
+    }
+    persistent_artifact_registry_ = std::move(updated);
+    artifact_registry_generation_.fetch_add(1);
+    return true;
+}
+
+nexus::assets::CpuAssetCacheStatistics
+AssetManager::cpu_asset_cache_statistics() const {
+    return cpu_asset_cache_.statistics();
+}
+
+bool AssetManager::cpu_artifact_key(
+    const std::filesystem::path& artifact_path,
+    nexus::assets::AssetType expected_type,
+    nexus::assets::CpuAssetCacheKey& key,
+    std::string* error) {
+    return cpu_asset_cache_.artifact_key(
+        artifact_path, expected_type, key, error);
+}
+
+uint64_t AssetManager::artifact_registry_generation() const {
+    return artifact_registry_generation_.load();
+}
+
+nexus::assets::CpuAssetCache& AssetManager::cpu_asset_cache() {
+    return cpu_asset_cache_;
+}
+
 void AssetManager::refresh_asset_registry(const std::filesystem::path& asset_root) {
     nexus::assets::AssetRegistryScanResult scan =
         nexus::assets::scan_asset_registry(asset_root);
@@ -224,7 +541,22 @@ void AssetManager::refresh_artifact_registry(
     for (const nexus::assets::AssetRegistryScanIssue& issue : scan.issues) {
         NEXUS_WARN("{} '{}': {}", issue.code, issue.path.string(), issue.message);
     }
+    last_artifact_registry_changes_ =
+        nexus::assets::diff_asset_registries(
+            artifact_registry_, scan.registry);
+    for (const auto& change : last_artifact_registry_changes_) {
+        if (change.type == nexus::assets::AssetRegistryChangeType::Removed ||
+            change.type == nexus::assets::AssetRegistryChangeType::Modified ||
+            change.content_modified) {
+            cpu_asset_cache_.invalidate(change.uuid());
+            NEXUS_INFO(
+                "CPU Asset Cache invalidated: uuid='{}' reason='Artifact {}'",
+                change.uuid(),
+                nexus::assets::asset_registry_change_type_name(change.type));
+        }
+    }
     artifact_registry_ = std::move(scan.registry);
+    artifact_registry_generation_.fetch_add(1);
     std::string persistent_error;
     const std::filesystem::path persistent_path =
         artifact_root.parent_path() / "ArtifactRegistry.nregistry";

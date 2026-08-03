@@ -1,5 +1,9 @@
 #include "../../src/scene/ModelInstance.h"
+#include "../../src/rhi/vulkan/GpuMeshCache.h"
 #include "../../src/scene/Frustum.h"
+#include "../../src/scene/GameObject.h"
+#include "../../src/scene/ModelComponent.h"
+#include "../../src/scene/TransformComponent.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -80,6 +84,27 @@ int main() {
     material->roughness = 0.25f;
     material->alpha_mode = AlphaMode::Blend;
     material->double_sided = true;
+    const auto add_texture = [&](MaterialTextureSemantic semantic,
+                                 const char* uuid) {
+        MaterialTextureBinding binding;
+        binding.semantic = semantic;
+        binding.texture_ref.uuid = uuid;
+        material->textures.push_back(std::move(binding));
+    };
+    add_texture(MaterialTextureSemantic::BaseColor, "texture-base");
+    add_texture(MaterialTextureSemantic::Normal, "texture-normal");
+    add_texture(
+        MaterialTextureSemantic::MetallicRoughness, "texture-mr");
+    add_texture(MaterialTextureSemantic::Occlusion, "texture-ao");
+    add_texture(MaterialTextureSemantic::Emissive, "texture-emissive");
+    material->textures[0].texcoord_set = 1;
+    material->textures[0].uv_transform[0][0] = 2.0f;
+    material->textures[0].uv_transform[1][1] = 3.0f;
+    material->textures[0].uv_transform[2][0] = 0.25f;
+    material->textures[0].uv_transform[2][1] = -0.5f;
+    material->textures[1].uv_transform[0][0] = 0.5f;
+    material->textures[2].texcoord_set = 1;
+    material->textures[2].uv_transform[2][0] = 0.75f;
     create_info.materials.push_back(material);
 
     std::string error;
@@ -103,8 +128,29 @@ int main() {
         near(instance_material.metallic, 0.7f) &&
         near(instance_material.roughness, 0.25f) &&
         instance_material.alpha_mode == AlphaMode::Blend &&
-        instance_material.double_sided,
+        instance_material.double_sided &&
+        instance_material.base_color_texture_ref.uuid == "texture-base" &&
+        instance_material.normal_texture_ref.uuid == "texture-normal" &&
+        instance_material.metallic_texture_ref.uuid == "texture-mr" &&
+        instance_material.roughness_texture_ref.uuid == "texture-mr" &&
+        instance_material.packed_metallic_roughness &&
+        instance_material.occlusion_texture_ref.uuid == "texture-ao" &&
+        instance_material.emissive_texture_ref.uuid ==
+            "texture-emissive",
         "ModelInstance did not preserve imported basic material semantics");
+    passed &= require(
+        instance_material.base_color_uv.texcoord_set == 1 &&
+        near(instance_material.base_color_uv.transform[0][0], 2.0f) &&
+        near(instance_material.base_color_uv.transform[1][1], 3.0f) &&
+        near(instance_material.base_color_uv.transform[2][0], 0.25f) &&
+        near(instance_material.base_color_uv.transform[2][1], -0.5f) &&
+        instance_material.normal_uv.texcoord_set == 0 &&
+        near(instance_material.normal_uv.transform[0][0], 0.5f) &&
+        instance_material.metallic_uv.texcoord_set == 1 &&
+        instance_material.roughness_uv.texcoord_set == 1 &&
+        near(instance_material.metallic_uv.transform[2][0], 0.75f) &&
+        near(instance_material.roughness_uv.transform[2][0], 0.75f),
+        "ModelInstance did not preserve independent texture UV sets and transforms");
 
     const glm::vec3 root_position = glm::vec3(instance->nodes()[0].world_transform[3]);
     const glm::vec3 machine_position = glm::vec3(instance->nodes()[1].world_transform[3]);
@@ -116,5 +162,182 @@ int main() {
     passed &= require(near(part_position.x, 11.0f) &&
         near(part_position.y, 2.0f) && near(part_position.z, 3.0f),
         "Nested node world transform is incorrect");
+
+    std::unique_ptr<ModelInstance> duplicate =
+        instance->clone("Factory Copy");
+    duplicate->transform().position = glm::vec3(20.0f, 0.0f, 0.0f);
+    duplicate->update_world_transforms();
+    passed &= require(
+        duplicate->name() == "Factory Copy" &&
+        duplicate->model_ref().uuid == instance->model_ref().uuid,
+        "Duplicated ModelInstance did not retain ModelRef or its new name");
+    passed &= require(
+        near(instance->transform().position.x, 10.0f) &&
+        near(duplicate->transform().position.x, 20.0f),
+        "Duplicated ModelInstance Transform is not independent");
+    passed &= require(
+        near(glm::vec3(duplicate->nodes()[0].world_transform[3]).x, 21.0f),
+        "Duplicated ModelInstance did not refresh node World Transform");
+    instance->set_active(false);
+    std::unique_ptr<ModelInstance> inactive_duplicate =
+        instance->clone("Inactive Factory Copy");
+    passed &= require(
+        !inactive_duplicate->active(),
+        "Duplicated ModelInstance did not preserve Active state");
+
+    // Deleting one of two instances that share a GPU Mesh must retain the
+    // resource; deleting the final additional instance must only release its
+    // own reference.
+    std::unique_ptr<ModelInstance> shared_instance_a =
+        instance->clone("Shared Instance A");
+    std::unique_ptr<ModelInstance> shared_instance_b =
+        instance->clone("Shared Instance B");
+    std::weak_ptr<nexus::rhi::vulkan::GpuMesh>
+        shared_instance_mesh =
+            shared_instance_a->nodes()[1].meshes[0].gpu_mesh;
+    const long shared_owner_count = shared_instance_mesh.use_count();
+    shared_instance_a.reset();
+    passed &= require(
+        !shared_instance_mesh.expired() &&
+        shared_instance_mesh.use_count() == shared_owner_count - 1,
+        "Deleting one shared Model Instance released its GPU Mesh");
+    shared_instance_b.reset();
+    passed &= require(
+        !shared_instance_mesh.expired() &&
+        shared_instance_mesh.use_count() == shared_owner_count - 2,
+        "Deleting the last additional shared Model Instance corrupted "
+        "the original instance GPU Mesh ownership");
+
+    GameObject model_object("Factory Adapter");
+    TransformComponent* adapter_transform =
+        model_object.add_component<TransformComponent>(
+            instance->transform());
+    ModelComponent* model_component =
+        model_object.add_component<ModelComponent>(
+            instance->model_ref(),
+            instance.get());
+    passed &= require(
+        adapter_transform != nullptr &&
+        model_component != nullptr &&
+        model_component->model_ref() == instance->model_ref() &&
+        model_component->runtime_instance() == instance.get(),
+        "ModelComponent did not preserve ModelRef/runtime association");
+    passed &= require(
+        model_component->runtime_instance()->nodes().size() == 3 &&
+        model_component->runtime_instance()->nodes()[1].meshes.size() == 2,
+        "ModelComponent did not retain access to ModelNode/GPU Mesh bindings");
+    std::unique_ptr<Component> cloned_model_component =
+        model_component->clone();
+    const auto* cloned_model =
+        dynamic_cast<const ModelComponent*>(cloned_model_component.get());
+    passed &= require(
+        cloned_model != nullptr &&
+        cloned_model->model_ref() == instance->model_ref() &&
+        cloned_model->runtime_instance() == nullptr,
+        "ModelComponent clone aliased Scene-owned runtime state");
+
+    nexus::rhi::vulkan::GpuMeshCache gpu_cache;
+    const nexus::rhi::vulkan::GpuMeshCacheKey version_one{
+        "shared-mesh", "5:content-a",
+        nexus::rhi::vulkan::kGpuMeshLayoutVersion};
+    bool first_hit = true;
+    auto shared_a = gpu_cache.acquire(
+        version_one, 4096, 1,
+        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); },
+        &first_hit);
+    bool second_hit = false;
+    auto shared_b = gpu_cache.acquire(
+        version_one, 4096, 1,
+        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); },
+        &second_hit);
+    passed &= require(
+        shared_a && shared_a == shared_b && !first_hit && second_hit &&
+        gpu_cache.statistics().upload_count == 1,
+        "GpuMeshCache did not share one upload between instances");
+
+    nexus::rhi::vulkan::GpuMeshCache deletion_cache;
+    auto deleted_instance_a = deletion_cache.acquire(
+        version_one, 4096, 1,
+        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+    auto deleted_instance_b = deletion_cache.acquire(
+        version_one, 4096, 1,
+        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+    passed &= require(
+        deletion_cache.statistics().reference_count == 2,
+        "Shared deletion test did not begin with two instance references");
+    deleted_instance_a.reset();
+    passed &= require(
+        deletion_cache.statistics().reference_count == 1 &&
+        deletion_cache.statistics().active_entries == 1,
+        "Deleting one Model Instance did not preserve the shared cache entry");
+    deleted_instance_b.reset();
+    passed &= require(
+        deletion_cache.statistics().reference_count == 0 &&
+        deletion_cache.statistics().active_entries == 1,
+        "Deleting the last shared Model Instance left a runtime reference");
+
+    std::weak_ptr<nexus::rhi::vulkan::GpuMesh> old_version = shared_a;
+    const nexus::rhi::vulkan::GpuMeshCacheKey version_two{
+        "shared-mesh", "5:content-b",
+        nexus::rhi::vulkan::kGpuMeshLayoutVersion};
+    auto replacement = gpu_cache.acquire(
+        version_two, 8192, 10,
+        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+    shared_a.reset();
+    gpu_cache.collect_garbage(100);
+    passed &= require(
+        replacement && !old_version.expired() &&
+        gpu_cache.statistics().retired_entries == 1,
+        "Version replacement destroyed a GpuMesh still used by an instance");
+    shared_b.reset();
+    gpu_cache.collect_garbage(100);
+    passed &= require(
+        old_version.expired() &&
+        gpu_cache.statistics().retired_entries == 0 &&
+        gpu_cache.statistics().eviction_count == 1,
+        "Unused retired GpuMesh was not destroyed after the safety epoch");
+    std::weak_ptr<nexus::rhi::vulkan::GpuMesh> active_version = replacement;
+    gpu_cache.clear();
+    passed &= require(
+        !active_version.expired(),
+        "Clearing the cache destroyed an instance-owned GpuMesh");
+    replacement.reset();
+    passed &= require(
+        active_version.expired(),
+        "GpuMesh survived after cache and all instance references were released");
+
+    nexus::rhi::vulkan::GpuMeshCache cleanup_cache;
+    const nexus::rhi::vulkan::GpuMeshCacheKey cleanup_key_a{
+        "cleanup-a", "5:a",
+        nexus::rhi::vulkan::kGpuMeshLayoutVersion};
+    const nexus::rhi::vulkan::GpuMeshCacheKey cleanup_key_b{
+        "cleanup-b", "5:b",
+        nexus::rhi::vulkan::kGpuMeshLayoutVersion};
+    auto cleanup_a = cleanup_cache.acquire(
+        cleanup_key_a, 1024, 1,
+        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+    auto cleanup_b = cleanup_cache.acquire(
+        cleanup_key_b, 2048, 1,
+        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+    cleanup_cache.invalidate("cleanup-a", 1, 2);
+    cleanup_cache.invalidate("cleanup-b", 1, 2);
+    cleanup_a.reset();
+    cleanup_b.reset();
+    passed &= require(
+        cleanup_cache.collect_garbage(2, 16, 64 * 1024 * 1024)
+                .resources == 0,
+        "Retired GpuMesh was released before the in-flight safety epoch");
+    const auto first_cleanup =
+        cleanup_cache.collect_garbage(3, 1, 64 * 1024 * 1024);
+    passed &= require(
+        first_cleanup.resources == 1 &&
+        cleanup_cache.statistics().retired_entries == 1,
+        "GpuMesh cleanup did not obey the per-frame resource budget");
+    const auto second_cleanup =
+        cleanup_cache.collect_garbage(4, 16, 64 * 1024 * 1024);
+    passed &= require(
+        second_cleanup.resources == 1 &&
+        cleanup_cache.statistics().retired_entries == 0,
+        "GpuMesh cleanup did not finish on a later frame");
     return passed ? 0 : 1;
 }

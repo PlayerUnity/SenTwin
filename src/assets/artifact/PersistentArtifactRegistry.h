@@ -3,9 +3,11 @@
 #include "../registry/AssetRegistryEntry.h"
 #include "../import/ImportTypes.h"
 #include "../import/ModelSourceMeta.h"
+#include "../import/ModelAssetDeletionService.h"
 
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -18,6 +20,8 @@ enum class ArtifactLifecycleState : uint8_t {
     ArtifactMissing,
     Orphaned,
     ImportFailed,
+    Deleting,
+    Deleted,
 };
 
 struct PersistentArtifactEntry {
@@ -48,6 +52,14 @@ public:
     std::vector<std::string> transitive_dependencies(
         std::string_view uuid) const;
     bool is_shared(std::string_view uuid) const;
+    bool mark_source_deleting(std::string_view source_uuid);
+    size_t remove_artifacts(const std::set<std::string>& uuids);
+    size_t remove_artifacts(const std::vector<std::string>& uuids);
+    bool mark_source_deleted(std::string_view source_uuid);
+    bool mark_source_missing(std::string_view source_uuid);
+    bool apply_delete_result(const ModelAssetDeletionResult& result);
+    std::optional<ArtifactLifecycleState> source_state(
+        std::string_view source_uuid) const;
     void remove(const std::set<std::string>& uuids);
     void upsert(PersistentArtifactEntry entry);
     bool reconcile(
@@ -74,6 +86,7 @@ private:
     void rebuild_reverse_dependencies();
     std::map<std::string, PersistentArtifactEntry> entries_;
     std::map<std::string, std::set<std::string>> dependents_by_uuid_;
+    std::map<std::string, ArtifactLifecycleState> source_states_;
 };
 
 } // namespace nexus::assets

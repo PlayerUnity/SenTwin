@@ -1,19 +1,44 @@
 #include "ModelImportService.h"
 
 #include "AssimpMeshImporter.h"
+#include "ModelTextureDependency.h"
+#include "../../core/Utf8Path.h"
+
+#include <assimp/Importer.hpp>
+#include <assimp/material.h>
+#include <assimp/scene.h>
 
 #include <algorithm>
 #include <array>
 #include <cwctype>
 #include <fstream>
+#include <iterator>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
 #include <system_error>
+#include <unordered_map>
 
 namespace {
 
 using namespace nexus::assets;
+
+std::string normalized_path_identity(
+    const std::filesystem::path& path) {
+    std::error_code error;
+    const std::filesystem::path absolute =
+        std::filesystem::absolute(path, error).lexically_normal();
+    std::string value = nexus::core::path_to_utf8(
+        error ? path.lexically_normal() : absolute);
+#ifdef _WIN32
+    std::transform(
+        value.begin(), value.end(), value.begin(),
+        [](unsigned char character) {
+            return static_cast<char>(std::tolower(character));
+        });
+#endif
+    return value;
+}
 
 bool files_are_identical(
     const std::filesystem::path& left,
@@ -180,6 +205,198 @@ bool copy_gltf_dependencies(
     return true;
 }
 
+struct FbxDependencyCopyResult {
+    std::vector<ImportMessage> messages;
+    size_t copied = 0;
+    size_t reused = 0;
+    size_t missing = 0;
+};
+
+std::vector<std::filesystem::path> fbx_texture_references(
+    const std::filesystem::path& source,
+    std::string& error_message) {
+    Assimp::Importer importer;
+    const aiScene* scene = importer.ReadFile(
+        nexus::core::path_to_utf8(source), 0);
+    if (!scene) {
+        error_message = importer.GetErrorString()
+            ? importer.GetErrorString()
+            : "Assimp returned no scene";
+        return {};
+    }
+
+    std::vector<std::filesystem::path> result;
+    std::set<std::string> identities;
+    for (unsigned int material_index = 0;
+         material_index < scene->mNumMaterials; ++material_index) {
+        const aiMaterial& material =
+            *scene->mMaterials[material_index];
+        for (int type_value = 0;
+             type_value <= static_cast<int>(AI_TEXTURE_TYPE_MAX);
+             ++type_value) {
+            const auto type =
+                static_cast<aiTextureType>(type_value);
+            const unsigned int count =
+                material.GetTextureCount(type);
+            for (unsigned int texture_index = 0;
+                 texture_index < count; ++texture_index) {
+                aiString path;
+                if (material.GetTexture(
+                        type, texture_index, &path) !=
+                    AI_SUCCESS)
+                    continue;
+                const std::string reference(path.C_Str(), path.length);
+                if (reference.empty() || reference.front() == '*' ||
+                    !identities.insert(reference).second)
+                    continue;
+                result.push_back(
+                    nexus::core::path_from_utf8(reference));
+            }
+        }
+    }
+    return result;
+}
+
+FbxDependencyCopyResult copy_fbx_dependencies(
+    const std::filesystem::path& source,
+    const std::filesystem::path& destination) {
+    FbxDependencyCopyResult result;
+    std::string discovery_error;
+    const std::vector<std::filesystem::path> references =
+        fbx_texture_references(source, discovery_error);
+    if (!discovery_error.empty()) {
+        result.messages.push_back({
+            ImportSeverity::Warning,
+            "ModelImport.FbxDependencyDiscoveryFailed",
+            "Cannot inspect FBX texture dependencies before import: " +
+                discovery_error,
+            {}});
+        return result;
+    }
+
+    std::unordered_map<std::string, std::filesystem::path>
+        destination_sources;
+    for (const std::filesystem::path& reference : references) {
+        if (!supported_model_texture_dependency(reference)) {
+            result.messages.push_back({
+                ImportSeverity::Warning,
+                "ModelImport.UnsupportedTextureDependency",
+                "FBX texture dependency uses an unsupported extension: " +
+                    nexus::core::path_to_utf8(reference),
+                {}});
+            continue;
+        }
+
+        std::filesystem::path resolved_source;
+        for (const std::filesystem::path& candidate :
+             model_texture_dependency_candidates(
+                 source, reference)) {
+            std::error_code exists_error;
+            if (std::filesystem::is_regular_file(
+                    candidate, exists_error)) {
+                resolved_source = candidate;
+                break;
+            }
+        }
+        if (resolved_source.empty()) {
+            ++result.missing;
+            result.messages.push_back({
+                ImportSeverity::Warning,
+                "ModelImport.FbxTextureMissing",
+                "FBX texture dependency is missing; the corresponding "
+                "default texture will be used: " +
+                    nexus::core::path_to_utf8(reference),
+                {}});
+            continue;
+        }
+
+        const std::filesystem::path dependency_destination =
+            project_model_texture_dependency_path(
+                destination, reference);
+        if (dependency_destination.empty()) continue;
+        const std::string destination_identity =
+            normalized_path_identity(dependency_destination);
+        const auto previous =
+            destination_sources.find(destination_identity);
+        if (previous != destination_sources.end() &&
+            previous->second != resolved_source) {
+            std::error_code compare_error;
+            if (!files_are_identical(
+                    previous->second, resolved_source,
+                    compare_error)) {
+                result.messages.push_back({
+                    ImportSeverity::Warning,
+                    "ModelImport.FbxTextureNameConflict",
+                    "Two FBX texture references resolve to the same Project "
+                    "dependency path with different content; the first one "
+                    "is preserved: " +
+                        nexus::core::path_to_utf8(
+                            dependency_destination),
+                    {}});
+                continue;
+            }
+        } else {
+            destination_sources.emplace(
+                destination_identity, resolved_source);
+        }
+
+        std::error_code filesystem_error;
+        bool same_file = std::filesystem::equivalent(
+            resolved_source, dependency_destination,
+            filesystem_error);
+        if (filesystem_error) {
+            filesystem_error.clear();
+            same_file = false;
+        }
+        if (same_file) {
+            ++result.reused;
+            continue;
+        }
+
+        if (std::filesystem::exists(
+                dependency_destination, filesystem_error)) {
+            filesystem_error.clear();
+            if (files_are_identical(
+                    resolved_source, dependency_destination,
+                    filesystem_error)) {
+                ++result.reused;
+                continue;
+            }
+            filesystem_error.clear();
+        }
+        std::filesystem::create_directories(
+            dependency_destination.parent_path(),
+            filesystem_error);
+        if (!filesystem_error) {
+            std::filesystem::copy_file(
+                resolved_source, dependency_destination,
+                std::filesystem::copy_options::overwrite_existing,
+                filesystem_error);
+        }
+        if (filesystem_error) {
+            result.messages.push_back({
+                ImportSeverity::Warning,
+                "ModelImport.FbxTextureCopyFailed",
+                "Cannot copy FBX texture dependency '" +
+                    nexus::core::path_to_utf8(resolved_source) +
+                    "' to Project: " + filesystem_error.message() +
+                    ". The default texture will be used if the original "
+                    "path is unavailable.",
+                {}});
+            continue;
+        }
+        ++result.copied;
+        result.messages.push_back({
+            ImportSeverity::Info,
+            "ModelImport.FbxTextureCopied",
+            "FBX texture dependency copied into Project: " +
+                nexus::core::path_to_utf8(
+                    dependency_destination),
+            {}});
+    }
+    return result;
+}
+
 } // namespace
 
 namespace nexus::assets {
@@ -304,6 +521,12 @@ ModelImportServiceResult ModelImportService::import_model(
         result.source_copied = true;
     }
 
+    FbxDependencyCopyResult fbx_dependencies;
+    if (format == ModelSourceFormat::Fbx) {
+        fbx_dependencies =
+            copy_fbx_dependencies(request.source_path, destination);
+    }
+
     std::string dependency_error;
     if (!copy_gltf_dependencies(
             request.source_path, destination, dependency_error)) {
@@ -315,6 +538,24 @@ ModelImportServiceResult ModelImportService::import_model(
     }
 
     result.import_result = importer->import(destination, request.settings);
+    result.import_result.messages.insert(
+        result.import_result.messages.end(),
+        std::make_move_iterator(
+            fbx_dependencies.messages.begin()),
+        std::make_move_iterator(
+            fbx_dependencies.messages.end()));
+    if (format == ModelSourceFormat::Fbx) {
+        result.import_result.add_message(
+            ImportSeverity::Info,
+            "ModelImport.FbxDependencySummary",
+            "FBX texture dependencies: " +
+                std::to_string(fbx_dependencies.copied) +
+                " copied, " +
+                std::to_string(fbx_dependencies.reused) +
+                " unchanged, " +
+                std::to_string(fbx_dependencies.missing) +
+                " missing");
+    }
     if (!result.import_result.success && result.source_copied) {
         std::error_code cleanup_error;
         std::filesystem::remove(destination, cleanup_error);

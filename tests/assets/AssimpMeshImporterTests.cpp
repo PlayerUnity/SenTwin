@@ -1,11 +1,22 @@
 #include "../../src/assets/import/AssimpMeshImporter.h"
 #include "../../src/assets/import/ModelImportService.h"
+#include "../../src/assets/import/ModelTextureDependency.h"
 #include "../../src/assets/texture/TextureMipGenerator.h"
 
+#include <assimp/Exporter.hpp>
+#include <assimp/material.h>
+#include <assimp/scene.h>
+
+#include <glm/geometric.hpp>
+
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <regex>
+#include <sstream>
 
 namespace {
 
@@ -21,6 +32,90 @@ bool require(bool condition, const char* message) {
     return true;
 }
 
+const glm::vec2* uv_at_position(
+    const nexus::assets::MeshAsset& mesh,
+    const glm::vec3& expected) {
+    for (size_t index = 0;
+         index < mesh.geometry.vertices.positions.size(); ++index) {
+        const glm::vec3& position =
+            mesh.geometry.vertices.positions[index];
+        if (glm::length(position - expected) < 0.001f &&
+            index < mesh.geometry.vertices.texcoord0.size()) {
+            return &mesh.geometry.vertices.texcoord0[index];
+        }
+    }
+    return nullptr;
+}
+
+bool write_fbx_unit_fixture(
+    const std::filesystem::path& path,
+    double unit_scale_factor) {
+    aiScene scene;
+    scene.mRootNode = new aiNode("Root");
+    scene.mNumMaterials = 1;
+    scene.mMaterials = new aiMaterial*[1];
+    scene.mMaterials[0] = new aiMaterial();
+    scene.mNumMeshes = 1;
+    scene.mMeshes = new aiMesh*[1];
+    scene.mMeshes[0] = new aiMesh();
+    aiMesh& mesh = *scene.mMeshes[0];
+    mesh.mName = aiString("OneUnitTriangle");
+    mesh.mPrimitiveTypes = aiPrimitiveType_TRIANGLE;
+    mesh.mMaterialIndex = 0;
+    mesh.mNumVertices = 3;
+    mesh.mVertices = new aiVector3D[3]{
+        {0.0f, 0.0f, 0.0f},
+        {1.0f, 0.0f, 0.0f},
+        {0.0f, 1.0f, 0.0f}};
+    mesh.mNumFaces = 1;
+    mesh.mFaces = new aiFace[1];
+    mesh.mFaces[0].mNumIndices = 3;
+    mesh.mFaces[0].mIndices =
+        new unsigned int[3]{0, 1, 2};
+    scene.mRootNode->mNumMeshes = 1;
+    scene.mRootNode->mMeshes =
+        new unsigned int[1]{0};
+
+    Assimp::Exporter exporter;
+    if (exporter.Export(
+            &scene, "fbxa", path.string()) != AI_SUCCESS) {
+        std::cerr << "Cannot export FBX unit fixture: "
+                  << exporter.GetErrorString() << '\n';
+        return false;
+    }
+
+    std::ifstream input(path, std::ios::binary);
+    std::ostringstream stream;
+    stream << input.rdbuf();
+    std::string text = stream.str();
+    const std::regex unit_scale_pattern(
+        R"(P: "UnitScaleFactor", "double", "Number", "",[^\r\n]+)");
+    const std::string replacement =
+        "P: \"UnitScaleFactor\", \"double\", \"Number\", \"\"," +
+        std::to_string(unit_scale_factor);
+    const std::string patched =
+        std::regex_replace(
+            text, unit_scale_pattern, replacement);
+    if (patched == text) {
+        std::cerr << "Cannot patch FBX UnitScaleFactor fixture\n";
+        return false;
+    }
+    std::ofstream output(
+        path, std::ios::binary | std::ios::trunc);
+    output.write(
+        patched.data(),
+        static_cast<std::streamsize>(patched.size()));
+    return output.good();
+}
+
+float maximum_bounds_extent(
+    const nexus::assets::ModelImportResult& result) {
+    if (!result.model || !result.model->bounds.valid())
+        return 0.0f;
+    const glm::vec3 extent = result.model->bounds.size();
+    return std::max({extent.x, extent.y, extent.z});
+}
+
 } // namespace
 
 int main() {
@@ -33,9 +128,36 @@ int main() {
 
     const std::filesystem::path material_path = directory / "triangle.mtl";
     const std::filesystem::path model_path = directory / "triangle.obj";
+    const std::filesystem::path image_path = directory / "pixel.ppm";
+    const std::filesystem::path opacity_path =
+        directory / "opacity.ppm";
+    {
+        std::ofstream image(image_path, std::ios::binary);
+        image << "P6\n1 1\n255\n";
+        const char pixel[3] = {
+            static_cast<char>(255),
+            static_cast<char>(128),
+            static_cast<char>(64)};
+        image.write(pixel, sizeof(pixel));
+    }
+    {
+        std::ofstream image(opacity_path, std::ios::binary);
+        image << "P6\n1 1\n255\n";
+        const char pixel[3] = {
+            static_cast<char>(128),
+            static_cast<char>(128),
+            static_cast<char>(128)};
+        image.write(pixel, sizeof(pixel));
+    }
     {
         std::ofstream material(material_path);
-        material << "newmtl RedMaterial\nKd 1.0 0.0 0.0\nNs 32.0\n";
+        material << "newmtl RedMaterial\n"
+                    "Kd 1.0 0.0 0.0\n"
+                    "Ns 32.0\n"
+                    "map_Kd pixel.ppm\n"
+                    "map_Bump pixel.ppm\n"
+                    "map_Ke pixel.ppm\n"
+                    "map_d opacity.ppm\n";
     }
     {
         std::ofstream model(model_path);
@@ -57,6 +179,46 @@ int main() {
     nexus::assets::AssimpMeshImporter importer;
     nexus::assets::MeshImportSettings settings;
     settings.max_triangles_per_chunk = 1;
+
+    const std::filesystem::path meter_fbx =
+        directory / "meter-unit.fbx";
+    const std::filesystem::path centimeter_fbx =
+        directory / "centimeter-unit.fbx";
+    if (!require(
+            write_fbx_unit_fixture(meter_fbx, 100.0),
+            "Cannot create meter FBX fixture") ||
+        !require(
+            write_fbx_unit_fixture(centimeter_fbx, 1.0),
+            "Cannot create centimeter FBX fixture")) {
+        return 1;
+    }
+    const nexus::assets::ModelImportResult meter_result =
+        importer.import(meter_fbx, settings);
+    const nexus::assets::ModelImportResult centimeter_result =
+        importer.import(centimeter_fbx, settings);
+    bool passed = true;
+    passed &= require(
+        meter_result.success,
+        "Meter-unit FBX import failed");
+    passed &= require(
+        centimeter_result.success,
+        "Centimeter-unit FBX import failed");
+    const float meter_extent =
+        maximum_bounds_extent(meter_result);
+    const float centimeter_extent =
+        maximum_bounds_extent(centimeter_result);
+    if (!approximately_equal(meter_extent, 1.0f) ||
+        !approximately_equal(centimeter_extent, 0.01f)) {
+        std::cerr << "FBX unit extents: meter=" << meter_extent
+                  << " centimeter=" << centimeter_extent << '\n';
+    }
+    passed &= require(
+        approximately_equal(meter_extent, 1.0f),
+        "FBX meter UnitScaleFactor was applied more than once");
+    passed &= require(
+        approximately_equal(centimeter_extent, 0.01f),
+        "FBX centimeter UnitScaleFactor was not converted to meters");
+
     const nexus::assets::ModelImportResult first = importer.import(model_path, settings);
     if (!first.success) {
         for (const auto& message : first.messages) {
@@ -65,7 +227,26 @@ int main() {
         return 1;
     }
 
-    bool passed = true;
+    const std::filesystem::path project_model =
+        directory / "assets/models/heart.fbx";
+    const std::filesystem::path project_texture =
+        nexus::assets::project_model_texture_dependency_path(
+            project_model,
+            std::filesystem::path("../TEX/heart_Diffuse.tga"));
+    passed &= require(
+        project_texture ==
+            directory /
+                "assets/models/heart.fbm/TEX/heart_Diffuse.tga",
+        "FBX Project texture dependency path is not stable");
+    const auto texture_candidates =
+        nexus::assets::model_texture_dependency_candidates(
+            project_model,
+            std::filesystem::path("../TEX/heart_Diffuse.tga"));
+    passed &= require(
+        std::find(
+            texture_candidates.begin(), texture_candidates.end(),
+            project_texture) != texture_candidates.end(),
+        "FBX Project .fbm fallback path is not searched");
     nexus::assets::TextureAsset mip_texture;
     mip_texture.handle.uuid = "test-texture";
     mip_texture.name = "Mip Test";
@@ -93,6 +274,15 @@ int main() {
         "Expected four positions");
     passed &= require(first.meshes[0]->geometry.indices.size() == 6,
         "Expected six indices");
+    if (const glm::vec2* uv = uv_at_position(
+            *first.meshes[0], glm::vec3(0.0f))) {
+        passed &= require(
+            approximately_equal(uv->x, 0.0f) &&
+                approximately_equal(uv->y, 1.0f),
+            "OBJ UV origin was not converted to the Vulkan image convention");
+    } else {
+        passed &= require(false, "Cannot locate OBJ UV test vertex");
+    }
     passed &= require(first.meshes[0]->chunks.size() == 2,
         "Expected one Mesh Chunk per triangle with the test threshold");
     if (first.meshes[0]->chunks.size() == 2) {
@@ -123,7 +313,245 @@ int main() {
             approximately_equal(color.g, 0.0f) &&
             approximately_equal(color.b, 0.0f),
             "OBJ diffuse color was not mapped to Nexus base color");
+        const auto& material = *first.materials.back();
+        const auto* base = material.texture(
+            nexus::assets::MaterialTextureSemantic::BaseColor);
+        const auto* normal = material.texture(
+            nexus::assets::MaterialTextureSemantic::Normal);
+        const auto* height = material.texture(
+            nexus::assets::MaterialTextureSemantic::Height);
+        const auto* emissive = material.texture(
+            nexus::assets::MaterialTextureSemantic::Emissive);
+        passed &= require(
+            base && (normal || height) && emissive &&
+                material.alpha_mode ==
+                    nexus::assets::AlphaMode::Blend,
+            "OBJ/MTL diffuse, bump or emissive texture mapping failed");
+        if (base) {
+            const auto combined = std::find_if(
+                first.textures.begin(), first.textures.end(),
+                [&](const auto& texture) {
+                    return texture &&
+                        texture->handle == base->texture_ref;
+                });
+            passed &= require(
+                combined != first.textures.end() &&
+                    (*combined)->data.size() >= 4 &&
+                    std::to_integer<uint8_t>((*combined)->data[3]) ==
+                        128,
+                "OBJ/MTL map_d was not merged into Base Color alpha");
+        }
     }
+
+    const std::filesystem::path gltf_path = directory / "pbr.gltf";
+    const std::filesystem::path gltf_buffer_path = directory / "pbr.bin";
+    {
+        const float positions[] = {
+            0.0f, 0.0f, 0.0f,
+            1.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f};
+        const float texcoords[] = {
+            0.0f, 0.0f,
+            1.0f, 0.0f,
+            0.0f, 1.0f};
+        const uint16_t indices[] = {0, 1, 2};
+        std::ofstream binary(gltf_buffer_path, std::ios::binary);
+        binary.write(
+            reinterpret_cast<const char*>(positions),
+            sizeof(positions));
+        binary.write(
+            reinterpret_cast<const char*>(texcoords),
+            sizeof(texcoords));
+        binary.write(
+            reinterpret_cast<const char*>(indices),
+            sizeof(indices));
+    }
+    {
+        std::ofstream gltf(gltf_path);
+        gltf << R"({
+  "asset":{"version":"2.0"},
+  "scene":0,
+  "scenes":[{"nodes":[0]}],
+  "nodes":[{"mesh":0}],
+  "buffers":[{"uri":"pbr.bin","byteLength":66}],
+  "bufferViews":[
+    {"buffer":0,"byteOffset":0,"byteLength":36,"target":34962},
+    {"buffer":0,"byteOffset":36,"byteLength":24,"target":34962},
+    {"buffer":0,"byteOffset":60,"byteLength":6,"target":34963}
+  ],
+  "accessors":[
+    {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+     "min":[0,0,0],"max":[1,1,0]},
+    {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},
+    {"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}
+  ],
+  "images":[{"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII="}],
+  "samplers":[{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":33071}],
+  "textures":[{"sampler":0,"source":0}],
+  "materials":[{
+    "pbrMetallicRoughness":{
+      "baseColorTexture":{"index":0},
+      "metallicRoughnessTexture":{"index":0},
+      "metallicFactor":0.8,
+      "roughnessFactor":0.3
+    },
+    "normalTexture":{"index":0,"scale":0.5},
+    "occlusionTexture":{"index":0,"strength":0.4},
+    "emissiveTexture":{"index":0},
+    "emissiveFactor":[1,1,1]
+  }],
+  "meshes":[{"primitives":[{
+    "attributes":{"POSITION":0,"TEXCOORD_0":1},
+    "indices":2,
+    "material":0
+  }]}]
+})";
+    }
+    const nexus::assets::ModelImportResult gltf_result =
+        importer.import(gltf_path, settings);
+    passed &= require(
+        gltf_result.success && !gltf_result.materials.empty(),
+        "glTF PBR material import failed");
+    if (gltf_result.success && !gltf_result.materials.empty()) {
+        const auto& material = *gltf_result.materials.front();
+        const auto* base = material.texture(
+            nexus::assets::MaterialTextureSemantic::BaseColor);
+        const auto* normal = material.texture(
+            nexus::assets::MaterialTextureSemantic::Normal);
+        const auto* packed = material.texture(
+            nexus::assets::MaterialTextureSemantic::MetallicRoughness);
+        const auto* occlusion = material.texture(
+            nexus::assets::MaterialTextureSemantic::Occlusion);
+        const auto* emissive = material.texture(
+            nexus::assets::MaterialTextureSemantic::Emissive);
+        passed &= require(
+            base && normal && packed && occlusion && emissive,
+            "glTF PBR texture semantics were not mapped completely");
+        if (packed) {
+            passed &= require(
+                packed->channels.green ==
+                    nexus::assets::TextureComponent::Green &&
+                packed->channels.blue ==
+                    nexus::assets::TextureComponent::Blue,
+                "glTF Metallic-Roughness channel mapping is invalid");
+        }
+        const bool strength_mapped =
+            approximately_equal(material.normal_scale, 0.5f) &&
+            approximately_equal(material.occlusion_strength, 0.4f);
+        if (!strength_mapped) {
+            std::cerr << "normalScale=" << material.normal_scale
+                      << " occlusionStrength="
+                      << material.occlusion_strength << '\n';
+        }
+        passed &= require(
+            strength_mapped,
+            "glTF Normal scale or Occlusion strength was not mapped");
+        for (const auto& texture : gltf_result.textures) {
+            if (!texture) continue;
+            const bool color =
+                texture->usage ==
+                    nexus::assets::TextureUsage::Color ||
+                texture->usage ==
+                    nexus::assets::TextureUsage::Emissive;
+            passed &= require(
+                color
+                    ? texture->color_space ==
+                        nexus::assets::ColorSpace::Srgb
+                    : texture->color_space ==
+                        nexus::assets::ColorSpace::Linear,
+                "glTF texture color space does not match its semantic");
+            passed &= require(
+                texture->sampler.mag_filter ==
+                    nexus::assets::TextureFilter::Linear &&
+                texture->sampler.min_filter ==
+                    nexus::assets::TextureFilter::Linear &&
+                texture->sampler.mip_filter ==
+                    nexus::assets::TextureFilter::Linear &&
+                texture->sampler.address_u ==
+                    nexus::assets::TextureAddressMode::Repeat &&
+                texture->sampler.address_v ==
+                    nexus::assets::TextureAddressMode::ClampToEdge,
+                "glTF sampler filter or wrap mode was not preserved");
+        }
+        if (!gltf_result.meshes.empty()) {
+            if (const glm::vec2* uv = uv_at_position(
+                    *gltf_result.meshes.front(), glm::vec3(0.0f))) {
+                if (!approximately_equal(uv->x, 0.0f) ||
+                    !approximately_equal(uv->y, 0.0f)) {
+                    std::cerr << "glTF test UV=(" << uv->x << ", "
+                              << uv->y << ")\n";
+                }
+                passed &= require(
+                    approximately_equal(uv->x, 0.0f) &&
+                        approximately_equal(uv->y, 0.0f),
+                    "glTF UV was incorrectly flipped during import");
+            } else {
+                passed &= require(
+                    false, "Cannot locate glTF UV test vertex");
+            }
+        }
+    }
+
+    const std::filesystem::path glb_path = directory / "pbr.glb";
+    {
+        std::ifstream json_input(gltf_path);
+        std::string json_text(
+            (std::istreambuf_iterator<char>(json_input)),
+            std::istreambuf_iterator<char>());
+        const std::string external_buffer =
+            R"("buffers":[{"uri":"pbr.bin","byteLength":66}])";
+        const std::string embedded_buffer =
+            R"("buffers":[{"byteLength":66}])";
+        const size_t buffer_position =
+            json_text.find(external_buffer);
+        if (buffer_position != std::string::npos) {
+            json_text.replace(
+                buffer_position,
+                external_buffer.size(),
+                embedded_buffer);
+        }
+        while (json_text.size() % 4 != 0) json_text.push_back(' ');
+        std::ifstream binary_input(
+            gltf_buffer_path, std::ios::binary);
+        std::vector<char> binary(
+            (std::istreambuf_iterator<char>(binary_input)),
+            std::istreambuf_iterator<char>());
+        while (binary.size() % 4 != 0) binary.push_back('\0');
+        const uint32_t total_length = static_cast<uint32_t>(
+            12 + 8 + json_text.size() + 8 + binary.size());
+        const auto write_u32 = [](std::ofstream& output, uint32_t value) {
+            output.write(
+                reinterpret_cast<const char*>(&value),
+                sizeof(value));
+        };
+        std::ofstream glb(glb_path, std::ios::binary);
+        write_u32(glb, 0x46546c67u);
+        write_u32(glb, 2);
+        write_u32(glb, total_length);
+        write_u32(glb, static_cast<uint32_t>(json_text.size()));
+        write_u32(glb, 0x4e4f534au);
+        glb.write(json_text.data(), json_text.size());
+        write_u32(glb, static_cast<uint32_t>(binary.size()));
+        write_u32(glb, 0x004e4942u);
+        glb.write(binary.data(), binary.size());
+    }
+    const nexus::assets::ModelImportResult glb_result =
+        importer.import(glb_path, settings);
+    passed &= require(
+        glb_result.success &&
+            glb_result.source_format ==
+                nexus::assets::ModelSourceFormat::Glb &&
+            !glb_result.materials.empty() &&
+            glb_result.materials.front()->texture(
+                nexus::assets::MaterialTextureSemantic::
+                    MetallicRoughness) &&
+            approximately_equal(
+                glb_result.materials.front()->normal_scale,
+                0.5f) &&
+            approximately_equal(
+                glb_result.materials.front()->occlusion_strength,
+                0.4f),
+        "GLB PBR texture semantics or metadata were not restored");
 
     const nexus::assets::ModelImportResult second = importer.import(model_path, settings);
     passed &= require(second.success, "Repeated import failed");

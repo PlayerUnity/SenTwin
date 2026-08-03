@@ -160,6 +160,45 @@ int main() {
         !registry.uuid_for_relative_path("materials/Red.nmat").has_value(),
         "Removing an asset did not clear both indexes");
 
+    AssetRegistry mutation_registry;
+    const auto movable =
+        material_entry("uuid-move", "materials/Before.nmat");
+    passed &= require(
+        mutation_registry.apply_created(movable, &error) ==
+            AssetRegistrationResult::Added,
+        "apply_created did not add an Asset");
+    auto moved_entry = movable;
+    moved_entry.relative_path = "archive/After.nmat";
+    passed &= require(
+        mutation_registry.apply_moved(moved_entry, &error) ==
+            AssetRegistrationResult::Updated &&
+        mutation_registry.find_by_path("materials/Before.nmat") == nullptr &&
+        mutation_registry.find_by_path("archive/After.nmat") != nullptr &&
+        mutation_registry.validate_indices(&error),
+        "apply_moved did not atomically update both indexes");
+    mutation_registry.apply_created(
+        material_entry("uuid-owner", "materials/Occupied.nmat"));
+    auto conflicting_move = moved_entry;
+    conflicting_move.relative_path = "materials/Occupied.nmat";
+    passed &= require(
+        mutation_registry.apply_moved(conflicting_move, &error) ==
+            AssetRegistrationResult::DuplicatePath &&
+        mutation_registry.find_by_path("archive/After.nmat") != nullptr &&
+        mutation_registry.validate_indices(&error),
+        "Rejected move corrupted the UUID/path indexes");
+    passed &= require(
+        mutation_registry.mark_missing("uuid-move") &&
+        mutation_registry.find_by_uuid("uuid-move")->missing &&
+        mutation_registry.find_by_path("archive/After.nmat")->missing,
+        "mark_missing did not preserve one shared indexed entry");
+    passed &= require(
+        mutation_registry.remove_uuid("uuid-move") &&
+        !mutation_registry.contains_path("archive/After.nmat") &&
+        mutation_registry.remove_path("materials/Occupied.nmat") &&
+        mutation_registry.empty() &&
+        mutation_registry.validate_indices(&error),
+        "Incremental removal left a UUID or path index dangling");
+
     AssetRegistry previous_registry;
     AssetRegistry current_registry;
     AssetRegistryEntry unchanged = material_entry("uuid-unchanged", "materials/Unchanged.nmat");

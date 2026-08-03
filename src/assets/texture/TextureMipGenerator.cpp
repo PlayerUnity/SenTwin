@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <glm/geometric.hpp>
+#include <glm/vec3.hpp>
 
 namespace nexus::assets {
 namespace {
@@ -52,6 +54,7 @@ bool generate_texture_mips(TextureAsset& texture, std::string* error) {
     uint32_t height = texture.height;
     uint64_t offset = 0;
     const bool srgb = texture.format == PixelFormat::Rgba8Srgb;
+    const bool normal_map = texture.usage == TextureUsage::Normal;
     levels.push_back({width, height, 1, 0, 0, 0,
         static_cast<uint64_t>(width) * height * 4});
 
@@ -68,6 +71,7 @@ bool generate_texture_mips(TextureAsset& texture, std::string* error) {
         for (uint32_t y = 0; y < next_height; ++y) {
             for (uint32_t x = 0; x < next_width; ++x) {
                 float sum[4]{};
+                glm::vec3 normal_sum(0.0f);
                 uint32_t samples = 0;
                 for (uint32_t oy = 0; oy < 2; ++oy) {
                     for (uint32_t ox = 0; ox < 2; ++ox) {
@@ -81,11 +85,35 @@ bool generate_texture_mips(TextureAsset& texture, std::string* error) {
                             if (srgb && channel < 3) value = srgb_to_linear(value);
                             sum[channel] += value;
                         }
+                        if (normal_map) {
+                            normal_sum += glm::vec3(
+                                source[pixel] / 127.5f - 1.0f,
+                                source[pixel + 1] / 127.5f - 1.0f,
+                                source[pixel + 2] / 127.5f - 1.0f);
+                        }
                         ++samples;
                     }
                 }
                 const size_t target =
                     (static_cast<size_t>(y) * next_width + x) * 4;
+                if (normal_map) {
+                    const float length_squared =
+                        glm::dot(normal_sum, normal_sum);
+                    const glm::vec3 filtered = length_squared > 1.0e-12f
+                        ? glm::normalize(normal_sum)
+                        : glm::vec3(0.0f, 0.0f, 1.0f);
+                    for (uint32_t channel = 0; channel < 3; ++channel) {
+                        destination[target + channel] = static_cast<uint8_t>(
+                            std::clamp(std::lround(
+                                (filtered[channel] * 0.5f + 0.5f) * 255.0f),
+                                0l, 255l));
+                    }
+                    destination[target + 3] = static_cast<uint8_t>(
+                        std::clamp(std::lround(
+                            sum[3] / static_cast<float>(samples) * 255.0f),
+                            0l, 255l));
+                    continue;
+                }
                 for (uint32_t channel = 0; channel < 4; ++channel) {
                     float value = sum[channel] / static_cast<float>(samples);
                     if (srgb && channel < 3) value = linear_to_srgb(value);
