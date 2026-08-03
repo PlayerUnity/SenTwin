@@ -1,12 +1,13 @@
 # Build directories
-build/
-out/
-Debug/
-Release/
-RelWithDebInfo/
-MinSizeRel/
-x64/
-x86/
+/build/
+/build-verify*/
+/out/
+/Debug/
+/Release/
+/RelWithDebInfo/
+/MinSizeRel/
+/x64/
+/x86/
 
 # CMake generated files
 CMakeFiles/
@@ -16,7 +17,7 @@ compile_commands.json
 cmake-build-*/
 
 # Visual Studio
-.vs/
+/.vs/
 *.suo
 *.user
 *.vcxproj.user
@@ -32,7 +33,13 @@ cmake-build-*/
 *.exp
 
 # vcpkg generated dependencies
-vcpkg_installed/
+/vcpkg_installed/
+
+# Engine generated cache and imported Artifacts
+/Library/
+
+# Codex/local tooling temporary files
+/.codex-temp/
 
 # Logs and temporary files
 *.log
