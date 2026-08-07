@@ -37,6 +37,7 @@ cmake-build-*/
 
 # Engine generated cache and imported Artifacts
 /Library/
+/NexusEditor-*-windows-x64.zip
 
 # Codex/local tooling temporary files
 /.codex-temp/
