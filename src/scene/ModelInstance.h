@@ -53,8 +53,28 @@ struct ModelInstanceNode {
     std::vector<uint32_t> children;
     glm::mat4 local_transform{1.0f};
     glm::mat4 world_transform{1.0f};
+    Aabb local_bounds;
+    Aabb world_bounds;
+    Aabb hierarchy_world_bounds;
+    bool transform_dirty = true;
+    bool world_transform_dirty = true;
+    bool bounds_dirty = true;
+    uint64_t transform_generation = 1;
+    uint64_t world_transform_generation = 1;
+    uint64_t bounds_generation = 1;
     std::string source_node_path;
     std::vector<ModelInstanceMeshBinding> meshes;
+
+    void mark_transform_dirty() {
+        transform_dirty = true;
+        world_transform_dirty = true;
+        bounds_dirty = true;
+    }
+    void mark_bounds_dirty() { bounds_dirty = true; }
+
+private:
+    friend class ModelInstance;
+    glm::mat4 cached_local_transform{1.0f};
 };
 
 struct ModelInstanceCreateInfo {
@@ -77,13 +97,25 @@ public:
         std::string* error = nullptr);
     std::unique_ptr<ModelInstance> clone(std::string name) const;
 
-    void update_world_transforms();
+    bool update_world_transforms();
+    const std::vector<uint32_t>& last_updated_nodes() const {
+        return last_updated_nodes_;
+    }
+    uint64_t update_generation() const { return update_generation_; }
 
     const AssetHandle& model_ref() const { return model_ref_; }
     const std::string& name() const { return name_; }
-    void set_name(std::string name) { name_ = std::move(name); }
+    void set_name(std::string name) {
+        if (name_ == name) return;
+        name_ = std::move(name);
+        ++update_generation_;
+    }
     bool active() const { return active_; }
-    void set_active(bool active) { active_ = active; }
+    void set_active(bool active) {
+        if (active_ == active) return;
+        active_ = active;
+        ++update_generation_;
+    }
     bool runtime_detached() const { return runtime_detached_; }
     void set_runtime_detached(bool detached) {
         runtime_detached_ = detached;
@@ -104,6 +136,9 @@ public:
     const std::vector<ModelInstanceNode>& nodes() const { return nodes_; }
     const ModelInstanceMaterial& material(
         const AssetHandle& material_ref) const;
+    const std::unordered_map<std::string, ModelInstanceMaterial>& materials() const {
+        return materials_;
+    }
     const std::vector<std::shared_ptr<nexus::assets::TextureAsset>>& textures() const {
         return textures_;
     }
@@ -140,9 +175,13 @@ private:
     GameObjectId requested_parent_id_;
     bool requested_transform_is_local_ = false;
     Transform transform_;
+    glm::mat4 cached_instance_transform_{1.0f};
+    bool instance_transform_initialized_ = false;
     uint32_t root_node_ = nexus::assets::kInvalidModelNodeIndex;
     std::vector<ModelInstanceNode> nodes_;
     std::unordered_map<std::string, ModelInstanceMaterial> materials_;
     std::vector<std::shared_ptr<nexus::assets::TextureAsset>> textures_;
     ModelInitialCoverage initial_coverage_;
+    std::vector<uint32_t> last_updated_nodes_;
+    uint64_t update_generation_ = 1;
 };

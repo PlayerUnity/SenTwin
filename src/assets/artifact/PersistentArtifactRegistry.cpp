@@ -2,6 +2,7 @@
 #include "../../core/Utf8Path.h"
 #include "ArtifactHeader.h"
 #include "ModelArtifact.h"
+#include "ModelContainerArtifact.h"
 #include "../import/ModelSourceMeta.h"
 
 #include <fstream>
@@ -165,15 +166,19 @@ void PersistentArtifactRegistry::update_model_import(
             ArtifactLifecycleState::Valid};
     };
     std::vector<std::string> model_dependencies;
-    for (const AssetHandle& ref : result.model->mesh_refs)
+    if (meta.model_artifact_version <
+        kModelContainerArtifactFormatVersion)
+      for (const AssetHandle& ref : result.model->mesh_refs)
         model_dependencies.push_back(ref.uuid);
     for (const AssetHandle& ref : result.model->material_refs)
         model_dependencies.push_back(ref.uuid);
     add(result.model->handle, AssetType::Model,
         std::filesystem::path("models") /
             (result.model->handle.uuid + ".nmodel"),
-        std::move(model_dependencies));
-    for (const auto& mesh : result.meshes) {
+        std::move(model_dependencies), meta.model_artifact_version);
+    if (meta.model_artifact_version <
+        kModelContainerArtifactFormatVersion)
+      for (const auto& mesh : result.meshes) {
         std::vector<std::string> dependencies;
         for (const SubMesh& submesh : mesh->submeshes)
             if (submesh.material_ref.valid())
@@ -182,7 +187,7 @@ void PersistentArtifactRegistry::update_model_import(
             std::filesystem::path("meshes") /
                 (mesh->handle.uuid + ".nmesh"),
             std::move(dependencies), kMeshArtifactFormatVersion);
-    }
+      }
     for (const auto& material : result.materials)
         add(material->handle, AssetType::Material,
             std::filesystem::path("materials") /
@@ -431,12 +436,22 @@ bool PersistentArtifactRegistry::repair_from_disk(
             entry.dependencies.clear();
             std::string read_error;
             if (entry.type == AssetType::Model) {
-                ModelAsset asset;
-                if (ModelArtifactReader::read(item.path(), asset, &read_error)) {
-                    for (const auto& ref : asset.mesh_refs)
-                        entry.dependencies.push_back(ref.uuid);
-                    for (const auto& ref : asset.material_refs)
-                        entry.dependencies.push_back(ref.uuid);
+                if (identity.header.format_version ==
+                    kModelContainerArtifactFormatVersion) {
+                    ModelContainerIndex container;
+                    if (ModelContainerIndexReader::read(
+                            item.path(), container, &read_error))
+                        for (const auto& ref : container.material_refs)
+                            entry.dependencies.push_back(ref.uuid);
+                } else {
+                    ModelAsset asset;
+                    if (ModelArtifactReader::read(
+                            item.path(), asset, &read_error)) {
+                        for (const auto& ref : asset.mesh_refs)
+                            entry.dependencies.push_back(ref.uuid);
+                        for (const auto& ref : asset.material_refs)
+                            entry.dependencies.push_back(ref.uuid);
+                    }
                 }
             } else if (entry.type == AssetType::Mesh) {
                 MeshAsset asset;

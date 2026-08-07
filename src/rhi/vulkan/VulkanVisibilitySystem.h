@@ -64,9 +64,11 @@ struct VulkanVisibilityViewInput {
 
 struct VisibleChunkDraw {
     GameObjectId game_object_id;
+    RenderProxySelectionId selection_id;
     const ModelInstance* instance = nullptr;
-    const ModelInstanceNode* node = nullptr;
-    const ModelInstanceMeshBinding* binding = nullptr;
+    uint32_t node_index = kInvalidRenderProxyNodeIndex;
+    glm::mat4 transform{1.0f};
+    std::shared_ptr<GpuMesh> gpu_mesh;
     size_t chunk = 0;
     size_t lod = 0;
     Aabb world_bounds;
@@ -75,9 +77,11 @@ struct VisibleChunkDraw {
 
 struct VisibleLegacyModelDraw {
     GameObjectId game_object_id;
+    RenderProxySelectionId selection_id;
     const ModelInstance* instance = nullptr;
-    const ModelInstanceNode* node = nullptr;
-    const ModelInstanceMeshBinding* binding = nullptr;
+    uint32_t node_index = kInvalidRenderProxyNodeIndex;
+    glm::mat4 transform{1.0f};
+    std::shared_ptr<GpuMesh> gpu_mesh;
     bool selected = false;
 };
 

@@ -54,6 +54,8 @@ void VulkanApp::main_loop() {
     }
 
     if (renderer_) {
+        renderer_->prepare_shutdown_ui();
+        draw_frame();
         renderer_->wait_idle();
     }
 }

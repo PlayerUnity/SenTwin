@@ -53,6 +53,21 @@ GpuMeshChunk resident_chunk() {
 
 int main() {
     bool passed = true;
+
+    passed &= require(
+        !transform_reverses_winding(glm::mat4(1.0f)),
+        "Identity Transform incorrectly reversed triangle winding");
+    glm::mat4 mirrored_transform(1.0f);
+    mirrored_transform[0][0] = -1.0f;
+    passed &= require(
+        transform_reverses_winding(mirrored_transform),
+        "Negative-scale ModelNode did not select the safe no-cull path");
+    glm::mat4 non_uniform_transform(1.0f);
+    non_uniform_transform[0][0] = 2.0f;
+    non_uniform_transform[1][1] = 0.5f;
+    passed &= require(
+        !transform_reverses_winding(non_uniform_transform),
+        "Positive non-uniform scale incorrectly reversed winding");
     GpuMeshChunk chunk = resident_chunk();
     std::string error;
     passed &= require(
@@ -237,8 +252,35 @@ int main() {
         !submitted_items.insert(different_lod).second,
         "The same Chunk was submitted through multiple LOD paths");
 
+    ChunkSubmissionRegistry submission_registry;
+    passed &= require(
+        submission_registry.reserve(
+            draw_item,
+            1,
+            ChunkSubmissionPath::MeshletIndirect),
+        "First Meshlet submission was rejected");
+    ChunkSubmissionRecord previous_submission;
+    passed &= require(
+        !submission_registry.reserve(
+            draw_item,
+            1,
+            ChunkSubmissionPath::ChunkIndexedIndirect,
+            &previous_submission) &&
+        previous_submission.path ==
+            ChunkSubmissionPath::MeshletIndirect,
+        "Meshlet and Chunk Indexed paths both reserved one Draw Item");
+    passed &= require(
+        !submission_registry.reserve(
+            different_lod,
+            2,
+            ChunkSubmissionPath::DirectFallback,
+            &previous_submission) &&
+        previous_submission.lod == 1,
+        "Fallback submitted another LOD for an owned Chunk");
+
     const ChunkIndexedBatchKey page_batch{
-        1, 2, 10, 20, 1, "material-a"};
+        1, 2, 10, 20, 1, "material-a",
+        nexus::assets::AlphaMode::Opaque};
     std::unordered_map<
         ChunkIndexedBatchKey,
         uint32_t,
@@ -256,9 +298,56 @@ int main() {
     ChunkIndexedBatchKey different_material = page_batch;
     different_material.material_uuid = "material-b";
     ++page_batches[different_material];
+    ChunkIndexedBatchKey different_pipeline = page_batch;
+    different_pipeline.pipeline = 3;
+    ++page_batches[different_pipeline];
+    ChunkIndexedBatchKey different_vertex_page = page_batch;
+    different_vertex_page.vertex_page = 11;
+    ++page_batches[different_vertex_page];
+    ChunkIndexedBatchKey different_batch_lod = page_batch;
+    different_batch_lod.lod = 2;
+    ++page_batches[different_batch_lod];
+    ChunkIndexedBatchKey different_alpha = page_batch;
+    different_alpha.alpha_mode =
+        nexus::assets::AlphaMode::Blend;
+    ++page_batches[different_alpha];
     passed &= require(
-        page_batches.size() == 3,
-        "Incompatible Page or Material draws were incorrectly merged");
+        page_batches.size() == 7,
+        "Incompatible Pipeline, Material, Page, LOD or Alpha Mode "
+        "draws were incorrectly merged");
+
+    const ChunkGeometryInstanceBatchKey geometry_batch{
+        100,
+        3,
+        1,
+        7,
+        "material-a",
+        {"base", "normal", "metallic", "roughness", "ao", "emissive"},
+        nexus::assets::AlphaMode::Opaque,
+    };
+    std::unordered_map<
+        ChunkGeometryInstanceBatchKey,
+        uint32_t,
+        ChunkGeometryInstanceBatchKeyHash>
+        geometry_instances;
+    ++geometry_instances[geometry_batch];
+    ++geometry_instances[geometry_batch];
+    passed &= require(
+        geometry_instances.size() == 1 &&
+        geometry_instances.at(geometry_batch) == 2,
+        "Model Instances sharing one Mesh/Chunk were not merged");
+    ChunkGeometryInstanceBatchKey different_geometry =
+        geometry_batch;
+    different_geometry.chunk = 4;
+    ++geometry_instances[different_geometry];
+    ChunkGeometryInstanceBatchKey different_binding =
+        geometry_batch;
+    different_binding.texture_uuids[0] = "other-base";
+    ++geometry_instances[different_binding];
+    passed &= require(
+        geometry_instances.size() == 3,
+        "Different small Mesh geometry or texture bindings were "
+        "incorrectly instanced together");
 
     return passed ? 0 : 1;
 }

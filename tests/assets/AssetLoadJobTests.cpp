@@ -1,5 +1,6 @@
 #include "../../src/assets/AssetLoadJob.h"
 #include "../../src/assets/artifact/ModelArtifact.h"
+#include "../../src/assets/artifact/ModelContainerArtifact.h"
 
 #include <chrono>
 #include <filesystem>
@@ -67,13 +68,23 @@ int main() {
     model.bounds = mesh.bounds;
 
     const auto model_path = root / "Model.nmodel";
+    const auto legacy_model_path = root / "LegacyModel.nmodel";
     const auto mesh_path = root / "Mesh.nmesh";
     passed &= require(
-        ModelArtifactWriter::write(model, model_path, &error),
-        "Could not write Model test Artifact");
+        ModelArtifactWriter::write(model, legacy_model_path, &error),
+        "Could not write legacy Model test Artifact");
     passed &= require(
         ModelArtifactWriter::write(mesh, mesh_path, &error),
         "Could not write Mesh test Artifact");
+    ModelContainerPackage model_container;
+    std::vector<std::shared_ptr<MeshAsset>> container_meshes{
+        std::make_shared<MeshAsset>(mesh)};
+    passed &= require(pack_model_container(
+        model, container_meshes, model_container, &error),
+        "Could not pack Model Container test Artifact");
+    passed &= require(ModelContainerIndexWriter::write(
+        model_container, model_path, &error),
+        "Could not write Model Container test Artifact");
 
     CpuAssetCache cache;
     ModelAssetLoadRequest request;
@@ -87,6 +98,17 @@ int main() {
         cache.artifact_key(
             mesh_path, AssetType::Mesh, mesh_key, &error),
         "Could not create Mesh Chunk Artifact identity");
+
+    ModelAssetLoadRequest legacy_request = request;
+    legacy_request.model_artifact_path = legacy_model_path;
+    AssetLoadJob legacy_job;
+    auto legacy_ticket = legacy_job.start_model(
+        cache, legacy_request, &error);
+    auto legacy_result = wait_result(legacy_job);
+    passed &= require(legacy_ticket && legacy_result &&
+        legacy_ticket->state() == AssetLoadState::Failed &&
+        legacy_result->error.find("Reimport required") != std::string::npos,
+        "Legacy Model Artifact did not explicitly require Reimport");
 
     AssetLoadJob successful_job;
     auto successful_ticket =
@@ -166,6 +188,58 @@ int main() {
             &changed_key,
             &error),
         "Changed Artifact content was accepted");
+
+    const auto corrupt_model_path = root / "CorruptModel.nmodel";
+    std::filesystem::copy_file(model_path, corrupt_model_path,
+        std::filesystem::copy_options::overwrite_existing);
+    {
+        std::fstream corrupt(corrupt_model_path,
+            std::ios::binary | std::ios::in | std::ios::out);
+        corrupt.seekg(-1, std::ios::end);
+        char value = 0;
+        corrupt.read(&value, 1);
+        value ^= 0x5a;
+        corrupt.seekp(-1, std::ios::end);
+        corrupt.write(&value, 1);
+    }
+    invalidate_artifact_file_cache(corrupt_model_path);
+    ModelAssetLoadRequest corrupt_request = request;
+    corrupt_request.model_artifact_path = corrupt_model_path;
+    AssetLoadJob corrupt_job;
+    auto corrupt_ticket = corrupt_job.start_model(
+        cache, corrupt_request, &error);
+    auto corrupt_result = wait_result(corrupt_job);
+    passed &= require(corrupt_ticket && corrupt_result &&
+        corrupt_ticket->state() == AssetLoadState::Failed &&
+        corrupt_result->error.find("checksum") != std::string::npos,
+        "Damaged Model Container was accepted by AssetLoadJob");
+
+    ModelAsset updated_model = model;
+    updated_model.name = "Async Model Reimported";
+    ModelContainerPackage updated_container;
+    passed &= require(pack_model_container(updated_model,
+        container_meshes, updated_container, &error) &&
+        ModelContainerIndexWriter::write(
+            updated_container, model_path, &error),
+        "Could not replace Model Container for Reimport validation");
+    invalidate_artifact_file_cache(model_path);
+    cache.invalidate(model.handle.uuid);
+    CpuAssetCacheKey reimported_key;
+    passed &= require(cache.artifact_key(model_path, AssetType::Model,
+        reimported_key, &error) &&
+        !validate_model_asset_load_commit(*successful_result,
+            model.handle.uuid, 7, true, &reimported_key, &error),
+        "Pre-Reimport AssetLoadJob result was accepted");
+
+    std::filesystem::remove(model_path);
+    invalidate_artifact_file_cache(model_path);
+    CpuAssetCacheKey deleted_key;
+    std::string deleted_key_error;
+    passed &= require(!cache.artifact_key(model_path, AssetType::Model,
+        deleted_key, &deleted_key_error) &&
+        !validate_model_asset_load_commit(*successful_result,
+            model.handle.uuid, 7, false, nullptr, &error),
+        "Deleted Model Artifact remained committable");
 
     MeshChunkLoadRequest chunk_request;
     chunk_request.mesh_key = mesh_key;

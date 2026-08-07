@@ -30,7 +30,11 @@ struct ArtifactLoadStatistics {
     uint64_t read_bytes = 0;
     uint64_t file_open_count = 0;
     uint64_t read_call_count = 0;
+    uint64_t payload_range_request_count = 0;
+    uint64_t merged_payload_read_count = 0;
+    uint64_t payload_read_bytes = 0;
     bool file_cache_hit = false;
+    bool content_hash_validation_cache_hit = false;
 
     double deserialize_milliseconds() const {
         return model_deserialize_milliseconds +

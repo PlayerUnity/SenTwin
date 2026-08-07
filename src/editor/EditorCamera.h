@@ -13,7 +13,8 @@ public:
         float mouse_wheel_delta,
         bool hand_tool_active,
         bool focus_requested,
-        const glm::vec3* focus_position);
+        const glm::vec3* focus_position,
+        float focus_radius = 1.0f);
 
     glm::mat4 view_matrix() const;
     glm::mat4 projection_matrix(float aspect_ratio) const;

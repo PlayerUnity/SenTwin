@@ -15,6 +15,10 @@ void VulkanRhiRenderer::draw_frame(bool& framebuffer_resized) {
     renderer_.draw_frame(framebuffer_resized);
 }
 
+void VulkanRhiRenderer::prepare_shutdown_ui() {
+    if (initialized_) renderer_.prepare_shutdown_ui();
+}
+
 void VulkanRhiRenderer::wait_idle() {
     if (initialized_ && context_.device() != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(context_.device());

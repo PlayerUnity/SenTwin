@@ -9,6 +9,7 @@ class VulkanRhiRenderer final : public IRhiRenderer {
 public:
     void init(GLFWwindow* window) override;
     void draw_frame(bool& framebuffer_resized) override;
+    void prepare_shutdown_ui() override;
     void wait_idle() override;
     void cleanup() override;
 

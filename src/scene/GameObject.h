@@ -26,6 +26,10 @@ public:
     void set_name(std::string name) { name_ = std::move(name); }
     bool active() const { return active_; }
     void set_active(bool active) { active_ = active; }
+    // Editor-only Scene visibility. It is intentionally not serialized as
+    // gameplay Active state and must never affect saved runtime behavior.
+    bool editor_hidden() const { return editor_hidden_; }
+    void set_editor_hidden(bool hidden) { editor_hidden_ = hidden; }
 
     const GameObjectId& parent_id() const { return parent_id_; }
     bool set_parent_id(GameObjectId parent_id);
@@ -80,6 +84,7 @@ private:
     GameObjectId id_;
     std::string name_;
     bool active_ = true;
+    bool editor_hidden_ = false;
     GameObjectId parent_id_;
     std::vector<GameObjectId> children_;
     std::vector<std::unique_ptr<Component>> components_;

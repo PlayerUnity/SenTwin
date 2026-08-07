@@ -19,6 +19,13 @@
 
 namespace {
 
+bool matrix_equal(const glm::mat4& left, const glm::mat4& right) {
+    for (int column = 0; column < 4; ++column)
+        for (int row = 0; row < 4; ++row)
+            if (left[column][row] != right[column][row]) return false;
+    return true;
+}
+
 nlohmann::json vec3_to_json(const glm::vec3& value) {
     return nlohmann::json::array({value.x, value.y, value.z});
 }
@@ -98,14 +105,65 @@ void Scene::update(float time) {
                 binding.keep_world_transform);
         });
     game_objects_.update_world_transforms();
+    bool render_data_changed = render_data_cache_dirty_;
+    if (!render_data_cache_dirty_) {
+        for (const SceneMeshRenderData& cached :
+             render_data_cache_.mesh_renderers) {
+            const GameObject* object = game_objects_.find(
+                cached.game_object_id);
+            const TransformComponent* transform = object
+                ? object->component<TransformComponent>() : nullptr;
+            if (!object || object->active() != cached.active ||
+                (transform && !matrix_equal(
+                    transform->world_transform(),
+                    cached.world_transform))) {
+                render_data_changed = true;
+                break;
+            }
+        }
+        const auto object_state_changed =
+            [&](const GameObjectId& id,
+                bool cached_active,
+                const glm::mat4& cached_transform) {
+                const GameObject* object = game_objects_.find(id);
+                const TransformComponent* transform = object
+                    ? object->component<TransformComponent>() : nullptr;
+                return !object || !transform ||
+                    object->active() != cached_active ||
+                    !matrix_equal(
+                        transform->world_transform(),
+                        cached_transform);
+            };
+        if (!render_data_changed &&
+            render_data_cache_.camera.game_object_id.valid()) {
+            render_data_changed = object_state_changed(
+                render_data_cache_.camera.game_object_id,
+                render_data_cache_.camera.active,
+                render_data_cache_.camera.transform.matrix());
+        }
+        if (!render_data_changed &&
+            render_data_cache_.directional_light.game_object_id.valid()) {
+            render_data_changed = object_state_changed(
+                render_data_cache_.directional_light.game_object_id,
+                render_data_cache_.directional_light.active,
+                render_data_cache_.directional_light.transform.matrix());
+        }
+    }
     sync_camera_from_game_object();
     sync_directional_light_from_game_object();
     for (const std::unique_ptr<ModelInstance>& instance : model_instances_) {
-        if (instance) sync_model_instance_from_game_object(*instance);
+        if (instance)
+            render_data_changed |=
+                sync_model_instance_from_game_object(*instance);
     }
+    if (render_data_changed && !render_data_cache_dirty_)
+        ++content_generation_;
+    render_data_cache_dirty_ = render_data_changed;
 }
 
 GameObject& Scene::create_game_object(std::string name) {
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
     return game_objects_.create(std::move(name));
 }
 
@@ -129,6 +187,10 @@ GameObject* Scene::duplicate_game_object(const GameObjectId& id) {
             if (duplicate != nullptr && source_parent.valid())
                 set_game_object_parent(
                     duplicate->id(), source_parent, true);
+            if (duplicate != nullptr) {
+                render_data_cache_dirty_ = true;
+                ++content_generation_;
+            }
             return duplicate;
         }
         if (ModelComponent* model =
@@ -141,13 +203,23 @@ GameObject* Scene::duplicate_game_object(const GameObjectId& id) {
             if (duplicate_object != nullptr && source_parent.valid())
                 set_game_object_parent(
                     duplicate_object->id(), source_parent, true);
+            if (duplicate_object != nullptr) {
+                render_data_cache_dirty_ = true;
+                ++content_generation_;
+            }
             return duplicate_object;
         }
     }
-    return game_objects_.duplicate(id);
+    GameObject* duplicate = game_objects_.duplicate(id);
+    if (duplicate != nullptr) {
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
+    }
+    return duplicate;
 }
 
 bool Scene::remove_game_object(const GameObjectId& id) {
+    render_data_cache_dirty_ = true;
     if (GameObject* object = game_objects_.find(id)) {
         const auto contains_protected_object =
             [&](const auto& self, const GameObject& candidate) -> bool {
@@ -178,7 +250,9 @@ bool Scene::remove_game_object(const GameObjectId& id) {
             return false;
         }
         if (object->component<MeshRendererComponent>() != nullptr) {
-            return game_objects_.remove(id);
+            const bool removed = game_objects_.remove(id);
+            if (removed) ++content_generation_;
+            return removed;
         }
         if (ModelComponent* model =
                 object->component<ModelComponent>();
@@ -186,7 +260,9 @@ bool Scene::remove_game_object(const GameObjectId& id) {
             return remove_model_instance(model->runtime_instance());
         }
     }
-    return game_objects_.remove(id);
+    const bool removed = game_objects_.remove(id);
+    if (removed) ++content_generation_;
+    return removed;
 }
 
 bool Scene::set_game_object_parent(
@@ -198,6 +274,8 @@ bool Scene::set_game_object_parent(
         parent_id,
         keep_world_transform);
     if (changed) {
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
         for (const std::unique_ptr<ModelInstance>& instance :
              model_instances_) {
             if (instance) sync_model_instance_from_game_object(*instance);
@@ -206,12 +284,31 @@ bool Scene::set_game_object_parent(
     return changed;
 }
 
+void Scene::notify_game_object_changed(const GameObjectId& id) {
+    if (game_objects_.find(id) == nullptr) return;
+    game_objects_.update_world_transforms();
+    if (const GameObject* object = game_objects_.find(id)) {
+        if (object->component<CameraComponent>() != nullptr)
+            sync_camera_from_game_object();
+        if (object->component<DirectionalLightComponent>() != nullptr)
+            sync_directional_light_from_game_object();
+    }
+    for (const std::unique_ptr<ModelInstance>& instance : model_instances_) {
+        if (instance) sync_model_instance_from_game_object(*instance);
+    }
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
+}
+
 const std::vector<std::unique_ptr<GameObject>>&
 Scene::game_objects() const {
     return game_objects_.objects();
 }
 
-SceneRenderData Scene::extract_render_data() const {
+const SceneRenderData& Scene::extract_render_data() const {
+    if (!render_data_cache_dirty_) return render_data_cache_;
+    std::vector<ModelRenderProxy> previous_models =
+        std::move(render_data_cache_.models);
     SceneRenderData result;
     result.generation = content_generation_;
     result.mesh_renderers.reserve(game_objects_.size());
@@ -237,12 +334,20 @@ SceneRenderData Scene::extract_render_data() const {
             if (model->runtime_instance() &&
                 model->runtime_instance()->runtime_detached())
                 continue;
-            result.models.push_back({
-                object->id(),
-                object->active(),
-                model,
-                model->runtime_instance()
-            });
+            const auto previous = std::find_if(
+                previous_models.begin(),
+                previous_models.end(),
+                [&](const ModelRenderProxy& proxy) {
+                    return proxy.game_object_id == object->id();
+                });
+            if (previous == previous_models.end()) {
+                result.models.push_back(
+                    extract_model_render_proxy(*object, *model));
+            } else {
+                ModelRenderProxy proxy = std::move(*previous);
+                update_model_render_proxy(proxy, *object, *model);
+                result.models.push_back(std::move(proxy));
+            }
         }
         if (const CameraComponent* camera =
                 object->component<CameraComponent>()) {
@@ -274,7 +379,9 @@ SceneRenderData Scene::extract_render_data() const {
             };
         }
     }
-    return result;
+    render_data_cache_ = std::move(result);
+    render_data_cache_dirty_ = false;
+    return render_data_cache_;
 }
 
 
@@ -285,6 +392,8 @@ ModelInstance* Scene::create_model_instance(
         ModelInstance::create(std::move(create_info), error);
     if (!instance) return nullptr;
     ModelInstance* result = instance.get();
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
     model_instances_.push_back(std::move(instance));
     attach_model_game_object(*result);
     NEXUS_INFO("Model instance created: '{}' ({} nodes)",
@@ -328,6 +437,8 @@ ModelInstance* Scene::duplicate_model_instance(const ModelInstance* source) {
     ModelInstance* result = duplicate.get();
     model_instances_.push_back(std::move(duplicate));
     attach_model_game_object(*result);
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
     NEXUS_INFO("Duplicated Model Instance: '{}'", result->name());
     return result;
 }
@@ -365,6 +476,8 @@ bool Scene::remove_model_instance(const ModelInstance* instance) {
         game_objects_.remove(object->id());
     }
     model_instances_.erase(found);
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
     if (model_instance_deletion_observer_) {
         const double elapsed_milliseconds =
             std::chrono::duration<double, std::milli>(
@@ -433,13 +546,15 @@ size_t Scene::remove_model_instances(
                 true});
         }
 
-        if (object != nullptr) {
+        if (object != nullptr && !mark_missing) {
             game_objects_.remove(object->id());
         }
 
         NEXUS_INFO("Deleted Model Instance: '{}'", instance->name());
         iterator = model_instances_.erase(iterator);
         ++removed;
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
 
         if (model_instance_deletion_observer_) {
             const double elapsed_milliseconds =
@@ -479,13 +594,15 @@ const GameObject* Scene::game_object_for_model(
     return nullptr;
 }
 
-void Scene::sync_model_instance_from_game_object(
+bool Scene::sync_model_instance_from_game_object(
     ModelInstance& instance) {
     GameObject* object = game_object_for_model(&instance);
     if (object == nullptr) {
-        instance.update_world_transforms();
-        return;
+        return instance.update_world_transforms();
     }
+    const bool state_changed =
+        instance.name() != object->name() ||
+        instance.active() != object->active();
     instance.set_name(object->name());
     instance.set_active(object->active());
     if (const TransformComponent* transform =
@@ -496,7 +613,7 @@ void Scene::sync_model_instance_from_game_object(
             instance.transform() = world_transform;
         }
     }
-    instance.update_world_transforms();
+    return instance.update_world_transforms() || state_changed;
 }
 
 void Scene::sync_game_object_from_model_instance(
@@ -527,6 +644,8 @@ void Scene::sync_game_object_from_model_instance(
         model->set_runtime_instance(&instance);
     }
     game_objects_.update_world_transforms();
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
 }
 
 CameraObject& Scene::game_camera() {
@@ -652,6 +771,8 @@ GameObject& Scene::create_primitive_object(PrimitiveMeshType type) {
         std::move(material_ref),
         asset_manager_.default_material_asset()->material);
     game_objects_.update_world_transforms();
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
     NEXUS_INFO("Created component-native primitive: {}", object.name());
     return object;
 }
@@ -673,6 +794,8 @@ bool Scene::assign_material_asset(
         renderer->material_ref().asset->handle;
     renderer->material() =
         renderer->material_ref().asset->material;
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
     return true;
 }
 
@@ -726,7 +849,8 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                 object_json["components"].push_back({
                     {"type", "Model"},
                     {"model_ref", {
-                        {"uuid", model->model_ref().uuid}}}
+                        {"uuid", model->model_ref().uuid}}},
+                    {"missing", model->runtime_instance() == nullptr}
                 });
             }
             if (const CameraComponent* camera =
@@ -749,25 +873,6 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
             }
             root["game_objects"].push_back(std::move(object_json));
         }
-        for (const MissingModelInstance& missing :
-             missing_model_instances_) {
-            root["game_objects"].push_back({
-                {"name", missing.name},
-                {"id", missing.game_object_id.value()},
-                {"parent_id", missing.parent_id.value()},
-                {"active", missing.active},
-                {"components", nlohmann::json::array({
-                    transform_component_json(missing.transform),
-                    {
-                        {"type", "Model"},
-                        {"model_ref", {
-                            {"uuid", missing.model_ref.uuid}}},
-                        {"missing", true}
-                    }
-                })}
-            });
-        }
-
         std::ofstream file(path);
         if (!file.is_open()) {
             NEXUS_ERROR("Failed to open scene file for writing: {}", path.string());
@@ -1084,8 +1189,11 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 if (object.mesh.asset) {
                     object.mesh.handle = object.mesh.asset->handle();
                 } else {
+                    object.mesh.asset =
+                        asset_manager_.get_or_create_primitive_mesh(
+                            PrimitiveMeshType::Cube);
                     NEXUS_ERROR(
-                        "Missing Asset: type=Mesh uuid='{}' object='{}' fallback=None",
+                        "Missing Asset: type=Mesh uuid='{}' object='{}' fallback='mesh:primitive:cube'",
                         mesh_uuid,
                         name);
                 }
@@ -1174,6 +1282,8 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             object.add_component<TransformComponent>(
                 loaded.transform);
         }
+        for (PendingModelInstance& pending : loaded_model_instances)
+            attach_pending_model_game_object(pending);
         game_objects_.update_world_transforms();
         const auto restore_parent =
             [&](const GameObjectId& child,
@@ -1202,6 +1312,12 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
         for (const LoadedGenericGameObject& loaded :
              loaded_generic_game_objects) {
             restore_parent(loaded.id, loaded.parent_id);
+        }
+        for (const PendingModelInstance& pending :
+             loaded_model_instances) {
+            restore_parent(
+                pending.game_object_id,
+                pending.parent_id);
         }
         pending_model_instances_ = std::move(loaded_model_instances);
 
@@ -1241,8 +1357,10 @@ void Scene::mark_model_missing(PendingModelInstance instance) {
             return missing.model_ref.uuid == instance.model_ref.uuid &&
                 missing.name == instance.name;
         });
-    if (found == missing_model_instances_.end())
+    if (found == missing_model_instances_.end()) {
+        attach_pending_model_game_object(instance);
         missing_model_instances_.push_back(std::move(instance));
+    }
 }
 
 void Scene::retry_missing_models() {
@@ -1266,12 +1384,31 @@ Scene::missing_model_instances() const {
 void Scene::refresh_material_references() {
     const std::shared_ptr<MaterialAsset> default_material =
         asset_manager_.default_material_asset();
+    const std::shared_ptr<MeshAsset> default_mesh =
+        asset_manager_.get_or_create_primitive_mesh(
+            PrimitiveMeshType::Cube);
+    bool changed = false;
     for (const std::unique_ptr<GameObject>& object :
          game_objects_.objects()) {
         if (!object) continue;
         MeshRendererComponent* renderer =
             object->component<MeshRendererComponent>();
         if (renderer == nullptr) continue;
+
+        const std::string mesh_uuid = renderer->mesh().handle.uuid;
+        if (!mesh_uuid.empty()) {
+            std::shared_ptr<MeshAsset> resolved_mesh =
+                asset_manager_.mesh_asset(mesh_uuid);
+            if (resolved_mesh) {
+                if (renderer->mesh().asset != resolved_mesh) {
+                    renderer->mesh().asset = std::move(resolved_mesh);
+                    changed = true;
+                }
+            } else if (renderer->mesh().asset != default_mesh) {
+                renderer->mesh().asset = default_mesh;
+                changed = true;
+            }
+        }
         const std::string referenced_uuid =
             renderer->material_ref().handle.uuid;
         if (referenced_uuid.empty() || referenced_uuid == default_material->handle.uuid) {
@@ -1284,12 +1421,14 @@ void Scene::refresh_material_references() {
         std::shared_ptr<MaterialAsset> resolved =
             asset_manager_.loaded_material_asset(referenced_uuid);
         if (resolved) {
+            changed |= renderer->material_ref().asset != resolved;
             renderer->material_ref().asset = std::move(resolved);
             renderer->material() =
                 renderer->material_ref().asset->material;
             continue;
         }
 
+        changed |= renderer->material_ref().asset != default_material;
         renderer->material_ref().asset = default_material;
         renderer->material() = default_material->material;
         NEXUS_ERROR(
@@ -1297,9 +1436,14 @@ void Scene::refresh_material_references() {
             referenced_uuid,
             object->name());
     }
+    if (changed) {
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
+    }
 }
 
 void Scene::clear() {
+    render_data_cache_dirty_ = true;
     ++content_generation_;
     ++lifetime_generation_;
     model_instances_.clear();
@@ -1311,14 +1455,29 @@ void Scene::clear() {
 }
 
 GameObject& Scene::attach_model_game_object(ModelInstance& instance) {
-    GameObject& object = game_objects_.create(
-        instance.name(), instance.game_object_id());
+    GameObject* existing = game_objects_.find(instance.game_object_id());
+    GameObject& object = existing != nullptr
+        ? *existing
+        : game_objects_.create(
+            instance.name(), instance.game_object_id());
+    object.set_name(instance.name());
     object.set_active(instance.active());
     instance.set_name(object.name());
-    object.add_component<TransformComponent>(instance.transform());
-    object.add_component<ModelComponent>(
-        instance.model_ref(),
-        &instance);
+    TransformComponent* transform =
+        object.component<TransformComponent>();
+    if (transform == nullptr) {
+        object.add_component<TransformComponent>(instance.transform());
+    } else {
+        transform->local_transform() = instance.transform();
+    }
+    ModelComponent* model = object.component<ModelComponent>();
+    if (model == nullptr) {
+        object.add_component<ModelComponent>(
+            instance.model_ref(), &instance);
+    } else {
+        model->set_model_ref(instance.model_ref());
+        model->set_runtime_instance(&instance);
+    }
     if (instance.requested_parent_id().valid() &&
         !game_objects_.set_parent(
             object.id(),
@@ -1331,6 +1490,32 @@ GameObject& Scene::attach_model_game_object(ModelInstance& instance) {
                 !instance.requested_transform_is_local()});
     }
     game_objects_.update_world_transforms();
+    return object;
+}
+
+GameObject& Scene::attach_pending_model_game_object(
+    PendingModelInstance& pending) {
+    GameObject* existing = game_objects_.find(pending.game_object_id);
+    GameObject& object = existing != nullptr
+        ? *existing
+        : game_objects_.create(pending.name, pending.game_object_id);
+    pending.game_object_id = object.id();
+    object.set_name(pending.name);
+    object.set_active(pending.active);
+    TransformComponent* transform =
+        object.component<TransformComponent>();
+    if (transform == nullptr) {
+        object.add_component<TransformComponent>(pending.transform);
+    } else {
+        transform->local_transform() = pending.transform;
+    }
+    ModelComponent* model = object.component<ModelComponent>();
+    if (model == nullptr) {
+        object.add_component<ModelComponent>(pending.model_ref, nullptr);
+    } else {
+        model->set_model_ref(pending.model_ref);
+        model->set_runtime_instance(nullptr);
+    }
     return object;
 }
 

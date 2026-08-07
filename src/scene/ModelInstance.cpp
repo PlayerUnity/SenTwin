@@ -12,6 +12,20 @@ void set_error(std::string* error, const std::string& message) {
     if (error) *error = message;
 }
 
+bool matrix_equal(const glm::mat4& left, const glm::mat4& right) {
+    for (int column = 0; column < 4; ++column)
+        for (int row = 0; row < 4; ++row)
+            if (left[column][row] != right[column][row]) return false;
+    return true;
+}
+
+bool bounds_equal(const Aabb& left, const Aabb& right) {
+    if (left.valid() != right.valid()) return false;
+    if (!left.valid()) return true;
+    return glm::all(glm::equal(left.min, right.min)) &&
+           glm::all(glm::equal(left.max, right.max));
+}
+
 ModelInstanceTextureUv runtime_texture_uv(
     const nexus::assets::MaterialTextureBinding& binding) {
     if (binding.texcoord_set > 1) {
@@ -62,6 +76,8 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
         node.parent_index = source_node.parent_index;
         node.children = source_node.children;
         node.local_transform = source_node.local_transform;
+        node.cached_local_transform = source_node.local_transform;
+        node.local_bounds = source_node.local_bounds;
         node.source_node_path = source_node.source_node_path;
         node.meshes.reserve(source_node.mesh_refs.size());
         for (const AssetHandle& mesh_ref : source_node.mesh_refs) {
@@ -250,19 +266,146 @@ std::unique_ptr<ModelInstance> ModelInstance::clone(std::string name) const {
     return instance;
 }
 
-void ModelInstance::update_world_transforms() {
-    if (root_node_ >= nodes_.size()) return;
+bool ModelInstance::update_world_transforms() {
+    last_updated_nodes_.clear();
+    if (root_node_ >= nodes_.size()) return false;
     const glm::mat4 instance_matrix = transform_.matrix();
-    std::function<void(uint32_t, const glm::mat4&)> update =
-        [&](uint32_t node_index, const glm::mat4& parent_world) {
-            if (node_index >= nodes_.size()) return;
+    const bool instance_changed = !instance_transform_initialized_ ||
+        !matrix_equal(instance_matrix, cached_instance_transform_);
+    cached_instance_transform_ = instance_matrix;
+    instance_transform_initialized_ = true;
+    std::function<bool(uint32_t, const glm::mat4&, bool)> update =
+        [&](uint32_t node_index,
+            const glm::mat4& parent_world,
+            bool parent_changed) -> bool {
+            if (node_index >= nodes_.size()) return false;
             ModelInstanceNode& node = nodes_[node_index];
-            node.world_transform = parent_world * node.local_transform;
-            for (uint32_t child_index : node.children) {
-                update(child_index, node.world_transform);
+            const bool local_changed = !matrix_equal(
+                node.local_transform, node.cached_local_transform);
+            if (local_changed) {
+                node.cached_local_transform = node.local_transform;
+                ++node.transform_generation;
             }
+            node.transform_dirty = false;
+            const glm::mat4 world =
+                parent_world * node.local_transform;
+            const bool world_changed =
+                node.world_transform_dirty || parent_changed ||
+                local_changed ||
+                !matrix_equal(node.world_transform, world);
+            if (world_changed) {
+                node.world_transform = world;
+                ++node.world_transform_generation;
+                node.bounds_dirty = true;
+            }
+            node.world_transform_dirty = false;
+            bool child_bounds_changed = false;
+            if (world_changed) {
+                for (uint32_t child_index : node.children) {
+                    child_bounds_changed |= update(
+                        child_index,
+                        node.world_transform,
+                        true);
+                }
+            }
+            const Aabb previous_world = node.world_bounds;
+            const Aabb previous_hierarchy =
+                node.hierarchy_world_bounds;
+            if (node.bounds_dirty || world_changed)
+                node.world_bounds = node.local_bounds.transformed(
+                    node.world_transform);
+            if (node.bounds_dirty || world_changed ||
+                child_bounds_changed) {
+                node.hierarchy_world_bounds = node.world_bounds;
+                for (uint32_t child_index : node.children) {
+                    if (child_index < nodes_.size())
+                        node.hierarchy_world_bounds.expand(
+                            nodes_[child_index]
+                                .hierarchy_world_bounds);
+                }
+            }
+            const bool bounds_changed =
+                !bounds_equal(previous_world, node.world_bounds) ||
+                !bounds_equal(
+                    previous_hierarchy,
+                    node.hierarchy_world_bounds);
+            if (bounds_changed) ++node.bounds_generation;
+            node.bounds_dirty = false;
+            if (local_changed || world_changed || bounds_changed)
+                last_updated_nodes_.push_back(node_index);
+            return local_changed || world_changed || bounds_changed;
         };
-    update(root_node_, instance_matrix);
+    bool changed = false;
+    if (instance_changed) {
+        changed = update(root_node_, instance_matrix, true);
+    } else {
+        std::vector<uint32_t> dirty_roots;
+        dirty_roots.reserve(nodes_.size());
+        for (uint32_t node_index = 0;
+             node_index < nodes_.size();
+             ++node_index) {
+            ModelInstanceNode& node = nodes_[node_index];
+            const bool dirty = node.transform_dirty ||
+                node.world_transform_dirty || node.bounds_dirty ||
+                !matrix_equal(
+                    node.local_transform,
+                    node.cached_local_transform);
+            if (!dirty) continue;
+            bool ancestor_dirty = false;
+            uint32_t ancestor = node.parent_index;
+            while (ancestor < nodes_.size()) {
+                const ModelInstanceNode& parent = nodes_[ancestor];
+                if (parent.transform_dirty ||
+                    parent.world_transform_dirty ||
+                    !matrix_equal(
+                        parent.local_transform,
+                        parent.cached_local_transform)) {
+                    ancestor_dirty = true;
+                    break;
+                }
+                ancestor = parent.parent_index;
+            }
+            if (!ancestor_dirty) dirty_roots.push_back(node_index);
+        }
+        for (uint32_t node_index : dirty_roots) {
+            const uint32_t parent_index = nodes_[node_index].parent_index;
+            const glm::mat4 parent_world =
+                parent_index < nodes_.size()
+                ? nodes_[parent_index].world_transform
+                : instance_matrix;
+            changed |= update(node_index, parent_world, false);
+
+            uint32_t ancestor = parent_index;
+            while (ancestor < nodes_.size()) {
+                ModelInstanceNode& parent = nodes_[ancestor];
+                const Aabb previous = parent.hierarchy_world_bounds;
+                parent.hierarchy_world_bounds = parent.world_bounds;
+                for (uint32_t child : parent.children) {
+                    if (child < nodes_.size())
+                        parent.hierarchy_world_bounds.expand(
+                            nodes_[child].hierarchy_world_bounds);
+                }
+                if (!bounds_equal(
+                        previous,
+                        parent.hierarchy_world_bounds)) {
+                    ++parent.bounds_generation;
+                    changed = true;
+                    last_updated_nodes_.push_back(ancestor);
+                }
+                ancestor = parent.parent_index;
+            }
+        }
+    }
+    std::sort(
+        last_updated_nodes_.begin(),
+        last_updated_nodes_.end());
+    last_updated_nodes_.erase(
+        std::unique(
+            last_updated_nodes_.begin(),
+            last_updated_nodes_.end()),
+        last_updated_nodes_.end());
+    if (changed) ++update_generation_;
+    return changed;
 }
 
 const ModelInstanceMaterial& ModelInstance::material(

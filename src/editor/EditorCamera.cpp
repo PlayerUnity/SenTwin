@@ -14,7 +14,8 @@ void EditorCamera::update(
     float mouse_wheel_delta,
     bool hand_tool_active,
     bool focus_requested,
-    const glm::vec3* focus_position) {
+    const glm::vec3* focus_position,
+    float focus_radius) {
     if (!viewport_hovered || window == nullptr) {
         has_last_cursor_ = false;
         return;
@@ -34,7 +35,13 @@ void EditorCamera::update(
     const bool pan_mouse_down = middle_mouse_down || hand_mouse_down;
 
     if (focus_requested && focus_position != nullptr) {
-        position_ = *focus_position - forward() * 4.0f;
+        const float safe_radius = std::max(focus_radius, 0.25f);
+        const float half_fov = glm::radians(field_of_view_degrees_) * 0.5f;
+        const float framing_distance =
+            safe_radius / std::max(std::tan(half_fov), 0.1f) * 1.25f;
+        position_ = *focus_position - forward() *
+            std::max(framing_distance, safe_radius * 1.5f);
+        fly_speed_ = std::clamp(safe_radius * 0.5f, 0.1f, 80.0f);
         update_target();
     }
 

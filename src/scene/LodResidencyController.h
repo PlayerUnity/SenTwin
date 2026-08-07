@@ -12,6 +12,10 @@ struct LodSelectionInput {
     float distance = 1.0f;
     float world_scale = 1.0f;
     float viewport_height = 1.0f;
+    // Approximate projected Chunk radius in pixels.  Large on-screen
+    // geometry must retain source-detail LOD0; geometric simplification
+    // error alone is not reliable for very large industrial meshes.
+    float projected_radius_pixels = 0.0f;
     float camera_speed = 0.0f;
     std::vector<float> geometric_errors;
     std::vector<bool> resident;
@@ -24,6 +28,7 @@ struct LodSelectionPolicy {
     float coarsen_hysteresis_pixels = 1.6f;
     float fast_motion_threshold = 10.0f;
     uint64_t minimum_hold_frames = 15;
+    float exact_lod0_radius_pixels = 96.0f;
 };
 
 struct LodSelectionResult {

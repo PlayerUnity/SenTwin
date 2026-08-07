@@ -3,7 +3,10 @@
 #include "EditorConsole.h"
 #include "EditorProjectPanel.h"
 #include "EditorSelection.h"
+#include "EditorTransformEditTransaction.h"
+#include "EditorBackgroundTasksPanel.h"
 #include "../PrimitiveMeshFactory.h"
+#include "../assets/core/AssetBounds.h"
 
 #include <glm/glm.hpp>
 #include <imgui.h>
@@ -11,6 +14,9 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <deque>
 
 class Scene;
 class ModelInstance;
@@ -21,9 +27,13 @@ class MeshRendererComponent;
 class CameraComponent;
 class DirectionalLightComponent;
 
+#include "EditorSceneDocumentState.h"
+
 class EditorLayer {
 public:
-    void set_scene(Scene* scene);
+    void set_scene(
+        Scene* scene,
+        const std::filesystem::path& current_scene_path = {});
     void set_scene_texture(ImTextureID texture_id);
     void set_game_texture(ImTextureID texture_id);
     void set_scene_camera_matrices(const glm::mat4& view, const glm::mat4& projection);
@@ -50,6 +60,7 @@ public:
     float scene_viewport_mouse_wheel_delta() const { return scene_viewport_mouse_wheel_delta_; }
     bool scene_focus_requested() const { return scene_focus_requested_; }
     std::optional<glm::vec3> scene_focus_position() const;
+    float scene_focus_radius() const { return scene_focus_radius_; }
     bool editor_grid_visible() const { return editor_grid_visible_; }
     float editor_grid_base_size() const { return editor_grid_base_size_; }
     std::optional<std::filesystem::path> take_pending_model_drop();
@@ -58,20 +69,30 @@ public:
     }
     void set_asset_load_progress(
         bool active, float progress, std::string label);
+    void set_runtime_background_tasks(
+        std::vector<nexus::editor::EditorTaskViewModel> tasks);
+    void set_status_metrics(nexus::editor::EditorStatusMetrics metrics);
+    bool request_close();
+    bool take_close_confirmed();
 
 private:
     void draw_main_menu_bar();
+    void process_scene_shortcuts();
     void draw_dockspace();
     void setup_default_dock_layout(unsigned int dockspace_id);
     void draw_toolbar();
     void draw_viewport();
     void draw_scene_transform_toolbar();
+    std::optional<Aabb> selected_scene_bounds() const;
+    std::optional<Aabb> active_scene_bounds() const;
     void draw_game_view();
     void draw_hierarchy();
     void draw_game_object_node(GameObject& object);
     void draw_model_instance_node(
         ModelInstance& instance,
         uint32_t node_index);
+    void rebuild_hierarchy_filter();
+    bool hierarchy_object_visible(const GameObjectId& id) const;
     void draw_inspector();
     void draw_game_object_header(GameObject& object);
     void draw_transform_component(
@@ -89,12 +110,19 @@ private:
     void draw_directional_light_component(
         GameObject& object,
         DirectionalLightComponent& component);
+    void draw_missing_asset_warning(
+        const char* asset_type,
+        const std::string& uuid,
+        const char* fallback);
     void draw_selected_object_highlight();
     void draw_transform_gizmo();
+    void commit_gizmo_edit_transaction();
     void select_scene_object_at(const ImVec2& mouse_position);
     void draw_view_gizmo();
     void draw_project();
     void draw_console();
+    std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
+    void open_trace_log_directory() const;
     bool assign_material_to_object(
         const GameObjectId& object_id,
         const std::filesystem::path& path);
@@ -103,10 +131,20 @@ private:
     void duplicate_selected_object();
     void delete_selected_object();
     void draw_new_scene_dialog();
+    void draw_unsaved_scene_dialog();
+    void request_scene_action_open(
+        const std::filesystem::path& path);
+    void continue_pending_scene_action();
+    uint64_t scene_state_fingerprint() const;
+    void mark_scene_saved();
+    void remember_current_scene();
+    void handle_project_scene_event(const ProjectAssetEvent& event);
+    void detach_missing_current_scene_file();
+    bool scene_modified() const;
     void request_new_scene();
     void create_named_scene();
-    void save_current_scene();
-    void save_scene_as();
+    bool save_current_scene();
+    bool save_scene_as();
     void open_scene_dialog();
     bool open_scene(const std::filesystem::path& path);
     GameObject* selected_game_object();
@@ -120,10 +158,29 @@ private:
     void begin_rename_game_object(const GameObject& object);
 
 private:
+    enum class HierarchyComponentFilter : uint8_t {
+        All,
+        Transform,
+        MeshRenderer,
+        Model,
+        Camera,
+        DirectionalLight,
+    };
+    enum class PendingSceneAction : uint8_t {
+        None,
+        New,
+        Open,
+        Close,
+    };
     Scene* scene_ = nullptr;
     ImTextureID scene_texture_id_ = ImTextureID_Invalid;
     ImTextureID game_texture_id_ = ImTextureID_Invalid;
     EditorConsole console_;
+    nexus::editor::EditorBackgroundTasksPanel background_tasks_panel_;
+    std::vector<nexus::editor::EditorTaskViewModel> runtime_background_tasks_;
+    nexus::editor::EditorTaskHistory task_history_;
+    nexus::editor::EditorStatusMetrics status_metrics_;
+    bool background_tasks_open_ = true;
     EditorProjectPanel project_panel_;
     glm::mat4 scene_view_matrix_{1.0f};
     glm::mat4 scene_projection_matrix_{1.0f};
@@ -142,23 +199,43 @@ private:
     bool hi_z_occlusion_enabled_ = true;
     float scene_viewport_mouse_wheel_delta_ = 0.0f;
     bool scene_focus_requested_ = false;
+    bool scene_frame_all_requested_ = false;
+    mutable float scene_focus_radius_ = 1.0f;
     bool editor_grid_visible_ = true;
+    bool editor_snap_enabled_ = false;
+    float editor_move_snap_ = 1.0f;
+    float editor_rotate_snap_degrees_ = 15.0f;
+    float editor_scale_snap_ = 0.1f;
+    ImVec2 scene_toolbar_min_{0.0f, 0.0f};
+    ImVec2 scene_toolbar_max_{0.0f, 0.0f};
     bool play_mode_active_ = false;
     bool play_mode_paused_ = false;
     float editor_grid_base_size_ = 1.0f;
     EditorSelection selection_;
+    nexus::editor::EditorTransformEditTransaction gizmo_edit_transaction_;
     GameObjectId renaming_game_object_id_;
     std::array<char, 128> hierarchy_rename_buffer_{};
+    std::array<char, 128> hierarchy_search_buffer_{};
+    HierarchyComponentFilter hierarchy_component_filter_ =
+        HierarchyComponentFilter::All;
+    bool hierarchy_filter_active_ = false;
+    std::unordered_set<GameObjectId> hierarchy_visible_objects_;
+    std::unordered_set<GameObjectId> hierarchy_direct_matches_;
+    std::unordered_map<GameObjectId, std::unordered_set<uint32_t>>
+        hierarchy_visible_model_nodes_;
     GameObjectId hierarchy_duplicate_request_;
     GameObjectId hierarchy_delete_request_;
     GameObjectId hierarchy_reparent_child_request_;
     GameObjectId hierarchy_reparent_parent_request_;
     bool dock_layout_initialized_ = false;
     std::optional<std::filesystem::path> pending_model_drop_;
-    std::filesystem::path current_scene_path_ =
-        "assets/scenes/default.nscene";
+    nexus::editor::EditorSceneDocumentState scene_document_;
     std::array<char, 128> new_scene_name_buffer_{"New Scene"};
     bool new_scene_popup_requested_ = false;
+    bool unsaved_scene_popup_requested_ = false;
+    PendingSceneAction pending_scene_action_ = PendingSceneAction::None;
+    std::filesystem::path pending_scene_path_;
+    bool close_confirmed_ = false;
     bool asset_load_active_ = false;
     float asset_load_progress_ = 0.0f;
     std::string asset_load_label_;

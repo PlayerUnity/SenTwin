@@ -253,8 +253,8 @@ int main() {
     passed &= require(
         has_action(
             camera_away, high,
-            ChunkBudgetAction::Evict),
-        "Camera-away Chunk was not evicted after cooldown");
+            ChunkBudgetAction::KeepResident),
+        "A resident Chunk was evicted despite fitting the GPU budget");
     auto camera_reloaded = manager.plan_budget({
         {high, 60, 100.0f, 16, true},
     }, 16, tight_budget);
@@ -278,6 +278,22 @@ int main() {
             scene_switch, scene_b,
             ChunkBudgetAction::Load),
         "Scene switch did not replace cold residency with new demand");
+
+    ChunkBudgetPolicy roomy_budget = tight_budget;
+    roomy_budget.gpu_mesh_budget_bytes = 180;
+    auto stable_active_model = manager.plan_budget({
+        {scene_a, 60, -1.0f, 1, false, true},
+        {scene_b, 60, 80.0f, 20, true, true},
+    }, 100, roomy_budget);
+    passed &= require(
+        has_action(
+            stable_active_model, scene_a,
+            ChunkBudgetAction::KeepResident) &&
+        has_action(
+            stable_active_model, scene_b,
+            ChunkBudgetAction::KeepResident) &&
+        stable_active_model.statistics.evicted == 0,
+        "Active-model Chunk residency was not stable within budget");
 
     const ChunkResidencyKey model_a{"model-a", 3};
     const ChunkResidencyKey model_b{"model-b", 0};

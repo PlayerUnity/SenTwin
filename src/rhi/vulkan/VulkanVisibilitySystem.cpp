@@ -164,18 +164,28 @@ VisibilityFrameCacheKey make_visibility_cache_key(
             key.model_transform_generation,
             static_cast<uint64_t>(
                 instance->initial_load_state()));
-        for (const ModelInstanceNode& node : instance->nodes()) {
-            hash_matrix(
+        for (const RenderProxyNode& node : model.nodes) {
+            hash_combine(
                 key.model_transform_generation,
-                node.world_transform);
-            for (const ModelInstanceMeshBinding& binding :
-                 node.meshes) {
+                node.world_transform_generation);
+            hash_combine(
+                key.model_transform_generation,
+                node.bounds_generation);
+            uint32_t previous_binding = UINT32_MAX;
+            for (uint32_t range_index = node.mesh_range_begin;
+                 range_index < node.mesh_range_begin +
+                     node.mesh_range_count;
+                 ++range_index) {
+                const RenderProxyMeshRange& binding =
+                    model.mesh_ranges[range_index];
+                if (binding.mesh_binding_index == previous_binding)
+                    continue;
+                previous_binding = binding.mesh_binding_index;
                 if (!binding.gpu_mesh) continue;
                 hash_combine(
                     key.chunk_residency_generation,
                     std::hash<std::string>{}(
-                        binding.gpu_mesh
-                            ->source_handle().uuid));
+                        binding.gpu_mesh->source_handle().uuid));
                 for (size_t chunk_index = 0;
                      chunk_index <
                          binding.gpu_mesh->chunks().size();
@@ -293,8 +303,8 @@ uint64_t visible_meshlet_candidates(
     const VisibleDrawList& draws) {
     uint64_t result = 0;
     for (const VisibleChunkDraw& draw : draws.chunk_models) {
-        if (!draw.binding || !draw.binding->gpu_mesh) continue;
-        const auto& chunks = draw.binding->gpu_mesh->chunks();
+        if (!draw.gpu_mesh) continue;
+        const auto& chunks = draw.gpu_mesh->chunks();
         if (draw.chunk >= chunks.size()) continue;
         const auto& lods = chunks[draw.chunk].lods;
         if (draw.lod >= lods.size()) continue;
@@ -457,10 +467,9 @@ void VulkanVisibilitySystem::update(
         hash_combine(
             demand_topology_key,
             model.runtime_instance->active() ? 1 : 0);
-        for (const ModelInstanceNode& node :
-             model.runtime_instance->nodes()) {
-            for (const ModelInstanceMeshBinding& binding :
-                 node.meshes) {
+        for (const RenderProxyMeshRange& binding :
+             model.mesh_ranges) {
+            if (binding.submesh_index != 0) continue;
                 hash_combine(
                     demand_topology_key,
                     reinterpret_cast<uintptr_t>(
@@ -469,7 +478,6 @@ void VulkanVisibilitySystem::update(
                     hash_combine(
                         demand_topology_key,
                         binding.gpu_mesh->chunks().size());
-            }
         }
     }
     const bool demand_cache_hit =
@@ -587,9 +595,17 @@ void VulkanVisibilitySystem::update(
         if (!active) continue;
         active_game_objects.insert(
             model_data.game_object_id.value());
-        for (const ModelInstanceNode& node : instance->nodes()) {
-            for (const ModelInstanceMeshBinding& binding :
-                 node.meshes) {
+        for (const RenderProxyNode& node : model_data.nodes) {
+            uint32_t previous_binding = UINT32_MAX;
+            for (uint32_t range_index = node.mesh_range_begin;
+                 range_index < node.mesh_range_begin +
+                     node.mesh_range_count;
+                 ++range_index) {
+                const RenderProxyMeshRange& binding =
+                    model_data.mesh_ranges[range_index];
+                if (binding.mesh_binding_index == previous_binding)
+                    continue;
+                previous_binding = binding.mesh_binding_index;
                 if (!binding.gpu_mesh ||
                     !binding.gpu_mesh->uses_chunk_resources())
                     continue;
@@ -605,9 +621,10 @@ void VulkanVisibilitySystem::update(
                         candidates[*offset + chunk];
                     ChunkPriorityCandidate priority_candidate;
                     priority_candidate.world_bounds =
-                        binding.gpu_mesh->chunks()[chunk]
-                            .bounds.transformed(
-                                node.world_transform);
+                        chunk < binding.chunk_world_bounds.size()
+                        ? binding.chunk_world_bounds[chunk]
+                        : binding.gpu_mesh->chunks()[chunk]
+                            .bounds.transformed(node.transform);
                     priority_candidate.active = true;
                     priority_candidate.selected =
                         input.selected_game_object ==
@@ -915,27 +932,35 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
         const bool ready = instance->render_ready();
         hash_combine(
             result.content_signature, ready ? 1 : 0);
-        hash_matrix(
-            result.content_signature,
-            instance->transform().matrix());
+        for (const RenderProxyNode& proxy_node : model.nodes)
+            hash_matrix(result.content_signature, proxy_node.transform);
         result.model_loading |= active && !ready;
         // InitialCoverage is an atomic presentation gate. Never expose the
         // subset of low-LOD chunks which happened to finish first.
         if (!active || !ready)
             continue;
-        for (const ModelInstanceNode& node :
-             instance->nodes()) {
-            for (const ModelInstanceMeshBinding& binding :
-                 node.meshes) {
+        for (const RenderProxyNode& node : model.nodes) {
+            uint32_t previous_binding = UINT32_MAX;
+            for (uint32_t range_index = node.mesh_range_begin;
+                 range_index < node.mesh_range_begin +
+                     node.mesh_range_count;
+                 ++range_index) {
+                const RenderProxyMeshRange& binding =
+                    model.mesh_ranges[range_index];
+                if (binding.mesh_binding_index == previous_binding)
+                    continue;
+                previous_binding = binding.mesh_binding_index;
                 if (!binding.gpu_mesh ||
                     !binding.gpu_mesh->valid())
                     continue;
                 if (!binding.gpu_mesh->uses_chunk_resources()) {
                     result.legacy_models.push_back({
                         model.game_object_id,
+                        node.selection_id,
                         instance,
-                        &node,
-                        &binding,
+                        node.node_index,
+                        node.transform,
+                        binding.gpu_mesh,
                         selected_game_object_ ==
                             model.game_object_id,
                     });
@@ -950,8 +975,10 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
                         continue;
                     const auto& chunk = chunks[chunk_index];
                     const Aabb world_bounds =
-                        chunk.bounds.transformed(
-                            node.world_transform);
+                        chunk_index <
+                            binding.chunk_world_bounds.size()
+                        ? binding.chunk_world_bounds[chunk_index]
+                        : chunk.bounds.transformed(node.transform);
                     if (!frustum.intersects(world_bounds))
                         continue;
                     const float radius = std::max(
@@ -980,6 +1007,9 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
                         lod_input.viewport_height =
                             static_cast<float>(
                                 input.camera.viewport_height);
+                        lod_input.projected_radius_pixels =
+                            radius * lod_input.viewport_height /
+                            std::max(distance, 0.01f);
                         lod_input.camera_speed =
                             camera_speed(input.view);
                         lod_input.geometric_errors.resize(
@@ -1038,9 +1068,11 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
                     }
                     result.chunk_models.push_back({
                         model.game_object_id,
+                        node.selection_id,
                         instance,
-                        &node,
-                        &binding,
+                        node.node_index,
+                        node.transform,
+                        binding.gpu_mesh,
                         chunk_index,
                         lod_level,
                         world_bounds,

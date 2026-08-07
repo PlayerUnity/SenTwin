@@ -3,6 +3,7 @@
 
 #include "../AssetUuid.h"
 #include "../artifact/ArtifactHeader.h"
+#include "../artifact/ModelContainerArtifact.h"
 
 #include <algorithm>
 #include <array>
@@ -457,8 +458,12 @@ bool evaluate_model_reimport(
     if (meta.version != kModelSourceMetaVersion ||
         meta.importer != "AssimpMeshImporter" ||
         meta.importer_version != kAssimpMeshImporterVersion ||
-        meta.model_artifact_version != kJsonArtifactFormatVersion ||
-        meta.mesh_artifact_version != kMeshArtifactFormatVersion ||
+        (meta.model_artifact_version != kJsonArtifactFormatVersion &&
+         meta.model_artifact_version !=
+            kModelContainerArtifactFormatVersion) ||
+        (meta.mesh_artifact_version != kMeshArtifactFormatVersion &&
+         meta.mesh_artifact_version !=
+            kModelContainerArtifactFormatVersion) ||
         meta.material_artifact_version != kJsonArtifactFormatVersion ||
         meta.texture_artifact_version != kTextureArtifactFormatVersion) {
         check.reason = "Importer or Artifact schema version changed";
@@ -492,14 +497,16 @@ bool evaluate_model_reimport(
         check.reason = "Model Artifact is missing or stale";
         return true;
     }
-    for (const std::string& uuid : meta.mesh_artifact_uuids) {
-        if (!artifact_exists(
-                uuid, "meshes", ".nmesh", AssetType::Mesh,
-                meta.mesh_artifact_version)) {
-            check.reason = "Mesh Artifact is missing or stale";
-            return true;
-        }
-    }
+    if (meta.model_artifact_version !=
+        kModelContainerArtifactFormatVersion)
+      for (const std::string& uuid : meta.mesh_artifact_uuids) {
+          if (!artifact_exists(
+                  uuid, "meshes", ".nmesh", AssetType::Mesh,
+                  meta.mesh_artifact_version)) {
+              check.reason = "Mesh Artifact is missing or stale";
+              return true;
+          }
+      }
     for (const std::string& uuid : meta.material_artifact_uuids) {
         if (!artifact_exists(
                 uuid, "materials", ".nmaterial",

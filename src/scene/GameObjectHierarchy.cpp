@@ -145,7 +145,10 @@ void GameObjectHierarchy::update_subtree(
     glm::mat4 object_world = parent_world;
     if (TransformComponent* transform =
             object.component<TransformComponent>()) {
-        object_world = parent_world * transform->local_transform().matrix();
+        transform->refresh_local_transform();
+        object_world = parent_world *
+            static_cast<const TransformComponent&>(*transform)
+                .local_transform().matrix();
         transform->set_world_transform(object_world);
     }
     for (const GameObjectId& child_id : object.children()) {

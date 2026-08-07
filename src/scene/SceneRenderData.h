@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameObjectId.h"
+#include "RenderProxy.h"
 #include "Transform.h"
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -9,21 +10,12 @@
 class CameraComponent;
 class DirectionalLightComponent;
 class MeshRendererComponent;
-class ModelComponent;
-class ModelInstance;
 
 struct SceneMeshRenderData {
     GameObjectId game_object_id;
     bool active = true;
     const MeshRendererComponent* component = nullptr;
     glm::mat4 world_transform{1.0f};
-};
-
-struct SceneModelRenderData {
-    GameObjectId game_object_id;
-    bool active = true;
-    const ModelComponent* component = nullptr;
-    const ModelInstance* runtime_instance = nullptr;
 };
 
 struct SceneCameraRenderData {

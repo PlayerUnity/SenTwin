@@ -50,6 +50,7 @@ class VulkanRenderer {
 public:
     void init(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain);
     void cleanup();
+    void prepare_shutdown_ui() { shutdown_ui_requested_ = true; }
     void draw_frame(bool& framebuffer_resized);
     void recreate_swapchain();
     void register_mesh_preload(
@@ -130,7 +131,8 @@ private:
         GameObjectId game_object_id,
         GameObjectId parent_id,
         bool transform_is_local,
-        const nexus::assets::ModelAssetLoadResult* loaded_result = nullptr);
+        const nexus::assets::ModelAssetLoadResult* loaded_result = nullptr,
+        std::chrono::steady_clock::time_point asset_load_queued_at = {});
     void process_asset_load_jobs();
     void process_model_uploads();
     void ensure_primitive_gpu_resources();
@@ -142,12 +144,13 @@ private:
     void update_model_delete_performance(float delta_time);
     void retain_renderer_in_flight_references(uint32_t frame_slot);
     std::vector<ModelRuntimeResourceKey> model_runtime_resources(
-        const ModelInstance& instance) const;
+        const ModelRenderProxy& proxy) const;
     std::vector<ModelRuntimeResourceKey> pending_runtime_resources(
         const PendingModelUpload& pending) const;
     void update_model_initial_coverage();
     void mark_model_first_frame(const ModelInstance* instance);
-    void finish_performance_baselines();
+    void finish_performance_baselines(float delta_time);
+    void publish_editor_background_tasks(float delta_time);
 
     struct PendingModelUpload {
         ModelInstanceCreateInfo create_info;
@@ -158,12 +161,20 @@ private:
         uint32_t chunk_count = 0;
         uint32_t lod_count = 0;
         uint32_t meshlet_count = 0;
+        uint32_t node_count = 0;
+        uint32_t mesh_count = 0;
+        uint32_t material_count = 0;
+        uint32_t artifact_file_count = 0;
+        uint64_t vertex_count = 0;
+        uint64_t index_count = 0;
+        uint64_t triangle_count = 0;
         double cpu_load_milliseconds = 0.0;
         nexus::assets::ArtifactLoadStatistics cpu_statistics;
         nexus::rhi::vulkan::GpuUploadStatistics gpu_statistics_begin;
         std::string artifact_path;
         bool cache_hit = false;
         std::chrono::steady_clock::time_point started_at;
+        std::chrono::steady_clock::time_point asset_load_queued_at;
         std::chrono::steady_clock::time_point queued_at;
         bool restore = false;
         bool cancelled = false;
@@ -180,6 +191,7 @@ private:
         GameObjectId parent_id;
         bool transform_is_local = false;
         uint64_t registry_generation = 0;
+        std::chrono::steady_clock::time_point queued_at;
     };
 
     struct PendingFirstFrame {
@@ -190,6 +202,7 @@ private:
         bool cache_hit = false;
         nexus::rhi::vulkan::GpuUploadStatistics gpu_statistics_begin;
         std::chrono::steady_clock::time_point started_at;
+        std::chrono::steady_clock::time_point asset_load_queued_at;
         std::chrono::steady_clock::time_point upload_started_at;
         std::chrono::steady_clock::time_point gpu_ready_at;
         nexus::assets::ArtifactLoadStatistics cpu_statistics;
@@ -197,9 +210,25 @@ private:
         uint32_t total_chunks = 0;
         uint32_t total_lods = 0;
         uint32_t total_meshlets = 0;
+        uint32_t total_nodes = 0;
+        uint32_t total_meshes = 0;
+        uint32_t total_materials = 0;
+        uint32_t artifact_file_count = 0;
+        uint64_t total_vertices = 0;
+        uint64_t total_indices = 0;
+        uint64_t total_triangles = 0;
+        bool first_frame_recorded = false;
         bool first_frame_seen = false;
         std::chrono::steady_clock::time_point first_frame_at;
         bool outline_reported = false;
+        bool full_lod_ready_seen = false;
+        std::chrono::steady_clock::time_point full_lod_ready_at;
+        double stable_sample_seconds = 0.0;
+        uint64_t stable_sample_frames = 0;
+        uint64_t stable_sample_draw_calls = 0;
+        uint64_t stable_scene_sample_frames = 0;
+        uint64_t stable_scene_draw_calls = 0;
+        uint64_t stable_visible_chunks = 0;
     };
 
     struct HiZBenchmarkAccumulator {
@@ -248,6 +277,7 @@ private:
     VulkanSwapchain* swapchain_ = nullptr;
     GLFWwindow* window_ = nullptr;
     bool shutting_down_ = false;
+    bool shutdown_ui_requested_ = false;
 
     VkCommandPool command_pool_ = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> command_buffers_;
@@ -267,9 +297,15 @@ private:
     std::vector<PendingChunkCleanup> pending_chunk_cleanup_;
     RuntimeResourceCleanupStatistics runtime_cleanup_statistics_;
     ModelDeletePerformanceSession model_delete_performance_;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point>
+        editor_task_started_at_;
+    std::vector<nexus::editor::EditorTaskViewModel>
+        terminal_editor_task_events_;
     uint32_t frame_draw_calls_ = 0;
+    uint32_t previous_frame_draw_calls_ = 0;
     uint32_t scene_frame_draw_calls_ = 0;
     uint32_t scene_visible_chunks_ = 0;
+    bool scene_frame_rendered_ = false;
     struct ViewRenderStatistics {
         uint64_t frames = 0;
         uint64_t scene_only = 0;

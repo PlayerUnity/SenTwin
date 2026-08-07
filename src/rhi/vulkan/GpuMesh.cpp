@@ -1080,9 +1080,13 @@ void GpuMesh::draw_chunk(
         : nullptr;
     vkCmdDrawIndexed(
         command_buffer,
-        lod ? lod->index_count : chunk.index_count,
+        lod_level == 0
+            ? chunk.index_count
+            : (lod ? lod->index_count : chunk.index_count),
         1,
-        lod ? lod->first_index : chunk.first_index,
+        lod_level == 0
+            ? chunk.first_index
+            : (lod ? lod->first_index : chunk.first_index),
         0,
         0);
 }
@@ -1101,9 +1105,13 @@ void GpuMesh::draw_chunk_instanced(
         : nullptr;
     vkCmdDrawIndexed(
         command_buffer,
-        lod ? lod->index_count : chunk.index_count,
+        lod_level == 0
+            ? chunk.index_count
+            : (lod ? lod->index_count : chunk.index_count),
         instance_count,
-        lod ? lod->first_index : chunk.first_index,
+        lod_level == 0
+            ? chunk.first_index
+            : (lod ? lod->first_index : chunk.first_index),
         0,
         first_instance);
 }

@@ -3,6 +3,7 @@
 #include "../../src/scene/Frustum.h"
 #include "../../src/scene/GameObject.h"
 #include "../../src/scene/ModelComponent.h"
+#include "../../src/scene/RenderProxy.h"
 #include "../../src/scene/TransformComponent.h"
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -56,6 +57,7 @@ int main() {
     root.children = {1};
     root.source_node_path = "FactoryRoot";
     root.local_transform = glm::translate(glm::mat4(1.0f), glm::vec3(1, 0, 0));
+    root.local_bounds = Aabb(glm::vec3(-1.0f), glm::vec3(1.0f));
     ModelNode machine;
     machine.name = "Machine";
     machine.parent_index = 0;
@@ -63,11 +65,13 @@ int main() {
     machine.mesh_refs = model->mesh_refs;
     machine.source_node_path = "FactoryRoot/Machine";
     machine.local_transform = glm::translate(glm::mat4(1.0f), glm::vec3(0, 2, 0));
+    machine.local_bounds = Aabb(glm::vec3(-0.5f), glm::vec3(0.5f));
     ModelNode part;
     part.name = "Part";
     part.parent_index = 1;
     part.source_node_path = "FactoryRoot/Machine/Part";
     part.local_transform = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, 3));
+    part.local_bounds = Aabb(glm::vec3(-0.25f), glm::vec3(0.25f));
     model->nodes = {root, machine, part};
 
     ModelInstanceCreateInfo create_info;
@@ -163,6 +167,49 @@ int main() {
         near(part_position.y, 2.0f) && near(part_position.z, 3.0f),
         "Nested node world transform is incorrect");
 
+    const uint64_t stable_root_local_generation =
+        instance->nodes()[0].transform_generation;
+    const uint64_t stable_root_world_generation =
+        instance->nodes()[0].world_transform_generation;
+    const uint64_t stable_machine_local_generation =
+        instance->nodes()[1].transform_generation;
+    const uint64_t stable_machine_world_generation =
+        instance->nodes()[1].world_transform_generation;
+    const uint64_t stable_part_world_generation =
+        instance->nodes()[2].world_transform_generation;
+    const uint64_t stable_machine_bounds_generation =
+        instance->nodes()[1].bounds_generation;
+    instance->update_world_transforms();
+    passed &= require(
+        instance->nodes()[0].transform_generation ==
+            stable_root_local_generation &&
+        instance->nodes()[0].world_transform_generation ==
+            stable_root_world_generation &&
+        instance->nodes()[1].world_transform_generation ==
+            stable_machine_world_generation,
+        "Stable ModelNode Transform unexpectedly changed Generation");
+    instance->nodes()[1].local_transform = glm::translate(
+        glm::mat4(1.0f), glm::vec3(0, 4, 0));
+    instance->nodes()[1].mark_transform_dirty();
+    instance->update_world_transforms();
+    passed &= require(
+        instance->nodes()[0].transform_generation ==
+            stable_root_local_generation &&
+        instance->nodes()[0].world_transform_generation ==
+            stable_root_world_generation &&
+        instance->nodes()[1].transform_generation ==
+            stable_machine_local_generation + 1 &&
+        instance->nodes()[1].world_transform_generation ==
+            stable_machine_world_generation + 1 &&
+        instance->nodes()[2].world_transform_generation ==
+            stable_part_world_generation + 1 &&
+        instance->nodes()[1].bounds_generation >
+            stable_machine_bounds_generation &&
+        !instance->nodes()[1].transform_dirty &&
+        !instance->nodes()[1].world_transform_dirty &&
+        !instance->nodes()[1].bounds_dirty,
+        "ModelNode Dirty propagation or Generation update is invalid");
+
     std::unique_ptr<ModelInstance> duplicate =
         instance->clone("Factory Copy");
     duplicate->transform().position = glm::vec3(20.0f, 0.0f, 0.0f);
@@ -226,6 +273,93 @@ int main() {
         model_component->runtime_instance()->nodes().size() == 3 &&
         model_component->runtime_instance()->nodes()[1].meshes.size() == 2,
         "ModelComponent did not retain access to ModelNode/GPU Mesh bindings");
+    ModelRenderProxy render_proxy =
+        extract_model_render_proxy(model_object, *model_component);
+    passed &= require(
+        render_proxy.game_object_id == model_object.id() &&
+        render_proxy.selection_id.game_object_id == model_object.id() &&
+        !render_proxy.selection_id.selects_model_node() &&
+        render_proxy.model_ref == instance->model_ref() &&
+        render_proxy.runtime_instance == instance.get() &&
+        render_proxy.nodes.size() == instance->nodes().size() &&
+        render_proxy.nodes[1].node_index == 1 &&
+        render_proxy.nodes[1].name == instance->nodes()[1].name &&
+        render_proxy.nodes[1].source_node_path ==
+            instance->nodes()[1].source_node_path &&
+        render_proxy.nodes[1].mesh_range_begin == 0 &&
+        render_proxy.nodes[1].mesh_range_count == 2 &&
+        render_proxy.mesh_ranges.size() == 2 &&
+        render_proxy.mesh_ranges[0].mesh_ref.uuid == "mesh-a" &&
+        render_proxy.mesh_ranges[1].mesh_ref.uuid == "mesh-b" &&
+        render_proxy.mesh_ranges[0].gpu_mesh.get() ==
+            instance->nodes()[1].meshes[0].gpu_mesh.get() &&
+        near(glm::vec3(render_proxy.nodes[1].transform[3]).x, 11.0f) &&
+        near(glm::vec3(render_proxy.nodes[1].transform[3]).y, 4.0f) &&
+        render_proxy.nodes[1].transform_generation ==
+            instance->nodes()[1].transform_generation &&
+        render_proxy.nodes[1].world_transform_generation ==
+            instance->nodes()[1].world_transform_generation &&
+        render_proxy.nodes[1].bounds_generation ==
+            instance->nodes()[1].bounds_generation &&
+        render_proxy.nodes[1].world_bounds.valid() &&
+        render_proxy.nodes[1].hierarchy_world_bounds.valid(),
+        "RenderProxy did not flatten ModelNode Transform/Mesh ranges");
+    passed &= require(
+        render_proxy.node_from_source_path(
+            instance->nodes()[1].source_node_path) ==
+            &render_proxy.nodes[1],
+        "RenderProxy lost the source/business ModelNode mapping");
+    passed &= require(
+        render_proxy.node_selection(1).selects_model_node() &&
+        render_proxy.node_selection(1).model_node_index == 1 &&
+        render_proxy.node_selection(99) == render_proxy.selection_id,
+        "RenderProxy ModelNode SelectionId mapping is invalid");
+    const auto* stable_mesh_range_storage =
+        render_proxy.mesh_ranges.data();
+    const uint64_t stable_proxy_source_generation =
+        render_proxy.source_update_generation;
+    passed &= require(
+        !update_model_render_proxy(
+            render_proxy, model_object, *model_component) &&
+        render_proxy.mesh_ranges.data() == stable_mesh_range_storage &&
+        render_proxy.source_update_generation ==
+            stable_proxy_source_generation,
+        "Static Model RenderProxy was rebuilt instead of reused");
+    const uint64_t state_generation = instance->update_generation();
+    const std::string preserved_business_path =
+        instance->nodes()[1].source_node_path;
+    const bool toggled_active = !instance->active();
+    instance->set_name("Factory Adapter Renamed");
+    instance->set_active(toggled_active);
+    update_model_render_proxy(
+        render_proxy, model_object, *model_component);
+    passed &= require(
+        instance->update_generation() == state_generation + 2,
+        "Model name/Active changes did not advance Generation");
+    passed &= require(
+        render_proxy.source_update_generation ==
+            instance->update_generation(),
+        "RenderProxy did not consume the Model state Generation");
+    passed &= require(
+        instance->nodes()[1].source_node_path == preserved_business_path,
+        "Model state change altered the business node path");
+    passed &= require(
+        instance->nodes()[1].name == "Machine",
+        "Model state change altered the imported node name");
+    const uint64_t proxy_part_world_generation =
+        render_proxy.nodes[2].world_transform_generation;
+    instance->nodes()[2].local_transform = glm::translate(
+        glm::mat4(1.0f), glm::vec3(0, 0, 5));
+    instance->nodes()[2].mark_transform_dirty();
+    passed &= require(
+        instance->update_world_transforms() &&
+        update_model_render_proxy(
+            render_proxy, model_object, *model_component) &&
+        render_proxy.mesh_ranges.data() == stable_mesh_range_storage &&
+        render_proxy.nodes[2].world_transform_generation ==
+            proxy_part_world_generation + 1 &&
+        near(glm::vec3(render_proxy.nodes[2].transform[3]).z, 5.0f),
+        "Dirty ModelNode did not incrementally update RenderProxy");
     std::unique_ptr<Component> cloned_model_component =
         model_component->clone();
     const auto* cloned_model =

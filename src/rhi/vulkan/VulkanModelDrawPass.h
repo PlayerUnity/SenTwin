@@ -10,6 +10,8 @@
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <string>
@@ -50,6 +52,13 @@ namespace nexus::rhi::vulkan {
 
 inline constexpr uint32_t kMaximumGpuInstances = 65536;
 inline constexpr uint32_t kMaximumMeshletDrawCommands = 262144;
+
+inline bool transform_reverses_winding(const glm::mat4& transform) {
+    const float determinant = glm::determinant(glm::mat3(transform));
+    // Degenerate/non-finite transforms cannot provide a reliable winding
+    // orientation. Use the conservative no-cull pipeline for them as well.
+    return !std::isfinite(determinant) || determinant <= 0.0f;
+}
 
 enum class VulkanModelDrawPath : uint8_t {
     Indexed,
@@ -159,6 +168,48 @@ struct ChunkDrawItemKeyHash {
     }
 };
 
+enum class ChunkSubmissionPath : uint8_t {
+    MeshletIndirect,
+    ChunkIndexedIndirect,
+    DirectFallback,
+};
+
+struct ChunkSubmissionRecord {
+    size_t lod = 0;
+    ChunkSubmissionPath path =
+        ChunkSubmissionPath::DirectFallback;
+};
+
+class ChunkSubmissionRegistry {
+public:
+    bool reserve(
+        const ChunkDrawItemKey& key,
+        size_t lod,
+        ChunkSubmissionPath path,
+        ChunkSubmissionRecord* previous = nullptr) {
+        const auto [found, inserted] = submitted_.emplace(
+            key, ChunkSubmissionRecord{lod, path});
+        if (!inserted && previous)
+            *previous = found->second;
+        return inserted;
+    }
+
+    const ChunkSubmissionRecord* find(
+        const ChunkDrawItemKey& key) const {
+        const auto found = submitted_.find(key);
+        return found == submitted_.end()
+            ? nullptr : &found->second;
+    }
+
+    size_t size() const { return submitted_.size(); }
+
+private:
+    std::unordered_map<
+        ChunkDrawItemKey,
+        ChunkSubmissionRecord,
+        ChunkDrawItemKeyHash> submitted_;
+};
+
 struct ChunkIndexedBatchKey {
     uintptr_t pipeline = 0;
     uintptr_t texture_descriptor = 0;
@@ -166,6 +217,8 @@ struct ChunkIndexedBatchKey {
     uint32_t index_page = 0;
     size_t lod = 0;
     std::string material_uuid;
+    nexus::assets::AlphaMode alpha_mode =
+        nexus::assets::AlphaMode::Opaque;
 
     bool operator==(const ChunkIndexedBatchKey&) const = default;
 };
@@ -182,6 +235,45 @@ struct ChunkIndexedBatchKeyHash {
         combine(std::hash<uint32_t>{}(key.index_page));
         combine(std::hash<size_t>{}(key.lod));
         combine(std::hash<std::string>{}(key.material_uuid));
+        combine(std::hash<uint8_t>{}(
+            static_cast<uint8_t>(key.alpha_mode)));
+        return result;
+    }
+};
+
+// First-level grouping key. Draws with the same geometry and material
+// binding become one indirect command whose instanceCount can be greater
+// than one. GameObject identity is intentionally not part of this key.
+struct ChunkGeometryInstanceBatchKey {
+    uintptr_t mesh = 0;
+    size_t chunk = 0;
+    size_t lod = 0;
+    uintptr_t pipeline = 0;
+    std::string material_uuid;
+    std::array<std::string, 6> texture_uuids;
+    nexus::assets::AlphaMode alpha_mode =
+        nexus::assets::AlphaMode::Opaque;
+
+    bool operator==(
+        const ChunkGeometryInstanceBatchKey&) const = default;
+};
+
+struct ChunkGeometryInstanceBatchKeyHash {
+    size_t operator()(
+        const ChunkGeometryInstanceBatchKey& key) const noexcept {
+        size_t result = std::hash<uintptr_t>{}(key.mesh);
+        const auto combine = [&result](size_t value) {
+            result ^= value + 0x9e3779b97f4a7c15ull +
+                (result << 6) + (result >> 2);
+        };
+        combine(std::hash<size_t>{}(key.chunk));
+        combine(std::hash<size_t>{}(key.lod));
+        combine(std::hash<uintptr_t>{}(key.pipeline));
+        combine(std::hash<std::string>{}(key.material_uuid));
+        for (const std::string& texture_uuid : key.texture_uuids)
+            combine(std::hash<std::string>{}(texture_uuid));
+        combine(std::hash<uint8_t>{}(
+            static_cast<uint8_t>(key.alpha_mode)));
         return result;
     }
 };
@@ -311,6 +403,8 @@ private:
         size_t chunk = 0;
         size_t lod = 0;
         std::string material_uuid;
+        nexus::assets::AlphaMode alpha_mode =
+            nexus::assets::AlphaMode::Opaque;
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkDescriptorSet texture_descriptor = VK_NULL_HANDLE;
         VkBuffer vertex_buffer = VK_NULL_HANDLE;

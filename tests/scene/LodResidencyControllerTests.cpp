@@ -74,6 +74,24 @@ int main() {
         fast.draw_lod == 2,
         "Fast camera motion did not prioritize low LOD");
 
+    auto close_surface_input = input("close-surface", 0, 1500.0f);
+    close_surface_input.projected_radius_pixels = 180.0f;
+    auto close_surface = controller.select(close_surface_input);
+    passed &= require(
+        close_surface.target_lod == 0 &&
+        close_surface.draw_lod == 0,
+        "A large on-screen industrial surface did not force exact LOD0");
+
+    auto coarse_surface = input("refine-close-surface", 0, 1500.0f);
+    auto coarse_result = controller.select(coarse_surface);
+    auto exact_surface = input("refine-close-surface", 5, 1500.0f);
+    exact_surface.projected_radius_pixels = 180.0f;
+    auto exact_result = controller.select(exact_surface);
+    passed &= require(
+        coarse_result.draw_lod == 2 &&
+        exact_result.draw_lod == 0 && exact_result.switched,
+        "Large on-screen geometry remained stuck on a simplified LOD");
+
     auto stable_low =
         controller.select(input("failure", 0, 1500.0f));
     auto failed_high_input = input("failure", 5, 50.0f);

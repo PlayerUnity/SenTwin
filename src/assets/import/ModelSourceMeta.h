@@ -9,7 +9,9 @@
 namespace nexus::assets {
 
 inline constexpr uint32_t kModelSourceMetaVersion = 2;
-inline constexpr uint32_t kAssimpMeshImporterVersion = 8;
+// Version 9 locks generated LOD borders so independently simplified Chunks
+// remain watertight. Existing model Artifacts must be reimported.
+inline constexpr uint32_t kAssimpMeshImporterVersion = 9;
 
 enum class ModelDependencyKind : uint8_t {
     Geometry,

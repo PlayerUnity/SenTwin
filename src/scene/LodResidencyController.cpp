@@ -27,6 +27,9 @@ float LodResidencyController::projected_error(
 uint32_t LodResidencyController::desired_lod(
     const LodSelectionInput& input) const {
     if (input.geometric_errors.empty()) return 0;
+    if (input.projected_radius_pixels >=
+        policy_.exact_lod0_radius_pixels)
+        return 0;
     if (input.camera_speed >= policy_.fast_motion_threshold)
         return static_cast<uint32_t>(
             input.geometric_errors.size() - 1);
@@ -98,6 +101,8 @@ LodSelectionResult LodResidencyController::select(
     bool hysteresis_allows = target == state.current_lod;
     if (target < state.current_lod) {
         hysteresis_allows =
+            input.projected_radius_pixels >=
+                policy_.exact_lod0_radius_pixels ||
             projected_error(input, state.current_lod) >=
             policy_.refine_hysteresis_pixels;
     } else if (target > state.current_lod) {

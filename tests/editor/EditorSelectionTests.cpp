@@ -16,6 +16,8 @@ int main() {
     EditorSelection selection;
     const GameObjectId cube = GameObjectId::from_string("cube-id");
     const GameObjectId model = GameObjectId::from_string("model-id");
+    const GameObjectId camera = GameObjectId::from_string("camera-id");
+    const GameObjectId light = GameObjectId::from_string("light-id");
 
     selection.select(cube);
     passed &= require(
@@ -53,5 +55,32 @@ int main() {
     passed &= require(
         selection.empty() && !selection.primary_id().valid(),
         "Selection clear failed");
+
+    selection.select(cube);
+    selection.select(model, true);
+    selection.select_model_node(model, 3);
+    selection.remove(model);
+    passed &= require(
+        selection.empty() && !selection.model_node() &&
+        !selection.primary_id().valid(),
+        "Deleting a ModelNode owner left a dangling sub-selection");
+
+    selection.select(cube);
+    selection.select(model, true);
+    selection.remove(model);
+    passed &= require(
+        selection.size() == 1 && selection.primary_id() == cube &&
+        selection.contains(cube) && !selection.contains(model),
+        "Removing the primary GameObject did not select a valid survivor");
+
+    selection.select_model_node(model, 9);
+    selection.select(camera);
+    passed &= require(
+        selection.primary_id() == camera && !selection.model_node(),
+        "Switching from a ModelNode to Camera kept stale sub-selection");
+    selection.select(light);
+    passed &= require(
+        selection.primary_id() == light && !selection.model_node(),
+        "Camera to Light Inspector selection switch failed");
     return passed ? 0 : 1;
 }

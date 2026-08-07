@@ -4,6 +4,7 @@
 #include "ModelDeleteJob.h"
 #include "ProjectDirectoryCache.h"
 #include "ProjectAssetEventQueue.h"
+#include "EditorTaskViewModel.h"
 #include "../assets/MaterialAsset.h"
 #include "../assets/import/ModelAssetDeletionService.h"
 
@@ -31,6 +32,8 @@ class EditorProjectPanel {
 public:
     static constexpr const char* kMaterialDragPayload = "NEXUS_MATERIAL_PATH";
     static constexpr const char* kModelDragPayload = "NEXUS_MODEL_PATH";
+    static constexpr const char* kProjectAssetDragPayload =
+        "NEXUS_PROJECT_ASSET_PATH";
 
     void set_asset_manager(AssetManager* asset_manager);
     bool draw();
@@ -54,6 +57,10 @@ public:
     void clear_selection();
     void notify_asset_created(const std::filesystem::path& path);
     bool submit_asset_event(ProjectAssetEvent event);
+    std::vector<ProjectAssetEvent> take_processed_asset_events();
+    std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
+    void cancel_background_task(const std::string& task_id);
+    void locate_asset(const std::string& asset_uuid);
 
 private:
     void ensure_assets_directory();
@@ -109,10 +116,13 @@ private:
     ModelImportJob model_import_job_;
     ModelDeleteJob model_delete_job_;
     std::filesystem::path active_import_source_;
+    bool active_import_reimport_ = false;
+    std::chrono::steady_clock::time_point import_started_at_{};
     std::filesystem::path active_delete_source_;
     std::string last_import_status_;
     ProjectDirectoryCache directory_cache_;
     ProjectAssetEventQueue asset_event_queue_;
+    std::vector<ProjectAssetEvent> processed_asset_events_;
     std::map<std::string, nexus::assets::ModelSourceMeta>
         pending_import_commits_;
     std::map<std::string, ModelDeleteJobResult>
@@ -127,6 +137,7 @@ private:
     size_t delete_cleanup_queued_ = 0;
     uint64_t delete_cleanup_queued_bytes_ = 0;
     std::chrono::steady_clock::time_point delete_click_time_{};
+    std::chrono::steady_clock::time_point registry_refresh_started_at_{};
     unsigned delete_ui_settle_frames_ = 0;
     bool initialized_ = false;
 };

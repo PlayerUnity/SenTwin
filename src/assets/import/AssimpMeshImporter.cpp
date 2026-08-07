@@ -535,6 +535,14 @@ private:
             if (source.Get(AI_MATKEY_TWOSIDED, integer) == AI_SUCCESS) {
                 material->double_sided = integer != 0;
             }
+            // DCC FBX exports frequently contain mixed triangle winding or
+            // omit AI_MATKEY_TWOSIDED even though the source viewport renders
+            // the surface two-sided.  Vulkan back-face culling would expose
+            // those triangles as holes.  Keep strict material semantics for
+            // glTF, but use the conservative industrial-FBX safety path.
+            if (result_.source_format == ModelSourceFormat::Fbx) {
+                material->double_sided = true;
+            }
             aiString alpha_mode;
             if (source.Get(AI_MATKEY_GLTF_ALPHAMODE, alpha_mode) == AI_SUCCESS) {
                 const std::string mode = ai_string(alpha_mode);
@@ -1240,6 +1248,7 @@ private:
             }
 
             mesh->geometry.indices.reserve(static_cast<size_t>(source.mNumFaces) * 3);
+            uint32_t repaired_winding_faces = 0;
             for (unsigned int face_index = 0; face_index < source.mNumFaces; ++face_index) {
                 const aiFace& face = source.mFaces[face_index];
                 if (face.mNumIndices != 3) {
@@ -1250,8 +1259,42 @@ private:
                         mesh->name);
                     return false;
                 }
+                uint32_t i0 = face.mIndices[0];
+                uint32_t i1 = face.mIndices[1];
+                uint32_t i2 = face.mIndices[2];
+                if (source.HasNormals() &&
+                    i0 < vertices.positions.size() &&
+                    i1 < vertices.positions.size() &&
+                    i2 < vertices.positions.size()) {
+                    const glm::vec3 geometric = glm::cross(
+                        vertices.positions[i1] - vertices.positions[i0],
+                        vertices.positions[i2] - vertices.positions[i0]);
+                    const glm::vec3 expected =
+                        vertices.normals[i0] +
+                        vertices.normals[i1] +
+                        vertices.normals[i2];
+                    const float geometric_length2 =
+                        glm::dot(geometric, geometric);
+                    const float expected_length2 =
+                        glm::dot(expected, expected);
+                    if (geometric_length2 > 1.0e-20f &&
+                        expected_length2 > 1.0e-12f &&
+                        glm::dot(geometric, expected) < 0.0f) {
+                        std::swap(i1, i2);
+                        ++repaired_winding_faces;
+                    }
+                }
                 mesh->geometry.indices.insert(
-                    mesh->geometry.indices.end(), face.mIndices, face.mIndices + 3);
+                    mesh->geometry.indices.end(), {i0, i1, i2});
+            }
+            if (repaired_winding_faces > 0) {
+                result_.add_message(
+                    ImportSeverity::Warning,
+                    "Assimp.RepairedTriangleWinding",
+                    "Repaired " +
+                        std::to_string(repaired_winding_faces) +
+                        " triangle(s) whose winding disagreed with imported normals",
+                    mesh->name);
             }
 
             if (source.HasBones()) {

@@ -281,7 +281,11 @@ bool optimize_mesh_and_build_chunks(
                     nullptr,
                     target_count,
                     settings.lod_target_error,
-                    0,
+                    // Chunks are simplified independently.  Without locked
+                    // borders, both sides of an artificial Chunk boundary
+                    // collapse differently and expose visible cracks when a
+                    // lower LOD is selected.
+                    meshopt_SimplifyLockBorder,
                     &result_error);
                 if (result_count < 3 ||
                     result_count >= chunk.lods.back().index_count) {

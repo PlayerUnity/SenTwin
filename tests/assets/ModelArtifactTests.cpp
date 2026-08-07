@@ -1,4 +1,5 @@
 #include "../../src/assets/artifact/ModelArtifact.h"
+#include "../../src/assets/artifact/ModelContainerArtifact.h"
 #include "../../src/assets/CpuAssetCache.h"
 #include "../../src/assets/artifact/ArtifactHeader.h"
 #include "../../src/assets/artifact/PersistentArtifactRegistry.h"
@@ -77,7 +78,130 @@ int main() {
     node.local_bounds=mesh.bounds; node.hierarchy_bounds=mesh.bounds;
     model.nodes={node}; model.bounds=mesh.bounds;
 
+    ModelContainerIndex container_index;
+    std::vector<std::shared_ptr<MeshAsset>> container_meshes{
+        std::make_shared<MeshAsset>(mesh)};
+    passed &= require(build_model_container_index(
+        model, container_meshes, container_index, &error), error);
+    passed &= require(
+        container_index.header.node_count == 1 &&
+        container_index.header.mesh_count == 1 &&
+        container_index.header.chunk_count == mesh.chunks.size() &&
+        container_index.nodes[0].mesh_indices == std::vector<uint32_t>{0},
+        "Model Container index tables are incorrect");
+    passed &= require(ModelContainerIndexWriter::write(
+        container_index, root/"Container.nmodel", &error), error);
+    ModelContainerIndex container_roundtrip;
+    passed &= require(ModelContainerIndexReader::read(
+        root/"Container.nmodel", container_roundtrip, &error), error);
+    passed &= require(
+        container_roundtrip.model_ref.uuid == model.handle.uuid &&
+        container_roundtrip.nodes.size() == model.nodes.size() &&
+        container_roundtrip.meshes.size() == 1 &&
+        container_roundtrip.chunks.size() == mesh.chunks.size(),
+        "Model Container index Roundtrip failed");
+    ModelContainerPackage container_package;
+    passed &= require(pack_model_container(
+        model, container_meshes, container_package, &error), error);
+    const auto& packed_mesh = container_package.index.meshes[0];
+    passed &= require(
+        packed_mesh.vertex_payload.size > 0 &&
+        packed_mesh.index_payload.size ==
+            mesh.geometry.indices.size() * sizeof(uint32_t) &&
+        packed_mesh.lod_payload.size ==
+            mesh.lod_indices.size() * sizeof(uint32_t) &&
+        packed_mesh.meshlet_payload.size > 0 &&
+        packed_mesh.vertex_payload.offset %
+            kModelContainerPayloadAlignment == 0 &&
+        packed_mesh.index_payload.offset %
+            kModelContainerPayloadAlignment == 0 &&
+        packed_mesh.lod_payload.offset %
+            kModelContainerPayloadAlignment == 0 &&
+        packed_mesh.meshlet_payload.offset %
+            kModelContainerPayloadAlignment == 0 &&
+        packed_mesh.vertex_payload.checksum != 0 &&
+        packed_mesh.index_payload.checksum != 0 &&
+        packed_mesh.meshlet_payload.checksum != 0,
+        "Per-Mesh Model Container Payload ranges are incomplete");
+    passed &= require(ModelContainerIndexWriter::write(
+        container_package, root/"PackedContainer.nmodel", &error), error);
+    ModelContainerPackage packed_roundtrip;
+    ModelContainerReadStatistics container_read_statistics;
+    passed &= require(ModelContainerIndexReader::read(
+        root/"PackedContainer.nmodel", packed_roundtrip,
+        &container_read_statistics, &error), error);
+    passed &= require(
+        packed_roundtrip.payload == container_package.payload &&
+        packed_roundtrip.index.meshes[0].vertex_payload.offset ==
+            packed_mesh.vertex_payload.offset &&
+        packed_roundtrip.index.meshes[0].meshlet_payload.checksum ==
+            packed_mesh.meshlet_payload.checksum,
+        "Packed Model Container Payload Roundtrip failed");
+    passed &= require(
+        container_read_statistics.payload_range_request_count == 4 &&
+        container_read_statistics.merged_payload_read_count == 1 &&
+        container_read_statistics.file.file_open_count <= 1 &&
+        container_read_statistics.payload_read_bytes <=
+            packed_roundtrip.payload.size(),
+        "Adjacent Model Container Payload ranges were not merged");
+    ModelContainerPackage cached_checksum_roundtrip;
+    ModelContainerReadStatistics cached_checksum_statistics;
+    passed &= require(ModelContainerIndexReader::read(
+        root/"PackedContainer.nmodel", cached_checksum_roundtrip,
+        &cached_checksum_statistics, &error), error);
+    passed &= require(
+        cached_checksum_statistics.checksum_cache_hit &&
+        cached_checksum_roundtrip.checksums_verified,
+        "Unmodified Model Container checksum validation was not cached");
+    std::shared_ptr<ModelAsset> unpacked_model;
+    std::vector<std::shared_ptr<MeshAsset>> unpacked_meshes;
+    passed &= require(unpack_model_container_model(
+        packed_roundtrip, unpacked_model, &error), error);
+    passed &= require(unpack_model_container_meshes(
+        packed_roundtrip, unpacked_meshes, &error), error);
+    passed &= require(unpacked_model && unpacked_meshes.size() == 1 &&
+        unpacked_model->mesh_refs == model.mesh_refs &&
+        unpacked_model->nodes.size() == model.nodes.size() &&
+        unpacked_meshes[0]->geometry.indices == mesh.geometry.indices &&
+        unpacked_meshes[0]->chunks.size() == mesh.chunks.size() &&
+        unpacked_meshes[0]->chunks[0].lods.size() ==
+            mesh.chunks[0].lods.size(),
+        "Model Container CPU Asset reconstruction failed");
+    const auto damaged_container_path = root/"DamagedContainer.nmodel";
+    std::filesystem::copy_file(root/"PackedContainer.nmodel",
+        damaged_container_path,
+        std::filesystem::copy_options::overwrite_existing);
+    {
+        std::fstream damaged(damaged_container_path,
+            std::ios::binary | std::ios::in | std::ios::out);
+        damaged.seekg(-1, std::ios::end);
+        char byte = 0;
+        damaged.read(&byte, 1);
+        byte ^= 0x5a;
+        damaged.seekp(-1, std::ios::end);
+        damaged.write(&byte, 1);
+    }
+    invalidate_artifact_file_cache(damaged_container_path);
+    ModelContainerPackage damaged_package;
+    std::string damaged_package_error;
+    passed &= require(!ModelContainerIndexReader::read(
+        damaged_container_path, damaged_package, &damaged_package_error) &&
+        damaged_package_error.find("checksum") != std::string::npos,
+        "Damaged Model Container Payload checksum was accepted");
+    ModelContainerIndex invalid_container = container_roundtrip;
+    invalid_container.nodes[0].mesh_indices = {99};
+    std::string invalid_container_error;
+    passed &= require(!invalid_container.validate(
+        std::filesystem::file_size(root/"Container.nmodel"),
+        &invalid_container_error),
+        "Model Container accepted an out-of-range Mesh index");
     passed &= require(ModelArtifactWriter::write(model,root/"Model.nmodel",&error),error);
+    ModelContainerIndex legacy_container;
+    std::string legacy_container_error;
+    passed &= require(!ModelContainerIndexReader::read(
+        root/"Model.nmodel", legacy_container, &legacy_container_error) &&
+        legacy_container_error.find("Reimport") != std::string::npos,
+        "Legacy Model Artifact did not explicitly require Reimport");
     passed &= require(ModelArtifactWriter::write(mesh,root/"Mesh.nmesh",&error),error);
     passed &= require(ModelArtifactWriter::write(material,root/"Material.nmaterial",&error),error);
     passed &= require(ModelArtifactWriter::write(texture,root/"Texture.ntexture",&error),error);
@@ -427,9 +551,9 @@ int main() {
         &error), error);
     passed &= require(
         large_mesh_optimization.chunk_count >= 3 &&
-        large_mesh_optimization.lod_count >
+        large_mesh_optimization.lod_count >=
             large_mesh_optimization.chunk_count,
-        "Large Mesh did not generate Chunk LOD metadata");
+        "Large Mesh did not retain a safe LOD0 for every Chunk");
     passed &= require(ModelArtifactWriter::write(
         large_mesh, root/"Large.nmesh", &error), error);
     const size_t random_chunk_index =
@@ -659,7 +783,10 @@ int main() {
         transaction_root/"Library/Artifacts",
         transaction_root/"Library/ArtifactRegistry.nregistry"), error);
     passed &= require(
-        transaction_result.artifact_count == 4 &&
+        transaction_result.artifact_count == 3 &&
+        !std::filesystem::exists(
+            transaction_root/"Library/Artifacts/meshes"/
+            (mesh.handle.uuid + ".nmesh")) &&
         std::filesystem::exists(model_meta_path(source_path)) &&
         std::filesystem::exists(
             transaction_root/"Library/ArtifactRegistry.nregistry"),
@@ -725,7 +852,7 @@ int main() {
     passed &= require(
         rebuilt.find(reimport.model->handle.uuid) &&
         rebuilt.transitive_dependencies(
-            reimport.model->handle.uuid).size() == 2,
+            reimport.model->handle.uuid).size() == 1,
         "Registry rebuild did not recover Artifact ownership/dependencies");
     passed &= require(rebuilt.save(
         transaction_root/"Library/ArtifactRegistry.nregistry", &error), error);
@@ -742,7 +869,7 @@ int main() {
     passed &= require(
         !std::filesystem::exists(source_path) &&
         !std::filesystem::exists(model_meta_path(source_path)) &&
-        deletion_result.deleted_artifact_uuids.size() == 3 &&
+        deletion_result.deleted_artifact_uuids.size() == 2 &&
         deleted_registry.entries().empty(),
         "Model Asset deletion did not remove source, metadata, Artifacts, "
         "and Registry entries");

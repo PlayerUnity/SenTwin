@@ -2,6 +2,7 @@
 
 #include "../AssetUuid.h"
 #include "../artifact/ModelArtifact.h"
+#include "../artifact/ModelContainerArtifact.h"
 #include "../artifact/PersistentArtifactRegistry.h"
 
 #include <chrono>
@@ -54,6 +55,42 @@ bool stage_asset(
     const auto verify_begin = Clock::now();
     if (!ModelArtifactVerifier::verify(
             item.staged_path, type, error)) return false;
+    result.verify_milliseconds += milliseconds(verify_begin, Clock::now());
+    staged.push_back(std::move(item));
+    return true;
+}
+
+bool stage_model_container(
+    const ModelImportResult& import_result,
+    const std::filesystem::path& staging_root,
+    const std::filesystem::path& artifact_root,
+    std::vector<StagedArtifact>& staged,
+    ModelImportCommitResult& result,
+    std::string* error) {
+    ModelContainerPackage package;
+    if (!import_result.model || !pack_model_container(
+            *import_result.model, import_result.meshes, package, error))
+        return false;
+    StagedArtifact item;
+    const auto relative_path = std::filesystem::path("models") /
+        (import_result.model->handle.uuid + ".nmodel");
+    item.staged_path = staging_root / "new" / relative_path;
+    item.final_path = artifact_root / relative_path;
+    item.backup_path = staging_root / "backup" / relative_path;
+    const auto write_begin = Clock::now();
+    if (!ModelContainerIndexWriter::write(package, item.staged_path, error))
+        return false;
+    result.write_milliseconds += milliseconds(write_begin, Clock::now());
+    std::error_code size_error;
+    result.artifact_bytes += std::filesystem::file_size(
+        item.staged_path, size_error);
+    const auto verify_begin = Clock::now();
+    ModelContainerPackage verified;
+    std::vector<std::shared_ptr<MeshAsset>> verified_meshes;
+    if (!ModelContainerIndexReader::read(
+            item.staged_path, verified, error) ||
+        !unpack_model_container_meshes(verified, verified_meshes, error))
+        return false;
     result.verify_milliseconds += milliseconds(verify_begin, Clock::now());
     staged.push_back(std::move(item));
     return true;
@@ -118,6 +155,26 @@ bool ModelImportTransaction::commit(
             result.source_meta, error)) {
         return false;
     }
+    const bool write_container = options.write_model && options.write_meshes;
+    if (write_container) {
+        result.source_meta.model_artifact_version =
+            kModelContainerArtifactFormatVersion;
+        result.source_meta.mesh_artifact_version =
+            kModelContainerArtifactFormatVersion;
+    } else if (!options.write_model && !options.write_meshes) {
+        ArtifactIdentity existing_model;
+        const auto existing_path = artifact_root / "models" /
+            (import_result.model->handle.uuid + ".nmodel");
+        if (read_artifact_identity(
+                existing_path, existing_model, nullptr) &&
+            existing_model.header.format_version ==
+                kModelContainerArtifactFormatVersion) {
+            result.source_meta.model_artifact_version =
+                kModelContainerArtifactFormatVersion;
+            result.source_meta.mesh_artifact_version =
+                kModelContainerArtifactFormatVersion;
+        }
+    }
 
     const std::filesystem::path transaction_root =
         artifact_root.parent_path() / "ImportTransactions" /
@@ -129,7 +186,14 @@ bool ModelImportTransaction::commit(
         return std::filesystem::path(directory) /
             (handle.uuid + extension);
     };
-    if (options.write_model &&
+    if (write_container &&
+        !stage_model_container(import_result, transaction_root, artifact_root,
+            staged, result, error)) {
+        std::error_code cleanup_error;
+        std::filesystem::remove_all(transaction_root, cleanup_error);
+        return false;
+    }
+    if (options.write_model && !write_container &&
         !stage_asset(import_result.model, transaction_root, artifact_root,
             relative("models", import_result.model->handle, ".nmodel"),
             AssetType::Model, staged, result, error)) {
@@ -137,7 +201,7 @@ bool ModelImportTransaction::commit(
         std::filesystem::remove_all(transaction_root, cleanup_error);
         return false;
     }
-    if (options.write_meshes)
+    if (options.write_meshes && !write_container)
       for (const auto& asset : import_result.meshes)
         if (!stage_asset(asset, transaction_root, artifact_root,
                 relative("meshes", asset->handle, ".nmesh"),

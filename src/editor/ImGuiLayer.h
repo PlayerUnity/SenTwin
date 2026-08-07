@@ -17,7 +17,9 @@ public:
     void init(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain);
     void cleanup();
 
-    void set_scene(Scene* scene);
+    void set_scene(
+        Scene* scene,
+        const std::filesystem::path& current_scene_path = {});
     void set_scene_camera_matrices(const glm::mat4& view, const glm::mat4& projection);
     void set_scene_texture(
         VkSampler sampler,
@@ -50,6 +52,7 @@ public:
     float scene_viewport_mouse_wheel_delta() const;
     bool scene_focus_requested() const;
     std::optional<glm::vec3> scene_focus_position() const;
+    float scene_focus_radius() const;
     bool editor_grid_visible() const;
     float editor_grid_base_size() const;
     std::optional<std::filesystem::path> take_pending_model_drop();
@@ -58,6 +61,15 @@ public:
     }
     void set_asset_load_progress(
         bool active, float progress, std::string label);
+    void set_runtime_background_tasks(
+        std::vector<nexus::editor::EditorTaskViewModel> tasks);
+    void set_status_metrics(nexus::editor::EditorStatusMetrics metrics) {
+        editor_layer_.set_status_metrics(std::move(metrics));
+    }
+    bool request_close() { return editor_layer_.request_close(); }
+    bool take_close_confirmed() {
+        return editor_layer_.take_close_confirmed();
+    }
 
 private:
     void create_descriptor_pool();

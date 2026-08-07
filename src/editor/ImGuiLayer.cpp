@@ -10,6 +10,8 @@
 #include <ImGuizmo.h>
 
 #include <cstdint>
+#include <algorithm>
+#include <filesystem>
 #include <iterator>
 #include <stdexcept>
 
@@ -36,8 +38,63 @@ void ImGuiLayer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchai
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
-    ImGui::StyleColorsDark();
-    EditorTheme::apply_infernux_style();
+    float content_scale_x = 1.0f;
+    float content_scale_y = 1.0f;
+    glfwGetWindowContentScale(window_, &content_scale_x, &content_scale_y);
+    const float dpi_scale = EditorTheme::sanitize_dpi_scale(
+        std::max(content_scale_x, content_scale_y));
+    const float editor_font_size = 15.5f * dpi_scale;
+    const std::filesystem::path font_directory =
+        std::filesystem::path("assets/editor/fonts");
+    const std::filesystem::path regular_path =
+        font_directory / "Inter-Regular.otf";
+    const std::filesystem::path medium_path =
+        font_directory / "Inter-Medium.otf";
+
+    ImFontConfig regular_config{};
+    regular_config.SizePixels = editor_font_size;
+    regular_config.OversampleH = 3;
+    regular_config.OversampleV = 2;
+    regular_config.PixelSnapH = false;
+    ImFont* regular_font = io.Fonts->AddFontFromFileTTF(
+        regular_path.string().c_str(), editor_font_size, &regular_config);
+    if (regular_font == nullptr) {
+        ImFontConfig fallback_config{};
+        fallback_config.SizePixels = editor_font_size;
+        regular_font = io.Fonts->AddFontDefault(&fallback_config);
+        NEXUS_WARN("Cannot load Inter Regular '{}'; using ImGui default font",
+            regular_path.string());
+    } else {
+#ifdef _WIN32
+        const std::filesystem::path chinese_fallback =
+            std::filesystem::path("C:/Windows/Fonts/msyh.ttc");
+        if (std::filesystem::exists(chinese_fallback)) {
+            ImFontConfig merge_config{};
+            merge_config.MergeMode = true;
+            merge_config.PixelSnapH = false;
+            merge_config.OversampleH = 3;
+            merge_config.OversampleV = 2;
+            io.Fonts->AddFontFromFileTTF(
+                chinese_fallback.string().c_str(), editor_font_size,
+                &merge_config, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+        }
+#endif
+        NEXUS_INFO("Editor font loaded: '{}' ({:.1f}px)",
+            regular_path.string(), editor_font_size);
+    }
+    io.FontDefault = regular_font;
+
+    ImFontConfig medium_config{};
+    medium_config.SizePixels = editor_font_size;
+    medium_config.OversampleH = 3;
+    medium_config.OversampleV = 2;
+    medium_config.PixelSnapH = false;
+    medium_config.Name[0] = '\0';
+    if (std::filesystem::exists(medium_path))
+        io.Fonts->AddFontFromFileTTF(
+            medium_path.string().c_str(), editor_font_size, &medium_config);
+    EditorTheme::apply(dpi_scale);
+    NEXUS_INFO("Editor UI DPI scale initialized: {:.0f}%", dpi_scale * 100.0f);
     ImGui_ImplGlfw_InitForVulkan(window_, true);
 
     init_vulkan_backend();
@@ -58,8 +115,10 @@ void ImGuiLayer::cleanup() {
     swapchain_ = nullptr;
 }
 
-void ImGuiLayer::set_scene(Scene* scene) {
-    editor_layer_.set_scene(scene);
+void ImGuiLayer::set_scene(
+    Scene* scene,
+    const std::filesystem::path& current_scene_path) {
+    editor_layer_.set_scene(scene, current_scene_path);
 }
 
 void ImGuiLayer::set_scene_camera_matrices(
@@ -281,6 +340,10 @@ std::optional<glm::vec3> ImGuiLayer::scene_focus_position() const {
     return editor_layer_.scene_focus_position();
 }
 
+float ImGuiLayer::scene_focus_radius() const {
+    return editor_layer_.scene_focus_radius();
+}
+
 bool ImGuiLayer::editor_grid_visible() const {
     return editor_layer_.editor_grid_visible();
 }
@@ -300,6 +363,11 @@ void ImGuiLayer::set_asset_load_progress(
     std::string label) {
     editor_layer_.set_asset_load_progress(
         active, progress, std::move(label));
+}
+
+void ImGuiLayer::set_runtime_background_tasks(
+    std::vector<nexus::editor::EditorTaskViewModel> tasks) {
+    editor_layer_.set_runtime_background_tasks(std::move(tasks));
 }
 
 void ImGuiLayer::create_descriptor_pool() {

@@ -57,11 +57,34 @@ int main() {
         near(child_transform->world_position(), glm::vec3(10.0f, 2.0f, 3.0f)),
         "Parent/child World Transform propagation failed");
 
+    const uint64_t root_local_generation =
+        root_transform->local_generation();
+    const uint64_t root_world_generation =
+        root_transform->world_generation();
+    const uint64_t child_local_generation =
+        child_transform->local_generation();
+    const uint64_t child_world_generation =
+        child_transform->world_generation();
+    hierarchy.update_world_transforms();
+    passed &= require(
+        root_transform->local_generation() == root_local_generation &&
+        root_transform->world_generation() == root_world_generation &&
+        child_transform->world_generation() == child_world_generation &&
+        !root_transform->local_dirty() &&
+        !root_transform->world_dirty(),
+        "Stable Transform unexpectedly changed Dirty or Generation");
+
     root_transform->local_position().x = 20.0f;
     hierarchy.update_world_transforms();
     passed &= require(
         near(child_transform->world_position(), glm::vec3(20.0f, 2.0f, 3.0f)),
         "Ancestor Transform change did not propagate");
+    passed &= require(
+        root_transform->local_generation() == root_local_generation + 1 &&
+        root_transform->world_generation() == root_world_generation + 1 &&
+        child_transform->local_generation() == child_local_generation &&
+        child_transform->world_generation() == child_world_generation + 1,
+        "Transform Dirty propagation or Generation update is invalid");
     passed &= require(
         hierarchy.would_create_cycle(root.id(), child.id()) &&
         !hierarchy.reparent(root.id(), child.id()),

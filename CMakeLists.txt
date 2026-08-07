@@ -60,6 +60,7 @@ set(NEXUS_CORE_SOURCES
     src/core/Log.h
     src/core/Log.cpp
     src/core/Utf8Path.h
+    src/core/RuntimePaths.h
     src/Camera.h
     src/Camera.cpp
 )
@@ -79,6 +80,21 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/ModelDeleteJob.cpp
     src/editor/EditorLayer.h
     src/editor/EditorLayer.cpp
+    src/editor/EditorInspectorModel.h
+    src/editor/EditorInspectorModel.cpp
+    src/editor/EditorTransformEditTransaction.h
+    src/editor/EditorTransformEditTransaction.cpp
+    src/editor/ScenePickingPolicy.h
+    src/editor/EditorTaskViewModel.h
+    src/editor/EditorTaskViewModel.cpp
+    src/editor/EditorBackgroundTasksPanel.h
+    src/editor/EditorBackgroundTasksPanel.cpp
+    src/editor/EditorSceneSession.h
+    src/editor/EditorSceneSession.cpp
+    src/editor/EditorSceneDocumentState.h
+    src/editor/EditorSceneDocumentState.cpp
+    src/editor/EditorHierarchyFilter.h
+    src/editor/EditorHierarchyFilter.cpp
     src/editor/EditorTheme.h
     src/editor/EditorTheme.cpp
     src/editor/ImGuiLayer.h
@@ -99,6 +115,8 @@ set(NEXUS_ASSET_SOURCES
     src/assets/artifact/ArtifactHeader.cpp
     src/assets/artifact/ModelArtifact.h
     src/assets/artifact/ModelArtifact.cpp
+    src/assets/artifact/ModelContainerArtifact.h
+    src/assets/artifact/ModelContainerArtifact.cpp
     src/assets/artifact/PersistentArtifactRegistry.h
     src/assets/artifact/PersistentArtifactRegistry.cpp
     src/assets/registry/AssetRegistryEntry.h
@@ -172,6 +190,8 @@ set(NEXUS_SCENE_SOURCES
     src/scene/ModelInstance.cpp
     src/scene/ModelInitialCoverage.h
     src/scene/ModelInitialCoverage.cpp
+    src/scene/RenderProxy.h
+    src/scene/RenderProxy.cpp
     src/scene/Material.h
     src/scene/MeshAsset.h
     src/scene/MeshAsset.cpp
@@ -322,15 +342,54 @@ target_link_libraries(NexusEditor
 )
 
 if(WIN32)
-    target_link_libraries(NexusEditor PRIVATE comdlg32)
+    target_link_libraries(NexusEditor PRIVATE comdlg32 shell32)
 endif()
 
 add_dependencies(NexusEditor CompileShaders)
 
 target_compile_definitions(NexusEditor
     PRIVATE
-        NEXUS_SHADER_DIR="${SHADER_BINARY_DIR}"
+        NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}"
+        NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}"
 )
+
+set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    PROPERTY VS_STARTUP_PROJECT NexusEditor)
+set_property(TARGET NexusEditor
+    PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+
+# Portable Windows distribution. The installed editor resolves all writable
+# and read-only runtime paths relative to NexusEditor.exe.
+if(MSVC)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION ".")
+    include(InstallRequiredSystemLibraries)
+endif()
+
+install(TARGETS NexusEditor
+    RUNTIME DESTINATION .
+)
+install(DIRECTORY "$<TARGET_FILE_DIR:NexusEditor>/"
+    DESTINATION .
+    FILES_MATCHING PATTERN "*.dll"
+)
+install(DIRECTORY "${SHADER_BINARY_DIR}/"
+    DESTINATION shaders
+    FILES_MATCHING PATTERN "*.spv"
+)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/"
+    DESTINATION assets
+)
+install(FILES "${CMAKE_SOURCE_DIR}/packaging/README-Windows.txt"
+    DESTINATION .
+)
+
+set(CPACK_GENERATOR "ZIP")
+set(CPACK_PACKAGE_NAME "NexusEditor")
+set(CPACK_PACKAGE_VERSION "0.1.0")
+set(CPACK_PACKAGE_FILE_NAME
+    "NexusEditor-${CPACK_PACKAGE_VERSION}-windows-x64")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+include(CPack)
 
 if(BUILD_TESTING)
     add_executable(NexusGameObjectTests
@@ -379,6 +438,91 @@ if(BUILD_TESTING)
         NAME NexusEditorSelectionTests
         COMMAND NexusEditorSelectionTests)
 
+    add_executable(NexusEditorInspectorModelTests
+        tests/editor/EditorInspectorModelTests.cpp
+        src/editor/EditorInspectorModel.cpp
+        src/scene/CameraComponent.cpp
+        src/scene/DirectionalLightComponent.cpp
+    )
+    target_include_directories(
+        NexusEditorInspectorModelTests PRIVATE src)
+    target_link_libraries(
+        NexusEditorInspectorModelTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusEditorInspectorModelTests
+        COMMAND NexusEditorInspectorModelTests)
+
+    add_executable(NexusEditorTransformEditTransactionTests
+        tests/editor/EditorTransformEditTransactionTests.cpp
+        src/editor/EditorTransformEditTransaction.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+    )
+    target_include_directories(
+        NexusEditorTransformEditTransactionTests PRIVATE src)
+    target_link_libraries(
+        NexusEditorTransformEditTransactionTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusEditorTransformEditTransactionTests
+        COMMAND NexusEditorTransformEditTransactionTests)
+
+    add_executable(NexusScenePickingPolicyTests
+        tests/editor/ScenePickingPolicyTests.cpp)
+    target_include_directories(
+        NexusScenePickingPolicyTests PRIVATE src)
+    add_test(
+        NAME NexusScenePickingPolicyTests
+        COMMAND NexusScenePickingPolicyTests)
+
+    add_executable(NexusEditorTaskViewModelTests
+        tests/editor/EditorTaskViewModelTests.cpp
+        src/editor/EditorTaskViewModel.cpp)
+    target_include_directories(
+        NexusEditorTaskViewModelTests PRIVATE src)
+    add_test(
+        NAME NexusEditorTaskViewModelTests
+        COMMAND NexusEditorTaskViewModelTests)
+
+    add_executable(NexusEditorConsoleTests
+        tests/editor/EditorConsoleTests.cpp
+        src/editor/EditorConsole.cpp
+        src/editor/EditorTheme.cpp
+        src/core/Log.cpp)
+    target_include_directories(NexusEditorConsoleTests PRIVATE src)
+    target_link_libraries(NexusEditorConsoleTests PRIVATE
+        imgui::imgui spdlog::spdlog)
+    if(WIN32)
+        target_link_libraries(NexusEditorConsoleTests PRIVATE shell32)
+    endif()
+    add_test(NAME NexusEditorConsoleTests COMMAND NexusEditorConsoleTests)
+
+    add_executable(NexusEditorSceneManagementTests
+        tests/editor/EditorSceneManagementTests.cpp
+        src/editor/EditorSceneDocumentState.cpp
+        src/editor/EditorSceneSession.cpp
+    )
+    target_link_libraries(
+        NexusEditorSceneManagementTests
+        PRIVATE nlohmann_json::nlohmann_json)
+    target_include_directories(
+        NexusEditorSceneManagementTests PRIVATE src)
+    add_test(
+        NAME NexusEditorSceneManagementTests
+        COMMAND NexusEditorSceneManagementTests)
+
+    add_executable(NexusEditorHierarchyFilterTests
+        tests/editor/EditorHierarchyFilterTests.cpp
+        src/editor/EditorHierarchyFilter.cpp
+        src/assets/core/AssetBounds.cpp
+    )
+    target_include_directories(
+        NexusEditorHierarchyFilterTests PRIVATE src)
+    target_link_libraries(
+        NexusEditorHierarchyFilterTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusEditorHierarchyFilterTests
+        COMMAND NexusEditorHierarchyFilterTests)
+
     add_executable(NexusModelInstanceTests
         tests/scene/ModelInstanceTests.cpp
         src/scene/GameObjectId.cpp
@@ -387,6 +531,7 @@ if(BUILD_TESTING)
         src/scene/ModelComponent.cpp
         src/scene/ModelInstance.cpp
         src/scene/ModelInitialCoverage.cpp
+        src/scene/RenderProxy.cpp
         src/scene/Transform.cpp
         src/scene/Frustum.cpp
         src/assets/core/AssetBounds.cpp
@@ -501,6 +646,7 @@ if(BUILD_TESTING)
         src/assets/CpuAssetCache.cpp
         src/assets/artifact/ArtifactHeader.cpp
         src/assets/artifact/ModelArtifact.cpp
+        src/assets/artifact/ModelContainerArtifact.cpp
         src/assets/artifact/PersistentArtifactRegistry.cpp
         src/assets/import/ModelSourceMeta.cpp
         src/assets/import/ModelImportTransaction.cpp
@@ -531,6 +677,7 @@ if(BUILD_TESTING)
         src/assets/CpuAssetCache.cpp
         src/assets/artifact/ArtifactHeader.cpp
         src/assets/artifact/ModelArtifact.cpp
+        src/assets/artifact/ModelContainerArtifact.cpp
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/core/AssetBounds.cpp
         src/assets/model/MeshVertexStreams.cpp

@@ -1,24 +1,42 @@
 #pragma once
 
+#include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <spdlog/spdlog.h>
 
+enum class EditorLogLevel : uint8_t { Info, Warning, Error };
+
+struct EditorLogMessage {
+    uint64_t sequence = 0;
+    std::string time;
+    EditorLogLevel level = EditorLogLevel::Info;
+    std::string category;
+    std::string text;
+    std::string asset_uuid;
+    std::string game_object_id;
+    std::string source_file;
+    uint32_t source_line = 0;
+};
+
 class Log {
 public:
     static void init();
     static void shutdown();
-
     static std::shared_ptr<spdlog::logger>& core();
-    static std::vector<std::string> editor_messages();
+    static std::vector<EditorLogMessage> consume_editor_messages(
+        size_t maximum_count = 128);
     static void clear_editor_messages();
-    static void append_editor_message(std::string message);
+    static bool enqueue_editor_message(EditorLogMessage message);
+    static const std::filesystem::path& trace_log_path();
+    static bool is_high_frequency_editor_message(std::string_view text);
 
 private:
     static std::shared_ptr<spdlog::logger> core_logger_;
-    static std::vector<std::string> editor_messages_;
+    static std::filesystem::path trace_log_path_;
 };
 
 #define NEXUS_TRACE(...) ::Log::core()->trace(__VA_ARGS__)

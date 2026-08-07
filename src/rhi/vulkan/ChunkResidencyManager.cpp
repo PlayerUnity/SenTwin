@@ -406,7 +406,13 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
         const bool wants_residency =
             decision.protected_from_eviction ||
             keep_by_hysteresis ||
-            (!demand.resident && load_by_threshold);
+            (!demand.resident && load_by_threshold) ||
+            // A resident Chunk that still belongs to an active demand set
+            // should not be discarded merely because it crossed a frustum
+            // boundary.  Keep it warm while the mesh budget has room.  This
+            // prevents camera motion from turning normal visibility changes
+            // into release/reload holes in an otherwise complete model.
+            demand.resident;
         const bool fits =
             demand.bytes <=
                 policy.gpu_mesh_budget_bytes - std::min(

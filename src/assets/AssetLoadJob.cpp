@@ -1,6 +1,7 @@
 #include "AssetLoadJob.h"
 
 #include "artifact/ModelArtifact.h"
+#include "artifact/ModelContainerArtifact.h"
 
 #include <algorithm>
 #include <chrono>
@@ -289,11 +290,78 @@ ModelAssetLoadResult AssetLoadJob::run_model(
         ticket->progress_.store(0.05f);
         const auto header_started = std::chrono::steady_clock::now();
         bool model_hit = false;
-        result.model = asset_cache->load_model(
-            request.model_artifact_path,
-            &result.statistics,
-            &model_hit,
-            &result.error);
+        ArtifactFileSnapshot model_snapshot;
+        ArtifactFileReadMetrics identity_metrics;
+        const bool snapshot_read = acquire_artifact_file_snapshot(
+            request.model_artifact_path, model_snapshot,
+            &identity_metrics, &result.error);
+        ArtifactIdentity model_identity;
+        const bool identity_read = snapshot_read && read_artifact_identity(
+            model_snapshot, model_identity, &result.error);
+        const bool is_container = identity_read &&
+            model_identity.header.format_version ==
+                kModelContainerArtifactFormatVersion;
+        if (identity_read && !is_container) {
+            result.error = "Model Artifact format v" +
+                std::to_string(model_identity.header.format_version) +
+                " is outdated; Reimport required to generate Model "
+                "Container format v" +
+                std::to_string(kModelContainerArtifactFormatVersion);
+            ticket->state_.store(AssetLoadState::Failed);
+            return result;
+        }
+        ModelContainerPackage container;
+        if (is_container) {
+            ModelContainerReadStatistics container_statistics;
+            if (!ModelContainerIndexReader::read(
+                    request.model_artifact_path, container,
+                    &container_statistics, &result.error)) {
+                ticket->state_.store(AssetLoadState::Failed);
+                return result;
+            }
+            ticket->progress_.store(0.12f);
+            if (cancelled()) return result;
+            if (!unpack_model_container_model(
+                    container, result.model, &result.error)) {
+                ticket->state_.store(AssetLoadState::Failed);
+                return result;
+            }
+            ticket->progress_.store(0.18f);
+            if (cancelled()) return result;
+            if (!unpack_model_container_meshes(
+                    container, result.meshes, &result.error)) {
+                ticket->state_.store(AssetLoadState::Failed);
+                return result;
+            }
+            ticket->progress_.store(0.24f);
+            if (cancelled()) return result;
+            result.statistics.file_open_count +=
+                identity_metrics.file_open_count +
+                container_statistics.file.file_open_count;
+            result.statistics.read_call_count +=
+                identity_metrics.read_call_count +
+                container_statistics.file.read_call_count;
+            result.statistics.read_bytes +=
+                identity_metrics.read_bytes +
+                container_statistics.file.read_bytes;
+            result.statistics.file_bytes_read +=
+                identity_metrics.read_bytes +
+                container_statistics.file.read_bytes;
+            result.statistics.file_read_milliseconds +=
+                identity_metrics.file_read_milliseconds +
+                container_statistics.file.file_read_milliseconds;
+            result.statistics.file_cache_hit =
+                identity_metrics.cache_hit ||
+                container_statistics.file.cache_hit;
+            result.statistics.content_hash_validation_cache_hit =
+                container_statistics.checksum_cache_hit;
+            result.statistics.payload_range_request_count +=
+                container_statistics.payload_range_request_count;
+            result.statistics.merged_payload_read_count +=
+                container_statistics.merged_payload_read_count;
+            result.statistics.payload_read_bytes +=
+                container_statistics.payload_read_bytes;
+        }
         if (!result.model) {
             ticket->state_.store(AssetLoadState::Failed);
             return result;
@@ -309,7 +377,7 @@ ModelAssetLoadResult AssetLoadJob::run_model(
             ticket->state_.store(AssetLoadState::Failed);
             return result;
         }
-        result.cache_hit = model_hit;
+        result.cache_hit = is_container ? false : model_hit;
         result.statistics.header_read_milliseconds +=
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() -
@@ -322,6 +390,17 @@ ModelAssetLoadResult AssetLoadJob::run_model(
         size_t completed_dependencies = 0;
         for (const AssetHandle& mesh_ref : result.model->mesh_refs) {
             if (cancelled()) return result;
+            if (is_container) {
+                CpuAssetCacheKey mesh_key = result.model_key;
+                mesh_key.uuid = mesh_ref.uuid;
+                result.mesh_keys.emplace(mesh_ref.uuid,
+                    std::move(mesh_key));
+                ++completed_dependencies;
+                ticket->progress_.store(
+                    0.25f + 0.55f * completed_dependencies /
+                        dependency_count);
+                continue;
+            }
             const auto low_lod_started =
                 std::chrono::steady_clock::now();
             const auto path = request.artifact_paths.find(mesh_ref.uuid);

@@ -1,4 +1,5 @@
 #include "VulkanHiZPyramid.h"
+#include "../../core/RuntimePaths.h"
 
 #include "../../VulkanBufferUtils.h"
 
@@ -168,7 +169,7 @@ void VulkanHiZPyramid::create_resources(VkImageView depth_view) {
         context_->device(), &pipeline_layout, nullptr, &pipeline_layout_),
         "Failed to create Hi-Z pipeline layout");
     const auto bytes = read_binary(
-        std::string(NEXUS_SHADER_DIR) + "/hiz_build.comp.spv");
+        nexus::runtime_paths::shader("hiz_build.comp.spv").string());
     const VkShaderModule module = create_shader_module(bytes);
     VkComputePipelineCreateInfo pipeline{};
     pipeline.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;

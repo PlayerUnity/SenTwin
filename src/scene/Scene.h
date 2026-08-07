@@ -62,8 +62,9 @@ public:
         const GameObjectId& child_id,
         const GameObjectId& parent_id = {},
         bool keep_world_transform = false);
+    void notify_game_object_changed(const GameObjectId& id);
     const std::vector<std::unique_ptr<GameObject>>& game_objects() const;
-    SceneRenderData extract_render_data() const;
+    const SceneRenderData& extract_render_data() const;
 
     CameraObject& game_camera();
     const CameraObject& game_camera() const;
@@ -103,7 +104,7 @@ public:
     GameObject* game_object_for_model(ModelInstance* instance);
     const GameObject* game_object_for_model(
         const ModelInstance* instance) const;
-    void sync_model_instance_from_game_object(ModelInstance& instance);
+    bool sync_model_instance_from_game_object(ModelInstance& instance);
     void sync_game_object_from_model_instance(ModelInstance& instance);
     std::vector<PendingModelInstance> take_pending_model_instances();
     void mark_model_missing(PendingModelInstance instance);
@@ -128,6 +129,8 @@ private:
     std::string primitive_type_to_string(PrimitiveMeshType type) const;
     std::string make_unique_name(const std::string& base_name) const;
     GameObject& attach_model_game_object(ModelInstance& instance);
+    GameObject& attach_pending_model_game_object(
+        PendingModelInstance& pending);
     GameObject& attach_camera_game_object();
     GameObject& attach_directional_light_game_object();
 
@@ -152,4 +155,6 @@ private:
     uint64_t last_model_cleanup_queued_bytes_ = 0;
     uint64_t content_generation_ = 1;
     uint64_t lifetime_generation_ = 1;
+    mutable SceneRenderData render_data_cache_;
+    mutable bool render_data_cache_dirty_ = true;
 };
