@@ -88,10 +88,17 @@ ModelDeleteJobResult ModelDeleteJob::run(
         control->state.store(ModelDeleteJobState::Deleting);
         const auto begin = Clock::now();
         nexus::assets::ModelAssetDeletionService deletion_service;
+        if (request.artifact_root.empty() || request.registry_path.empty()) {
+            result.error = "Model delete Project paths are incomplete";
+            control->state.store(ModelDeleteJobState::Failed);
+            return result;
+        }
         result.success = deletion_service.remove(
             request.source_path,
             result.deletion,
-            &result.error);
+            &result.error,
+            request.artifact_root,
+            request.registry_path);
         result.milliseconds = milliseconds(begin, Clock::now());
         control->state.store(
             result.success ? ModelDeleteJobState::Completed

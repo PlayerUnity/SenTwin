@@ -7,6 +7,8 @@
 #include "EditorBackgroundTasksPanel.h"
 #include "../PrimitiveMeshFactory.h"
 #include "../assets/core/AssetBounds.h"
+#include "../core/EditorRuntimeContext.h"
+#include "../core/ProjectContext.h"
 
 #include <glm/glm.hpp>
 #include <imgui.h>
@@ -28,9 +30,13 @@ class CameraComponent;
 class DirectionalLightComponent;
 
 #include "EditorSceneDocumentState.h"
+#include "EditorSceneSession.h"
 
 class EditorLayer {
 public:
+    void set_contexts(
+        const nexus::core::EditorRuntimeContext& editor_context,
+        const nexus::core::ProjectContext& project_context);
     void set_scene(
         Scene* scene,
         const std::filesystem::path& current_scene_path = {});
@@ -74,6 +80,11 @@ public:
     void set_status_metrics(nexus::editor::EditorStatusMetrics metrics);
     bool request_close();
     bool take_close_confirmed();
+    void begin_project_close();
+    void restore_editor_session(
+        const nexus::editor::EditorSessionState& state);
+    void capture_editor_session(
+        nexus::editor::EditorSessionState& state) const;
 
 private:
     void draw_main_menu_bar();
@@ -121,6 +132,8 @@ private:
     void draw_view_gizmo();
     void draw_project();
     void draw_console();
+    void draw_project_diagnostics();
+    void open_project_directory(const std::filesystem::path& path) const;
     std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
     void open_trace_log_directory() const;
     bool assign_material_to_object(
@@ -173,6 +186,8 @@ private:
         Close,
     };
     Scene* scene_ = nullptr;
+    nexus::core::EditorRuntimeContext editor_context_{};
+    nexus::core::ProjectContext project_context_{};
     ImTextureID scene_texture_id_ = ImTextureID_Invalid;
     ImTextureID game_texture_id_ = ImTextureID_Invalid;
     EditorConsole console_;
@@ -181,6 +196,8 @@ private:
     nexus::editor::EditorTaskHistory task_history_;
     nexus::editor::EditorStatusMetrics status_metrics_;
     bool background_tasks_open_ = true;
+    bool project_diagnostics_open_ = false;
+    std::string project_diagnostics_status_;
     EditorProjectPanel project_panel_;
     glm::mat4 scene_view_matrix_{1.0f};
     glm::mat4 scene_projection_matrix_{1.0f};

@@ -289,7 +289,9 @@ void EditorConsole::draw(
     const float list_height = has_detail ?
         std::max(EditorTheme::px(40.0f), available_height - detail_height_ - splitter_height) : 0.0f;
 
-    ImGui::BeginChild("ConsoleLogRegion", {0.0f, list_height}, ImGuiChildFlags_Borders);
+    
+    
+    "ConsoleLogRegion", {0.0f, list_height}, ImGuiChildFlags_Borders);
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(visible.size()), EditorTheme::px(22.0f));
     while (clipper.Step()) for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index) {

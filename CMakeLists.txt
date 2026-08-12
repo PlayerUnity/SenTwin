@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 
+if(POLICY CMP0207)
+    cmake_policy(SET CMP0207 NEW)
+endif()
+
 project(NexusEngine LANGUAGES CXX)
 
 include(CTest)
@@ -17,6 +21,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(assimp CONFIG REQUIRED)
 find_package(meshoptimizer CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(OpenGL REQUIRED)
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED)
 
 find_program(GLSLANG_VALIDATOR
@@ -60,12 +65,34 @@ set(NEXUS_CORE_SOURCES
     src/core/Log.h
     src/core/Log.cpp
     src/core/Utf8Path.h
-    src/core/RuntimePaths.h
+    src/core/EditorRuntimeContext.h
+    src/core/EditorRuntimeContext.cpp
+    src/core/ProjectContext.h
+    src/core/ProjectContext.cpp
+    src/core/ProjectSettingsService.h
+    src/core/ProjectSettingsService.cpp
+    src/core/ProjectDescriptor.h
+    src/core/ProjectDescriptor.cpp
+    src/core/EngineVersionCompatibility.h
+    src/core/ProjectLoader.h
+    src/core/ProjectLoader.cpp
+    src/core/ProjectCreationService.h
+    src/core/ProjectCreationService.cpp
+    src/core/EditorCommandLine.h
+    src/core/EditorCommandLine.cpp
+    src/core/EditorStartupProjectSelector.h
+    src/core/EditorStartupProjectSelector.cpp
+    src/core/EditorUserDataContext.h
+    src/core/EditorUserDataContext.cpp
+    src/core/RecentProjectsStore.h
+    src/core/RecentProjectsStore.cpp
     src/Camera.h
     src/Camera.cpp
 )
 
 set(NEXUS_EDITOR_SOURCES
+    src/editor/EditorProjectLifecycle.h
+    src/editor/EditorProjectLifecycle.cpp
     src/editor/EditorSelection.h
     src/editor/EditorSelection.cpp
     src/editor/EditorCamera.h
@@ -328,6 +355,86 @@ add_executable(NexusEditor
     ${NEXUS_RHI_SOURCES}
 )
 
+set(NEXUS_HUB_CORE_SOURCES
+    src/core/Log.h
+    src/core/Log.cpp
+    src/core/Utf8Path.h
+    src/core/EditorRuntimeContext.h
+    src/core/EditorRuntimeContext.cpp
+    src/core/ProjectContext.h
+    src/core/ProjectContext.cpp
+    src/core/ProjectDescriptor.h
+    src/core/ProjectDescriptor.cpp
+    src/core/EngineVersionCompatibility.h
+    src/core/ProjectLoader.h
+    src/core/ProjectLoader.cpp
+    src/core/ProjectCreationService.h
+    src/core/ProjectCreationService.cpp
+    src/core/EditorUserDataContext.h
+    src/core/EditorUserDataContext.cpp
+    src/core/RecentProjectsStore.h
+    src/core/RecentProjectsStore.cpp
+)
+
+add_executable(NexusHub
+    src/hub/main.cpp
+    src/hub/HubRuntimeContext.h
+    src/hub/HubRuntimeContext.cpp
+    src/hub/ProjectTemplateCatalog.h
+    src/hub/ProjectTemplateCatalog.cpp
+    src/hub/HubApplication.h
+    src/hub/HubApplication.cpp
+    src/hub/HubProjectViewModel.h
+    src/hub/HubProjectViewModel.cpp
+    src/hub/HubProjectController.h
+    src/hub/HubProjectController.cpp
+    src/hub/ProjectValidationJob.h
+    src/hub/ProjectValidationJob.cpp
+    src/hub/ProjectCreationJob.h
+    src/hub/ProjectCreationJob.cpp
+    src/hub/OpenExistingProjectJob.h
+    src/hub/OpenExistingProjectJob.cpp
+    src/hub/EditorLaunchService.h
+    src/hub/EditorLaunchService.cpp
+    src/hub/HubTaskQueue.h
+    src/hub/HubTaskQueue.cpp
+    src/hub/HubErrorPresenter.h
+    src/hub/HubErrorPresenter.cpp
+    src/hub/HubTheme.h
+    src/hub/HubTheme.cpp
+    src/hub/HubPlatform.h
+    src/hub/HubPlatform.cpp
+    src/hub/HubPlatformShell.h
+    src/hub/HubPlatformShell.cpp
+    ${NEXUS_HUB_CORE_SOURCES}
+    src/platform/window/IWindow.h
+    src/platform/window/GlfwWindow.h
+    src/platform/window/GlfwWindow.cpp
+)
+
+target_link_libraries(NexusHub
+    PRIVATE
+        glfw
+        OpenGL::GL
+        spdlog::spdlog
+        imgui::imgui
+        nlohmann_json::nlohmann_json
+)
+if(WIN32)
+    target_link_libraries(NexusHub PRIVATE comdlg32 shell32)
+endif()
+
+target_compile_definitions(NexusHub
+    PRIVATE
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_EDITOR_EXECUTABLE="$<TARGET_FILE:NexusEditor>">
+)
+
+set_property(TARGET NexusHub
+    PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+set_property(TARGET NexusHub PROPERTY WIN32_EXECUTABLE TRUE)
+
 target_link_libraries(NexusEditor
     PRIVATE
         Vulkan::Vulkan
@@ -340,7 +447,6 @@ target_link_libraries(NexusEditor
         NexusAssimpImporter
         Threads::Threads
 )
-
 if(WIN32)
     target_link_libraries(NexusEditor PRIVATE comdlg32 shell32)
 endif()
@@ -349,8 +455,9 @@ add_dependencies(NexusEditor CompileShaders)
 
 target_compile_definitions(NexusEditor
     PRIVATE
-        NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}"
-        NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}"
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_PROJECT_FALLBACK=1>
 )
 
 set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -365,23 +472,49 @@ if(MSVC)
     include(InstallRequiredSystemLibraries)
 endif()
 
-install(TARGETS NexusEditor
-    RUNTIME DESTINATION .
-)
-install(DIRECTORY "$<TARGET_FILE_DIR:NexusEditor>/"
-    DESTINATION .
-    FILES_MATCHING PATTERN "*.dll"
-)
+install(CODE [[
+    if(POLICY CMP0207)
+        cmake_policy(SET CMP0207 NEW)
+    endif()
+]])
+
+if(WIN32)
+    install(TARGETS NexusEditor NexusHub
+        RUNTIME_DEPENDENCIES
+            PRE_EXCLUDE_REGEXES
+                "api-ms-.*"
+                "ext-ms-.*"
+            POST_EXCLUDE_REGEXES
+                ".*[\\/]system32[\\/].*"
+        RUNTIME DESTINATION .
+    )
+else()
+    install(TARGETS NexusEditor NexusHub
+        RUNTIME DESTINATION bin
+    )
+endif()
 install(DIRECTORY "${SHADER_BINARY_DIR}/"
     DESTINATION shaders
     FILES_MATCHING PATTERN "*.spv"
 )
-install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/"
-    DESTINATION assets
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/"
+    DESTINATION assets/editor
+)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/Templates/"
+    DESTINATION Templates
 )
 install(FILES "${CMAKE_SOURCE_DIR}/packaging/README-Windows.txt"
     DESTINATION .
 )
+
+configure_file(
+    "${CMAKE_SOURCE_DIR}/cmake/VerifyInstalledLayout.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/VerifyInstalledLayout.cmake"
+    @ONLY
+)
+if(WIN32)
+    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/VerifyInstalledLayout.cmake")
+endif()
 
 set(CPACK_GENERATOR "ZIP")
 set(CPACK_PACKAGE_NAME "NexusEditor")
@@ -392,6 +525,273 @@ set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
 include(CPack)
 
 if(BUILD_TESTING)
+    add_executable(NexusHubRuntimeContextTests
+        tests/hub/HubRuntimeContextTests.cpp
+        src/hub/HubRuntimeContext.cpp
+        src/hub/ProjectTemplateCatalog.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/EditorUserDataContext.cpp)
+    target_link_libraries(NexusHubRuntimeContextTests PRIVATE
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusHubRuntimeContextTests
+        COMMAND NexusHubRuntimeContextTests)
+
+    add_executable(NexusHubApplicationTests
+        tests/hub/HubApplicationTests.cpp
+        src/hub/HubApplication.cpp
+        src/hub/HubProjectViewModel.cpp
+        src/hub/HubProjectController.cpp
+        src/hub/ProjectValidationJob.cpp
+        src/hub/ProjectCreationJob.cpp
+        src/hub/OpenExistingProjectJob.cpp
+        src/hub/EditorLaunchService.cpp
+        src/hub/HubTaskQueue.cpp
+        src/hub/HubErrorPresenter.cpp
+        src/hub/HubRuntimeContext.cpp
+        src/hub/ProjectTemplateCatalog.cpp
+        src/hub/HubPlatformShell.cpp
+        src/core/Log.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/EditorUserDataContext.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp
+        src/core/ProjectCreationService.cpp
+        src/core/RecentProjectsStore.cpp)
+    target_link_libraries(NexusHubApplicationTests PRIVATE
+        spdlog::spdlog
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusHubApplicationTests
+        COMMAND NexusHubApplicationTests)
+
+    add_executable(NexusEditorLaunchServiceTests
+        tests/hub/EditorLaunchServiceTests.cpp
+        src/hub/EditorLaunchService.cpp
+        src/core/ProjectContext.cpp)
+    add_test(NAME NexusEditorLaunchServiceTests
+        COMMAND NexusEditorLaunchServiceTests)
+
+    add_executable(NexusHubTaskQueueTests
+        tests/hub/HubTaskQueueTests.cpp
+        src/hub/HubTaskQueue.cpp)
+    add_test(NAME NexusHubTaskQueueTests COMMAND NexusHubTaskQueueTests)
+
+    add_executable(NexusHubErrorPresenterTests
+        tests/hub/HubErrorPresenterTests.cpp
+        src/hub/HubErrorPresenter.cpp
+        src/hub/EditorLaunchService.cpp
+        src/core/ProjectLoader.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectContext.cpp
+        src/core/Log.cpp)
+    target_link_libraries(NexusHubErrorPresenterTests PRIVATE
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog)
+    add_test(NAME NexusHubErrorPresenterTests COMMAND NexusHubErrorPresenterTests)
+
+    add_executable(NexusHubPlatformShellTests
+        tests/hub/HubPlatformShellTests.cpp
+        src/hub/HubPlatformShell.cpp)
+    add_test(NAME NexusHubPlatformShellTests
+        COMMAND NexusHubPlatformShellTests)
+
+    add_executable(NexusOpenExistingProjectJobTests
+        tests/hub/OpenExistingProjectJobTests.cpp
+        src/hub/OpenExistingProjectJob.cpp
+        src/core/Log.cpp
+        src/core/ProjectLoader.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectContext.cpp)
+    target_link_libraries(NexusOpenExistingProjectJobTests PRIVATE
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog)
+    add_test(NAME NexusOpenExistingProjectJobTests
+        COMMAND NexusOpenExistingProjectJobTests)
+
+    add_executable(NexusProjectTemplateCatalogTests
+        tests/hub/ProjectTemplateCatalogTests.cpp
+        src/hub/ProjectTemplateCatalog.cpp)
+    target_link_libraries(NexusProjectTemplateCatalogTests PRIVATE
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusProjectTemplateCatalogTests
+        COMMAND NexusProjectTemplateCatalogTests)
+
+    add_executable(NexusHubProjectCreationJobTests
+        tests/hub/ProjectCreationJobTests.cpp
+        src/hub/ProjectCreationJob.cpp
+        src/core/Log.cpp
+        src/core/ProjectCreationService.cpp
+        src/core/ProjectLoader.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectContext.cpp)
+    target_link_libraries(NexusHubProjectCreationJobTests PRIVATE
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog)
+    add_test(NAME NexusHubProjectCreationJobTests
+        COMMAND NexusHubProjectCreationJobTests)
+
+    add_executable(NexusHubProjectViewModelTests
+        tests/hub/HubProjectViewModelTests.cpp
+        src/hub/HubProjectViewModel.cpp)
+    add_test(NAME NexusHubProjectViewModelTests
+        COMMAND NexusHubProjectViewModelTests)
+
+    add_executable(NexusHubProjectControllerTests
+        tests/hub/HubProjectControllerTests.cpp
+        src/hub/HubProjectController.cpp
+        src/hub/HubProjectViewModel.cpp
+        src/hub/ProjectValidationJob.cpp
+        src/core/Log.cpp
+        src/core/ProjectLoader.cpp
+        src/core/ProjectContext.cpp
+        src/core/RecentProjectsStore.cpp
+        src/core/ProjectDescriptor.cpp)
+    target_link_libraries(NexusHubProjectControllerTests PRIVATE
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog)
+    add_test(NAME NexusHubProjectControllerTests
+        COMMAND NexusHubProjectControllerTests)
+
+    add_executable(NexusHubEndToEndTests
+        tests/hub/HubEndToEndTests.cpp
+        src/hub/HubProjectController.cpp
+        src/hub/HubProjectViewModel.cpp
+        src/hub/ProjectValidationJob.cpp
+        src/hub/OpenExistingProjectJob.cpp
+        src/hub/EditorLaunchService.cpp
+        src/hub/HubTaskQueue.cpp
+        src/core/Log.cpp
+        src/core/ProjectCreationService.cpp
+        src/core/ProjectLoader.cpp
+        src/core/ProjectContext.cpp
+        src/core/RecentProjectsStore.cpp
+        src/core/ProjectDescriptor.cpp)
+    target_link_libraries(NexusHubEndToEndTests PRIVATE
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog)
+    add_test(NAME NexusHubEndToEndTests COMMAND NexusHubEndToEndTests)
+
+    add_executable(NexusProjectValidationJobTests
+        tests/hub/ProjectValidationJobTests.cpp
+        src/hub/ProjectValidationJob.cpp
+        src/core/Log.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp)
+    target_link_libraries(NexusProjectValidationJobTests PRIVATE
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog)
+    add_test(NAME NexusProjectValidationJobTests
+        COMMAND NexusProjectValidationJobTests)
+
+    add_executable(NexusRuntimeContextTests
+        tests/core/RuntimeContextTests.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/ProjectContext.cpp)
+    add_test(NAME NexusRuntimeContextTests COMMAND NexusRuntimeContextTests)
+
+    add_executable(NexusProjectLoaderTests
+        tests/core/ProjectLoaderTests.cpp
+        src/core/Log.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp)
+    target_link_libraries(NexusProjectLoaderTests
+        PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
+    add_test(NAME NexusProjectLoaderTests COMMAND NexusProjectLoaderTests)
+
+    add_executable(NexusProjectCreationServiceTests
+        tests/core/ProjectCreationServiceTests.cpp
+        src/core/Log.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp
+        src/core/ProjectCreationService.cpp)
+    target_link_libraries(NexusProjectCreationServiceTests
+        PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
+    add_test(NAME NexusProjectCreationServiceTests
+        COMMAND NexusProjectCreationServiceTests)
+
+    add_executable(NexusEditorCommandLineTests
+        tests/core/EditorCommandLineTests.cpp
+        src/core/EditorCommandLine.cpp)
+    add_test(NAME NexusEditorCommandLineTests
+        COMMAND NexusEditorCommandLineTests)
+
+    add_executable(NexusEditorStartupProjectSelectorTests
+        tests/core/EditorStartupProjectSelectorTests.cpp
+        src/core/Log.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp
+        src/core/EditorStartupProjectSelector.cpp)
+    target_link_libraries(NexusEditorStartupProjectSelectorTests
+        PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
+    add_test(NAME NexusEditorStartupProjectSelectorTests
+        COMMAND NexusEditorStartupProjectSelectorTests)
+
+    add_executable(NexusEditorUserDataContextTests
+        tests/core/EditorUserDataContextTests.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/ProjectContext.cpp
+        src/core/EditorUserDataContext.cpp)
+    add_test(NAME NexusEditorUserDataContextTests
+        COMMAND NexusEditorUserDataContextTests)
+
+    add_executable(NexusRecentProjectsStoreTests
+        tests/core/RecentProjectsStoreTests.cpp
+        src/core/Log.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp
+        src/core/RecentProjectsStore.cpp)
+    target_link_libraries(NexusRecentProjectsStoreTests
+        PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
+    add_test(NAME NexusRecentProjectsStoreTests
+        COMMAND NexusRecentProjectsStoreTests)
+
+    add_executable(NexusProjectIsolationTests
+        tests/core/ProjectIsolationTests.cpp
+        src/core/Log.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp
+        src/editor/EditorSceneSession.cpp
+        src/assets/MaterialAssetSerializer.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/registry/AssetRegistry.cpp
+        src/assets/registry/AssetRegistryScanner.cpp)
+    target_include_directories(NexusProjectIsolationTests PRIVATE src)
+    target_link_libraries(NexusProjectIsolationTests PRIVATE
+        nlohmann_json::nlohmann_json glm::glm spdlog::spdlog)
+    add_test(NAME NexusProjectIsolationTests
+        COMMAND NexusProjectIsolationTests)
+
+    add_executable(NexusProjectSettingsServiceTests
+        tests/core/ProjectSettingsServiceTests.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectSettingsService.cpp)
+    target_include_directories(NexusProjectSettingsServiceTests PRIVATE src)
+    target_link_libraries(NexusProjectSettingsServiceTests PRIVATE
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusProjectSettingsServiceTests
+        COMMAND NexusProjectSettingsServiceTests)
+
+    add_executable(NexusProjectStartupEndToEndTests
+        tests/core/ProjectStartupEndToEndTests.cpp
+        src/core/Log.cpp
+        src/core/EditorCommandLine.cpp
+        src/core/EditorStartupProjectSelector.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp
+        src/core/RecentProjectsStore.cpp)
+    target_include_directories(NexusProjectStartupEndToEndTests PRIVATE src)
+    target_link_libraries(NexusProjectStartupEndToEndTests PRIVATE
+        nlohmann_json::nlohmann_json spdlog::spdlog)
+    add_test(NAME NexusProjectStartupEndToEndTests
+        COMMAND NexusProjectStartupEndToEndTests)
+
     add_executable(NexusGameObjectTests
         tests/scene/GameObjectTests.cpp
         src/scene/GameObjectId.cpp
@@ -437,6 +837,20 @@ if(BUILD_TESTING)
     add_test(
         NAME NexusEditorSelectionTests
         COMMAND NexusEditorSelectionTests)
+
+    add_executable(NexusEditorProjectLifecycleTests
+        tests/editor/EditorProjectLifecycleTests.cpp
+        src/editor/EditorProjectLifecycle.cpp
+        src/core/Log.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp)
+    target_include_directories(
+        NexusEditorProjectLifecycleTests PRIVATE src)
+    target_link_libraries(NexusEditorProjectLifecycleTests PRIVATE
+        nlohmann_json::nlohmann_json spdlog::spdlog)
+    add_test(NAME NexusEditorProjectLifecycleTests
+        COMMAND NexusEditorProjectLifecycleTests)
 
     add_executable(NexusEditorInspectorModelTests
         tests/editor/EditorInspectorModelTests.cpp
@@ -498,6 +912,8 @@ if(BUILD_TESTING)
 
     add_executable(NexusEditorSceneManagementTests
         tests/editor/EditorSceneManagementTests.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectSettingsService.cpp
         src/editor/EditorSceneDocumentState.cpp
         src/editor/EditorSceneSession.cpp
     )

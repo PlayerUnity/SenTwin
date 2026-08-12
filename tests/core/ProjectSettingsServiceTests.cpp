@@ -1,0 +1,88 @@
+#include "core/ProjectSettingsService.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+namespace {
+
+bool require(bool condition, const char* message) {
+    if (!condition) std::cerr << "FAILED: " << message << '\n';
+    return condition;
+}
+
+} // namespace
+
+int main() {
+    using namespace nexus::core;
+    bool passed = true;
+    std::error_code filesystem_error;
+    const auto root = std::filesystem::temp_directory_path() /
+        std::filesystem::u8path("Nexus 项目设置测试");
+    std::filesystem::remove_all(root, filesystem_error);
+
+    ProjectContext context;
+    context.project_root = root;
+    context.assets_root = root / "Assets";
+    context.project_settings_root = root / "ProjectSettings";
+    std::filesystem::create_directories(
+        context.assets_root, filesystem_error);
+
+    auto loaded = ProjectSettingsService::load(context);
+    passed &= require(
+        loaded.status ==
+            ProjectSettingsLoadStatus::MissingUsingDefaults &&
+        loaded.used_defaults() && loaded.settings.rendering.vsync,
+        "missing settings must use defaults without failing");
+
+    ProjectSettings settings = ProjectSettingsService::defaults();
+    settings.default_scene =
+        std::filesystem::u8path("场景/工厂.nscene");
+    settings.rendering.vsync = false;
+    settings.rendering.msaa_samples = 4;
+    settings.color_space = ProjectColorSpace::Gamma;
+    settings.import_defaults.lod_count = 3;
+    settings.project_unit = ProjectUnit::Millimeters;
+    std::string error;
+    passed &= require(
+        ProjectSettingsService::save(context, settings, &error),
+        "valid UTF-8 project settings must save atomically");
+    loaded = ProjectSettingsService::load(context);
+    passed &= require(
+        loaded.loaded() &&
+        loaded.settings.default_scene == settings.default_scene &&
+        !loaded.settings.rendering.vsync &&
+        loaded.settings.rendering.msaa_samples == 4 &&
+        loaded.settings.color_space == ProjectColorSpace::Gamma &&
+        loaded.settings.import_defaults.lod_count == 3 &&
+        loaded.settings.project_unit == ProjectUnit::Millimeters,
+        "saved project settings must round-trip");
+    passed &= require(
+        !std::filesystem::exists(
+            ProjectSettingsService::settings_path(context).string() +
+            ".tmp"),
+        "atomic settings save must not leave a temporary file");
+
+    {
+        std::ofstream damaged(
+            ProjectSettingsService::settings_path(context),
+            std::ios::binary | std::ios::trunc);
+        damaged << "{ damaged json";
+    }
+    loaded = ProjectSettingsService::load(context);
+    passed &= require(
+        loaded.status ==
+            ProjectSettingsLoadStatus::DamagedUsingDefaults &&
+        loaded.used_defaults() && !loaded.warning.empty() &&
+        loaded.settings.color_space == ProjectColorSpace::Linear,
+        "damaged settings must return defaults and a warning");
+
+    settings = ProjectSettingsService::defaults();
+    settings.default_scene = "../Outside.nscene";
+    passed &= require(
+        !ProjectSettingsService::save(context, settings, &error),
+        "default Scene must not escape Project Assets");
+
+    std::filesystem::remove_all(root, filesystem_error);
+    return passed ? 0 : 1;
+}

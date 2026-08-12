@@ -45,6 +45,14 @@ bool ModelImportJob::start(
         if (error) *error = "A Model import job is already active";
         return false;
     }
+    if (request.asset_root.empty() || request.artifact_root.empty() ||
+        request.artifact_registry_path.empty() ||
+        !request.asset_root.is_absolute() ||
+        !request.artifact_root.is_absolute() ||
+        !request.artifact_registry_path.is_absolute()) {
+        if (error) *error = "Model import Project paths are incomplete";
+        return false;
+    }
     control_->cancel_requested.store(false);
     control_->state.store(ModelImportJobState::Queued);
     try {
@@ -100,12 +108,9 @@ ModelImportJobResult ModelImportJob::run(
     nexus::assets::ModelImportRequest request) {
     ModelImportJobResult result;
     try {
-        const std::filesystem::path project_root =
-            request.asset_root.parent_path();
-        const std::filesystem::path artifact_root =
-            project_root / "Library/Artifacts";
-        const std::filesystem::path registry_path =
-            project_root / "Library/ArtifactRegistry.nregistry";
+        const std::filesystem::path& artifact_root = request.artifact_root;
+        const std::filesystem::path& registry_path =
+            request.artifact_registry_path;
         ModelImportJobState expected = ModelImportJobState::Queued;
         if (!control->state.compare_exchange_strong(
                 expected, ModelImportJobState::Importing) ||

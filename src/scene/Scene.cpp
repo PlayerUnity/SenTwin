@@ -46,7 +46,10 @@ glm::vec3 json_to_vec3(const nlohmann::json& value, const glm::vec3& fallback) {
 void Scene::create_default_scene(VkPhysicalDevice physical_device, VkDevice device) {
     physical_device_ = physical_device;
     device_ = device;
-    asset_manager_.init();
+    // Preserve the standalone Scene compatibility path used by tests and
+    // tools. The Editor lifecycle initializes these stages explicitly.
+    if (asset_manager_.project_context().project_root.empty())
+        asset_manager_.init(project_context_);
 
     clear();
     game_camera_ = create_default_game_camera();
@@ -69,6 +72,18 @@ void Scene::create_default_scene(VkPhysicalDevice physical_device, VkDevice devi
         glm::vec3(0.55f);
     game_objects_.update_world_transforms();
     NEXUS_INFO("Scene created with component-native primitive objects");
+}
+
+void Scene::initialize_asset_manager() {
+    asset_manager_.begin_init(project_context_);
+}
+
+void Scene::initialize_asset_registry() {
+    asset_manager_.initialize_asset_registry();
+}
+
+void Scene::initialize_artifact_registry() {
+    asset_manager_.initialize_artifact_registry();
 }
 
 void Scene::create_empty_scene() {

@@ -1,15 +1,17 @@
 #include "Log.h"
+#include "Utf8Path.h"
 
 #include <atomic>
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <fstream>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 
 #include <spdlog/sinks/base_sink.h>
-#include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
 namespace {
@@ -82,20 +84,47 @@ protected:
     }
     void flush_() override {}
 };
+
+class Utf8PathFileSink : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    explicit Utf8PathFileSink(const std::filesystem::path& path) {
+        stream_.open(path, std::ios::binary | std::ios::app);
+        if (!stream_)
+            throw std::runtime_error(
+                "Cannot open UTF-8 log file: " +
+                nexus::core::path_to_utf8(path));
+    }
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& message) override {
+        spdlog::memory_buf_t formatted;
+        formatter_->format(message, formatted);
+        stream_.write(formatted.data(),
+            static_cast<std::streamsize>(formatted.size()));
+    }
+    void flush_() override { stream_.flush(); }
+
+private:
+    std::ofstream stream_;
+};
 } // namespace
 
 std::shared_ptr<spdlog::logger> Log::core_logger_;
 std::filesystem::path Log::trace_log_path_;
 
-void Log::init() {
-    std::filesystem::create_directories("logs");
-    trace_log_path_ = std::filesystem::absolute(
-        std::filesystem::path("logs") /
-        ("NexusEditor-" + timestamp_for_filename() + ".log"));
+void Log::init(
+    const std::filesystem::path& logs_root,
+    std::string_view application_name) {
+    if (logs_root.empty() || !logs_root.is_absolute())
+        throw std::invalid_argument(
+            "Log root must be an absolute runtime context path");
+    std::filesystem::create_directories(logs_root);
+    trace_log_path_ = (logs_root /
+        (std::string(application_name) + "-" + timestamp_for_filename() +
+         ".log")).lexically_normal();
     auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
     auto editor_sink = std::make_shared<EditorLogSink>();
-    auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
-        trace_log_path_.string(), true);
+    auto file_sink = std::make_shared<Utf8PathFileSink>(trace_log_path_);
     console_sink->set_level(spdlog::level::info);
     editor_sink->set_level(spdlog::level::info);
     file_sink->set_level(spdlog::level::trace);

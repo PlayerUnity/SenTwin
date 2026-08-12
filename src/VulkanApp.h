@@ -3,11 +3,19 @@
 #include "VulkanCommon.h"
 #include "platform/window/IWindow.h"
 #include "rhi/RhiRenderer.h"
+#include "core/EditorRuntimeContext.h"
+#include "core/ProjectContext.h"
+#include "editor/EditorProjectLifecycle.h"
 
 #include <memory>
 
 class VulkanApp {
 public:
+    VulkanApp(
+        nexus::core::EditorRuntimeContext editor_context,
+        nexus::core::ProjectContext project_context,
+        nexus::editor::EditorProjectLifecycle* project_lifecycle = nullptr);
+    ~VulkanApp();
     void run();
 
 private:
@@ -26,4 +34,7 @@ private:
 
     bool framebuffer_resized_ = false;
     bool renderer_ready_ = false;
+    nexus::core::EditorRuntimeContext editor_context_;
+    nexus::core::ProjectContext project_context_;
+    nexus::editor::EditorProjectLifecycle* project_lifecycle_ = nullptr;
 };

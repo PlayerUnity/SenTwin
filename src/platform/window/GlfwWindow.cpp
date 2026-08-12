@@ -2,6 +2,13 @@
 
 #include <stdexcept>
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
+
 GlfwWindow::~GlfwWindow() {
     destroy();
 }
@@ -11,12 +18,24 @@ void GlfwWindow::create(const WindowDesc& desc) {
         throw std::runtime_error("Failed to initialize GLFW");
     }
 
-    if (desc.require_vulkan && !glfwVulkanSupported()) {
+    // GLFW window hints are process-global and survive earlier window setup.
+    // Reset them so the Hub OpenGL path can never leak a client API choice
+    // into an Editor Vulkan window created later in the same process/test.
+    glfwDefaultWindowHints();
+
+    if (!desc.use_opengl && desc.require_vulkan && !glfwVulkanSupported()) {
         glfwTerminate();
         throw std::runtime_error("GLFW reports that Vulkan is not supported");
     }
 
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    if (desc.use_opengl) {
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    } else {
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    }
     glfwWindowHint(GLFW_RESIZABLE, desc.resizable ? GLFW_TRUE : GLFW_FALSE);
 
     window_ = glfwCreateWindow(
@@ -31,8 +50,17 @@ void GlfwWindow::create(const WindowDesc& desc) {
         throw std::runtime_error("Failed to create GLFW window");
     }
 
-
-
+#ifdef _WIN32
+    // During the modal Win32 resize loop a GPU frame may not be available
+    // immediately. Prevent DefWindowProc from erasing newly exposed client
+    // pixels with the default white class brush while GLFW dispatches resize
+    // and refresh callbacks.
+    if (const HWND handle = glfwGetWin32Window(window_); handle != nullptr) {
+        SetClassLongPtrW(
+            handle, GCLP_HBRBACKGROUND,
+            reinterpret_cast<LONG_PTR>(GetStockObject(BLACK_BRUSH)));
+    }
+#endif
 
     glfwSetWindowUserPointer(window_, this);
     glfwSetFramebufferSizeCallback(window_, GlfwWindow::glfw_framebuffer_size_callback);

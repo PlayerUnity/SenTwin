@@ -1,6 +1,6 @@
 ﻿# Nexus Engine 架构说明
 
-更新时间：2026-07-30
+更新时间：2026-08-10
 
 ## 1. 文档定位
 
@@ -70,6 +70,97 @@ VulkanRenderer
         ↓
 Command Buffer Submit / Present
 ```
+
+### 2.1 运行环境与目录边界
+
+Nexus 将运行时路径明确分为三类。三类目录具有不同的所有者和生命周期，不能再通过进程当前工作目录混用：
+
+| 目录类别 | 上下文 | 当前内容 | 写入原则 |
+| --- | --- | --- | --- |
+| Editor Installation | `EditorRuntimeContext` | 编辑器可执行文件、`assets/editor`、Shader、Font、Icon、Template 和内置编辑器资源 | 正式安装环境按只读资源处理，不保存用户项目数据 |
+| Editor User Data | `EditorUserDataContext` | 最近项目记录、编辑器级设置和编辑器级日志 | 位于用户配置目录，可写，跨项目共享 |
+| User Project | `ProjectContext` | `.nproject`、Assets、Library、Logs、Temp、ProjectSettings | 只保存该项目的数据，不得回写 Editor Installation |
+
+Windows 上 Editor User Data 默认位于 `%LOCALAPPDATA%\NexusEngine\Editor\`。麒麟 Linux 预留 `$XDG_CONFIG_HOME/NexusEngine/Editor/`。User Project 可以位于用户选择的任意安全、可访问目录，正式打包版本不得把 Editor Installation 当作项目根目录。
+
+Windows 正式安装根目录包含 `NexusHub.exe`、`NexusEditor.exe`、运行时 DLL、`assets/editor`、`shaders` 和 `Templates`。CMake 通过目标运行时依赖收集 DLL，不复制构建目录中的任意旧 DLL；安装末尾执行布局校验。Hub 与 Editor 都从可执行文件所在的 InstallationRoot 解析资源，只有 Debug 配置注入 DevelopmentRoot。
+
+```text
+Editor Installation                 Editor User Data
+├── NexusEditor.exe                 ├── RecentProjects.json
+├── assets/editor                   ├── User Settings
+├── shaders                         └── Editor Logs
+└── Templates
+
+User Project
+├── <ProjectName>.nproject
+├── Assets
+├── Library
+├── Logs
+├── Temp
+└── ProjectSettings
+```
+
+### 2.2 编辑器与项目上下文
+
+**已实现**
+
+- `EditorRuntimeContext` 从可执行文件位置发现 `InstallationRoot`，并提供 EditorResources、Shader、Font、Icon、Theme、Built-in Resource 和 Template 根目录。正式路径不依赖进程 Current Working Directory；Debug 开发构建可以使用 CMake 注入的开发根目录作为兼容来源。
+- `ProjectDescriptor` 是 `.nproject` 的 UTF-8 描述数据，保存格式版本、引擎版本、项目名称、项目 UUID 和各项目目录名称。
+- `ProjectContext` 保存规范化绝对路径，包括 ProjectFile、ProjectRoot、AssetsRoot、LibraryRoot、LogsRoot、TempRoot 和 ProjectSettingsRoot。Asset、Registry、Artifact、Scene、Import、项目日志和项目会话从该上下文取路径。
+- `ProjectSettingsService` 读写 `ProjectSettings/ProjectSettings.json`，第一版保存默认 Scene、VSync/MSAA/LOD/Meshlet/Hi-Z 渲染选项、Linear/Gamma 颜色空间、模型导入默认值和项目单位。文件采用 UTF-8、临时文件和原子替换；缺失或损坏时返回默认设置，损坏只产生项目日志警告，不阻止项目启动。
+- `EditorSession` v2 位于项目 `Library/EditorSession.json`，只保存可丢弃的用户工作状态：当前/最近 Scene、ImGui 面板布局、Scene Camera、稳定 GameObjectId 选择和 Project 面板目录。它不写入 `.nscene` 或 `ProjectSettings`，并通过 `ProjectUuid` 拒绝跨项目恢复。
+- Session 中 Scene 和 Project 目录使用当前 Assets 相对路径，选择使用稳定 GameObjectId；不存在、越界或属于其他项目的数据会按字段安全丢弃。Scene 尚未具备独立 Asset UUID，因此当前/最近 Scene 属于文档路径状态，而不是通用资源引用；其他资源引用仍由 Scene/Component 的 Asset UUID 管理。
+- 有效 Session 优先于项目默认 Scene；Session 无效时使用 ProjectSettings 中的 Assets 相对默认 Scene，再回退到项目已有 Scene或内存 Untitled。模型导入入口已应用项目级导入默认值；渲染选项、颜色空间和项目单位目前为持久化数据模型，尚未全部动态接入 Vulkan 重建流程。
+- `ProjectLoader` 读取并验证 `.nproject`，阻止目录越出 ProjectRoot，准备必要目录并检查权限。结构化错误覆盖文件缺失/损坏、格式版本、UUID、安全路径、目录创建、权限和引擎版本不匹配。
+- `EditorProjectLifecycle` 是 NexusEditor 当前项目的唯一生命周期状态机，维护 `Unloaded → Loading → Loaded → Closing → Closed`，任一加载或初始化错误进入 `Failed`。它接收 ProjectLoader 成功结果，并强制实际模块按 Project Log、AssetManager、Asset Registry、Artifact Registry、Scene Session、Renderer 顺序上报；取消或乱序会拒绝继续初始化。关闭时由现有 Renderer 反向收尾 GPU 上传、后台任务、Scene 和 Asset 资源，最后关闭项目日志并释放生命周期持有的 ProjectContext。
+- 关闭窗口并通过未保存 Scene 确认后，Lifecycle 在最终收尾 UI 帧之前进入 `Closing`。Editor 随即禁止新的 Import/Reimport、Asset Event、Model/Chunk/Texture/GPU Upload，取消未提交的 Import 与 Artifact Job，通过 Upload Queue Timeline/Fence drain 已提交任务，保存允许保存的 Scene 和 EditorSession，再依次释放可见性/CPU-GPU Cache、Scene、AssetManager、Registry、Vulkan 资源，项目日志最后关闭。`ProjectContext` 在 `complete_close()` 前始终保留。
+- `Project Diagnostics` 面板只读显示项目身份、`.nproject`、项目目录、当前 Scene，以及 Asset/Artifact/Persistent Registry 的条目与健康状态。面板可打开项目和日志目录、请求全量 Registry 重建，并在确认后清理项目 Temp 与未引用 Artifact；Project UUID 不提供编辑入口。
+- `ProjectCreationService` 提供不依赖 UI 的事务式项目创建：在临时目录生成标准结构，从 `EditorRuntimeContext::TemplateRoot` 应用 Empty 模板，通过 `ProjectLoader` 验证后再发布最终目录；失败不会留下半成品项目。
+- `ProjectTemplateCatalog` 扫描 `TemplateRoot/*/Template.json`，向 Hub 提供模板身份、名称、说明、图标、格式版本、可用状态和诊断；当前仅启用 Empty，损坏、版本不兼容或携带生成缓存/固定 ProjectUuid 的模板不可创建。
+- `OpenExistingProjectJob` 在 Hub 后台对用户明确选择的 `.nproject` 执行完整 `ProjectLoader` 加载；只有成功结果才提交到 `RecentProjectsStore` 并启动 Editor，失败结果不会进入最近项目或调用项目创建服务。
+- Hub 的 `Locate Project` 通过后台加载候选 `.nproject` 并比较稳定 `ProjectUuid`：一致时仅更新原记录规范化路径且保留 LastOpenedTime；不一致时要求用户明确选择作为新项目添加，禁止按文件名猜测身份。
+- `HubPlatformShell` 集中处理已校验绝对 `.nproject` 的文件管理器定位与路径复制；Windows 使用 Shell/Clipboard 宽字符 API，不经过命令解释器，麒麟 Linux 保留结构化平台扩展入口。
+- `EditorLaunchService` 只接受已验证 `ProjectContext` 和 `HubRuntimeContext::NexusEditorExecutable`，以独立参数传递绝对 `--project` 路径；不会切换 Hub/Editor 工作目录，也不通过环境变量传递项目上下文。
+- `EditorLaunchService` 同时跟踪由当前 Hub 启动的 Editor 进程（ProjectUuid、PID、StartTime、Executable、运行状态）；同项目重复启动必须经用户选择聚焦或新实例，Hub 不拥有或终止 Editor 进程。
+- `EngineVersionCompatibility` 在 Hub 启动 Editor 前比较项目与本地 Editor 的 `major.minor.patch` 版本：完全一致为 Compatible；仅 patch 不同或项目未声明版本为 Warning，必须由用户确认；major/minor 不同或版本格式非法为 Incompatible，并阻止启动。ProjectLoader 允许 Warning 结果继续进入 Hub，但拒绝 Incompatible。
+- `HubTaskQueue` 为 Hub 提供统一任务视图，覆盖项目校验、项目创建、模板扫描和 Editor 启动。任务统一使用 Queued、Running、Completed、Failed、Cancelled 状态，并记录进度、耗时、错误和取消能力；后台结果由主线程按预算提交，完成历史有保留上限，关闭 Hub 时取消并等待尚未结束的可取消任务。
+- `HubErrorPresenter` 将 ProjectLoad、ProjectCreation、Template 和 EditorLaunch 的结构化错误转换为简洁用户提示；底层错误码、路径、参数和文件系统诊断写入 Hub Trace 日志并可复制。相同稳定错误会合并计数，避免重复卡片或弹窗风暴。
+- NexusHub 复用 spdlog 封装，但日志固定写入 `EditorUserDataContext::EditorLogsRoot/Hub`，文件名使用 `NexusHub-<timestamp>.log`。文件 sink 通过 `std::filesystem::path` 打开并写入 UTF-8，支持中文用户目录。事件按 `Hub.Startup`、`Hub.TemplateScan`、`Hub.ProjectValidation`、`Hub.ProjectCreation`、`Hub.RecentProjects` 和 `Hub.EditorProcess` 分类；项目 Logs 不参与 Hub 日志，轮询更新不产生日志。
+- `EditorUserDataContext` 提供 UserSettingsRoot、RecentProjectsFile 和 EditorLogsRoot，始终位于安装目录与项目目录之外。
+- `RecentProjectsStore` 以 UTF-8 原子保存最近项目，按 UUID/规范化路径去重，记录最后一次成功打开的项目；路径失效会标记不可用，而不是删除历史记录。
+
+### 2.3 命令行项目启动流程
+
+**已实现**
+
+`EditorCommandLine` 支持 `--project <path>`、`--project=<path>`、相对路径、空格和中文路径，以及 `--help`。正式启动顺序为：
+
+```text
+发现 EditorRuntimeContext
+→ 解析 EditorCommandLine
+→ 初始化 EditorUserDataContext / RecentProjectsStore
+→ 选择并通过 ProjectLoader 校验项目
+→ 固定 ProjectContext
+→ 初始化项目日志
+→ 初始化 VulkanApp、AssetManager、Scene、Renderer 和 Editor UI
+```
+
+项目选择优先级为：显式 `--project`、最后一次成功打开的项目、Debug 开发兼容项目。显式项目加载失败时立即停止，不会静默打开其他项目。最近项目恢复也必须重新通过 `ProjectLoader`，不能复用旧 `ProjectContext`。
+
+### 2.4 开发兼容启动边界与 Hub 状态
+
+**部分实现**
+
+- Development Compatibility 只用于 Debug 开发构建，并且仅在没有显式项目、也没有可恢复最近项目时启用。
+- 兼容入口可以使用源码开发根目录构造旧项目上下文，但不再修改 `std::filesystem::current_path()`；运行时项目路径仍全部来自构造出的 `ProjectContext`。
+- Release/正式打包不注入开发根目录，不得回退读取安装目录内的 Assets、Library、Logs 或 Temp。
+
+**Hub MVP 边界**
+
+- 已实现本地项目卡片、创建、添加、异步校验、打开、Locate、最近项目以及通过绝对 `--project` 启动 Editor。
+- 当前只有一个随安装提供的本地 Editor 版本；尚未实现 Editor 下载、安装、版本列表、切换和升级，因此基础兼容性检查不能描述为完整 Editor Version Manager。
+- 账号体系、云项目/云同步、在线服务、插件市场及插件安装管理尚未实现。
 
 ## 3. Application、Window 与 RHI
 
@@ -158,6 +249,8 @@ Command Buffer Submit / Present
 - 加载时通过 AssetManager 和 Artifact Registry 恢复资源。
 - Missing Material 使用默认材质；Missing Model 保留缺失状态并输出日志。
 - 旧版 `objects` / `model_instances` 场景可以迁移读取，重新保存后写入 v4。
+- 项目首次打开按“有效 EditorSession → Assets 中已有 Scene → 内存 Untitled”选择初始 Scene。Untitled 包含基础 Camera 和 Directional Light，但启动阶段不写入 `.nscene`。
+- Untitled 第一次保存进入 Save As，目标必须位于当前项目 `Assets` 内；已有 Scene 只会被打开，不会在首次启动流程中被覆盖。
 
 ### 4.5 SceneRenderData
 
@@ -524,7 +617,7 @@ PixelFormat 已为 BC1、BC3、BC5、BC7 预留枚举，但当前没有完整的
 
 **已实现**
 
-- 当前 CMake 注册 25 项自动化测试，覆盖 GameObject、Transform 层级、Scene 容器、Selection、Model Instance、Asset Registry、Model Artifact、AssetLoadJob、Chunk Residency、GPU Page、Upload Shutdown、LOD、Meshlet、Hi-Z 和 Texture Residency 等。
+- 当前 CMake 注册 60 项自动化测试，除 GameObject、Scene、Asset、Artifact、GPU Residency、LOD、Meshlet、Hi-Z 和 Texture 等引擎能力外，也覆盖 Runtime/Project Context、ProjectSettings、EditorProjectLifecycle、项目加载与事务式创建、命令行解析、最近项目、双项目隔离、项目启动和 Hub 无窗口端到端流程。Hub 端到端测试使用独立临时 RecentProjectsStore 与假 Editor 进程启动器，不读取用户真实配置，也不要求 Vulkan 窗口；同时验证 Editor Installation、Editor User Data 与两个 User Project 的 Assets、Library、Logs、Temp、ProjectSettings 和会话边界。
 
 **仍需补足**
 

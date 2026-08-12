@@ -74,6 +74,11 @@ bool ModelAssetDeletionService::analyze(
     std::string* error,
     const std::filesystem::path& registry_path) const {
     preview = {};
+    if (project_source_path.empty() || !project_source_path.is_absolute() ||
+        registry_path.empty() || !registry_path.is_absolute()) {
+        fail(error, "Model deletion analysis paths must be absolute");
+        return false;
+    }
     ModelSourceMeta meta;
     if (!load_model_source_meta(
             model_meta_path(project_source_path), meta, error))
@@ -122,6 +127,12 @@ bool ModelAssetDeletionService::remove(
     const std::filesystem::path& artifact_root,
     const std::filesystem::path& registry_path) const {
     result = {};
+    if (project_source_path.empty() || !project_source_path.is_absolute() ||
+        artifact_root.empty() || !artifact_root.is_absolute() ||
+        registry_path.empty() || !registry_path.is_absolute()) {
+        fail(error, "Model deletion paths must be absolute");
+        return false;
+    }
     const std::filesystem::path meta_path =
         model_meta_path(project_source_path);
     ModelSourceMeta meta;

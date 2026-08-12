@@ -7,6 +7,7 @@
 #include "EditorTaskViewModel.h"
 #include "../assets/MaterialAsset.h"
 #include "../assets/import/ModelAssetDeletionService.h"
+#include "../core/ProjectContext.h"
 
 #include <filesystem>
 #include <array>
@@ -36,6 +37,7 @@ public:
         "NEXUS_PROJECT_ASSET_PATH";
 
     void set_asset_manager(AssetManager* asset_manager);
+    void set_project_context(const nexus::core::ProjectContext& context);
     bool draw();
     MaterialAsset* selected_material_asset();
     const std::filesystem::path& selected_asset_path() const;
@@ -61,6 +63,14 @@ public:
     std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
     void cancel_background_task(const std::string& task_id);
     void locate_asset(const std::string& asset_uuid);
+    void begin_project_close();
+    void request_registry_rebuild();
+    bool clean_project_cache(
+        uint64_t* removed_bytes = nullptr,
+        size_t* removed_entries = nullptr,
+        std::string* error = nullptr);
+    std::filesystem::path session_directory() const;
+    void restore_session_directory(const std::filesystem::path& directory);
 
 private:
     void ensure_assets_directory();
@@ -93,10 +103,13 @@ private:
     void draw_entry(const ProjectDirectoryCache::Entry& entry);
 
 private:
-    std::filesystem::path root_path_ = "assets";
+    nexus::core::ProjectContext project_context_{};
+    nexus::assets::MeshImportSettings import_settings_{};
+    std::filesystem::path root_path_;
     std::filesystem::path selected_asset_path_;
     std::optional<MaterialAsset> selected_material_;
     AssetManager* asset_manager_ = nullptr;
+    bool project_closing_ = false;
     std::filesystem::path pending_move_source_;
     std::filesystem::path pending_move_directory_;
     std::filesystem::path delete_candidate_path_;

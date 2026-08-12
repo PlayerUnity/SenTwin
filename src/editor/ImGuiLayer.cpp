@@ -25,18 +25,34 @@ void check_imgui_vk_result(VkResult result) {
 
 } // namespace
 
-void ImGuiLayer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain) {
+void ImGuiLayer::init(
+    GLFWwindow* window,
+    VulkanContext* context,
+    VulkanSwapchain* swapchain,
+    const nexus::core::EditorRuntimeContext& editor_context,
+    const nexus::core::ProjectContext& project_context) {
     window_ = window;
     context_ = context;
     swapchain_ = swapchain;
+    project_context_ = project_context;
+    const auto session =
+        nexus::editor::EditorSceneSession::load(project_context_);
+    session_state_ = session.state;
+    if (!session.warning.empty())
+        NEXUS_WARN("{}", session.warning);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     context_initialized_ = true;
 
     ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    if (!session_state_.panel_layout.empty())
+        ImGui::LoadIniSettingsFromMemory(
+            session_state_.panel_layout.data(),
+            session_state_.panel_layout.size());
 
     float content_scale_x = 1.0f;
     float content_scale_y = 1.0f;
@@ -44,8 +60,9 @@ void ImGuiLayer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchai
     const float dpi_scale = EditorTheme::sanitize_dpi_scale(
         std::max(content_scale_x, content_scale_y));
     const float editor_font_size = 15.5f * dpi_scale;
-    const std::filesystem::path font_directory =
-        std::filesystem::path("assets/editor/fonts");
+    editor_layer_.set_contexts(editor_context, project_context);
+    editor_layer_.restore_editor_session(session_state_);
+    const std::filesystem::path font_directory = editor_context.font_root;
     const std::filesystem::path regular_path =
         font_directory / "Inter-Regular.otf";
     const std::filesystem::path medium_path =
@@ -65,9 +82,8 @@ void ImGuiLayer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchai
         NEXUS_WARN("Cannot load Inter Regular '{}'; using ImGui default font",
             regular_path.string());
     } else {
-#ifdef _WIN32
         const std::filesystem::path chinese_fallback =
-            std::filesystem::path("C:/Windows/Fonts/msyh.ttc");
+            font_directory / "NotoSansSC-Regular.otf";
         if (std::filesystem::exists(chinese_fallback)) {
             ImFontConfig merge_config{};
             merge_config.MergeMode = true;
@@ -78,7 +94,6 @@ void ImGuiLayer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchai
                 chinese_fallback.string().c_str(), editor_font_size,
                 &merge_config, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
         }
-#endif
         NEXUS_INFO("Editor font loaded: '{}' ({:.1f}px)",
             regular_path.string(), editor_font_size);
     }
@@ -105,6 +120,29 @@ void ImGuiLayer::cleanup() {
     shutdown_vulkan_backend();
 
     if (context_initialized_) {
+        const auto latest_session =
+            nexus::editor::EditorSceneSession::load(project_context_);
+        if (latest_session.loaded)
+            session_state_.recent_scenes =
+                latest_session.state.recent_scenes;
+        size_t layout_size = 0;
+        const char* layout = ImGui::SaveIniSettingsToMemory(&layout_size);
+        session_state_.panel_layout.assign(layout, layout_size);
+        editor_layer_.capture_editor_session(session_state_);
+        if (!session_state_.current_scene.empty()) {
+            session_state_.recent_scenes.erase(std::remove(
+                session_state_.recent_scenes.begin(),
+                session_state_.recent_scenes.end(),
+                session_state_.current_scene),
+                session_state_.recent_scenes.end());
+            session_state_.recent_scenes.insert(
+                session_state_.recent_scenes.begin(),
+                session_state_.current_scene);
+        }
+        std::string session_error;
+        if (!nexus::editor::EditorSceneSession::save(
+                project_context_, session_state_, session_error))
+            NEXUS_WARN("Cannot save Editor session: {}", session_error);
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
         context_initialized_ = false;
@@ -113,6 +151,29 @@ void ImGuiLayer::cleanup() {
     window_ = nullptr;
     context_ = nullptr;
     swapchain_ = nullptr;
+}
+
+void ImGuiLayer::begin_project_close() {
+    editor_layer_.begin_project_close();
+}
+
+std::optional<nexus::editor::EditorSceneCameraSession>
+ImGuiLayer::restored_scene_camera() const {
+    return session_state_.scene_camera.valid
+        ? std::optional<nexus::editor::EditorSceneCameraSession>(
+              session_state_.scene_camera)
+        : std::nullopt;
+}
+
+void ImGuiLayer::update_session_scene_camera(
+    const glm::vec3& position,
+    float yaw_radians,
+    float pitch_radians) {
+    session_state_.scene_camera.position =
+        {position.x, position.y, position.z};
+    session_state_.scene_camera.yaw_radians = yaw_radians;
+    session_state_.scene_camera.pitch_radians = pitch_radians;
+    session_state_.scene_camera.valid = true;
 }
 
 void ImGuiLayer::set_scene(

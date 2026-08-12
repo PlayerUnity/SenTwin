@@ -5,6 +5,8 @@
 #include "../VulkanSwapchain.h"
 #include "../rhi/vulkan/DescriptorSetRetirementQueue.h"
 #include "EditorLayer.h"
+#include "../core/EditorRuntimeContext.h"
+#include "../core/ProjectContext.h"
 
 #include <glm/glm.hpp>
 #include <filesystem>
@@ -14,8 +16,14 @@ class Scene;
 
 class ImGuiLayer {
 public:
-    void init(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain);
+    void init(
+        GLFWwindow* window,
+        VulkanContext* context,
+        VulkanSwapchain* swapchain,
+        const nexus::core::EditorRuntimeContext& editor_context,
+        const nexus::core::ProjectContext& project_context);
     void cleanup();
+    void begin_project_close();
 
     void set_scene(
         Scene* scene,
@@ -70,6 +78,12 @@ public:
     bool take_close_confirmed() {
         return editor_layer_.take_close_confirmed();
     }
+    std::optional<nexus::editor::EditorSceneCameraSession>
+        restored_scene_camera() const;
+    void update_session_scene_camera(
+        const glm::vec3& position,
+        float yaw_radians,
+        float pitch_radians);
 
 private:
     void create_descriptor_pool();
@@ -90,6 +104,8 @@ private:
     nexus::rhi::vulkan::DescriptorSetRetirementQueue
         retired_game_textures_;
     EditorLayer editor_layer_;
+    nexus::core::ProjectContext project_context_;
+    nexus::editor::EditorSessionState session_state_;
     bool context_initialized_ = false;
     bool vulkan_backend_initialized_ = false;
 };

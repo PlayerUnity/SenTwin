@@ -24,7 +24,9 @@ struct EditorLogMessage {
 
 class Log {
 public:
-    static void init();
+    static void init(
+        const std::filesystem::path& logs_root,
+        std::string_view application_name = "NexusEditor");
     static void shutdown();
     static std::shared_ptr<spdlog::logger>& core();
     static std::vector<EditorLogMessage> consume_editor_messages(

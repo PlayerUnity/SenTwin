@@ -19,6 +19,8 @@ public:
     glm::mat4 view_matrix() const;
     glm::mat4 projection_matrix(float aspect_ratio) const;
     const glm::vec3& position() const { return position_; }
+    float yaw_radians() const { return yaw_; }
+    float pitch_radians() const { return pitch_; }
     float fly_speed() const { return fly_speed_; }
     void set_pose(
         const glm::vec3& position,

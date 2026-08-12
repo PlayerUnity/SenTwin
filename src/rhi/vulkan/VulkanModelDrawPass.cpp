@@ -1,5 +1,4 @@
 #include "VulkanModelDrawPass.h"
-#include "../../core/RuntimePaths.h"
 
 #include "../../VulkanBufferUtils.h"
 #include "../../core/Log.h"
@@ -83,6 +82,7 @@ void VulkanModelDrawPass::init(
     size_t frame_count,
     VulkanHiZPyramid* scene_hiz,
     VulkanHiZPyramid* game_hiz,
+    const std::filesystem::path& shader_root,
     bool multi_draw_indirect_enabled,
     bool draw_indirect_count_enabled,
     bool draw_indirect_count_uses_khr) {
@@ -91,6 +91,10 @@ void VulkanModelDrawPass::init(
     device_ = device;
     scene_hiz_ = scene_hiz;
     game_hiz_ = game_hiz;
+    if (shader_root.empty() || !shader_root.is_absolute())
+        throw std::invalid_argument(
+            "Model Draw ShaderRoot must come from EditorRuntimeContext");
+    shader_root_ = shader_root.lexically_normal();
     multi_draw_indirect_enabled_ = multi_draw_indirect_enabled;
     draw_indirect_count_enabled_ =
         draw_indirect_count_enabled;
@@ -460,7 +464,7 @@ void VulkanModelDrawPass::create_occlusion_resources(
         "Failed to create occlusion pipeline layout");
 
     const std::vector<char> shader = read_shader_file(
-        nexus::runtime_paths::shader("occlusion_cull.comp.spv").string());
+        (shader_root_ / "occlusion_cull.comp.spv").string());
     const VkShaderModule module =
         create_shader_module(device_, shader);
     VkComputePipelineCreateInfo pipeline{};

@@ -21,6 +21,8 @@ const char* model_delete_job_state_name(ModelDeleteJobState state);
 
 struct ModelDeleteJobRequest {
     std::filesystem::path source_path;
+    std::filesystem::path artifact_root;
+    std::filesystem::path registry_path;
 };
 
 struct ModelDeleteJobResult {

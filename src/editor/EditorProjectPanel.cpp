@@ -1,4 +1,5 @@
 #include "EditorProjectPanel.h"
+#include "../core/ProjectSettingsService.h"
 #include "EditorTheme.h"
 
 #include "../assets/AssetUuid.h"
@@ -127,6 +128,133 @@ void EditorProjectPanel::set_asset_manager(AssetManager* asset_manager) {
     asset_manager_ = asset_manager;
 }
 
+void EditorProjectPanel::set_project_context(
+    const nexus::core::ProjectContext& context) {
+    project_context_ = context;
+    project_closing_ = false;
+    root_path_ = context.assets_root;
+    const auto project_settings =
+        nexus::core::ProjectSettingsService::load(context).settings;
+    import_settings_.preserve_node_hierarchy =
+        project_settings.import_defaults.preserve_node_hierarchy;
+    import_settings_.generate_missing_normals =
+        project_settings.import_defaults.generate_missing_normals;
+    import_settings_.generate_missing_tangents =
+        project_settings.import_defaults.generate_missing_tangents;
+    import_settings_.import_materials =
+        project_settings.import_defaults.import_materials;
+    import_settings_.import_textures =
+        project_settings.import_defaults.import_textures;
+    import_settings_.generate_mesh_chunks =
+        project_settings.import_defaults.generate_mesh_chunks;
+    import_settings_.max_triangles_per_chunk =
+        project_settings.import_defaults.max_triangles_per_chunk;
+    import_settings_.generate_lods =
+        project_settings.import_defaults.generate_lods;
+    import_settings_.lod_count =
+        project_settings.import_defaults.lod_count;
+    directory_cache_.request_full_rebuild();
+}
+
+void EditorProjectPanel::begin_project_close() {
+    if (project_closing_) return;
+    project_closing_ = true;
+    if (model_import_job_.busy()) model_import_job_.request_cancel();
+}
+
+void EditorProjectPanel::request_registry_rebuild() {
+    if (project_closing_) return;
+    rebuild_registries();
+}
+
+bool EditorProjectPanel::clean_project_cache(
+    uint64_t* removed_bytes,
+    size_t* removed_entries,
+    std::string* result_error) {
+    if (removed_bytes) *removed_bytes = 0;
+    if (removed_entries) *removed_entries = 0;
+    if (project_closing_) {
+        if (result_error) *result_error = "Project is closing";
+        return false;
+    }
+
+    uint64_t bytes = 0;
+    size_t entries = 0;
+    std::error_code error;
+    const std::filesystem::path temp_root = project_context_.temp_root;
+    if (!temp_root.empty() && std::filesystem::is_directory(temp_root, error)) {
+        for (const auto& entry :
+             std::filesystem::directory_iterator(temp_root, error)) {
+            if (error) break;
+            if (entry.is_regular_file(error))
+                bytes += entry.file_size(error);
+            entries += static_cast<size_t>(
+                std::filesystem::remove_all(entry.path(), error));
+            if (error) break;
+        }
+    }
+    if (error) {
+        if (result_error)
+            *result_error = "Cannot clean project Temp: " + error.message();
+        return false;
+    }
+
+    nexus::assets::PersistentArtifactRegistry registry;
+    const std::filesystem::path registry_path =
+        project_context_.artifact_registry_path();
+    std::string registry_error;
+    if (!std::filesystem::exists(registry_path)) {
+        if (result_error)
+            *result_error = "Artifact Registry is unavailable; rebuild it first";
+        return false;
+    }
+    if (!registry.load(registry_path, &registry_error) ||
+        !registry.repair_from_disk(
+            root_path_, project_context_.artifact_root(), &registry_error)) {
+        if (result_error) *result_error = registry_error;
+        return false;
+    }
+    std::vector<std::filesystem::path> removed_paths;
+    const size_t artifacts = registry.clean_unused(
+        project_context_.artifact_root(), &removed_paths);
+    for (const auto& path : removed_paths) {
+        std::error_code size_error;
+        if (std::filesystem::is_regular_file(path, size_error))
+            bytes += std::filesystem::file_size(path, size_error);
+    }
+    if (!registry.save(registry_path, &registry_error)) {
+        if (result_error) *result_error = registry_error;
+        return false;
+    }
+    entries += artifacts;
+    if (asset_manager_) asset_manager_->reload_material_assets();
+    directory_cache_.request_full_rebuild();
+    if (removed_bytes) *removed_bytes = bytes;
+    if (removed_entries) *removed_entries = entries;
+    NEXUS_INFO(
+        "Project cache cleaned: entries={}, bytes={}, Temp='{}', "
+        "unusedArtifacts={}",
+        entries, bytes, temp_root.string(), artifacts);
+    return true;
+}
+
+std::filesystem::path EditorProjectPanel::session_directory() const {
+    std::error_code error;
+    if (!selected_asset_path_.empty() &&
+        std::filesystem::is_directory(selected_asset_path_, error))
+        return selected_asset_path_;
+    if (!selected_asset_path_.empty()) return selected_asset_path_.parent_path();
+    return root_path_;
+}
+
+void EditorProjectPanel::restore_session_directory(
+    const std::filesystem::path& directory) {
+    std::error_code error;
+    if (!directory.empty() && path_is_inside_root(root_path_, directory) &&
+        std::filesystem::is_directory(directory, error) && !error)
+        selected_asset_path_ = directory;
+}
+
 bool EditorProjectPanel::draw() {
     ensure_assets_directory();
     bool refreshed = false;
@@ -139,7 +267,7 @@ bool EditorProjectPanel::draw() {
     if (process_asset_events()) refreshed = true;
     const bool import_busy = model_import_job_.busy();
     const bool delete_busy = model_delete_job_.busy();
-    const bool project_busy = import_busy || delete_busy;
+    const bool project_busy = import_busy || delete_busy || project_closing_;
     ImGui::BeginDisabled(project_busy);
     if (ImGui::Button("Refresh")) {
         if (asset_manager_) {
@@ -333,6 +461,7 @@ void EditorProjectPanel::notify_asset_created(
 
 bool EditorProjectPanel::submit_asset_event(
     ProjectAssetEvent event) {
+    if (project_closing_) return false;
     return asset_event_queue_.submit(std::move(event));
 }
 
@@ -421,7 +550,8 @@ void EditorProjectPanel::draw_delete_confirmation() {
                 delete_preview_success_ = service.analyze(
                     delete_candidate_path_,
                     delete_preview_,
-                    &delete_preview_error_);
+                    &delete_preview_error_,
+                    project_context_.artifact_registry_path());
                 delete_preview_ready_ = true;
             }
             if (delete_preview_success_) {
@@ -666,6 +796,9 @@ bool EditorProjectPanel::process_pending_file_operations() {
             }
             ModelDeleteJobRequest request;
             request.source_path = path;
+            request.artifact_root = project_context_.artifact_root();
+            request.registry_path =
+                project_context_.artifact_registry_path();
             delete_ui_state_ = ModelDeleteUiState::RuntimeDetached;
             delete_ui_source_ = path;
             delete_ui_model_uuid_ = delete_model_uuid;
@@ -756,6 +889,7 @@ void EditorProjectPanel::import_model_asset() {
 
 void EditorProjectPanel::import_model_asset_from_path(
     const std::filesystem::path& source) {
+    if (project_closing_) return;
     if (!is_model_source(source)) {
         NEXUS_ERROR("Unsupported model format: '{}'", source.string());
         return;
@@ -768,7 +902,11 @@ void EditorProjectPanel::import_model_asset_from_path(
     }
     nexus::assets::ModelImportRequest request;
     request.source_path = source;
+    request.settings = import_settings_;
     request.asset_root = root_path_;
+    request.artifact_root = project_context_.artifact_root();
+    request.artifact_registry_path =
+        project_context_.artifact_registry_path();
     std::string start_error;
     if (!model_import_job_.start(std::move(request), &start_error)) {
         NEXUS_ERROR(
@@ -881,6 +1019,8 @@ void EditorProjectPanel::retry_failed_model_delete() {
     if (delete_ui_source_.empty() || model_delete_job_.busy()) return;
     ModelDeleteJobRequest request;
     request.source_path = delete_ui_source_;
+    request.artifact_root = project_context_.artifact_root();
+    request.registry_path = project_context_.artifact_registry_path();
     std::string error;
     if (!model_delete_job_.start(std::move(request), &error)) {
         delete_ui_error_ = error;
@@ -1308,17 +1448,17 @@ bool EditorProjectPanel::process_asset_events() {
 void EditorProjectPanel::clean_unused_artifacts() {
     nexus::assets::PersistentArtifactRegistry registry;
     const std::filesystem::path registry_path =
-        "Library/ArtifactRegistry.nregistry";
+        project_context_.artifact_registry_path();
     std::string error;
     if (!registry.load(registry_path, &error) ||
         !registry.repair_from_disk(
-            root_path_, "Library/Artifacts", &error)) {
+            root_path_, project_context_.artifact_root(), &error)) {
         NEXUS_ERROR("Cannot inspect unused Artifacts: {}", error);
         return;
     }
     std::vector<std::filesystem::path> removed_paths;
     const size_t removed = registry.clean_unused(
-        "Library/Artifacts", &removed_paths);
+        project_context_.artifact_root(), &removed_paths);
     if (!registry.save(registry_path, &error)) {
         NEXUS_ERROR("Cannot save cleaned Artifact Registry: {}", error);
         return;
@@ -1425,7 +1565,7 @@ bool EditorProjectPanel::move_model_asset(
     std::string update_error;
     nexus::assets::PersistentArtifactRegistry registry;
     const std::filesystem::path registry_path =
-        "Library/ArtifactRegistry.nregistry";
+        project_context_.artifact_registry_path();
     if (!nexus::assets::save_model_source_meta(
             meta, new_meta, &update_error) ||
         !registry.load(registry_path, &update_error)) {

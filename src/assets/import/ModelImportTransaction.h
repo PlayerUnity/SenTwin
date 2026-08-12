@@ -33,10 +33,9 @@ public:
         const MeshImportSettings& settings,
         ModelImportResult& import_result,
         ModelImportCommitResult& result,
-        std::string* error = nullptr,
-        const std::filesystem::path& artifact_root = "Library/Artifacts",
-        const std::filesystem::path& registry_path =
-            "Library/ArtifactRegistry.nregistry",
+        std::string* error,
+        const std::filesystem::path& artifact_root,
+        const std::filesystem::path& registry_path,
         const ModelImportCommitOptions& options = {}) const;
 };
 

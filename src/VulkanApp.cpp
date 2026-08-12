@@ -7,6 +7,16 @@
 #include <cstdlib>
 #include <string>
 
+VulkanApp::VulkanApp(
+    nexus::core::EditorRuntimeContext editor_context,
+    nexus::core::ProjectContext project_context,
+    nexus::editor::EditorProjectLifecycle* project_lifecycle)
+    : editor_context_(std::move(editor_context)),
+      project_context_(std::move(project_context)),
+      project_lifecycle_(project_lifecycle) {}
+
+VulkanApp::~VulkanApp() { cleanup(); }
+
 void VulkanApp::run() {
     init_window();
     init_vulkan();
@@ -23,6 +33,7 @@ void VulkanApp::init_window() {
     desc.height = kWindowHeight;
     desc.resizable = true;
     desc.require_vulkan = !use_null_rhi;
+    desc.use_opengl = false;
 
     window_ = std::make_unique<GlfwWindow>();
     window_->create(desc);
@@ -38,10 +49,19 @@ void VulkanApp::init_vulkan() {
     if (use_null_rhi) {
         renderer_ = std::make_unique<NullRhiRenderer>();
     } else {
-        renderer_ = std::make_unique<VulkanRhiRenderer>();
+        renderer_ = std::make_unique<VulkanRhiRenderer>(
+            editor_context_, project_context_, project_lifecycle_);
     }
 
     renderer_->init(window_->native_handle());
+
+    if (project_lifecycle_ != nullptr) {
+        std::string lifecycle_error;
+        if (!project_lifecycle_->mark_initialized(
+                nexus::editor::EditorProjectInitializationStage::Renderer,
+                &lifecycle_error))
+            throw std::runtime_error(lifecycle_error);
+    }
 
     renderer_ready_ = true;
     NEXUS_INFO("Close the window to exit");
@@ -53,7 +73,13 @@ void VulkanApp::main_loop() {
         draw_frame();
     }
 
+    if (project_lifecycle_ != nullptr) {
+        std::string lifecycle_error;
+        if (!project_lifecycle_->begin_close(&lifecycle_error))
+            throw std::runtime_error(lifecycle_error);
+    }
     if (renderer_) {
+        renderer_->begin_project_close();
         renderer_->prepare_shutdown_ui();
         draw_frame();
         renderer_->wait_idle();

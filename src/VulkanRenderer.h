@@ -19,6 +19,9 @@
 #include "rhi/vulkan/VulkanHiZPyramid.h"
 #include "scene/Scene.h"
 #include "scene/ModelRuntimeResourceReferences.h"
+#include "core/EditorRuntimeContext.h"
+#include "core/ProjectContext.h"
+#include "editor/EditorProjectLifecycle.h"
 
 #include <glm/glm.hpp>
 #include <array>
@@ -48,8 +51,16 @@ struct UniformBufferObject {
 // the owning subsystem instead of being stored directly in VulkanRenderer.
 class VulkanRenderer {
 public:
-    void init(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain);
+    void init(
+        GLFWwindow* window,
+        VulkanContext* context,
+        VulkanSwapchain* swapchain,
+        const nexus::core::EditorRuntimeContext& editor_context,
+        const nexus::core::ProjectContext& project_context,
+        nexus::editor::EditorProjectLifecycle* project_lifecycle = nullptr);
     void cleanup();
+    void begin_project_close();
+    void wait_for_project_close();
     void prepare_shutdown_ui() { shutdown_ui_requested_ = true; }
     void draw_frame(bool& framebuffer_resized);
     void recreate_swapchain();
@@ -277,6 +288,7 @@ private:
     VulkanSwapchain* swapchain_ = nullptr;
     GLFWwindow* window_ = nullptr;
     bool shutting_down_ = false;
+    bool project_closing_ = false;
     bool shutdown_ui_requested_ = false;
 
     VkCommandPool command_pool_ = VK_NULL_HANDLE;
@@ -344,8 +356,9 @@ private:
 
     EditorCamera editor_camera_;
     bool performance_baseline_enabled_ = false;
-    std::filesystem::path performance_baseline_scene_{
-        "assets/scenes/performance-baseline.nscene"};
+    std::filesystem::path performance_baseline_scene_;
+    nexus::core::EditorRuntimeContext editor_runtime_context_;
+    nexus::core::ProjectContext project_context_;
     VkExtent2D performance_baseline_extent_{1280, 720};
     Scene scene_;
     std::unique_ptr<VulkanMesh> editor_grid_mesh_;

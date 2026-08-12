@@ -65,7 +65,8 @@ std::vector<ModelRuntimeResourceKey> runtime_resources() {
 
 int main() {
     bool passed = true;
-    Log::init();
+    Log::init(std::filesystem::temp_directory_path() /
+        "NexusModelDeleteLifecycleTestLogs");
 
     // Scene deletion: deleting one shared instance must retain the other;
     // deleting the last instance must detach it and leave no Scene demand.

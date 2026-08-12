@@ -149,6 +149,12 @@ bool ModelImportTransaction::commit(
     const std::filesystem::path& registry_path,
     const ModelImportCommitOptions& options) const {
     result = {};
+    if (project_source_path.empty() || !project_source_path.is_absolute() ||
+        artifact_root.empty() || !artifact_root.is_absolute() ||
+        registry_path.empty() || !registry_path.is_absolute()) {
+        fail(error, "Model import transaction paths must be absolute");
+        return false;
+    }
     const auto total_begin = Clock::now();
     if (!prepare_model_source_meta(
             project_source_path, settings, import_result,

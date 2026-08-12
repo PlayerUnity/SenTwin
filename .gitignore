@@ -8,6 +8,7 @@
 /MinSizeRel/
 /x64/
 /x86/
+/_CPack_Packages/
 
 # CMake generated files
 CMakeFiles/
@@ -38,6 +39,10 @@ cmake-build-*/
 # Engine generated cache and imported Artifacts
 /Library/
 /NexusEditor-*-windows-x64.zip
+
+# Legacy development-project content (user projects live outside the editor)
+/assets/models/
+/assets/scenes/
 
 # Codex/local tooling temporary files
 /.codex-temp/

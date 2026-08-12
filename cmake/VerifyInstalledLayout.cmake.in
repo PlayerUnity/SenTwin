@@ -1,0 +1,30 @@
+set(_nexus_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+
+set(_nexus_required_files
+    "NexusEditor.exe"
+    "NexusHub.exe"
+    "assets/editor/fonts/Inter-Regular.otf"
+    "assets/editor/icons/nexus.ico"
+    "shaders/mesh.vert.spv"
+    "shaders/mesh.frag.spv"
+    "shaders/hiz_build.comp.spv"
+    "shaders/occlusion_cull.comp.spv"
+    "Templates/Empty/Template.json"
+)
+
+foreach(_nexus_file IN LISTS _nexus_required_files)
+    if(NOT EXISTS "${_nexus_root}/${_nexus_file}")
+        message(FATAL_ERROR
+            "Nexus installation is incomplete: missing ${_nexus_file}")
+    endif()
+endforeach()
+
+if(WIN32)
+    file(GLOB _nexus_runtime_dlls "${_nexus_root}/*.dll")
+    if(NOT _nexus_runtime_dlls)
+        message(FATAL_ERROR
+            "Nexus installation is incomplete: no runtime DLLs were installed")
+    endif()
+endif()
+
+message(STATUS "Nexus installed layout verified: ${_nexus_root}")

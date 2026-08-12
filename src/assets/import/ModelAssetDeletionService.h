@@ -33,16 +33,14 @@ public:
     bool analyze(
         const std::filesystem::path& project_source_path,
         ModelAssetDeletionPreview& preview,
-        std::string* error = nullptr,
-        const std::filesystem::path& registry_path =
-            "Library/ArtifactRegistry.nregistry") const;
+        std::string* error,
+        const std::filesystem::path& registry_path) const;
     bool remove(
         const std::filesystem::path& project_source_path,
         ModelAssetDeletionResult& result,
-        std::string* error = nullptr,
-        const std::filesystem::path& artifact_root = "Library/Artifacts",
-        const std::filesystem::path& registry_path =
-            "Library/ArtifactRegistry.nregistry") const;
+        std::string* error,
+        const std::filesystem::path& artifact_root,
+        const std::filesystem::path& registry_path) const;
 };
 
 } // namespace nexus::assets

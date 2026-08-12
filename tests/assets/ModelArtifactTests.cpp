@@ -933,6 +933,9 @@ int main() {
     ModelImportRequest async_request;
     async_request.source_path = async_source;
     async_request.asset_root = async_asset_root;
+    async_request.artifact_root = async_root / "Project/Library/Artifacts";
+    async_request.artifact_registry_path =
+        async_root / "Project/Library/ArtifactRegistry.nregistry";
     passed &= require(import_job.start(async_request, &error), error);
     std::string duplicate_error;
     passed &= require(

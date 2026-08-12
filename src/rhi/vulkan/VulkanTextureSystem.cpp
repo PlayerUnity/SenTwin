@@ -73,6 +73,7 @@ bool VulkanTextureSystem::init(
     ::AssetManager& asset_manager,
     std::string* error) {
     shutdown();
+    artifact_root_ = asset_manager.project_context().artifact_root();
     if (physical_device == VK_NULL_HANDLE ||
         device == VK_NULL_HANDLE ||
         !upload_queue.accepting_uploads()) {
@@ -294,7 +295,7 @@ bool VulkanTextureSystem::cache_texture(
             asset_manager_->artifact_registry()
                 .relative_path_for_uuid(texture->handle.uuid)) {
         artifact_path =
-            std::filesystem::path("Library/Artifacts") /
+            artifact_root_ /
             *relative_path;
         assets::ArtifactIdentity identity;
         std::string identity_error;
@@ -561,7 +562,7 @@ void VulkanTextureSystem::request_if_needed(
         return;
     }
     const std::filesystem::path artifact_path =
-        std::filesystem::path("Library/Artifacts") / *relative_path;
+        artifact_root_ / *relative_path;
     assets::ArtifactIdentity identity;
     std::string error;
     if (!assets::read_artifact_identity(

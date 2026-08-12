@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <cstdint>
@@ -326,10 +327,11 @@ public:
     void init(
         VkPhysicalDevice physical_device,
         VkDevice device,
-        size_t frame_count,
-        VulkanHiZPyramid* scene_hiz,
-        VulkanHiZPyramid* game_hiz,
-        bool multi_draw_indirect_enabled,
+          size_t frame_count,
+          VulkanHiZPyramid* scene_hiz,
+          VulkanHiZPyramid* game_hiz,
+          const std::filesystem::path& shader_root,
+          bool multi_draw_indirect_enabled,
         bool draw_indirect_count_enabled,
         bool draw_indirect_count_uses_khr);
     void cleanup();
@@ -459,6 +461,7 @@ private:
 
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
+    std::filesystem::path shader_root_;
     VulkanHiZPyramid* scene_hiz_ = nullptr;
     VulkanHiZPyramid* game_hiz_ = nullptr;
     bool multi_draw_indirect_enabled_ = false;

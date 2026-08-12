@@ -3,6 +3,7 @@
 #include "../../VulkanCommon.h"
 #include "../../VulkanContext.h"
 
+#include <filesystem>
 #include <vector>
 
 namespace nexus::rhi::vulkan {
@@ -12,7 +13,8 @@ public:
     void init(
         VulkanContext* context,
         VkExtent2D extent,
-        VkImageView depth_view);
+        VkImageView depth_view,
+        const std::filesystem::path& shader_root);
     void recreate(VkExtent2D extent, VkImageView depth_view);
     void cleanup();
     void record_build(
@@ -35,6 +37,7 @@ private:
     VkShaderModule create_shader_module(const std::vector<char>& bytes);
 
     VulkanContext* context_ = nullptr;
+    std::filesystem::path shader_root_;
     VkExtent2D extent_{};
     uint32_t mip_count_ = 0;
     VkImage image_ = VK_NULL_HANDLE;

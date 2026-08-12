@@ -1,5 +1,4 @@
 #include "VulkanHiZPyramid.h"
-#include "../../core/RuntimePaths.h"
 
 #include "../../VulkanBufferUtils.h"
 
@@ -27,8 +26,13 @@ std::vector<char> read_binary(const std::string& path) {
 void VulkanHiZPyramid::init(
     VulkanContext* context,
     VkExtent2D extent,
-    VkImageView depth_view) {
+    VkImageView depth_view,
+    const std::filesystem::path& shader_root) {
     context_ = context;
+    if (shader_root.empty() || !shader_root.is_absolute())
+        throw std::invalid_argument(
+            "Hi-Z ShaderRoot must come from EditorRuntimeContext");
+    shader_root_ = shader_root.lexically_normal();
     extent_ = {std::max(1u, extent.width), std::max(1u, extent.height)};
     create_resources(depth_view);
 }
@@ -169,7 +173,7 @@ void VulkanHiZPyramid::create_resources(VkImageView depth_view) {
         context_->device(), &pipeline_layout, nullptr, &pipeline_layout_),
         "Failed to create Hi-Z pipeline layout");
     const auto bytes = read_binary(
-        nexus::runtime_paths::shader("hiz_build.comp.spv").string());
+        (shader_root_ / "hiz_build.comp.spv").string());
     const VkShaderModule module = create_shader_module(bytes);
     VkComputePipelineCreateInfo pipeline{};
     pipeline.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;

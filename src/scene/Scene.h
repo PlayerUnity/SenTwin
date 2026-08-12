@@ -23,6 +23,9 @@
 
 class Scene {
 public:
+    void set_project_context(const nexus::core::ProjectContext& context) {
+        project_context_ = context;
+    }
     struct ModelInstanceDeletionContext {
         GameObjectId game_object_id;
         std::string model_uuid;
@@ -49,6 +52,9 @@ public:
     // Temporary startup content for the renderer prototype.
     // Later this should move to a project loader or editor scene builder.
     void create_default_scene(VkPhysicalDevice physical_device, VkDevice device);
+    void initialize_asset_manager();
+    void initialize_asset_registry();
+    void initialize_artifact_registry();
     void create_empty_scene();
     void cleanup();
     void update(float time);
@@ -124,6 +130,7 @@ public:
 
     void clear();
 private:
+    nexus::core::ProjectContext project_context_;
     CameraObject create_default_game_camera() const;
     PrimitiveMeshType primitive_type_from_string(const std::string& value) const;
     std::string primitive_type_to_string(PrimitiveMeshType type) const;

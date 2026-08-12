@@ -1,5 +1,7 @@
 #include "editor/EditorSceneDocumentState.h"
 #include "editor/EditorSceneSession.h"
+#include "core/ProjectContext.h"
+#include "core/ProjectSettingsService.h"
 
 #include <filesystem>
 #include <fstream>
@@ -86,6 +88,148 @@ int main() {
     const auto invalid = EditorSceneSession::load_from(session_file);
     passed &= require(!invalid.scene_path && !invalid.error.empty(),
         "invalid startup state must fail explicitly for empty-Scene fallback");
+
+    nexus::core::ProjectContext project;
+    project.project_root = root / "Empty Project";
+    project.project_uuid = "project-a-uuid";
+    project.assets_root = project.project_root / "Assets";
+    project.library_root = project.project_root / "Library";
+    project.project_settings_root = project.project_root / "ProjectSettings";
+    std::filesystem::create_directories(project.assets_root, error_code);
+    std::filesystem::create_directories(
+        project.project_settings_root, error_code);
+
+    // An Empty template opens a purely in-memory document. Resolving startup
+    // must not create a Scene file as a side effect.
+    auto initial = EditorSceneSession::resolve_initial_scene(project);
+    passed &= require(
+        initial.source == nexus::editor::EditorInitialSceneSource::Untitled &&
+        initial.scene_path.empty(),
+        "an empty project must start as an Untitled Scene");
+    passed &= require(
+        std::filesystem::is_empty(project.assets_root),
+        "opening an empty project must not write a Scene file");
+
+    // Existing project content wins when no valid session exists and is only
+    // selected, never overwritten by startup resolution.
+    const auto existing_directory = project.assets_root / "Scenes";
+    std::filesystem::create_directories(existing_directory, error_code);
+    const auto existing_scene = existing_directory / "Existing.nscene";
+    {
+        std::ofstream stream(existing_scene, std::ios::binary);
+        stream << "existing-scene-sentinel";
+    }
+    initial = EditorSceneSession::resolve_initial_scene(project);
+    passed &= require(
+        initial.source ==
+            nexus::editor::EditorInitialSceneSource::ExistingProjectScene &&
+        initial.scene_path == std::filesystem::absolute(existing_scene),
+        "an existing project Scene must be selected when session is absent");
+    {
+        std::ifstream stream(existing_scene, std::ios::binary);
+        std::string contents;
+        std::getline(stream, contents);
+        passed &= require(contents == "existing-scene-sentinel",
+            "startup resolution must not overwrite an existing Scene");
+    }
+
+    const auto configured_scene =
+        existing_directory / std::filesystem::u8path("默认场景.nscene");
+    {
+        std::ofstream stream(configured_scene, std::ios::binary);
+        stream << "configured-scene-sentinel";
+    }
+    auto settings = nexus::core::ProjectSettingsService::defaults();
+    settings.default_scene =
+        std::filesystem::path("Scenes") /
+        std::filesystem::u8path("默认场景.nscene");
+    error.clear();
+    passed &= require(nexus::core::ProjectSettingsService::save(
+        project, settings, &error),
+        "default Scene setting fixture must save");
+    initial = EditorSceneSession::resolve_initial_scene(project);
+    passed &= require(
+        initial.source == nexus::editor::
+            EditorInitialSceneSource::ProjectSettingsDefault &&
+        initial.scene_path == std::filesystem::absolute(configured_scene),
+        "ProjectSettings default Scene must win over arbitrary Asset order");
+    settings.default_scene.clear();
+    passed &= require(nexus::core::ProjectSettingsService::save(
+        project, settings, &error),
+        "default Scene setting fixture must reset");
+    std::filesystem::remove(configured_scene, error_code);
+
+    nexus::editor::EditorSessionState editor_state;
+    editor_state.current_scene = existing_scene;
+    editor_state.recent_scenes = {
+        existing_scene,
+        project.assets_root / "Scenes/Missing.nscene"};
+    editor_state.panel_layout = "[Docking][Data]\nDockSpace=42\n";
+    editor_state.scene_camera.position = {1.0f, 2.0f, 3.0f};
+    editor_state.scene_camera.yaw_radians = 0.25f;
+    editor_state.scene_camera.pitch_radians = -0.5f;
+    editor_state.scene_camera.valid = true;
+    editor_state.selected_game_object_uuid = "game-object-stable-id";
+    editor_state.project_directory = existing_directory;
+    error.clear();
+    passed &= require(EditorSceneSession::save(
+        project, editor_state, error),
+        "versioned Editor session must save");
+    const auto editor_restored = EditorSceneSession::load(project);
+    passed &= require(
+        editor_restored.loaded && !editor_restored.project_mismatch &&
+        editor_restored.state.project_uuid == project.project_uuid &&
+        editor_restored.state.current_scene ==
+            std::filesystem::absolute(existing_scene) &&
+        editor_restored.state.recent_scenes.size() == 1 &&
+        editor_restored.state.panel_layout == editor_state.panel_layout &&
+        editor_restored.state.scene_camera.valid &&
+        editor_restored.state.scene_camera.position[1] == 2.0f &&
+        editor_restored.state.selected_game_object_uuid ==
+            "game-object-stable-id" &&
+        editor_restored.state.project_directory ==
+            std::filesystem::absolute(existing_directory),
+        "Editor session must restore Scene, layout, camera, selection and directory");
+
+    nexus::core::ProjectContext other_project = project;
+    other_project.project_uuid = "project-b-uuid";
+    const auto mismatched = EditorSceneSession::load(other_project);
+    passed &= require(
+        !mismatched.loaded && mismatched.project_mismatch &&
+        mismatched.state.current_scene.empty(),
+        "ProjectA Editor session must never restore into ProjectB");
+
+    // A stale session falls back to an existing project Scene rather than
+    // creating or overwriting project content.
+    error.clear();
+    passed &= require(EditorSceneSession::save_to(
+        project.editor_session_path(),
+        project.assets_root / "Scenes" / "Missing.nscene", error),
+        "invalid-session fixture must save");
+    initial = EditorSceneSession::resolve_initial_scene(project);
+    passed &= require(
+        initial.source ==
+            nexus::editor::EditorInitialSceneSource::ExistingProjectScene &&
+        initial.scene_path == std::filesystem::absolute(existing_scene) &&
+        !initial.diagnostic.empty(),
+        "a stale session must fall back to an existing project Scene");
+    passed &= require(
+        EditorSceneSession::is_scene_path_in_assets(
+            project.assets_root / "Scenes" / "FirstSave.nscene",
+            project.assets_root) &&
+        !EditorSceneSession::is_scene_path_in_assets(
+            project.project_root / "Outside.nscene", project.assets_root),
+        "first Save As must be constrained to project Assets");
+
+    std::filesystem::remove(existing_scene, error_code);
+    initial = EditorSceneSession::resolve_initial_scene(project);
+    passed &= require(
+        initial.source == nexus::editor::EditorInitialSceneSource::Untitled &&
+        initial.scene_path.empty() && !initial.diagnostic.empty(),
+        "a stale session with no project Scene must open Untitled");
+    passed &= require(
+        !std::filesystem::exists(existing_scene),
+        "invalid-session fallback must not create a Scene on disk");
     std::filesystem::remove_all(root, error_code);
 
     return passed ? 0 : 1;

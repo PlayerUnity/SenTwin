@@ -56,7 +56,9 @@ std::string sanitized_scene_name(std::string name) {
     return name;
 }
 
-std::optional<std::filesystem::path> choose_scene_file(bool save) {
+std::optional<std::filesystem::path> choose_scene_file(
+    bool save,
+    const std::filesystem::path& initial_directory) {
 #ifdef _WIN32
     std::array<wchar_t, 32768> buffer{};
     if (save) {
@@ -71,7 +73,8 @@ std::optional<std::filesystem::path> choose_scene_file(bool save) {
         L"Nexus Scene (*.nscene)\0*.nscene\0All Files (*.*)\0*.*\0";
     dialog.lpstrDefExt = L"nscene";
     dialog.nFilterIndex = 1;
-    dialog.lpstrInitialDir = L"assets\\scenes";
+    const std::wstring initial_directory_wide = initial_directory.wstring();
+    dialog.lpstrInitialDir = initial_directory_wide.c_str();
     dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
         OFN_EXPLORER | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     const BOOL accepted = save
@@ -245,6 +248,14 @@ bool intersect_ray_aabb(
 
 } // namespace
 
+void EditorLayer::set_contexts(
+    const nexus::core::EditorRuntimeContext& editor_context,
+    const nexus::core::ProjectContext& project_context) {
+    editor_context_ = editor_context;
+    project_context_ = project_context;
+    project_panel_.set_project_context(project_context_);
+}
+
 void EditorLayer::set_scene(
     Scene* scene,
     const std::filesystem::path& current_scene_path) {
@@ -265,6 +276,25 @@ void EditorLayer::set_scene(
     } else {
         scene_document_.clear();
     }
+}
+
+void EditorLayer::restore_editor_session(
+    const nexus::editor::EditorSessionState& state) {
+    if (!state.selected_game_object_uuid.empty() && scene_ != nullptr) {
+        const GameObjectId id = GameObjectId::from_string(
+            state.selected_game_object_uuid);
+        if (id.valid() && scene_->game_object(id) != nullptr)
+            selection_.select(id);
+    }
+    project_panel_.restore_session_directory(state.project_directory);
+    if (!state.panel_layout.empty()) dock_layout_initialized_ = true;
+}
+
+void EditorLayer::capture_editor_session(
+    nexus::editor::EditorSessionState& state) const {
+    state.current_scene = scene_document_.path();
+    state.selected_game_object_uuid = selection_.primary_id().value();
+    state.project_directory = project_panel_.session_directory();
 }
 
 GameObject* EditorLayer::selected_game_object() {
@@ -385,6 +415,7 @@ void EditorLayer::draw() {
     draw_inspector();
     draw_project();
     draw_console();
+    draw_project_diagnostics();
     task_history_.update(background_tasks());
     const auto& tasks = task_history_.tasks();
     background_tasks_panel_.draw(
@@ -462,8 +493,8 @@ void EditorLayer::mark_scene_saved() {
 void EditorLayer::remember_current_scene() {
     if (scene_document_.path().empty()) return;
     std::string error;
-    if (!nexus::editor::EditorSceneSession::save(
-            scene_document_.path(), error)) {
+    if (!nexus::editor::EditorSceneSession::update_current_scene(
+            project_context_, scene_document_.path(), error)) {
         NEXUS_WARN(
             "Cannot remember current Scene '{}': {}",
             scene_document_.path().string(), error);
@@ -480,7 +511,8 @@ void EditorLayer::detach_missing_current_scene_file() {
     const std::filesystem::path missing_path = scene_document_.path();
     if (!scene_document_.apply_delete(missing_path)) return;
     std::string session_error;
-    if (!nexus::editor::EditorSceneSession::clear(session_error)) {
+    if (!nexus::editor::EditorSceneSession::clear_from(
+            project_context_.editor_session_path(), session_error)) {
         NEXUS_WARN("Cannot clear last Scene session: {}", session_error);
     }
     NEXUS_WARN(
@@ -501,7 +533,8 @@ void EditorLayer::handle_project_scene_event(
     } else if (event.type == ProjectAssetEventType::Deleted &&
                scene_document_.apply_delete(event.path)) {
         std::string session_error;
-        nexus::editor::EditorSceneSession::clear(session_error);
+        nexus::editor::EditorSceneSession::clear_from(
+            project_context_.editor_session_path(), session_error);
         NEXUS_WARN(
             "Current Scene file was removed: '{}'; in-memory Scene was "
             "preserved as Unsaved",
@@ -518,6 +551,10 @@ bool EditorLayer::request_close() {
 
 bool EditorLayer::take_close_confirmed() {
     return std::exchange(close_confirmed_, false);
+}
+
+void EditorLayer::begin_project_close() {
+    project_panel_.begin_project_close();
 }
 
 void EditorLayer::process_scene_shortcuts() {
@@ -575,6 +612,9 @@ void EditorLayer::draw_main_menu_bar() {
             ImGui::MenuItem("Console");
             ImGui::MenuItem(
                 "Background Tasks", nullptr, &background_tasks_open_);
+            ImGui::MenuItem(
+                "Project Diagnostics", nullptr,
+                &project_diagnostics_open_);
             ImGui::Separator();
             ImGui::MenuItem(
                 "Hi-Z Occlusion",
@@ -599,7 +639,7 @@ EditorLayer::background_tasks() const {
 }
 
 void EditorLayer::open_trace_log_directory() const {
-    const std::filesystem::path logs = std::filesystem::absolute("logs");
+    const std::filesystem::path logs = project_context_.logs_root;
     std::filesystem::path target = logs;
     std::filesystem::file_time_type newest{};
     std::error_code error;
@@ -618,6 +658,25 @@ void EditorLayer::open_trace_log_directory() const {
         nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #else
     NEXUS_INFO("Full trace log: '{}'", target.string());
+#endif
+}
+
+void EditorLayer::open_project_directory(
+    const std::filesystem::path& path) const {
+    std::error_code error;
+    if (!std::filesystem::is_directory(path, error)) {
+        NEXUS_ERROR("Cannot open project directory '{}': directory is unavailable",
+            path.string());
+        return;
+    }
+#ifdef _WIN32
+    const auto result = reinterpret_cast<intptr_t>(ShellExecuteW(
+        nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    if (result <= 32)
+        NEXUS_ERROR("Cannot open project directory '{}': shell error {}",
+            path.string(), result);
+#else
+    NEXUS_INFO("Project directory: '{}'", path.string());
 #endif
 }
 
@@ -1884,7 +1943,9 @@ void EditorLayer::draw_missing_asset_warning(
     ImGui::PushStyleColor(
         ImGuiCol_Border,
         EditorTheme::color(EditorTheme::ColorToken::Warning));
-    ImGui::BeginChild(
+    
+
+
         "MissingAssetWarning",
         ImVec2(0.0f, EditorTheme::metrics().warning_height),
         ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
@@ -2563,6 +2624,116 @@ void EditorLayer::draw_project() {
     }
 }
 
+void EditorLayer::draw_project_diagnostics() {
+    if (!project_diagnostics_open_) return;
+    if (!ImGui::Begin("Project Diagnostics", &project_diagnostics_open_)) {
+        ImGui::End();
+        return;
+    }
+
+    const auto field = [](const char* label, const std::string& value) {
+        ImGui::TextDisabled("%s", label);
+        ImGui::SameLine(EditorTheme::px(128.0f));
+        ImGui::TextWrapped("%s", value.empty() ? "-" : value.c_str());
+    };
+    const auto path_field = [&field](
+        const char* label, const std::filesystem::path& value) {
+        field(label, value.empty() ? std::string{} : value.string());
+    };
+
+    ImGui::SeparatorText("Project");
+    field("Name", project_context_.project_name);
+    field("UUID", project_context_.project_uuid);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Project UUID is read-only and cannot be changed here.");
+    path_field("Project File", project_context_.project_file);
+    path_field("Assets", project_context_.assets_root);
+    path_field("Library", project_context_.library_root);
+    path_field("Logs", project_context_.logs_root);
+    path_field("Temp", project_context_.temp_root);
+    path_field("Project Settings", project_context_.project_settings_root);
+    path_field("Current Scene", scene_document_.path());
+
+    ImGui::SeparatorText("Registry");
+    if (scene_ == nullptr) {
+        ImGui::TextDisabled("Registry unavailable: no active Scene");
+    } else {
+        const AssetManager& assets = scene_->asset_manager();
+        std::string asset_index_error;
+        std::string artifact_index_error;
+        const bool asset_valid =
+            assets.asset_registry().validate_indices(&asset_index_error);
+        const bool artifact_valid =
+            assets.artifact_registry().validate_indices(&artifact_index_error);
+        size_t lifecycle_issues = 0;
+        for (const auto& [uuid, entry] :
+             assets.persistent_artifact_registry().entries()) {
+            (void)uuid;
+            if (entry.state != nexus::assets::ArtifactLifecycleState::Valid)
+                ++lifecycle_issues;
+        }
+        const bool healthy = asset_valid && artifact_valid &&
+            lifecycle_issues == 0;
+        ImGui::TextColored(
+            healthy ? ImVec4(0.45f, 0.85f, 0.50f, 1.0f)
+                    : ImVec4(1.0f, 0.70f, 0.25f, 1.0f),
+            "%s", healthy ? "Healthy" : "Needs Attention");
+        ImGui::Text("Asset entries: %zu", assets.asset_registry().size());
+        ImGui::Text("Artifact entries: %zu", assets.artifact_registry().size());
+        ImGui::Text("Persistent entries: %zu",
+            assets.persistent_artifact_registry().entries().size());
+        ImGui::Text("Lifecycle issues: %zu", lifecycle_issues);
+        if (!asset_valid)
+            ImGui::TextWrapped("Asset Registry: %s", asset_index_error.c_str());
+        if (!artifact_valid)
+            ImGui::TextWrapped("Artifact Registry: %s",
+                artifact_index_error.c_str());
+    }
+
+    ImGui::SeparatorText("Actions");
+    if (ImGui::Button("Open Project Folder"))
+        open_project_directory(project_context_.project_root);
+    ImGui::SameLine();
+    if (ImGui::Button("Open Logs"))
+        open_project_directory(project_context_.logs_root);
+    if (ImGui::Button("Rebuild Registry")) {
+        project_panel_.request_registry_rebuild();
+        project_diagnostics_status_ = "Registry rebuild requested.";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clean Cache"))
+        ImGui::OpenPopup("Clean Project Cache?");
+
+    if (ImGui::BeginPopupModal(
+            "Clean Project Cache?", nullptr,
+            ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextWrapped(
+            "This removes project Temp contents and unused Artifacts.\n"
+            "Assets and referenced Artifacts are preserved.");
+        if (ImGui::Button("Clean")) {
+            uint64_t bytes = 0;
+            size_t entries = 0;
+            std::string error;
+            if (project_panel_.clean_project_cache(
+                    &bytes, &entries, &error)) {
+                project_diagnostics_status_ =
+                    "Cache cleaned: " + std::to_string(entries) +
+                    " entries removed.";
+            } else {
+                project_diagnostics_status_ =
+                    "Cache cleanup failed: " + error;
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (!project_diagnostics_status_.empty())
+        ImGui::TextWrapped("%s", project_diagnostics_status_.c_str());
+    ImGui::End();
+}
+
 void EditorLayer::draw_console() {
     console_.draw(
         [this](const std::string& uuid) { project_panel_.locate_asset(uuid); },
@@ -2778,7 +2949,8 @@ void EditorLayer::create_named_scene() {
     if (name.empty()) name = "New Scene";
 
     std::error_code error;
-    const std::filesystem::path directory = "assets/scenes";
+    const std::filesystem::path directory =
+        project_context_.assets_root / "scenes";
     std::filesystem::create_directories(directory, error);
     if (error) {
         NEXUS_ERROR(
@@ -2833,11 +3005,20 @@ bool EditorLayer::save_current_scene() {
 
 bool EditorLayer::save_scene_as() {
     if (scene_ == nullptr) return false;
-    const auto path = choose_scene_file(true);
+    const auto path = choose_scene_file(
+        true, project_context_.assets_root / "scenes");
     if (!path) return false;
     std::filesystem::path destination = *path;
     if (destination.extension() != ".nscene") {
         destination.replace_extension(".nscene");
+    }
+    if (!nexus::editor::EditorSceneSession::is_scene_path_in_assets(
+            destination, project_context_.assets_root)) {
+        NEXUS_ERROR(
+            "Scene must be saved inside the current project Assets "
+            "directory: '{}'",
+            project_context_.assets_root.string());
+        return false;
     }
     if (scene_->save_to_file(destination)) {
         scene_document_.set_path(destination);
@@ -2851,12 +3032,21 @@ bool EditorLayer::save_scene_as() {
 }
 
 void EditorLayer::open_scene_dialog() {
-    const auto path = choose_scene_file(false);
+    const auto path = choose_scene_file(
+        false, project_context_.assets_root / "scenes");
     if (path) request_scene_action_open(*path);
 }
 
 bool EditorLayer::open_scene(const std::filesystem::path& path) {
     if (scene_ == nullptr) return false;
+    if (!nexus::editor::EditorSceneSession::is_scene_path_in_assets(
+            path, project_context_.assets_root)) {
+        NEXUS_ERROR(
+            "Scene must be opened from the current project Assets "
+            "directory: '{}'",
+            project_context_.assets_root.string());
+        return false;
+    }
     if (!scene_->load_from_file(path)) return false;
 
     scene_document_.set_path(path);

@@ -5,7 +5,6 @@
 #include "editor/EditorSceneSession.h"
 #include "assets/artifact/ModelArtifact.h"
 #include "assets/import/ModelSourceMeta.h"
-#include "core/RuntimePaths.h"
 #include "core/Log.h"
 #include "rhi/vulkan/GpuMesh.h"
 #include "scene/Frustum.h"
@@ -239,11 +238,22 @@ void VulkanRenderer::unregister_mesh_preload(
     visibility_system_.unregister_preload(mesh_uuid);
 }
 
-void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain) {
+void VulkanRenderer::init(
+    GLFWwindow* window,
+    VulkanContext* context,
+    VulkanSwapchain* swapchain,
+    const nexus::core::EditorRuntimeContext& editor_context,
+    const nexus::core::ProjectContext& project_context,
+    nexus::editor::EditorProjectLifecycle* project_lifecycle) {
     shutting_down_ = false;
+    project_closing_ = false;
     window_ = window;
     context_ = context;
     swapchain_ = swapchain;
+    editor_runtime_context_ = editor_context;
+    project_context_ = project_context;
+    performance_baseline_scene_ =
+        project_context_.assets_root / "scenes/performance-baseline.nscene";
 
     create_command_pool();
     gpu_upload_queue_ =
@@ -285,6 +295,24 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
             visibility_system_.chunk_residency_manager(),
             gpu_upload_queue_->frame_budget());
     create_descriptor_set_layout();
+    scene_.set_project_context(project_context_);
+    const auto advance_project_stage =
+        [&](nexus::editor::EditorProjectInitializationStage stage) {
+            if (project_lifecycle == nullptr) return;
+            std::string lifecycle_error;
+            if (!project_lifecycle->mark_initialized(
+                    stage, &lifecycle_error))
+                throw std::runtime_error(lifecycle_error);
+        };
+    scene_.initialize_asset_manager();
+    advance_project_stage(
+        nexus::editor::EditorProjectInitializationStage::AssetManager);
+    scene_.initialize_asset_registry();
+    advance_project_stage(
+        nexus::editor::EditorProjectInitializationStage::AssetRegistry);
+    scene_.initialize_artifact_registry();
+    advance_project_stage(
+        nexus::editor::EditorProjectInitializationStage::ArtifactRegistry);
     scene_.create_default_scene(
         context_->physical_device(), context_->device());
     std::string texture_system_error;
@@ -315,7 +343,28 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
                 std::getenv("NEXUS_PERF_SCENE");
             scene_environment != nullptr &&
             *scene_environment != '\0') {
-            performance_baseline_scene_ = scene_environment;
+            std::filesystem::path requested_scene = scene_environment;
+            if (requested_scene.is_relative()) {
+                const auto project_relative =
+                    project_context_.project_root / requested_scene;
+                requested_scene = nexus::editor::EditorSceneSession::
+                        is_scene_path_in_assets(
+                            project_relative,
+                            project_context_.assets_root)
+                    ? project_relative
+                    : project_context_.assets_root / requested_scene;
+            }
+            requested_scene = std::filesystem::absolute(requested_scene).
+                lexically_normal();
+            if (nexus::editor::EditorSceneSession::is_scene_path_in_assets(
+                    requested_scene, project_context_.assets_root)) {
+                performance_baseline_scene_ = requested_scene;
+            } else {
+                NEXUS_WARN(
+                    "NEXUS_PERF_SCENE ignored because it is outside the "
+                    "current Project Assets: '{}'",
+                    requested_scene.string());
+            }
         }
         editor_camera_.set_pose(
             glm::vec3(0.0f, 2.0f, 8.0f), 0.0f, -0.15f);
@@ -346,37 +395,45 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
     if (performance_baseline_enabled_) {
         editor_scene_path = performance_baseline_scene_;
     } else {
-        const auto session = nexus::editor::EditorSceneSession::load();
-        if (session.scene_path) {
-            std::error_code scene_path_error;
-            const bool exists = std::filesystem::is_regular_file(
-                *session.scene_path, scene_path_error);
-            if (!scene_path_error && exists &&
-                scene_.load_from_file(*session.scene_path)) {
-                editor_scene_path = *session.scene_path;
+        const auto initial_scene =
+            nexus::editor::EditorSceneSession::resolve_initial_scene(
+                project_context_);
+        if (!initial_scene.scene_path.empty()) {
+            if (scene_.load_from_file(initial_scene.scene_path)) {
+                editor_scene_path = initial_scene.scene_path;
                 NEXUS_INFO(
-                    "Restored last opened Scene: '{}'",
-                    editor_scene_path.string());
+                    "Opened initial Scene: '{}' (source={})",
+                    editor_scene_path.string(),
+                    initial_scene.source == nexus::editor::
+                        EditorInitialSceneSource::Session
+                        ? "Session"
+                        : initial_scene.source == nexus::editor::
+                              EditorInitialSceneSource::ProjectSettingsDefault
+                            ? "ProjectSettings"
+                            : "ProjectAssets");
             } else {
                 scene_.create_empty_scene();
                 NEXUS_WARN(
-                    "Last opened Scene is unavailable: '{}'; "
-                    "opened a default empty Scene",
-                    session.scene_path->string());
+                    "Initial Scene is invalid: '{}'; opened in-memory "
+                    "Untitled Scene",
+                    initial_scene.scene_path.string());
             }
         } else {
             scene_.create_empty_scene();
-            if (session.error.empty()) {
+            if (initial_scene.diagnostic.empty()) {
                 NEXUS_INFO(
-                    "No previous Scene session; opened a default empty Scene");
+                    "No project Scene or valid session; opened in-memory "
+                    "Untitled Scene");
             } else {
                 NEXUS_WARN(
-                    "Cannot restore previous Scene session: {}; "
-                    "opened a default empty Scene",
-                    session.error);
+                    "Cannot restore previous Scene session: {}; opened "
+                    "in-memory Untitled Scene",
+                    initial_scene.diagnostic);
             }
         }
     }
+    advance_project_stage(
+        nexus::editor::EditorProjectInitializationStage::SceneSession);
     imgui_layer_.set_scene(&scene_, editor_scene_path);
     offscreen_render_target_.init(
         context_,
@@ -388,10 +445,12 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
         swapchain_->extent().height);
     scene_hiz_.init(
         context_, offscreen_render_target_.extent(),
-        offscreen_render_target_.depth_image_view());
+        offscreen_render_target_.depth_image_view(),
+        editor_runtime_context_.shader_root);
     game_hiz_.init(
         context_, game_render_target_.extent(),
-        game_render_target_.depth_image_view());
+        game_render_target_.depth_image_view(),
+        editor_runtime_context_.shader_root);
     create_uniform_buffers();
     model_draw_pass_.init(
         context_->physical_device(),
@@ -399,6 +458,7 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
         swapchain_->framebuffers().size(),
         &scene_hiz_,
         &game_hiz_,
+        editor_runtime_context_.shader_root,
         context_->multi_draw_indirect_enabled(),
         context_->draw_indirect_count_enabled(),
         context_->draw_indirect_count_uses_khr());
@@ -408,7 +468,18 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
     create_editor_grid();
     create_command_buffers();
     create_sync_objects();
-    imgui_layer_.init(window_, context_, swapchain_);
+    imgui_layer_.init(
+        window_, context_, swapchain_, editor_runtime_context_, project_context_);
+    if (!performance_baseline_enabled_) {
+        if (const auto camera = imgui_layer_.restored_scene_camera()) {
+            editor_camera_.set_pose(
+                glm::vec3(
+                    camera->position[0], camera->position[1],
+                    camera->position[2]),
+                camera->yaw_radians,
+                camera->pitch_radians);
+        }
+    }
     imgui_layer_.set_scene_texture(
         offscreen_render_target_.sampler(),
         offscreen_render_target_.color_image_view(),
@@ -419,11 +490,47 @@ void VulkanRenderer::init(GLFWwindow* window, VulkanContext* context, VulkanSwap
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
+void VulkanRenderer::begin_project_close() {
+    if (project_closing_ || shutting_down_) return;
+    project_closing_ = true;
+    shutdown_ui_requested_ = true;
+    imgui_layer_.begin_project_close();
+
+    if (gpu_upload_queue_) gpu_upload_queue_->begin_shutdown();
+    texture_system_.begin_shutdown();
+    for (auto& pending : pending_asset_loads_) {
+        if (pending && pending->job) pending->job->cancel();
+    }
+    for (auto& pending : pending_model_uploads_) {
+        if (!pending) continue;
+        pending->cancelled = true;
+        pending->error = "ProjectClosing";
+    }
+    NEXUS_INFO(
+        "Project close started: new Import, Chunk, Texture and GPU Upload "
+        "requests are disabled; pending CPU jobs are cancelling");
+}
+
+void VulkanRenderer::wait_for_project_close() {
+    if (!project_closing_) begin_project_close();
+    if (!gpu_upload_queue_) return;
+    const auto drain = gpu_upload_queue_->drain();
+    if (!drain.success) {
+        NEXUS_ERROR("Project close GPU Upload drain failed: {}", drain.error);
+    } else {
+        NEXUS_INFO(
+            "Project close GPU Upload drain completed: timeline={} "
+            "waitMs={:.3f}",
+            gpu_upload_queue_->statistics().timeline_value,
+            gpu_upload_queue_->statistics().fence_or_timeline_wait_milliseconds);
+    }
+}
+
 void VulkanRenderer::cleanup() {
     if (shutting_down_) return;
+    begin_project_close();
     shutting_down_ = true;
     VkDevice device = context_->device();
-    if (gpu_upload_queue_) gpu_upload_queue_->begin_shutdown();
     for (auto& pending : pending_asset_loads_) {
         if (pending && pending->job) pending->job->cancel();
     }
@@ -459,6 +566,9 @@ void VulkanRenderer::cleanup() {
     image_available_semaphores_.clear();
 
     free_command_buffers();
+    imgui_layer_.update_session_scene_camera(
+        editor_camera_.position(), editor_camera_.yaw_radians(),
+        editor_camera_.pitch_radians());
     imgui_layer_.cleanup();
     model_draw_pass_.cleanup();
     game_hiz_.cleanup();
@@ -470,10 +580,10 @@ void VulkanRenderer::cleanup() {
     cleanup_descriptor_pool();
     cleanup_uniform_buffers();
     texture_system_.shutdown();
-    scene_.cleanup();
-    model_runtime_resource_references_.clear();
     visibility_system_.shutdown();
     gpu_mesh_cache_.clear();
+    model_runtime_resource_references_.clear();
+    scene_.cleanup();
     if (!gpu_buffer_page_pool_.shutdown()) {
         NEXUS_ERROR(
             "Vulkan Buffer Page Pool shutdown rejected: "
@@ -553,8 +663,10 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     texture_system_.begin_frame(gpu_cache_epoch_);
     if (gpu_cache_epoch_ % 300 == 0)
         log_residency_statistics();
-    process_asset_load_jobs();
-    process_model_uploads();
+    if (!project_closing_) {
+        process_asset_load_jobs();
+        process_model_uploads();
+    }
     ensure_primitive_gpu_resources();
 
     if (framebuffer_resized) {
@@ -663,20 +775,22 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     update_uniform_buffer(image_index);
     publish_editor_background_tasks(delta_time);
     imgui_layer_.begin_frame();
-    if (const auto model_path = imgui_layer_.take_pending_model_drop()) {
-        instantiate_project_model(*model_path);
-    }
-    for (const Scene::PendingModelInstance& pending :
-         scene_.take_pending_model_instances()) {
-        if (!instantiate_artifact_model(
-                pending.model_ref,
-                pending.transform,
-                pending.name,
-                pending.active,
-                pending.game_object_id,
-                pending.parent_id,
-                pending.transform_is_local)) {
-            scene_.mark_model_missing(pending);
+    if (!project_closing_) {
+        if (const auto model_path = imgui_layer_.take_pending_model_drop()) {
+            instantiate_project_model(*model_path);
+        }
+        for (const Scene::PendingModelInstance& pending :
+             scene_.take_pending_model_instances()) {
+            if (!instantiate_artifact_model(
+                    pending.model_ref,
+                    pending.transform,
+                    pending.name,
+                    pending.active,
+                    pending.game_object_id,
+                    pending.parent_id,
+                    pending.transform_is_local)) {
+                scene_.mark_model_missing(pending);
+            }
         }
     }
     imgui_layer_.end_frame();
@@ -842,8 +956,9 @@ bool VulkanRenderer::instantiate_artifact_model(
     GameObjectId game_object_id,
     GameObjectId parent_id,
     bool transform_is_local) {
-    if (shutting_down_) return false;
-    constexpr const char* artifact_root = "Library/Artifacts";
+    if (shutting_down_ || project_closing_) return false;
+    const std::filesystem::path artifact_root =
+        project_context_.artifact_root();
     const auto& registry = scene_.asset_manager().artifact_registry();
     const auto model_relative_path =
         registry.relative_path_for_uuid(model_ref.uuid);
@@ -915,7 +1030,9 @@ bool VulkanRenderer::commit_artifact_model(
     bool transform_is_local,
     const nexus::assets::ModelAssetLoadResult* loaded_result,
     std::chrono::steady_clock::time_point asset_load_queued_at) {
-    constexpr const char* artifact_root = "Library/Artifacts";
+    if (shutting_down_ || project_closing_) return false;
+    const std::filesystem::path artifact_root =
+        project_context_.artifact_root();
     const auto total_begin = std::chrono::steady_clock::now();
     double artifact_read_milliseconds = 0.0;
     uint64_t uploaded_bytes = 0;
@@ -1398,7 +1515,7 @@ void VulkanRenderer::process_asset_load_jobs() {
                     .relative_path_for_uuid(pending.model_ref.uuid);
             const std::filesystem::path current_path =
                 relative_path
-                    ? std::filesystem::path("Library/Artifacts") /
+                    ? project_context_.artifact_root() /
                         *relative_path
                     : std::filesystem::path{};
             if (!relative_path ||
@@ -2415,6 +2532,7 @@ void VulkanRenderer::recreate_swapchain() {
         swapchain_->framebuffers().size(),
         &scene_hiz_,
         &game_hiz_,
+        editor_runtime_context_.shader_root,
         context_->multi_draw_indirect_enabled(),
         context_->draw_indirect_count_enabled(),
         context_->draw_indirect_count_uses_khr());
@@ -3038,9 +3156,9 @@ void VulkanRenderer::process_runtime_resource_cleanup() {
 
 void VulkanRenderer::create_graphics_pipeline() {
     const std::string vertex_shader_path =
-        nexus::runtime_paths::shader("mesh.vert.spv").string();
+        (editor_runtime_context_.shader_root / "mesh.vert.spv").string();
     const std::string fragment_shader_path =
-        nexus::runtime_paths::shader("mesh.frag.spv").string();
+        (editor_runtime_context_.shader_root / "mesh.frag.spv").string();
 
     std::vector<char> vertex_shader_code = read_file(vertex_shader_path);
     std::vector<char> fragment_shader_code = read_file(fragment_shader_path);

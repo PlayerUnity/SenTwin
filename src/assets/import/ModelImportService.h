@@ -17,7 +17,9 @@ enum class ExistingModelPolicy : uint8_t {
 
 struct ModelImportRequest {
     std::filesystem::path source_path;
-    std::filesystem::path asset_root = "assets";
+    std::filesystem::path asset_root;
+    std::filesystem::path artifact_root;
+    std::filesystem::path artifact_registry_path;
     MeshImportSettings settings;
     ExistingModelPolicy existing_model_policy = ExistingModelPolicy::ReuseIfIdentical;
 };

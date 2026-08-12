@@ -65,7 +65,8 @@ VulkanBufferPagePoolConfig pool_config() {
 } // namespace
 
 int main() {
-    Log::init();
+    Log::init(std::filesystem::temp_directory_path() /
+        "NexusGpuMeshResidencyTestLogs");
     bool passed = true;
     std::string error;
     GpuUploadQueue queue;

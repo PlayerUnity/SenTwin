@@ -15,11 +15,47 @@ namespace {
 
 constexpr const char* kDefaultMaterialUuid = "material:default";
 
+std::filesystem::path relative_to_assets(
+    const nexus::core::ProjectContext& context,
+    const std::filesystem::path& path) {
+    if (path.is_absolute())
+        return path.lexically_relative(context.assets_root);
+    const std::filesystem::path normalized = path.lexically_normal();
+    auto iterator = normalized.begin();
+    if (iterator != normalized.end() &&
+        *iterator == context.assets_root.filename()) {
+        std::filesystem::path relative;
+        for (++iterator; iterator != normalized.end(); ++iterator)
+            relative /= *iterator;
+        return relative;
+    }
+    return normalized;
+}
+
 } // namespace
 
-void AssetManager::init() {
+void AssetManager::init(const nexus::core::ProjectContext& project_context) {
+    begin_init(project_context);
+    initialize_asset_registry();
+    initialize_artifact_registry();
+}
+
+void AssetManager::begin_init(
+    const nexus::core::ProjectContext& project_context) {
+    project_context_ = project_context;
     default_material_asset();
-    reload_material_assets();
+}
+
+void AssetManager::initialize_asset_registry() {
+    std::shared_ptr<MaterialAsset> default_asset = default_material_asset();
+    material_assets_.clear();
+    material_assets_[default_asset->handle.uuid] = std::move(default_asset);
+    refresh_asset_registry(project_context_.assets_root);
+    load_registered_material_assets(project_context_.assets_root);
+}
+
+void AssetManager::initialize_artifact_registry() {
+    refresh_artifact_registry(project_context_.artifact_root());
 }
 
 void AssetManager::cleanup() {
@@ -139,9 +175,9 @@ void AssetManager::reload_material_assets() {
     std::shared_ptr<MaterialAsset> default_asset = default_material_asset();
     material_assets_.clear();
     material_assets_[default_asset->handle.uuid] = std::move(default_asset);
-    const std::filesystem::path asset_root = "assets";
+    const std::filesystem::path asset_root = project_context_.assets_root;
     refresh_asset_registry(asset_root);
-    refresh_artifact_registry("Library/Artifacts");
+    refresh_artifact_registry(project_context_.artifact_root());
     load_registered_material_assets(asset_root);
 }
 
@@ -200,7 +236,7 @@ void AssetManager::apply_model_delete_result(
 
     const std::filesystem::path relative_source_path =
         source_path.is_absolute()
-            ? source_path.lexically_relative("assets")
+            ? source_path.lexically_relative(project_context_.assets_root)
             : source_path.lexically_normal();
     if (!relative_source_path.empty()) {
         if (const nexus::assets::AssetRegistryEntry* previous =
@@ -255,9 +291,7 @@ bool AssetManager::apply_project_asset_created_or_modified(
     nexus::assets::AssetRegistryEntry entry;
     entry.handle = material.handle;
     entry.type = nexus::assets::AssetType::Material;
-    entry.relative_path = path.is_absolute()
-        ? path.lexically_relative(std::filesystem::absolute("assets"))
-        : path.lexically_relative("assets");
+    entry.relative_path = relative_to_assets(project_context_, path);
     entry.file_size = std::filesystem::file_size(path, filesystem_error);
     if (filesystem_error) {
         if (error) *error = filesystem_error.message();
@@ -306,9 +340,8 @@ bool AssetManager::apply_project_asset_created_or_modified(
 
 bool AssetManager::apply_project_asset_deleted(
     const std::filesystem::path& path) {
-    const std::filesystem::path relative = path.is_absolute()
-        ? path.lexically_relative(std::filesystem::absolute("assets"))
-        : path.lexically_relative("assets");
+    const std::filesystem::path relative =
+        relative_to_assets(project_context_, path);
     const auto* previous = asset_registry_.find_by_path(relative);
     if (!previous) {
         bool source_state_changed = false;
@@ -325,7 +358,7 @@ bool AssetManager::apply_project_asset_deleted(
         }
         if (source_state_changed) {
             persistent_artifact_registry_.save(
-                "Library/ArtifactRegistry.nregistry");
+                project_context_.artifact_registry_path());
             artifact_registry_generation_.fetch_add(1);
         }
         return true;
@@ -345,16 +378,13 @@ bool AssetManager::apply_project_asset_moved(
     const std::filesystem::path& source,
     const std::filesystem::path& destination,
     std::string* error) {
-    const std::filesystem::path relative_source = source.is_absolute()
-        ? source.lexically_relative(std::filesystem::absolute("assets"))
-        : source.lexically_relative("assets");
+    const std::filesystem::path relative_source =
+        relative_to_assets(project_context_, source);
     if (const auto* previous =
             asset_registry_.find_by_path(relative_source)) {
         nexus::assets::AssetRegistryEntry moved = *previous;
-        moved.relative_path = destination.is_absolute()
-            ? destination.lexically_relative(
-                std::filesystem::absolute("assets"))
-            : destination.lexically_relative("assets");
+        moved.relative_path =
+            relative_to_assets(project_context_, destination);
         std::error_code filesystem_error;
         moved.file_size =
             std::filesystem::file_size(destination, filesystem_error);
@@ -381,7 +411,7 @@ bool AssetManager::apply_project_asset_moved(
         persistent_artifact_registry_.update_source_path(
             entry.source_uuid, destination);
         persistent_artifact_registry_.save(
-            "Library/ArtifactRegistry.nregistry", error);
+            project_context_.artifact_registry_path(), error);
         artifact_registry_generation_.fetch_add(1);
         break;
     }
@@ -393,7 +423,7 @@ bool AssetManager::apply_model_import_completed(
     const nexus::assets::ModelSourceMeta& source_meta,
     std::string* error) {
     nexus::assets::PersistentArtifactRegistry updated;
-    if (!updated.load("Library/ArtifactRegistry.nregistry", error))
+    if (!updated.load(project_context_.artifact_registry_path(), error))
         return false;
     const auto previous =
         persistent_artifact_registry_.entries_for_source(
@@ -423,7 +453,7 @@ bool AssetManager::apply_model_import_completed(
         entry.type = persistent.type;
         entry.relative_path = persistent.relative_path;
         const std::filesystem::path artifact_path =
-            std::filesystem::path("Library/Artifacts") /
+            project_context_.artifact_root() /
             persistent.relative_path;
         std::error_code filesystem_error;
         entry.file_size =
@@ -571,7 +601,7 @@ void AssetManager::refresh_artifact_registry(
         persistent_error.clear();
     }
     if (!persistent_artifact_registry_.repair_from_disk(
-            "assets", artifact_root, &persistent_error)) {
+            project_context_.assets_root, artifact_root, &persistent_error)) {
         NEXUS_WARN(
             "Persistent Artifact Registry repair failed: {}",
             persistent_error);

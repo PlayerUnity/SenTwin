@@ -6,6 +6,7 @@
 #include "artifact/PersistentArtifactRegistry.h"
 #include "import/ModelAssetDeletionService.h"
 #include "CpuAssetCache.h"
+#include "../core/ProjectContext.h"
 
 #include <map>
 #include <atomic>
@@ -19,7 +20,10 @@ class MeshAsset;
 
 class AssetManager {
 public:
-    void init();
+    void init(const nexus::core::ProjectContext& project_context);
+    void begin_init(const nexus::core::ProjectContext& project_context);
+    void initialize_asset_registry();
+    void initialize_artifact_registry();
     void cleanup();
 
     std::shared_ptr<MeshAsset> get_or_create_primitive_mesh(PrimitiveMeshType type);
@@ -74,6 +78,9 @@ public:
         std::string* error = nullptr);
     uint64_t artifact_registry_generation() const;
     nexus::assets::CpuAssetCache& cpu_asset_cache();
+    const nexus::core::ProjectContext& project_context() const {
+        return project_context_;
+    }
 
 private:
     std::string primitive_mesh_name(PrimitiveMeshType type) const;
@@ -93,4 +100,5 @@ private:
         last_artifact_registry_changes_;
     nexus::assets::CpuAssetCache cpu_asset_cache_;
     std::atomic_uint64_t artifact_registry_generation_{0};
+    nexus::core::ProjectContext project_context_;
 };

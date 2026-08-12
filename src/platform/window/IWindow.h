@@ -10,6 +10,7 @@ struct WindowDesc {
     uint32_t height = 720;
     bool resizable = true;
     bool require_vulkan = true;
+    bool use_opengl = false;
 };
 
 class IWindow {

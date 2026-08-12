@@ -1,0 +1,80 @@
+#include "../../src/core/EditorUserDataContext.h"
+#include "../../src/core/EditorRuntimeContext.h"
+#include "../../src/core/ProjectContext.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+namespace {
+void require(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+}
+
+int main() {
+    const auto root = std::filesystem::temp_directory_path() /
+        std::filesystem::path(u8"Nexus用户数据测试");
+    std::filesystem::remove_all(root);
+    const auto local_app_data = root /
+        std::filesystem::path(u8"中文用户/AppData/Local");
+    std::filesystem::create_directories(local_app_data);
+
+    const auto windows =
+        nexus::core::EditorUserDataContext::from_windows_local_app_data(
+            local_app_data);
+    const auto expected_root = std::filesystem::absolute(
+        local_app_data / "NexusEngine/Editor").lexically_normal();
+    require(windows.user_settings_root == expected_root,
+            "Windows UserSettingsRoot is invalid");
+    require(windows.recent_projects_file ==
+                expected_root / "RecentProjects.json" &&
+                windows.editor_logs_root == expected_root / "Logs",
+            "Editor user data child paths are invalid");
+    std::string error;
+    require(windows.valid(nullptr, nullptr, &error), error.c_str());
+    require(windows.ensure_writable_directories(&error), error.c_str());
+    require(std::filesystem::is_directory(windows.editor_logs_root),
+            "Writable Editor Logs directory was not created");
+
+    const auto xdg =
+        nexus::core::EditorUserDataContext::from_xdg_config_home(
+            root / "xdg");
+    require(xdg.user_settings_root == std::filesystem::absolute(
+                root / "xdg/NexusEngine/Editor").lexically_normal(),
+            "XDG UserSettingsRoot is invalid");
+
+    nexus::core::EditorRuntimeContext editor;
+    editor.installation_root = root / "EditorInstall";
+    auto invalid_install = windows;
+    invalid_install.user_settings_root = editor.installation_root / "UserData";
+    invalid_install.recent_projects_file =
+        invalid_install.user_settings_root / "RecentProjects.json";
+    invalid_install.editor_logs_root = invalid_install.user_settings_root / "Logs";
+    require(!invalid_install.valid(&editor, nullptr),
+            "InstallationRoot was accepted as Editor user data");
+
+    const auto project = nexus::core::ProjectContext::legacy_development(
+        root / "Project", "Project",
+        "11111111-2222-4333-8444-555555555555");
+    auto invalid_project = windows;
+    invalid_project.user_settings_root = project.project_root / "UserData";
+    invalid_project.recent_projects_file =
+        invalid_project.user_settings_root / "RecentProjects.json";
+    invalid_project.editor_logs_root = invalid_project.user_settings_root / "Logs";
+    require(!invalid_project.valid(nullptr, &project),
+            "ProjectRoot was accepted as Editor user data");
+
+    const auto blocked_root = root / "Blocked/NexusEngine/Editor";
+    std::filesystem::create_directories(blocked_root);
+    std::ofstream(blocked_root / "Logs") << "not a directory";
+    const auto blocked =
+        nexus::core::EditorUserDataContext::from_windows_local_app_data(
+            root / "Blocked");
+    require(!blocked.ensure_writable_directories(),
+            "Non-writable Editor user directory setup was accepted");
+
+    std::filesystem::remove_all(root);
+    std::cout << "EditorUserDataContext tests passed\n";
+    return 0;
+}

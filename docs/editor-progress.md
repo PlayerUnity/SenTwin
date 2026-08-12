@@ -1,6 +1,6 @@
 ﻿# Nexus Engine 当前进度与交接说明
 
-更新时间：2026-07-30
+更新时间：2026-08-10
 
 ## 1. 当前结论
 
@@ -55,6 +55,8 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - 兼容读取旧版 Scene，重新保存时写入 v4。
 - Material 缺失时回退默认材质并记录 Missing Asset。
 - Model 缺失时保留缺失状态并记录 Missing Model。
+- Empty 项目无有效 Session 且没有 `.nscene` 时打开不落盘的 `Untitled`，保留基础 Camera 和 Directional Light；首次保存要求用户选择当前项目 `Assets` 下的路径。
+- Session 失效时会回退到 `Assets` 中已有 Scene；只有项目确实没有 Scene 时才创建内存 Untitled，启动不会覆盖已有文件。
 
 ### 3.3 Material 资源闭环
 
@@ -176,13 +178,66 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - `VulkanRenderer` 已删除迁移后的 Instance/Indirect/Occlusion 重复缓存和辅助函数。
 - `VulkanRenderer` 当前边界是帧生命周期、Render Target、Pipeline/Render Pass 调度、Command Buffer 提交和 Present。
 
+### 3.13 编辑器安装与用户项目分离
+
+**已实现**
+
+- `EditorRuntimeContext`：从编辑器安装位置解析 Editor Resources、Shader、Font、Icon、Theme、Built-in Resource 和 Template 路径；正式路径不依赖 Current Working Directory。
+- `ProjectDescriptor`：定义 UTF-8 `.nproject`，包含项目身份、版本和 Assets/Library/Logs/Temp/ProjectSettings 目录配置。
+- `ProjectContext`：为项目文件及全部项目目录提供规范化绝对路径，并已作为 Asset、Registry、Artifact、Scene、Import、项目日志与会话的路径来源。
+- `ProjectSettingsService`：已提供 UTF-8、原子读写和损坏回退，保存默认 Scene、基础渲染选项、颜色空间、模型导入默认值与项目单位；文件只位于当前项目 `ProjectSettings/ProjectSettings.json`。默认 Scene 和模型导入默认值已接入现有流程，其余设置先作为持久化模型保留。
+- `EditorSession` 已升级为 ProjectUuid 隔离的 v2 用户会话，记录当前/最近 Scene、Dock 面板布局、Scene Camera、GameObjectId 选择和 Project 面板目录。无效路径、对象已删除、目录越界或 ProjectUuid 不匹配时安全回退，临时 UI 状态不会进入 `.nscene`。
+- NexusEditor 已移除运行期 Current Working Directory 切换；Scene 打开/保存/Session/性能基线路径限制在当前 `AssetsRoot`，Shader、Hi-Z 和模型绘制 ShaderRoot 由 `EditorRuntimeContext` 显式传递，不再依赖全局 RuntimePaths。
+- 开发构建只在启动边界保留 `NEXUS_DEVELOPMENT_ROOT`、开发 ShaderRoot 和 legacy project fallback；剩余边界及正式安装行为记录在 `runtime-path-compatibility.md`。
+- `ProjectLoader`：验证项目文件、格式版本、UUID、引擎版本、目录安全性和权限，并返回结构化 `ProjectLoadResult` / `ProjectLoadError`。
+- `ProjectCreationService`：支持项目名称与 UUID 生成、Empty 模板、临时目录写入、加载验证和原子发布；不覆盖已有非空目录。
+- `ProjectTemplateCatalog`：Hub 已通过模板描述文件展示 Empty 模板并预检格式与内容安全；接口为后续数字孪生、基础三维和空白 Vulkan 模板预留，目前这些扩展模板尚未启用。
+- `Open Existing Project`：Hub 支持选择明确的 `.nproject`，后台完成路径规范化和完整加载，成功后写入最近项目并启动 Editor；加载失败显示分类、路径和原因。
+- `Locate Project`：失效卡片可重新定位 `.nproject`；UUID 一致才修复原路径，UUID 不一致会显示对比确认窗口，并允许作为独立新项目添加或取消。
+- Hub 路径操作：项目卡片支持在资源管理器定位和复制规范化路径；操作前校验绝对路径、扩展名与文件存在性，失败显示结构化错误。
+- Editor 启动：创建后打开、Open Existing 和最近项目双击统一通过 `EditorLaunchService` 启动 `NexusEditor --project <absolute path>`，支持中文与空格路径并返回结构化系统错误。
+- Editor 进程状态：Hub 跟踪本次会话启动的 Editor PID 和运行状态；重复打开同一 Project 时显示 Focus Existing、Launch New、Cancel，关闭 Hub 不会终止 Editor。
+- Engine 版本边界：项目版本与本地 Editor 完全一致时直接启动；仅 patch 不同或未声明版本时显示确认警告；major/minor 不同或版本格式非法时阻止启动并显示原因。
+- Hub 后台任务模型：`HubTaskViewModel` / `HubTaskQueue` 已统一接入项目校验、项目创建、模板扫描和 Editor 启动状态；支持进度、耗时、错误、取消标记、主线程限额提交、完成记录限量保留及关闭收尾。
+- Hub 错误体验：`HubErrorPresenter` 已统一 ProjectLoad、ProjectCreation、模板和 EditorLaunch 错误；主页只显示简洁且去重合并的错误卡片，并提供 Copy Details、Open Log 和关闭操作，详细诊断进入 Editor User Data 下的 Hub 日志。
+- Hub 日志：已接入现有 spdlog 封装并按 Hub.Startup、TemplateScan、ProjectValidation、ProjectCreation、RecentProjects 和 EditorProcess 分类；日志只写入 Editor User Data 的 `Logs/Hub`，底部 `Hub Log` 可打开当前 UTF-8 日志，项目 Logs 与高频轮询不会进入该文件。
+- 正式安装布局：Release 安装包含 NexusHub、NexusEditor、运行时 DLL、assets/editor、shaders 和 Templates；DLL 按目标依赖收集，安装后自动检查核心文件。正式启动只使用 InstallationRoot，Debug 继续保留 DevelopmentRoot 注入。
+- `EditorUserDataContext`：Windows 使用 `%LOCALAPPDATA%\NexusEngine\Editor\` 保存跨项目的用户配置、最近项目和编辑器日志，麒麟 Linux 已预留 XDG 配置路径。
+- `RecentProjectsStore`：原子保存、去重、排序和恢复最近成功项目；损坏配置不会阻止显式 `--project` 启动。
+- `EditorCommandLine`：支持 `--project`、`--project=<path>`、相对/空格/中文路径和 `--help`。
+- 启动时在 Vulkan、AssetManager 和 Editor UI 之前确定 `ProjectContext`。项目选择顺序是显式命令行、最近成功项目、Debug 开发兼容项目。
+- `EditorProjectLifecycle` 已接入正式 Editor 启动，统一维护 Unloaded、Loading、Loaded、Closing、Closed 和 Failed 状态；强制 ProjectLoader、项目日志、AssetManager、Asset Registry、Artifact Registry、Scene Session、Renderer 的真实初始化顺序，并在退出时包住现有 Renderer/GPU/后台任务/Scene/Asset 反向收尾及最后的日志关闭。加载失败、阶段乱序、初始化取消和正常关闭已有独立测试。
+- 项目关闭已前移到最终状态 UI 之前：关闭期间禁用新 Import/Reimport 与运行时上传，取消未提交任务，drain 已提交 Timeline/Fence，保存 Session 后才释放 Scene、Cache、Asset/Registry 和 ProjectContext；项目日志保持到生命周期完成之后。
+- View → Project Diagnostics 已提供项目只读诊断页，显示 ProjectName、ProjectUuid、项目文件及 Assets/Library/Logs/Temp/ProjectSettings、当前 Scene 和 Registry 健康状态；提供打开项目/日志目录、重建 Registry 和安全清理 Temp/未使用 Artifact 的入口，不允许修改 ProjectUuid。
+- 已增加 ProjectLoader、ProjectCreationService、EditorUserDataContext、RecentProjectsStore、命令行、双项目隔离和完整启动流程测试。
+- Hub 端到端工作流测试已覆盖首次空列表、最近项目恢复、中文项目创建、已有项目打开、路径失效与 Locate UUID 校验、损坏/不兼容项目、Editor 缺失、空格路径启动、重复启动和关闭时任务取消；测试完全使用临时目录和假 Editor 启动器，不访问真实 RecentProjectsStore，也不创建 Vulkan 窗口。
+- Hub MVP 阶段验收已覆盖创建、添加、校验和打开项目，Editor 接收规范化绝对 `--project`，以及 Editor Installation、Editor User Data、ProjectA、ProjectB 之间的资源、Library、日志、Temp、ProjectSettings 和项目会话隔离。
+
+三类目录的当前边界：
+
+| 类别 | 保存内容 | 约束 |
+| --- | --- | --- |
+| Editor Installation | 可执行文件、编辑器资源、Shader、Font、Icon、Template | 正式环境不保存项目数据 |
+| Editor User Data | 最近项目、编辑器级设置、编辑器级日志 | 跨项目共享，不进入安装目录或项目目录 |
+| User Project | `.nproject`、Assets、Library、Logs、Temp、ProjectSettings | 项目间完全隔离 |
+
+**开发兼容边界**
+
+- 只有 Debug 构建在未指定项目且无法恢复最近项目时，才允许使用开发根目录兼容入口和临时 Current Working Directory 切换。
+- 显式 `--project` 加载失败不会回退；Release/正式打包不会把 Editor Installation 当作 User Project。
+
+**尚未实现**
+
+- 编辑器版本下载、安装、列表、切换和升级管理仍未实现；当前只有单个本地 Editor 版本和基础兼容性检查，不能称为完整 Editor Version Manager。
+- 账号、云项目/云同步、在线服务、插件市场和插件安装管理尚未实现。
+
 ## 4. 部分实现与需要继续收敛的内容
 
 ### 4.1 Scene
 
 - Camera/Directional Light 已组件化，但 Scene 内仍有少量兼容适配数据需要逐步收敛。
 - `ModelInstance` 仍承担模型节点与运行时 GPU 绑定适配，不应误认为已经完成纯组件化运行时。
-- 多 Scene 创建、切换和项目默认场景配置还不是完整工作流。
+- 多 Scene 创建、切换、首次空项目 Untitled 和 Session 恢复已形成基础工作流；显式项目默认场景配置仍未实现。
 
 ### 4.2 Model Import
 
@@ -213,6 +268,11 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - Windows Debug 构建是当前主要验证路径。
 - 麒麟 Linux、Wayland/X11、国产 Vulkan 驱动和国产 GPU 尚未实机验证。
 
+### 4.7 项目入口体验
+
+- `.nproject` 正式启动、最近项目恢复和事务式创建服务已经完成，但目前仍通过命令行或开发兼容入口进入编辑器。
+- Hub/Project Browser UI 需要在现有服务之上单独实现，不应重新把项目资源放回编辑器安装目录。
+
 ## 5. 规划功能
 
 - 完整 Play Mode 和运行时状态隔离。
@@ -225,6 +285,8 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - 阴影、多光源和完整光照体系。
 - 自动化渲染截图对比。
 - Linux / 麒麟持续集成和国产 GPU 兼容矩阵。
+- Hub/Project Browser UI，以及项目创建、打开、最近项目选择和错误展示界面。
+- 编辑器版本安装、切换、更新与项目版本匹配界面。
 
 ### 5.1 BC 纹理压缩
 
@@ -275,7 +337,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 ## 7. 当前测试与构建
 
-当前 CMake 注册 25 项测试，覆盖：
+当前 CMake 注册 60 项测试，测试集还覆盖以下项目环境能力：
 
 - GameObject、Transform、Hierarchy、Selection。
 - Model Instance、InitialCoverage 和运行时引用。
@@ -284,6 +346,10 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - Chunk Demand、Priority、Residency 和 Upload Scheduler。
 - LOD、Meshlet、Hi-Z。
 - Texture ColorSpace 和 Texture Residency。
+- ProjectLoader、ProjectCreationService 和 EditorCommandLine。
+- EditorUserDataContext 与 RecentProjectsStore。
+- 两个独立项目的 Assets、Library、Logs、Temp、ProjectSettings、Scene 和 Registry 隔离。
+- 显式/相对/中文项目路径、最近项目恢复、损坏项目和非项目工作目录启动。
 
 常用命令：
 
@@ -317,22 +383,30 @@ ctest --test-dir build -C Debug --output-on-failure
 1. `docs/editor-progress.md`
 2. `docs/architecture.md`
 3. `CMakeLists.txt`
-4. `src/VulkanApp.cpp`
-5. `src/scene/Scene.h`
-6. `src/scene/GameObject.h`
-7. `src/scene/SceneRenderData.h`
-8. `src/assets/AssetManager.h`
-9. `src/assets/registry/AssetRegistry.h`
-10. `src/assets/artifact/PersistentArtifactRegistry.h`
-11. `src/assets/import/ModelImportService.h`
-12. `src/assets/import/AssimpMeshImporter.h`
-13. `src/assets/artifact/ModelArtifact.h`
-14. `src/rhi/vulkan/VulkanTextureSystem.h`
-15. `src/rhi/vulkan/VulkanVisibilitySystem.h`
-16. `src/rhi/vulkan/VulkanModelDrawPass.h`
-17. `src/VulkanRenderer.h`
-18. `src/editor/EditorLayer.h`
-19. `src/editor/EditorProjectPanel.h`
+4. `src/core/EditorRuntimeContext.h`
+5. `src/core/ProjectDescriptor.h`
+6. `src/core/ProjectContext.h`
+7. `src/core/ProjectLoader.h`
+8. `src/core/ProjectCreationService.h`
+9. `src/core/EditorUserDataContext.h`
+10. `src/core/RecentProjectsStore.h`
+11. `src/core/EditorCommandLine.h`
+12. `src/VulkanApp.cpp`
+13. `src/scene/Scene.h`
+14. `src/scene/GameObject.h`
+15. `src/scene/SceneRenderData.h`
+16. `src/assets/AssetManager.h`
+17. `src/assets/registry/AssetRegistry.h`
+18. `src/assets/artifact/PersistentArtifactRegistry.h`
+19. `src/assets/import/ModelImportService.h`
+20. `src/assets/import/AssimpMeshImporter.h`
+21. `src/assets/artifact/ModelArtifact.h`
+22. `src/rhi/vulkan/VulkanTextureSystem.h`
+23. `src/rhi/vulkan/VulkanVisibilitySystem.h`
+24. `src/rhi/vulkan/VulkanModelDrawPass.h`
+25. `src/VulkanRenderer.h`
+26. `src/editor/EditorLayer.h`
+27. `src/editor/EditorProjectPanel.h`
 
 ## 10. 交接判断
 
