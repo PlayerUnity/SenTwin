@@ -2,7 +2,7 @@
 #include "HubPlatform.h"
 
 #include "../core/EditorRuntimeContext.h"
-#include "../core/EditorUserDataContext.h"
+#include "../core/HubUserDataContext.h"
 
 #include <array>
 #include <filesystem>
@@ -11,6 +11,11 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#endif
+#ifdef NEXUS_DEVELOPMENT_BUILD_TYPE
+    const std::string development_build_type = NEXUS_DEVELOPMENT_BUILD_TYPE;
+#else
+    const std::string development_build_type;
 #endif
 
 namespace {
@@ -52,10 +57,11 @@ int run_hub(int argc = 0, char** argv = nullptr) {
 #endif
     nexus::hub::HubApplicationOptions options;
     options.hub_executable = executable;
-    options.user_data = nexus::core::EditorUserDataContext::discover();
+    options.user_data = nexus::core::HubUserDataContext::discover();
     options.development_root = development_root;
     options.development_shader_root = development_shader_root;
     options.development_editor_executable = development_editor_executable;
+    options.development_build_type = development_build_type;
     nexus::hub::GlfwHubPlatform platform;
     nexus::hub::HubApplication application(std::move(options), platform);
     return application.run();

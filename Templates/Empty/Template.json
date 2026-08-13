@@ -3,5 +3,6 @@
   "DisplayName": "Empty Project",
   "Description": "A clean Nexus project with standard folders and default project settings.",
   "Icon": "",
-  "FormatVersion": 1
+  "FormatVersion": 1,
+  "MinimumEditorVersion": "0.1.0"
 }

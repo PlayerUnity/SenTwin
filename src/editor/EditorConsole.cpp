@@ -291,7 +291,8 @@ void EditorConsole::draw(
 
     
     
-    "ConsoleLogRegion", {0.0f, list_height}, ImGuiChildFlags_Borders);
+    ImGui::BeginChild(
+        "ConsoleLogRegion", {0.0f, list_height}, ImGuiChildFlags_Borders);
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(visible.size()), EditorTheme::px(22.0f));
     while (clipper.Step()) for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index) {

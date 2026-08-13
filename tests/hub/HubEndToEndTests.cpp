@@ -72,7 +72,7 @@ nexus::hub::HubProjectRelocationResult wait_for_relocation(
 int main() {
     using namespace nexus;
     const auto root = (std::filesystem::temp_directory_path() /
-        L"Nexus Hub End To End 中文 Tests").lexically_normal();
+        L"Nexus Hub End To End 涓枃 Tests").lexically_normal();
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
 
@@ -97,7 +97,7 @@ int main() {
 
     core::ProjectCreationRequest request;
     request.parent_directory = root / "Projects With Spaces";
-    request.project_name = "æ°å­å­ªçé¡¹ç®";
+    request.project_name = "忙聲掳氓颅聴氓颅陋莽聰聼茅隆鹿莽聸庐";
     std::filesystem::create_directories(request.parent_directory);
     const auto created = core::ProjectCreationService::create(
         request, editor_context);
@@ -222,17 +222,20 @@ int main() {
             core::ProjectLoadError::EngineVersionMismatch,
         "Incompatible project version was not rejected");
 
-    hub::HubRuntimeContext runtime;
-    runtime.nexus_editor_executable = root / "Missing Editor/NexusEditor.exe";
+    hub::EditorInstallation runtime;
+    runtime.editor_id.value = "editor-current";
+    runtime.editor_version = std::string(core::current_editor_version());
+    runtime.editor_executable = root / "Missing Editor/NexusEditor.exe";
+    runtime.installation_root = runtime.editor_executable.parent_path();
     hub::EditorLaunchService missing_editor_service;
-    require(missing_editor_service.launch(relocated.candidate.context, runtime,
-            core::current_editor_version()).error ==
+    require(missing_editor_service.launch(relocated.candidate.context, runtime).error ==
             hub::EditorLaunchError::InvalidEditorExecutable,
         "Missing NexusEditor executable was not reported");
 
-    runtime.nexus_editor_executable =
+    runtime.editor_executable =
         root / "Editor Installation With Spaces/NexusEditor.exe";
-    touch(runtime.nexus_editor_executable);
+    runtime.installation_root = runtime.editor_executable.parent_path();
+    touch(runtime.editor_executable);
     std::filesystem::path launched_executable;
     std::vector<std::string> launched_arguments;
     uint64_t next_pid = 700;
@@ -249,14 +252,14 @@ int main() {
             return result;
         }, [](uint64_t) { return true; });
     const auto launched = launch_service.launch(relocated.candidate.context,
-        runtime, core::current_editor_version());
+        runtime);
     require(launched.success && launched_executable ==
-            runtime.nexus_editor_executable && launched_arguments.size() == 2 &&
+            runtime.editor_executable && launched_arguments.size() == 2 &&
             launched_arguments[0] == "--project" &&
             std::filesystem::u8path(launched_arguments[1]) == relocated_file,
         "Editor launch did not preserve a project path containing spaces");
     const auto duplicate = launch_service.launch(relocated.candidate.context,
-        runtime, core::current_editor_version());
+        runtime);
     require(!duplicate.success && duplicate.error ==
             hub::EditorLaunchError::AlreadyRunning,
         "Duplicate launch of the same project was not intercepted");

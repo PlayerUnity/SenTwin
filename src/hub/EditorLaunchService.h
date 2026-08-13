@@ -1,8 +1,7 @@
 #pragma once
 
-#include "HubRuntimeContext.h"
+#include "EditorInstallation.h"
 #include "../core/ProjectContext.h"
-#include "../core/EngineVersionCompatibility.h"
 
 #include <cstdint>
 #include <functional>
@@ -29,6 +28,8 @@ enum class EditorProcessState : uint8_t {
 };
 
 struct EditorProcessRecord {
+    std::string editor_installation_id;
+    std::string editor_version;
     std::string project_uuid;
     uint64_t process_id = 0;
     int64_t start_time = 0;
@@ -60,10 +61,8 @@ public:
         ProcessFocusOperation focus = {});
     EditorLaunchResult launch(
         const core::ProjectContext& project,
-        const HubRuntimeContext& hub_runtime,
-        std::string_view project_engine_version,
-        bool allow_new_instance = false,
-        bool allow_version_warning = false);
+        const EditorInstallation& editor_installation,
+        bool allow_new_instance = false);
     bool focus_existing(std::string_view project_uuid, std::string* error = nullptr);
     void refresh_process_states();
     const std::vector<EditorProcessRecord>& processes() const { return processes_; }

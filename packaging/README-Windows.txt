@@ -1,44 +1,36 @@
-Nexus Engine 0.1.0 - Windows x64
+﻿Nexus Engine @PROJECT_VERSION@ - Windows x64
 ================================
 
-使用方法
+鍙戝竷鍖?------
+- NexusHub-@PROJECT_VERSION@-windows-x64.zip锛欻ub 绋嬪簭銆丠ub 渚濊禆鍜?Hub Resources銆?- NexusEditor-@PROJECT_VERSION@-windows-x64.zip锛?.1.0 Editor銆丒ditor 渚濊禆鍜?Editor Resources銆?
+閮ㄧ讲鏂规硶
 --------
-1. 将 ZIP 完整解压到具有写权限的普通目录。
-2. 双击 NexusHub.exe，通过 Hub 创建或打开 .nproject 项目。
-3. Hub 会使用同一安装目录中的 NexusEditor.exe 打开项目。
-4. 请勿只复制 EXE；DLL、assets/editor、shaders 和 Templates 必须与程序一起保留。
-
-正式安装结构
+1. 灏嗕袱涓?ZIP 瑙ｅ帇鍒板悓涓€涓?NexusEngine 浜у搧鏍圭洰褰曘€?2. Hub 鍖呯敓鎴?Hub/锛孍ditor 鍖呯敓鎴?Editors/@PROJECT_VERSION@/銆?3. 鍙屽嚮 Hub/NexusHub.exe锛岄€氳繃 Hub 鍒涘缓鎴栨墦寮€ .nproject 椤圭洰銆?4. Hub 浼氫粠鐩搁偦 Editors/@PROJECT_VERSION@ 瀹氫綅褰撳墠 NexusEditor銆?5. 涓嶈鍗曠嫭绉诲姩 EXE銆丏LL銆丷esources銆乤ssets/editor銆乻haders 鎴?Templates銆?
+姝ｅ紡瀹夎缁撴瀯
 ------------
-NexusHub.exe
-NexusEditor.exe
-*.dll
-assets/editor/
-shaders/
-Templates/
+Hub/
+  NexusHub.exe
+  *.dll
+  Resources/
+Editors/
+  @PROJECT_VERSION@/
+    NexusEditor.exe
+    *.dll
+    assets/editor/
+    shaders/
+    Templates/
 
-目录边界
+鐩綍杈圭晫
 --------
-- 安装目录：只保存 Hub、Editor、DLL、编辑器资源、Shader 和项目模板。
-- 用户项目：由 Hub 创建在用户选择的位置，包含 .nproject、Assets、Library、Logs、Temp 和 ProjectSettings。
-- Editor User Data：位于 %LOCALAPPDATA%\NexusEngine\Editor，保存最近项目、Hub 设置和 Hub 日志。
-- Hub 和 Editor 不会把正式安装目录当作用户项目，也不依赖源码目录或 E:\Dev\NexusEngine。
-
-Hub MVP 能力边界
----------------
-- 当前支持本地项目创建、添加、校验、打开、重新定位和最近项目管理。
-- Hub 使用绝对 --project 参数启动同一安装目录中的 NexusEditor。
-- 当前仅支持一个随安装提供的 Editor 版本及基础版本兼容检查。
-- Editor Version Manager、账号、云服务、云同步、插件市场和插件安装管理尚未实现。
-
-运行要求
+- HubInstallationRoot 鍙繚瀛?Hub 绋嬪簭銆佷緷璧栧拰 Hub Resources銆?- EditorsRoot 鎸夌増鏈繚瀛樼嫭绔?Editor锛屼笉涓?Hub 鍏辩敤杩愯鐩綍銆?- 鐢ㄦ埛椤圭洰鐢?Hub 鍒涘缓鍦ㄧ敤鎴烽€夋嫨鐨勪綅缃紝鍖呭惈 .nproject銆丄ssets銆丩ibrary銆丩ogs銆乀emp 鍜?ProjectSettings銆?- Editor User Data 浣嶄簬 %LOCALAPPDATA%\NexusEngine\Editor锛屼笉鍐欏叆瀹夎鐩綍銆?- Hub 鍜?Editor 涓嶄細鎶婃寮忓畨瑁呯洰褰曞綋浣滅敤鎴烽」鐩紝涔熶笉渚濊禆婧愮爜鐩綍鎴?E:\Dev\NexusEngine銆?
+褰撳墠鐗堟湰杈圭晫
+------------
+- 褰撳墠鍙彂鐜伴殢瀹夎鎻愪緵鐨?Editors/@PROJECT_VERSION@锛涘鐗堟湰 Registry 灏嗗湪涓嬩竴闃舵鎺ュ叆銆?- Hub 浣跨敤缁濆 --project 鍙傛暟鍚姩鐗堟湰鐩綍涓殑 NexusEditor銆?- Editor Version Manager銆佽处鍙枫€佷簯鏈嶅姟銆佷簯鍚屾鍜屾彃浠跺競鍦哄皻鏈疄鐜般€?
+鍖呭唴瀹归檺鍒?----------
+- Hub 鍖呬笉寰楀寘鍚?Editor銆佺敤鎴烽」鐩€佹簮鐮併€佹祴璇曘€佹瀯寤虹紦瀛樻垨瀵煎叆璧勪骇銆?- Editor 鍖呬笉寰楀寘鍚?Hub銆佺敤鎴烽」鐩€佹簮鐮併€佹祴璇曘€佹瀯寤虹紦瀛樻垨瀵煎叆璧勪骇銆?- build銆乢CPack_Packages銆丩ibrary銆丩ogs銆乀emp銆丳rojectSettings銆佹祴璇?FBX 鍜屾祴璇?Scene 鍧囦笉灞炰簬鍙戝竷鍖呫€?
+杩愯瑕佹眰
 --------
-- 64 位 Windows 10 或 Windows 11。
-- 支持 Vulkan 的显卡和厂商驱动。
-- 建议使用独立显卡。
-
-故障排查
+- 64 浣?Windows 10 鎴?Windows 11銆?- 鏀寔 Vulkan 鐨勬樉鍗″拰鍘傚晢椹卞姩銆?
+鏁呴殰鎺掓煡
 --------
-- Hub 底部的 Hub Log 可以打开当前 Hub 日志。
-- 如果提示安装资源缺失，请重新完整解压安装包，不要单独移动 EXE 或 DLL。
-- 用户项目的 Library 和 Temp 可以重建；Assets 和 .nproject 不属于缓存，不能随意删除。
+- 濡傛灉鎻愮ず Hub Resources 缂哄け锛岃纭 Hub/Resources 瀹屾暣瀛樺湪銆?- 濡傛灉鎻愮ず NexusEditor 缂哄け锛岃纭 Editors/@PROJECT_VERSION@/NexusEditor.exe 瀹屾暣瀛樺湪銆?- 鐢ㄦ埛椤圭洰鐨?Library 鍜?Temp 鍙互閲嶅缓锛汚ssets 鍜?.nproject 涓嶈兘闅忔剰鍒犻櫎銆?

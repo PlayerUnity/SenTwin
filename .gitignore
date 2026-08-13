@@ -39,6 +39,7 @@ cmake-build-*/
 # Engine generated cache and imported Artifacts
 /Library/
 /NexusEditor-*-windows-x64.zip
+/NexusHub-*-windows-x64.zip
 
 # Legacy development-project content (user projects live outside the editor)
 /assets/models/

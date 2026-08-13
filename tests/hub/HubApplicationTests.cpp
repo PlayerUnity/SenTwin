@@ -1,4 +1,4 @@
-#include "../../src/hub/HubApplication.h"
+﻿#include "../../src/hub/HubApplication.h"
 
 #include <cassert>
 #include <filesystem>
@@ -100,23 +100,33 @@ void create_runtime_layout(const std::filesystem::path& root) {
         R"({"TemplateId":"Empty","DisplayName":"Empty","Description":"Empty Project","FormatVersion":1})";
 }
 
+void create_hub_layout(const std::filesystem::path& root) {
+    std::filesystem::create_directories(root / "Resources/fonts");
+    std::filesystem::create_directories(root / "Resources/icons");
+    touch(root / "Resources/fonts/Inter-Regular.otf");
+    touch(root / "Resources/icons/nexus.ico");
+}
+
 nexus::hub::HubApplicationOptions make_options(
     const std::filesystem::path& root,
     bool create_editor = true) {
     const auto installation = root / "Installation";
-    create_runtime_layout(installation);
+    const auto hub_installation = installation / "Hub";
+    const auto editor_installation = installation / "Editors/0.1.0";
+    create_hub_layout(hub_installation);
+    create_runtime_layout(editor_installation);
 #ifdef _WIN32
-    const auto hub = installation / "NexusHub.exe";
-    const auto editor = installation / "NexusEditor.exe";
+    const auto hub = hub_installation / "NexusHub.exe";
+    const auto editor = editor_installation / "NexusEditor.exe";
 #else
-    const auto hub = installation / "NexusHub";
-    const auto editor = installation / "NexusEditor";
+    const auto hub = hub_installation / "NexusHub";
+    const auto editor = editor_installation / "NexusEditor";
 #endif
     touch(hub);
     if (create_editor) touch(editor);
     nexus::hub::HubApplicationOptions options;
     options.hub_executable = hub;
-    options.user_data = nexus::core::EditorUserDataContext::
+    options.user_data = nexus::core::HubUserDataContext::
         from_windows_local_app_data(root / "UserData");
     return options;
 }
@@ -132,12 +142,11 @@ int main() {
         FakeHubPlatform platform;
         auto options = make_options(root / "StartupFailure", false);
         const auto expected_log_root =
-            options.user_data.editor_logs_root / "Hub";
+            options.user_data.root / "Logs";
         nexus::hub::HubApplication application(std::move(options), platform);
-        assert(application.run() != 0);
-        assert(!platform.create_called);
-        assert(platform.shown_error.find("NexusEditor executable") !=
-            std::string::npos);
+        assert(application.run() == 0);
+        assert(platform.create_called && platform.render_called);
+        assert(platform.shown_error.empty());
         assert(std::filesystem::is_directory(expected_log_root));
         assert(std::filesystem::directory_iterator(expected_log_root) !=
             std::filesystem::directory_iterator{});
@@ -155,15 +164,16 @@ int main() {
         assert(platform.create_called && platform.render_called);
         assert(platform.shown_error.empty());
         assert(platform.total_project_count == 0);
-        assert(platform.notice_count == 1);
+        assert(platform.notice_count >= 1);
     }
 
     {
         FakeHubPlatform platform;
-        auto options = make_options(root / std::filesystem::path(u8"涓枃 NormalShutdown"));
-        const auto settings = options.user_data.user_settings_root /
+        auto options = make_options(root / std::filesystem::path(
+            L"\u4e2d\u6587 NormalShutdown"));
+        const auto settings = options.user_data.root /
             "HubSettings.json";
-        const auto expected_logs_root = options.user_data.editor_logs_root / "Hub";
+        const auto expected_logs_root = options.user_data.root / "Logs";
         const auto unrelated_project_logs = root / "UserProject/Logs";
         std::filesystem::create_directories(unrelated_project_logs);
         nexus::hub::HubApplication application(std::move(options), platform);

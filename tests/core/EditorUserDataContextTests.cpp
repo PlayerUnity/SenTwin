@@ -27,9 +27,9 @@ int main() {
         local_app_data / "NexusEngine/Editor").lexically_normal();
     require(windows.user_settings_root == expected_root,
             "Windows UserSettingsRoot is invalid");
-    require(windows.recent_projects_file ==
-                expected_root / "RecentProjects.json" &&
-                windows.editor_logs_root == expected_root / "Logs",
+    require(windows.settings_file == expected_root / "EditorSettings.json" &&
+                windows.editor_logs_root == expected_root / "Logs" &&
+                windows.sessions_root == expected_root / "Sessions",
             "Editor user data child paths are invalid");
     std::string error;
     require(windows.valid(nullptr, nullptr, &error), error.c_str());
@@ -48,9 +48,9 @@ int main() {
     editor.installation_root = root / "EditorInstall";
     auto invalid_install = windows;
     invalid_install.user_settings_root = editor.installation_root / "UserData";
-    invalid_install.recent_projects_file =
-        invalid_install.user_settings_root / "RecentProjects.json";
+    invalid_install.settings_file = invalid_install.user_settings_root / "EditorSettings.json";
     invalid_install.editor_logs_root = invalid_install.user_settings_root / "Logs";
+    invalid_install.sessions_root = invalid_install.user_settings_root / "Sessions";
     require(!invalid_install.valid(&editor, nullptr),
             "InstallationRoot was accepted as Editor user data");
 
@@ -59,9 +59,9 @@ int main() {
         "11111111-2222-4333-8444-555555555555");
     auto invalid_project = windows;
     invalid_project.user_settings_root = project.project_root / "UserData";
-    invalid_project.recent_projects_file =
-        invalid_project.user_settings_root / "RecentProjects.json";
+    invalid_project.settings_file = invalid_project.user_settings_root / "EditorSettings.json";
     invalid_project.editor_logs_root = invalid_project.user_settings_root / "Logs";
+    invalid_project.sessions_root = invalid_project.user_settings_root / "Sessions";
     require(!invalid_project.valid(nullptr, &project),
             "ProjectRoot was accepted as Editor user data");
 

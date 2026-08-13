@@ -8,6 +8,8 @@ namespace nexus::hub {
 struct HubTaskContext::SharedState {
     std::atomic_bool cancel_requested{false};
     std::atomic<float> progress{0.0f};
+    std::mutex status_mutex;
+    std::string display_name;
 };
 
 struct HubTaskQueue::Task {
@@ -67,6 +69,12 @@ void HubTaskContext::report_progress(float progress) {
         std::memory_order_release);
 }
 
+void HubTaskContext::report_status(std::string display_name, float progress) {
+    report_progress(progress);
+    std::lock_guard lock(state_->status_mutex);
+    state_->display_name = std::move(display_name);
+}
+
 HubTaskQueue::HubTaskQueue(size_t completed_retention)
     : completed_retention_(completed_retention) {}
 
@@ -80,6 +88,7 @@ uint64_t HubTaskQueue::submit(HubTaskType type, std::string display_name,
     task->view.display_name = std::move(display_name);
     task->view.can_cancel = can_cancel;
     task->shared = std::make_shared<HubTaskContext::SharedState>();
+    task->shared->display_name = task->view.display_name;
     task->started = std::chrono::steady_clock::now();
     {
         std::lock_guard lock(mutex_);
@@ -120,6 +129,10 @@ void HubTaskQueue::poll(size_t result_budget) {
         if (task->view.state != HubTaskState::Running) continue;
         task->view.progress = task->shared->progress.load(
             std::memory_order_acquire);
+        {
+            std::lock_guard status_lock(task->shared->status_mutex);
+            task->view.display_name = task->shared->display_name;
+        }
         task->view.elapsed_seconds =
             std::chrono::duration<double>(now - task->started).count();
         if (task->external || consumed >= result_budget || !task->future.valid() ||
@@ -212,6 +225,8 @@ const char* hub_task_type_name(HubTaskType type) {
     case HubTaskType::ProjectCreation: return "ProjectCreation";
     case HubTaskType::TemplateScan: return "TemplateScan";
     case HubTaskType::EditorLaunch: return "EditorLaunch";
+    case HubTaskType::EditorUninstall: return "EditorUninstall";
+    case HubTaskType::EditorInstall: return "EditorInstall";
     }
     return "Unknown";
 }

@@ -115,7 +115,9 @@ std::filesystem::path ProjectContext::artifact_registry_path() const {
 }
 
 std::filesystem::path ProjectContext::editor_session_path() const {
-    return library_root / "EditorSession.json";
+    return editor_session_file.empty()
+        ? library_root / "EditorSession.json"
+        : editor_session_file;
 }
 
 } // namespace nexus::core

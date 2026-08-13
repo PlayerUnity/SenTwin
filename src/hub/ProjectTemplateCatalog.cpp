@@ -88,6 +88,10 @@ ProjectTemplateInfo load_template(const std::filesystem::path& directory) {
         info.display_name = document.at("DisplayName").get<std::string>();
         info.description = document.value("Description", std::string{});
         info.format_version = document.at("FormatVersion").get<uint32_t>();
+        info.minimum_editor_version = document.value(
+            "MinimumEditorVersion", std::string{});
+        info.maximum_editor_version = document.value(
+            "MaximumEditorVersion", std::string{});
         const std::string icon = document.value("Icon", std::string{});
         if (!icon.empty()) {
             info.icon = (info.template_root /
@@ -145,6 +149,14 @@ std::vector<ProjectTemplateInfo> ProjectTemplateCatalog::scan(
         return left.display_name < right.display_name;
     });
     return result;
+}
+
+core::EngineVersionCompatibilityResult ProjectTemplateCatalog::check_compatibility(
+    const ProjectTemplateInfo& project_template,
+    std::string_view editor_version) {
+    return core::check_editor_version_range(editor_version,
+        project_template.minimum_editor_version,
+        project_template.maximum_editor_version);
 }
 
 const ProjectTemplateInfo* ProjectTemplateCatalog::find(

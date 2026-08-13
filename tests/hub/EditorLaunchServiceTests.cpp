@@ -14,26 +14,30 @@ int main() {
     using namespace nexus::hub;
     namespace core = nexus::core;
     const auto root = (std::filesystem::temp_directory_path() /
-        L"Nexus Editor Launch 中文 Tests").lexically_normal();
+        L"Nexus Editor Launch \u4e2d\u6587 Tests").lexically_normal();
     std::filesystem::remove_all(root);
-    std::filesystem::create_directories(root / L"Project With 空格");
-    const auto executable = (root / L"Editor 安装/NexusEditor.exe").lexically_normal();
+    std::filesystem::create_directories(root / L"Project With \u4e2d\u6587");
+    const auto executable = (root / L"Editor \u4e2d\u6587/NexusEditor.exe").lexically_normal();
     std::filesystem::create_directories(executable.parent_path());
     std::ofstream(executable).put('\0');
 
     core::ProjectContext project;
-    project.project_root = (root / L"Project With 空格").lexically_normal();
-    project.project_file = project.project_root / L"数字孪生.nproject";
+    project.project_root = (root / L"Project With \u4e2d\u6587").lexically_normal();
+    project.project_file = project.project_root / L"\u9879\u76ee.nproject";
     project.assets_root = project.project_root / "Assets";
     project.library_root = project.project_root / "Library";
     project.logs_root = project.project_root / "Logs";
     project.temp_root = project.project_root / "Temp";
     project.project_settings_root = project.project_root / "ProjectSettings";
-    project.project_name = "数字孪生";
+    project.project_name = "Unicode Project";
     project.project_uuid = "e56b77cd-9b41-4ef6-9d2b-995689e31a5b";
+    std::ofstream(project.project_file).put('\0');
 
-    HubRuntimeContext runtime;
-    runtime.nexus_editor_executable = executable;
+    EditorInstallation runtime;
+    runtime.editor_id.value = "editor-010";
+    runtime.editor_version = "0.1.0";
+    runtime.installation_root = executable.parent_path();
+    runtime.editor_executable = executable;
     const auto original_working_directory = std::filesystem::current_path();
     std::filesystem::path received_executable;
     std::vector<std::string> received_arguments;
@@ -55,7 +59,7 @@ int main() {
            focused_process = process_id;
            return true;
        });
-    const auto result = service.launch(project, runtime, "0.1.0");
+    const auto result = service.launch(project, runtime);
     require(result.success, "Valid ProjectContext did not launch");
     require(received_executable == executable,
         "HubRuntimeContext Editor executable was not used");
@@ -67,12 +71,14 @@ int main() {
     require(std::filesystem::current_path() == original_working_directory,
         "Editor launch changed the Hub Current Working Directory");
     require(service.processes().size() == 1 &&
+            service.processes()[0].editor_installation_id == "editor-010" &&
+            service.processes()[0].editor_version == "0.1.0" &&
             service.processes()[0].project_uuid == project.project_uuid &&
             service.processes()[0].process_id == 100 &&
             service.processes()[0].start_time > 0 &&
             service.processes()[0].state == EditorProcessState::Running,
         "Successful launch was not tracked");
-    const auto duplicate = service.launch(project, runtime, "0.1.0");
+    const auto duplicate = service.launch(project, runtime);
     require(!duplicate.success && duplicate.error ==
             EditorLaunchError::AlreadyRunning &&
             duplicate.existing_process &&
@@ -82,7 +88,7 @@ int main() {
     require(service.focus_existing(project.project_uuid, &focus_error) &&
             focused_process == 100,
         "Existing Project process was not focused");
-    const auto forced = service.launch(project, runtime, "0.1.0", true);
+    const auto forced = service.launch(project, runtime, true);
     require(forced.success && forced.process_id == 101 &&
             service.processes().size() == 2,
         "Explicit new Editor instance was not launched");
@@ -94,11 +100,11 @@ int main() {
 
     auto invalid_project = project;
     invalid_project.project_file = "relative.nproject";
-    require(service.launch(invalid_project, runtime, "0.1.0").error ==
+    require(service.launch(invalid_project, runtime).error ==
             EditorLaunchError::InvalidProjectContext,
         "Relative Project path was not rejected");
     std::filesystem::remove(executable);
-    require(service.launch(project, runtime, "0.1.0").error ==
+    require(service.launch(project, runtime).error ==
             EditorLaunchError::InvalidEditorExecutable,
         "Missing Editor executable was not rejected");
 
@@ -114,7 +120,7 @@ int main() {
             failure.system_error = "5";
             return failure;
         });
-    require(failing_service.launch(project, runtime, "0.1.0").error ==
+    require(failing_service.launch(project, runtime).error ==
             EditorLaunchError::LaunchFailed &&
             failing_service.processes().empty(),
         "Failed launch was incorrectly tracked");
@@ -131,43 +137,23 @@ int main() {
                 launched.process_id = 500;
                 return launched;
             }, [&](uint64_t) { return process_running; });
-        require(closing_hub_service.launch(project, runtime, "0.1.0").success,
+        require(closing_hub_service.launch(project, runtime).success,
             "Hub-close process test did not launch");
     }
     require(process_running,
         "Destroying EditorLaunchService terminated the Editor process");
 
-    size_t compatibility_launch_count = 0;
-    EditorLaunchService compatibility_service(
-        [&](const std::filesystem::path& value,
-            const std::vector<std::string>& arguments) {
-            ++compatibility_launch_count;
-            EditorLaunchResult launched;
-            launched.success = true;
-            launched.editor_executable = value;
-            launched.arguments = arguments;
-            launched.process_id = 700 + compatibility_launch_count;
-            return launched;
-        }, [](uint64_t) { return false; });
-    const auto warning = compatibility_service.launch(
-        project, runtime, "0.1.1");
-    require(!warning.success && warning.error ==
-            EditorLaunchError::VersionWarning &&
-            compatibility_launch_count == 0,
-        "Patch version difference did not require confirmation");
-    require(compatibility_service.launch(
-            project, runtime, "0.1.1", false, true).success &&
-            compatibility_launch_count == 1,
-        "Confirmed patch version warning did not launch");
-    const auto incompatible = compatibility_service.launch(
-        project, runtime, "0.2.0");
-    require(!incompatible.success && incompatible.error ==
-            EditorLaunchError::VersionIncompatible &&
-            compatibility_launch_count == 1,
-        "Incompatible minor version was not blocked");
-    require(compatibility_service.launch(project, runtime, "invalid").error ==
-            EditorLaunchError::VersionIncompatible,
-        "Invalid Engine version was not blocked");
+    auto second_runtime = runtime;
+    second_runtime.editor_id.value = "editor-020";
+    second_runtime.editor_version = "0.2.0";
+    const auto second_executable = root / "Editor 0.2/NexusEditor.exe";
+    std::filesystem::create_directories(second_executable.parent_path());
+    std::ofstream(second_executable).put('\0');
+    second_runtime.installation_root = second_executable.parent_path();
+    second_runtime.editor_executable = second_executable;
+    process_running = false;
+    require(service.launch(project, second_runtime).success,
+        "A different explicit Editor installation did not launch");
 
     std::filesystem::remove_all(root);
     std::cout << "EditorLaunchService tests passed\n";

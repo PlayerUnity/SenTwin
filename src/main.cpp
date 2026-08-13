@@ -6,6 +6,8 @@
 #include "core/EditorCommandLine.h"
 #include "core/EditorStartupProjectSelector.h"
 #include "core/EditorUserDataContext.h"
+#include "core/EditorStartupValidator.h"
+#include "core/EngineVersionCompatibility.h"
 #include "core/RecentProjectsStore.h"
 #include "core/Utf8Path.h"
 #include "editor/EditorProjectLifecycle.h"
@@ -78,6 +80,15 @@ void print_project_load_error(
     std::cerr << '\n';
 }
 
+int startup_error(const std::string& message) {
+    std::cerr << message << '\n';
+#ifdef _WIN32
+    MessageBoxW(nullptr, std::filesystem::u8path(message).c_str(),
+        L"Nexus Editor Startup Error", MB_OK | MB_ICONERROR);
+#endif
+    return 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -97,6 +108,21 @@ int main(int argc, char** argv) {
 #endif
     const auto editor_context = nexus::core::EditorRuntimeContext::discover(
         executable_path_absolute, development_root, development_shader_root);
+#ifdef NEXUS_DEVELOPMENT_ROOT
+    constexpr bool development_binary = true;
+#else
+    constexpr bool development_binary = false;
+#endif
+    const auto installation_validation =
+        nexus::core::EditorStartupValidator::validate_installation(
+            editor_context, development_binary,
+            development_binary ? nexus::core::current_editor_version() :
+                std::string_view{});
+    if (!installation_validation.success())
+        return startup_error(installation_validation.message +
+            (installation_validation.related_path.empty() ? std::string{} :
+                "\nPath: " + nexus::core::path_to_utf8(
+                    installation_validation.related_path)));
     const auto command_line =
         nexus::core::EditorCommandLine::parse_arguments(native.arguments);
     if (!command_line.success()) {
@@ -118,14 +144,11 @@ int main(int argc, char** argv) {
                   << user_data_error << '\n';
         return 4;
     }
-    auto recent_projects_result = nexus::core::RecentProjectsStore::load(
-        user_data_context.recent_projects_file);
-    auto recent_projects = std::move(recent_projects_result.store);
     nexus::core::EditorStartupProjectRequest selection_request;
     if (command_line.project_specified)
         selection_request.command_line_project = command_line.project_file;
-    selection_request.recent_project =
-        recent_projects.last_successful_project_file();
+    selection_request.recent_project = nexus::core::LastProjectStore::load(
+        user_data_context.last_project_file());
 #ifdef NEXUS_DEVELOPMENT_PROJECT_FALLBACK
     selection_request.development_root = development_root;
     selection_request.allow_development_compatibility = true;
@@ -139,7 +162,35 @@ int main(int argc, char** argv) {
             std::cerr << selection.error << '\n';
         return 3;
     }
+    if (selection.source !=
+        nexus::core::EditorProjectSource::DevelopmentCompatibility) {
+        const auto project_validation =
+            nexus::core::EditorStartupValidator::validate_project(
+                selection.loaded_project,
+                nexus::core::current_editor_version());
+        if (!project_validation.success())
+            return startup_error(project_validation.message +
+                "\nPath: " + nexus::core::path_to_utf8(
+                    project_validation.related_path));
+    }
     nexus::core::ProjectContext project_context = selection.context;
+    const auto legacy_session_file = project_context.editor_session_path();
+    project_context.editor_session_file =
+        user_data_context.project_session_file(project_context.project_uuid);
+    std::error_code session_migration_error;
+    if (std::filesystem::is_regular_file(
+            legacy_session_file, session_migration_error) &&
+        !std::filesystem::exists(
+            project_context.editor_session_file, session_migration_error)) {
+        std::filesystem::create_directories(
+            project_context.editor_session_file.parent_path(),
+            session_migration_error);
+        if (!session_migration_error)
+            std::filesystem::copy_file(legacy_session_file,
+                project_context.editor_session_file,
+                std::filesystem::copy_options::none,
+                session_migration_error);
+    }
     const bool development_compatibility = selection.source ==
         nexus::core::EditorProjectSource::DevelopmentCompatibility;
 
@@ -198,15 +249,17 @@ int main(int argc, char** argv) {
             "Project Settings loaded: '{}'",
             project_settings.file.string());
     }
-    if (recent_projects_result.damaged)
-        NEXUS_WARN("Recent Projects configuration is damaged and was ignored: {}",
-            recent_projects_result.error);
     if (!selection.warning.empty())
         NEXUS_WARN("{}", selection.warning);
     if (development_compatibility)
         NEXUS_WARN(
             "Development Compatibility Project active: '{}'; all runtime paths remain explicitly context-bound",
             project_context.project_root.string());
+    if (installation_validation.development_compatibility)
+        NEXUS_WARN(
+            "Development Compatibility Editor manifest active: version='{}' root='{}'",
+            nexus::core::current_editor_version(),
+            editor_context.installation_root.string());
     else
         NEXUS_INFO("Nexus Project opened: '{}' uuid='{}' file='{}'",
             project_context.project_name, project_context.project_uuid,
@@ -215,13 +268,10 @@ int main(int argc, char** argv) {
         VulkanApp app(editor_context, project_context, &project_lifecycle);
         if (!development_compatibility) {
             std::string save_error;
-            if (!recent_projects.record_successful_load(
-                    selection.loaded_project)) {
-                NEXUS_WARN("Cannot add Project to Recent Projects: successful loader result is required");
-            } else if (!recent_projects.save(
-                    user_data_context.recent_projects_file, &save_error)) {
-                NEXUS_WARN("Cannot save Recent Projects: {}", save_error);
-            }
+            if (!nexus::core::LastProjectStore::save(
+                    user_data_context.last_project_file(),
+                    project_context.project_file, &save_error))
+                NEXUS_WARN("Cannot save last Editor Project: {}", save_error);
         }
         app.run();
         if (!project_lifecycle.complete_close(&lifecycle_error)) {

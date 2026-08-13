@@ -3,6 +3,7 @@
 #include "../core/Utf8Path.h"
 #include "../platform/window/GlfwWindow.h"
 #include "HubTheme.h"
+#include "HubLocalization.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -37,9 +38,9 @@ namespace nexus::hub {
 
 namespace {
 
-bool g_chinese_ui = true;
-const char* ui_text(const char* chinese, const char* english) {
-    return g_chinese_ui ? chinese : english;
+HubLanguage g_hub_language = HubLanguage::ZhCN;
+const char* hub_text(HubTextId id) {
+    return HubLocalizationCatalog::text(g_hub_language, id).data();
 }
 
 std::string format_last_opened(int64_t milliseconds) {
@@ -273,7 +274,8 @@ void draw_hub_home(const HubUiFrame& frame, bool& open_projects) {
         summaries[] = {
             {"最近项目", std::to_string(project_count) + " 个",
              std::string("最近打开：") + recent_name},
-            {"已安装版本", "1 个版本", "当前版本：0.1.0"},
+            {"已安装版本", "1 个版本",
+             std::string("当前版本：") + frame.hub_version},
             {"存储占用", "-- GB", "项目与资源占用（待接入）"}};
     for (int index = 0; index < 3; ++index) {
         ImGui::PushID(index);
@@ -366,14 +368,12 @@ void draw_hub_home(const HubUiFrame& frame, bool& open_projects) {
     ImGui::EndChild();
 }
 
-void draw_hub_installs(const HubUiFrame& frame) {
+void draw_hub_installs_legacy(const HubUiFrame& frame) {
     ImGui::BeginChild("##InstallsPage", {0.0f, 0.0f}, false,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-    ImGui::TextUnformatted(ui_text("安装", "Installs"));
-    ImGui::TextDisabled("%s", ui_text(
-        "管理此 Hub 可使用的 Nexus Editor 版本",
-        "Manage Nexus Editor versions available to this Hub"));
+    ImGui::TextUnformatted(hub_text(HubTextId::Installs));
+    ImGui::TextDisabled("%s", hub_text(HubTextId::ManageNexusEditorVersionsAvailableToThis));
     ImGui::SameLine();
     const float button_width = HubTheme::px(126.0f);
     const float buttons_width = button_width * 2.0f +
@@ -382,19 +382,17 @@ void draw_hub_installs(const HubUiFrame& frame) {
         ImGui::GetCursorPosX(),
         ImGui::GetContentRegionMax().x - buttons_width));
     ImGui::BeginDisabled();
-    ImGui::Button(ui_text("导入本地版本", "Locate"),
+    ImGui::Button(hub_text(HubTextId::Locate),
         {button_width, HubTheme::px(34.0f)});
     ImGui::SameLine();
-    ImGui::Button(ui_text("+  安装编辑器", "+  Install Editor"),
+    ImGui::Button(hub_text(HubTextId::InstallEditor),
         {button_width, HubTheme::px(34.0f)});
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", ui_text(
-            "Editor 版本包与下载服务尚未接入",
-            "Editor packages and download service are not available yet"));
+        ImGui::SetTooltip("%s", hub_text(HubTextId::EditorPackagesAndDownloadServiceAreNot));
 
     ImGui::Dummy({0.0f, HubTheme::px(16.0f)});
-    ImGui::SeparatorText(ui_text("已安装版本", "Installed versions"));
+    ImGui::SeparatorText(hub_text(HubTextId::InstalledVersions));
     ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
 
     std::error_code file_error;
@@ -424,31 +422,29 @@ void draw_hub_installs(const HubUiFrame& frame) {
     ImGui::GetWindowDrawList()->AddText(
         {badge_min.x + HubTheme::px(15.0f),
          badge_min.y + HubTheme::px(23.0f)},
-        IM_COL32(116, 195, 255, 255), "0.1.0");
+        IM_COL32(116, 195, 255, 255), frame.hub_version.c_str());
     ImGui::Dummy({HubTheme::px(78.0f), HubTheme::px(68.0f)});
     ImGui::SameLine();
     ImGui::BeginGroup();
-    ImGui::TextUnformatted("Nexus Editor 0.1.0");
+    const std::string editor_title =
+        "Nexus Editor " + frame.hub_version;
+    ImGui::TextUnformatted(editor_title.c_str());
     ImGui::SameLine();
     ImGui::TextColored(editor_available
             ? ImVec4{0.25f, 0.85f, 0.42f, 1.0f}
             : ImVec4{0.98f, 0.65f, 0.12f, 1.0f},
-        editor_available ? ui_text("●  已安装", "●  Installed")
-                         : ui_text("●  文件缺失", "●  Missing"));
+        editor_available ? hub_text(HubTextId::Installed)
+                         : hub_text(HubTextId::Missing));
     const std::string editor_path =
         core::path_to_utf8(frame.editor_executable);
     ImGui::TextDisabled("%s", editor_path.c_str());
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", editor_path.c_str());
     if (editor_available && !file_error) {
-        ImGui::TextDisabled(ui_text(
-            "Windows x64  ·  %.1f MB  ·  当前版本",
-            "Windows x64  ·  %.1f MB  ·  Current"),
+        ImGui::TextDisabled(hub_text(HubTextId::WindowsX64ValueMBCurrent),
             static_cast<double>(editor_size) / (1024.0 * 1024.0));
     } else {
-        ImGui::TextDisabled("%s", ui_text(
-            "请检查 HubRuntimeContext 中的 Editor 路径",
-            "Check the Editor path in HubRuntimeContext"));
+        ImGui::TextDisabled("%s", hub_text(HubTextId::CheckTheEditorPathInHubRuntimeContext));
     }
     ImGui::EndGroup();
     ImGui::EndChild();
@@ -461,15 +457,126 @@ void draw_hub_installs(const HubUiFrame& frame) {
     ImGui::BeginChild("##InstallBoundary", {0.0f, HubTheme::px(88.0f)},
         ImGuiChildFlags_Borders,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::TextUnformatted(ui_text("版本管理说明", "Version management"));
-    ImGui::TextDisabled("%s", ui_text(
-        "当前 Nexus Hub 使用随安装包提供的本地 NexusEditor。在线版本列表、下载、校验、安装与卸载将在 Editor Version Manager 阶段接入。",
-        "Nexus Hub currently uses the bundled local NexusEditor. Online version discovery, download, verification, install and removal will arrive with Editor Version Manager."));
-    ImGui::TextDisabled("%s", ui_text(
-        "项目仍会在启动前检查 EngineVersionCompatibility，不兼容版本不会被静默打开。",
-        "EngineVersionCompatibility is still checked before launch; incompatible projects are never opened silently."));
+    ImGui::TextUnformatted(hub_text(HubTextId::VersionManagement));
+    ImGui::TextDisabled("%s", hub_text(HubTextId::NexusHubCurrentlyUsesTheBundledLocal));
+    ImGui::TextDisabled("%s", hub_text(HubTextId::EngineVersionCompatibilityIsStillCheckedBeforeLaunchIncompatible));
     ImGui::EndChild();
     ImGui::PopStyleColor();
+    ImGui::EndChild();
+}
+
+void draw_hub_installs(const HubUiFrame& frame, HubUiActions& actions) {
+    ImGui::BeginChild("##RegistryInstallsPage", {0.0f, 0.0f}, false);
+    ImGui::TextUnformatted(hub_text(HubTextId::Installs));
+    ImGui::TextDisabled("%s", hub_text(HubTextId::ManageRegisteredNexusEditorInstallations));
+    if (ImGui::Button(hub_text(HubTextId::LocateEditor),
+            {HubTheme::px(142.0f), HubTheme::px(34.0f)}))
+        actions.locate_editor_requested = true;
+    ImGui::SameLine();
+    if (ImGui::Button(hub_text(HubTextId::InstallLocalZIP),
+            {HubTheme::px(150.0f), HubTheme::px(34.0f)}))
+        actions.install_editor_package_requested = true;
+    ImGui::SeparatorText(hub_text(HubTextId::InstalledVersions));
+
+    const auto* installations = frame.editor_installations;
+    if (!installations || installations->empty()) {
+        ImGui::Dummy({0.0f, HubTheme::px(24.0f)});
+        ImGui::TextUnformatted(hub_text(HubTextId::NoEditorInstallationsFound));
+        ImGui::TextDisabled("%s", hub_text(HubTextId::InstallOrLocateNexusEditorBeforeOpening));
+        ImGui::EndChild();
+        return;
+    }
+
+    ImGui::Dummy({0.0f, HubTheme::px(8.0f)});
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(installations->size()), HubTheme::px(156.0f));
+    while (clipper.Step()) {
+        for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index) {
+            const auto& editor = (*installations)[index];
+            const bool valid = editor.validation_state ==
+                EditorInstallationValidationState::Valid;
+            ImGui::PushID(editor.editor_id.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Border, valid
+                ? ImVec4{0.18f, 0.32f, 0.44f, 1.0f}
+                        : ImVec4{0.62f, 0.28f, 0.16f, 1.0f});
+            const float card_margin = HubTheme::px(12.0f);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + card_margin);
+            ImGui::BeginChild("##EditorCard",
+                {ImGui::GetContentRegionAvail().x - card_margin,
+                 HubTheme::px(140.0f)},
+                ImGuiChildFlags_Borders,
+                ImGuiWindowFlags_NoScrollbar |
+                    ImGuiWindowFlags_NoScrollWithMouse);
+            const std::string title = "Nexus Editor " + editor.version;
+            if (ImGui::Selectable(title.c_str(),
+                    editor.editor_id == frame.selected_editor_installation_id))
+                actions.selected_editor_installation_id = editor.editor_id;
+            ImGui::SameLine();
+            ImGui::TextColored(valid ? ImVec4{0.25f, 0.85f, 0.42f, 1.0f}
+                                     : ImVec4{0.98f, 0.55f, 0.18f, 1.0f},
+                "%s", valid ? hub_text(HubTextId::Valid)
+                             : hub_text(HubTextId::MissingOrDamaged));
+            if (editor.development_candidate) {
+                ImGui::SameLine();
+                ImGui::TextColored({0.35f, 0.70f, 1.0f, 1.0f},
+                    "Development / %s", editor.build_type.c_str());
+            }
+            if (editor.managed_installation) {
+                if (ImGui::Button(hub_text(HubTextId::Uninstall)))
+                    actions.uninstall_editor_installation_id = editor.editor_id;
+                ImGui::SameLine();
+            }
+            const auto path = core::path_to_utf8(editor.installation_root);
+            ImGui::TextDisabled("%s", path.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+            ImGui::TextDisabled("%s / %s    %.1f MB", editor.platform.c_str(),
+                editor.architecture.c_str(),
+                static_cast<double>(editor.installed_bytes) / (1024.0 * 1024.0));
+            if (!editor.error_message.empty())
+                ImGui::TextColored({0.98f, 0.55f, 0.18f, 1.0f}, "%s",
+                    editor.error_message.c_str());
+            if (ImGui::Button(hub_text(HubTextId::ShowInExplorer)))
+                actions.show_editor_installation_id = editor.editor_id;
+            ImGui::SameLine();
+            if (ImGui::Button(hub_text(HubTextId::CopyPath)))
+                actions.copy_editor_installation_path_id = editor.editor_id;
+            ImGui::SameLine();
+            if (editor.development_candidate) {
+                if (ImGui::Button(hub_text(HubTextId::RegisterDevelopment)))
+                    actions.register_development_editor_installation_id =
+                        editor.editor_id;
+                ImGui::SameLine();
+            }
+            if (ImGui::Button(hub_text(HubTextId::RemoveFromList)))
+                actions.remove_editor_installation_id = editor.editor_id;
+            ImGui::EndChild();
+            ImGui::PopStyleColor();
+            ImGui::PopID();
+            ImGui::Dummy({0.0f, HubTheme::px(16.0f)});
+        }
+    }
+    if (frame.editor_version_conflict.visible) {
+        ImGui::OpenPopup("Editor Version Conflict");
+        if (ImGui::BeginPopupModal("Editor Version Conflict", nullptr,
+                ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted(hub_text(HubTextId::AnEditorWithThisVersionAlreadyExists));
+            ImGui::Text("%s: %s", hub_text(HubTextId::Version),
+                frame.editor_version_conflict.version.c_str());
+            ImGui::TextWrapped("%s", core::path_to_utf8(
+                frame.editor_version_conflict.existing_path).c_str());
+            ImGui::TextWrapped("%s", core::path_to_utf8(
+                frame.editor_version_conflict.candidate_path).c_str());
+            if (ImGui::Button(hub_text(HubTextId::ReplaceRecord)))
+                actions.replace_editor_version_requested = true;
+            ImGui::SameLine();
+            if (ImGui::Button(hub_text(HubTextId::KeepBoth)))
+                actions.keep_both_editor_versions_requested = true;
+            ImGui::SameLine();
+            if (ImGui::Button(hub_text(HubTextId::Cancel)))
+                actions.cancel_editor_version_conflict_requested = true;
+            ImGui::EndPopup();
+        }
+    }
     ImGui::EndChild();
 }
 
@@ -498,16 +605,13 @@ void draw_settings_row(
 }
 
 void draw_hub_settings(const HubUiFrame& frame, HubUiActions& actions) {
-    ImGui::BeginChild("##SettingsPage", {0.0f, 0.0f}, false,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::TextUnformatted(ui_text("设置", "Settings"));
-    ImGui::TextDisabled("%s", ui_text(
-        "Hub 偏好、更新与不属于具体项目的信息",
-        "Hub preferences, updates and project-independent information"));
+    ImGui::BeginChild("##SettingsPage", {0.0f, 0.0f}, false);
+    ImGui::TextUnformatted(hub_text(HubTextId::Settings));
+    ImGui::TextDisabled("%s", hub_text(HubTextId::HubPreferencesUpdatesAndProjectIndependentInformation));
     ImGui::Dummy({0.0f, HubTheme::px(14.0f)});
 
-    draw_settings_row("Language", ui_text("语言", "Language"),
-        ui_text("选择 Nexus Hub 的界面语言", "Choose the Nexus Hub interface language"), [&] {
+    draw_settings_row("Language", hub_text(HubTextId::Language),
+        hub_text(HubTextId::ChooseTheNexusHubInterfaceLanguage), [&] {
             ImGui::SetNextItemWidth(HubTheme::px(172.0f));
             const char* current = frame.language == "en" ? "English" : "简体中文";
             if (ImGui::BeginCombo("##Language", current)) {
@@ -520,19 +624,54 @@ void draw_hub_settings(const HubUiFrame& frame, HubUiActions& actions) {
         });
     ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
 
-    draw_settings_row("Appearance", ui_text("外观", "Appearance"),
-        ui_text("切换深色和浅色 Hub 主题", "Switch between dark and light Hub themes"), [&] {
+    draw_settings_row("Appearance", hub_text(HubTextId::Appearance),
+        hub_text(HubTextId::SwitchBetweenDarkAndLightHubThemes), [&] {
             bool dark_theme = frame.dark_theme;
-            if (ImGui::Checkbox(ui_text("深色", "Dark"), &dark_theme))
+            if (ImGui::Checkbox(hub_text(HubTextId::Dark), &dark_theme))
                 actions.dark_theme = dark_theme;
         });
     ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
 
-    draw_settings_row("Update", ui_text("Hub 更新", "Hub Update"),
-        ui_text("当前版本随 Nexus 安装包发布，在线增量更新尚未接入",
-            "This version ships with Nexus; online updates are not available yet"), [] {
+    draw_settings_row("EditorsRoot", "EditorsRoot",
+        hub_text(HubTextId::ManagedEditorInstallationDirectoryReadOnly), [&] {
+            const auto path = core::path_to_utf8(frame.editors_root);
+            ImGui::TextDisabled("%s", path.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton(hub_text(HubTextId::Open))) actions.open_editors_root_requested = true;
+        });
+    ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
+    draw_settings_row("AutoScan", hub_text(HubTextId::AutomaticScan),
+        hub_text(HubTextId::ScanManagedEditorsRootWhenHubStarts), [&] {
+            bool enabled = frame.automatic_editor_scan;
+            if (ImGui::Checkbox(hub_text(HubTextId::Enabled), &enabled))
+                actions.automatic_editor_scan = enabled;
+            ImGui::SameLine();
+            if (ImGui::Button(hub_text(HubTextId::Rescan),
+                    {HubTheme::px(112.0f), HubTheme::px(30.0f)}))
+                actions.rescan_editors_requested = true;
+        });
+    ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
+    draw_settings_row("Registry", hub_text(HubTextId::InstallationRegistry),
+        hub_text(HubTextId::PersistentEditorInstallationRecords), [&] {
+            const auto path = core::path_to_utf8(frame.editor_registry_file);
+            ImGui::TextDisabled("%s", path.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+        });
+    ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
+    if (frame.development_editor_available) {
+        draw_settings_row("DevelopmentEditor", hub_text(HubTextId::DevelopmentEditor),
+            hub_text(HubTextId::ATemporaryDevelopmentEditorCandidateIsActive), [] {
+                ImGui::TextColored({0.35f, 0.75f, 1.0f, 1.0f}, "%s",
+                    hub_text(HubTextId::DevelopmentMode));
+            });
+        ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
+    }
+
+    draw_settings_row("Update", hub_text(HubTextId::HubUpdate),
+        hub_text(HubTextId::ThisVersionShipsWithNexusOnlineUpdates), [] {
             ImGui::BeginDisabled();
-            ImGui::Button(ui_text("检查更新", "Check for Updates"),
+            ImGui::Button(hub_text(HubTextId::CheckForUpdates),
                 {HubTheme::px(172.0f), HubTheme::px(34.0f)});
             ImGui::EndDisabled();
         });
@@ -548,14 +687,12 @@ void draw_hub_settings(const HubUiFrame& frame, HubUiActions& actions) {
     ImGui::BeginChild("##About", {0.0f, about_height},
         ImGuiChildFlags_Borders,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::TextUnformatted(ui_text("关于 Nexus Hub", "About Nexus Hub"));
+    ImGui::TextUnformatted(hub_text(HubTextId::AboutNexusHub));
     ImGui::Dummy({0.0f, HubTheme::px(4.0f)});
-    ImGui::TextDisabled("%s", ui_text(
-        "面向 Nexus Engine 的本地项目管理与编辑器启动工具。用于隔离编辑器安装环境、用户配置和项目资源。",
-        "Local project management and Editor launcher for Nexus Engine, separating installations, user settings and project data."));
-    ImGui::TextDisabled(ui_text("Hub 版本：%s", "Hub version: %s"), frame.hub_version.c_str());
+    ImGui::TextDisabled("%s", hub_text(HubTextId::LocalProjectManagementAndEditorLauncherFor));
+    ImGui::TextDisabled(hub_text(HubTextId::HubVersionValue), frame.hub_version.c_str());
     const std::string editor_path = core::path_to_utf8(frame.editor_executable);
-    ImGui::TextDisabled(ui_text("当前编辑器：%s", "Current Editor: %s"), editor_path.c_str());
+    ImGui::TextDisabled(hub_text(HubTextId::CurrentEditorValue), editor_path.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", editor_path.c_str());
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
@@ -563,7 +700,7 @@ void draw_hub_settings(const HubUiFrame& frame, HubUiActions& actions) {
 }
 
 #ifdef _WIN32
-void enable_dark_window_chrome(GLFWwindow* window) {
+void enable_light_window_chrome(GLFWwindow* window) {
     if (window == nullptr) return;
     const HWND handle = glfwGetWin32Window(window);
     if (handle == nullptr) return;
@@ -575,7 +712,7 @@ void enable_dark_window_chrome(GLFWwindow* window) {
     const auto set_attribute = reinterpret_cast<DwmSetWindowAttributeFn>(
         GetProcAddress(dwm, "DwmSetWindowAttribute"));
     if (set_attribute != nullptr) {
-        const BOOL enabled = TRUE;
+        const BOOL enabled = FALSE;
         // 20 is DWMWA_USE_IMMERSIVE_DARK_MODE on current Windows 10/11;
         // older Windows 10 builds expose the same behavior as attribute 19.
         constexpr DWORD dark_mode = 20;
@@ -640,13 +777,15 @@ bool GlfwHubPlatform::create_window(
         description.require_vulkan = false;
         description.use_opengl = true;
         impl_->window.create(description);
+        glfwSetWindowSizeLimits(impl_->window.native_handle(),
+            960, 640, GLFW_DONT_CARE, GLFW_DONT_CARE);
         impl_->window.set_user_data(this);
         impl_->window.set_resize_callback(
             GlfwHubPlatform::framebuffer_resize_callback);
         impl_->window.set_refresh_callback(
             GlfwHubPlatform::window_refresh_callback);
 #ifdef _WIN32
-        enable_dark_window_chrome(impl_->window.native_handle());
+        enable_light_window_chrome(impl_->window.native_handle());
 #endif
         glfwMakeContextCurrent(impl_->window.native_handle());
         glfwSwapInterval(1);
@@ -733,7 +872,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
-    g_chinese_ui = frame.language != "en";
+    g_hub_language = frame.language == "en" ? HubLanguage::EnUS : HubLanguage::ZhCN;
     if (HubTheme::dark() != frame.dark_theme)
         HubTheme::apply(dpi_scale_, frame.dark_theme);
 
@@ -804,6 +943,33 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
                 ? selected_template->description.c_str()
                 : selected_template->error_message.c_str());
         }
+        ImGui::TextUnformatted(hub_text(HubTextId::EditorVersion));
+        const auto selected_editor = std::find_if(
+            frame.create_project.available_editors.begin(),
+            frame.create_project.available_editors.end(), [&](const auto& editor) {
+                return editor.editor_id == frame.create_project.editor_installation_id;
+            });
+        const std::string editor_label = selected_editor ==
+                frame.create_project.available_editors.end()
+            ? std::string(hub_text(HubTextId::NoAvailableEditor))
+            : selected_editor->version + " / " + selected_editor->platform +
+                " / " + selected_editor->architecture;
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##CreateProjectEditor", editor_label.c_str())) {
+            for (const auto& editor : frame.create_project.available_editors) {
+                const std::string label = editor.version + " / " +
+                    editor.platform + " / " + editor.architecture;
+                const bool selected = editor.editor_id ==
+                    frame.create_project.editor_installation_id;
+                if (ImGui::Selectable(label.c_str(), selected))
+                    actions.create_project_editor_installation_id = editor.editor_id;
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        if (frame.create_project.available_editors.empty())
+            ImGui::TextColored({0.98f, 0.55f, 0.18f, 1.0f}, "%s",
+                hub_text(HubTextId::ImportAValidEditorOnTheInstalls));
         ImGui::Dummy({0.0f, HubTheme::px(8.0f)});
         ImGui::TextUnformatted("项目名称");
         ImGui::SetNextItemWidth(-1.0f);
@@ -987,6 +1153,41 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
         ImGui::EndPopup();
     }
 
+    if (frame.missing_editor.visible &&
+        !ImGui::IsPopupOpen("缺少项目所需 Editor"))
+        ImGui::OpenPopup("缺少项目所需 Editor");
+    if (ImGui::BeginPopupModal("缺少项目所需 Editor", nullptr,
+            ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("%s: %s", hub_text(HubTextId::Project),
+            frame.missing_editor.project_name.c_str());
+        ImGui::Text("%s: %s", hub_text(HubTextId::RequiredVersion),
+            frame.missing_editor.required_version.empty()
+                ? hub_text(HubTextId::NotDeclared)
+                : frame.missing_editor.required_version.c_str());
+        ImGui::SeparatorText(hub_text(HubTextId::InstalledVersions2));
+        if (frame.missing_editor.installed_versions.empty())
+            ImGui::TextDisabled("%s", hub_text(HubTextId::None));
+        else for (const auto& version : frame.missing_editor.installed_versions)
+            ImGui::BulletText("%s", version.c_str());
+        ImGui::TextWrapped("%s", frame.missing_editor.reason.c_str());
+        if (ImGui::Button(hub_text(HubTextId::GoToInstalls))) {
+            actions.missing_editor_go_to_installs_requested = true;
+            current_page_ = Page::Installs;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(hub_text(HubTextId::LocateEditor))) {
+            actions.missing_editor_locate_requested = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(hub_text(HubTextId::Cancel))) {
+            actions.missing_editor_cancel_requested = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
     const float content_height = ImGui::GetContentRegionAvail().y -
         HubTheme::status_bar_height();
     ImGui::BeginChild(
@@ -1002,7 +1203,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
         current_page_ == Page::Home
             ? ImGui::GetStyleColorVec4(ImGuiCol_Header)
             : ImGui::GetStyleColorVec4(ImGuiCol_Button));
-    if (ImGui::Button(ui_text("⌂  首页", "⌂  Home"), {-1.0f, HubTheme::px(42.0f)}))
+    if (ImGui::Button(hub_text(HubTextId::Home), {-1.0f, HubTheme::px(42.0f)}))
         current_page_ = Page::Home;
     ImGui::PopStyleColor();
     ImGui::PushStyleColor(ImGuiCol_Button,
@@ -1011,7 +1212,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
             : ImGui::GetStyleColorVec4(ImGuiCol_Button));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
         ImGui::GetStyleColorVec4(ImGuiCol_HeaderHovered));
-    if (ImGui::Button(ui_text("◇  项目", "◇  Projects"), {-1.0f, HubTheme::px(42.0f)}))
+    if (ImGui::Button(hub_text(HubTextId::Projects), {-1.0f, HubTheme::px(42.0f)}))
         current_page_ = Page::Projects;
     ImGui::PopStyleColor(2);
     ImGui::PushStyleColor(ImGuiCol_Button,
@@ -1020,7 +1221,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
             : ImGui::GetStyleColorVec4(ImGuiCol_Button));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
         ImGui::GetStyleColorVec4(ImGuiCol_HeaderHovered));
-    if (ImGui::Button(ui_text("⇩  安装", "⇩  Installs"), {-1.0f, HubTheme::px(42.0f)}))
+    if (ImGui::Button(hub_text(HubTextId::Installs2), {-1.0f, HubTheme::px(42.0f)}))
         current_page_ = Page::Installs;
     ImGui::PopStyleColor(2);
     ImGui::PushStyleColor(ImGuiCol_Button,
@@ -1029,10 +1230,11 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
             : ImGui::GetStyleColorVec4(ImGuiCol_Button));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
         ImGui::GetStyleColorVec4(ImGuiCol_HeaderHovered));
-    if (ImGui::Button(ui_text("⚙  设置", "⚙  Settings"), {-1.0f, HubTheme::px(42.0f)}))
+    if (ImGui::Button(hub_text(HubTextId::Settings2), {-1.0f, HubTheme::px(42.0f)}))
         current_page_ = Page::Settings;
     ImGui::PopStyleColor(2);
-    ImGui::Button(ui_text("♧  社区", "♧  Community"), {-1.0f, HubTheme::px(42.0f)});
+    ImGui::Button(hub_text(HubTextId::Community),
+        {-1.0f, HubTheme::px(42.0f)});
     ImGui::EndChild();
 
     ImGui::SameLine(0.0f, HubTheme::px(12.0f));
@@ -1042,7 +1244,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
         draw_hub_home(frame, open_projects);
         if (open_projects) current_page_ = Page::Projects;
     } else if (current_page_ == Page::Installs) {
-        draw_hub_installs(frame);
+        draw_hub_installs(frame, actions);
     } else if (current_page_ == Page::Settings) {
         draw_hub_settings(frame, actions);
     } else {
@@ -1058,16 +1260,16 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
         ImGui::GetContentRegionMax().x - toolbar_group_width));
     ImGui::SetNextItemWidth(search_width);
     if (ImGui::InputTextWithHint(
-            "##ProjectSearch", ui_text("搜索项目名称", "Search project name"),
+            "##ProjectSearch", hub_text(HubTextId::SearchProjectName),
             search_buffer_, sizeof(search_buffer_)))
         actions.search_query = std::string(search_buffer_);
     ImGui::SameLine();
-    if (ImGui::Button(ui_text("打开项目", "Open Project"), HubTheme::primary_button_size()))
+    if (ImGui::Button(hub_text(HubTextId::OpenProject), HubTheme::primary_button_size()))
         actions.open_project_requested = true;
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.03f, 0.38f, 0.86f, 1.0f});
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.05f, 0.48f, 1.0f, 1.0f});
-    if (ImGui::Button(ui_text("+  新建项目", "+  New Project"), HubTheme::primary_button_size()))
+    if (ImGui::Button(hub_text(HubTextId::NewProject), HubTheme::primary_button_size()))
         actions.new_project_requested = true;
     ImGui::PopStyleColor(2);
         ImGui::EndChild();
@@ -1157,8 +1359,8 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + y);
         const bool no_history = frame.total_project_count == 0;
         const char* empty_text = no_history
-            ? ui_text("暂无最近项目", "No recent projects")
-            : ui_text("没有符合搜索条件的项目", "No projects match the search");
+            ? hub_text(HubTextId::NoRecentProjects)
+            : hub_text(HubTextId::NoProjectsMatchTheSearch);
         const float width = ImGui::CalcTextSize(empty_text).x;
         ImGui::SetCursorPosX(std::max(
             0.0f, (ImGui::GetContentRegionAvail().x - width) * 0.5f));
@@ -1168,16 +1370,16 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
             const float buttons_width = HubTheme::px(246.0f);
             ImGui::SetCursorPosX(std::max(
                 0.0f, (ImGui::GetContentRegionAvail().x - buttons_width) * 0.5f));
-            if (ImGui::Button(ui_text("创建项目", "Create Project"), HubTheme::primary_button_size()))
+            if (ImGui::Button(hub_text(HubTextId::CreateProject), HubTheme::primary_button_size()))
                 actions.new_project_requested = true;
             ImGui::SameLine();
-            if (ImGui::Button(ui_text("打开现有项目", "Open Existing Project"), HubTheme::primary_button_size()))
+            if (ImGui::Button(hub_text(HubTextId::OpenExistingProject), HubTheme::primary_button_size()))
                 actions.open_project_requested = true;
         } else {
             const float button_width = HubTheme::px(118.0f);
             ImGui::SetCursorPosX(std::max(
                 0.0f, (ImGui::GetContentRegionAvail().x - button_width) * 0.5f));
-            if (ImGui::Button(ui_text("清除搜索", "Clear Search"), {button_width, HubTheme::px(34.0f)}))
+            if (ImGui::Button(hub_text(HubTextId::ClearSearch), {button_width, HubTheme::px(34.0f)}))
                 actions.clear_search_requested = true;
         }
     } else {
@@ -1348,7 +1550,9 @@ void GlfwHubPlatform::show_error(
 
 HubShellResult GlfwHubPlatform::show_in_file_manager(
     const std::filesystem::path& path) {
-    return platform_shell_.reveal_project_file(path);
+    if (path.extension() == ".nproject")
+        return platform_shell_.reveal_project_file(path);
+    return platform_shell_.reveal_file(path);
 }
 
 HubShellResult GlfwHubPlatform::copy_project_path(
@@ -1367,6 +1571,8 @@ GlfwHubPlatform::choose_project_file(std::string* error) {
     std::vector<wchar_t> buffer(32768, L'\0');
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = impl_ != nullptr
+        ? glfwGetWin32Window(impl_->window.native_handle()) : nullptr;
     dialog.lpstrFilter = L"Nexus 项目 (*.nproject)\0*.nproject\0所有文件 (*.*)\0*.*\0\0";
     dialog.lpstrFile = buffer.data();
     dialog.nMaxFile = static_cast<DWORD>(buffer.size());
@@ -1390,7 +1596,8 @@ std::optional<std::filesystem::path>
 GlfwHubPlatform::choose_directory(std::string* error) {
 #ifdef _WIN32
     BROWSEINFOW dialog{};
-    dialog.hwndOwner = nullptr;
+    dialog.hwndOwner = impl_ != nullptr
+        ? glfwGetWin32Window(impl_->window.native_handle()) : nullptr;
     dialog.lpszTitle = L"选择 Nexus 项目的保存目录";
     dialog.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&dialog);
@@ -1404,6 +1611,55 @@ GlfwHubPlatform::choose_directory(std::string* error) {
     return std::nullopt;
 #else
     if (error) *error = "Directory selection is not implemented on this platform";
+    return std::nullopt;
+#endif
+}
+
+std::optional<std::filesystem::path>
+GlfwHubPlatform::choose_editor_directory(std::string* error) {
+#ifdef _WIN32
+    BROWSEINFOW dialog{};
+    dialog.hwndOwner = impl_ != nullptr
+        ? glfwGetWin32Window(impl_->window.native_handle()) : nullptr;
+    dialog.lpszTitle = L"选择 Nexus Editor 安装文件夹";
+    dialog.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&dialog);
+    if (item == nullptr) return std::nullopt;
+    std::vector<wchar_t> buffer(32768, L'\0');
+    const bool success = SHGetPathFromIDListW(item, buffer.data()) != FALSE;
+    CoTaskMemFree(item);
+    if (success)
+        return std::filesystem::path(buffer.data()).lexically_normal();
+    if (error) *error = "The selected Editor directory could not be resolved";
+    return std::nullopt;
+#else
+    if (error)
+        *error = "Editor directory selection is not implemented on this platform";
+    return std::nullopt;
+#endif
+}
+
+std::optional<std::filesystem::path>
+GlfwHubPlatform::choose_editor_package(std::string* error) {
+#ifdef _WIN32
+    std::vector<wchar_t> buffer(32768, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = impl_ != nullptr
+        ? glfwGetWin32Window(impl_->window.native_handle()) : nullptr;
+    dialog.lpstrFilter = L"Nexus Editor Package (*.zip)\0*.zip\0\0";
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = static_cast<DWORD>(buffer.size());
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+        OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+    if (GetOpenFileNameW(&dialog) != FALSE)
+        return std::filesystem::path(buffer.data()).lexically_normal();
+    const DWORD code = CommDlgExtendedError();
+    if (code != 0 && error)
+        *error = "Editor Package dialog failed with code " + std::to_string(code);
+    return std::nullopt;
+#else
+    if (error) *error = "Editor Package selection is not implemented";
     return std::nullopt;
 #endif
 }

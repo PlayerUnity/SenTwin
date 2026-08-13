@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../core/EngineVersionCompatibility.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -16,6 +18,8 @@ struct ProjectTemplateInfo {
     std::filesystem::path template_root;
     bool available = false;
     std::string error_message;
+    std::string minimum_editor_version;
+    std::string maximum_editor_version;
 };
 
 class ProjectTemplateCatalog {
@@ -26,6 +30,9 @@ public:
     static const ProjectTemplateInfo* find(
         const std::vector<ProjectTemplateInfo>& templates,
         std::string_view template_id);
+    static core::EngineVersionCompatibilityResult check_compatibility(
+        const ProjectTemplateInfo& project_template,
+        std::string_view editor_version);
 };
 
 } // namespace nexus::hub

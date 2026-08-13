@@ -17,6 +17,7 @@ struct ProjectCreationRequest {
     std::string project_name;
     std::optional<std::string> project_uuid;
     std::string template_name = "Empty";
+    std::string editor_version;
 };
 
 enum class ProjectCreationStage : uint8_t {

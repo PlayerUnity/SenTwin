@@ -1,0 +1,36 @@
+set(_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+set(_editor "Editors/@PROJECT_VERSION@")
+
+set(_required
+    "${_editor}/NexusEditor.exe"
+    "${_editor}/EditorManifest.json"
+    "${_editor}/.nexus-editor-complete"
+    "${_editor}/assets/editor/fonts/Inter-Regular.otf"
+    "${_editor}/assets/editor/icons/nexus.ico"
+    "${_editor}/shaders/mesh.vert.spv"
+    "${_editor}/shaders/mesh.frag.spv"
+    "${_editor}/shaders/hiz_build.comp.spv"
+    "${_editor}/shaders/occlusion_cull.comp.spv"
+    "${_editor}/Templates/Empty/Template.json")
+foreach(_file IN LISTS _required)
+    if(NOT EXISTS "${_root}/${_file}")
+        message(FATAL_ERROR "NexusEditor package is incomplete: missing ${_file}")
+    endif()
+endforeach()
+
+file(GLOB _dlls "${_root}/${_editor}/*.dll")
+if(NOT _dlls)
+    message(FATAL_ERROR "NexusEditor package contains no runtime DLLs")
+endif()
+
+set(_forbidden build _CPack_Packages Library Logs Temp ProjectSettings
+    src tests assets/models assets/scenes)
+if(CMAKE_INSTALL_COMPONENT STREQUAL "Editor")
+    list(APPEND _forbidden Hub README-Windows.txt)
+endif()
+foreach(_entry IN LISTS _forbidden)
+    if(EXISTS "${_root}/${_entry}")
+        message(FATAL_ERROR "NexusEditor package contains forbidden entry: ${_entry}")
+    endif()
+endforeach()
+message(STATUS "NexusEditor component layout verified: ${_root}/${_editor}")

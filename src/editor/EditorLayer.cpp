@@ -251,14 +251,33 @@ bool intersect_ray_aabb(
 void EditorLayer::set_contexts(
     const nexus::core::EditorRuntimeContext& editor_context,
     const nexus::core::ProjectContext& project_context) {
+    if (scene_ != nullptr) {
+        auto context = command_context();
+        if (inspector_transform_transaction_.active())
+            inspector_transform_transaction_.cancel(context);
+        if (gizmo_transform_transaction_.active())
+            gizmo_transform_transaction_.cancel(context);
+        if (inspector_name_transaction_.active())
+            inspector_name_transaction_.cancel(context);
+    }
     editor_context_ = editor_context;
     project_context_ = project_context;
     project_panel_.set_project_context(project_context_);
+    reset_command_scope();
 }
 
 void EditorLayer::set_scene(
     Scene* scene,
     const std::filesystem::path& current_scene_path) {
+    if (scene_ != nullptr) {
+        auto context = command_context();
+        if (inspector_transform_transaction_.active())
+            inspector_transform_transaction_.cancel(context);
+        if (gizmo_transform_transaction_.active())
+            gizmo_transform_transaction_.cancel(context);
+        if (inspector_name_transaction_.active())
+            inspector_name_transaction_.cancel(context);
+    }
     scene_ = scene;
     scene_document_.set_path(current_scene_path);
     project_panel_.set_asset_manager(scene_ ? &scene_->asset_manager() : nullptr);
@@ -276,6 +295,7 @@ void EditorLayer::set_scene(
     } else {
         scene_document_.clear();
     }
+    reset_command_scope();
 }
 
 void EditorLayer::restore_editor_session(
@@ -343,6 +363,151 @@ const ModelInstance* EditorLayer::selected_model_instance() const {
 void EditorLayer::select_game_object(const GameObjectId& id) {
     selection_.select(id);
     project_panel_.clear_selection();
+}
+
+std::string EditorLayer::command_scene_id() const {
+    if (scene_ == nullptr) return {};
+    return "scene:" + std::to_string(scene_->lifetime_generation());
+}
+
+nexus::editor::EditorCommandContext EditorLayer::command_context() {
+    nexus::editor::EditorCommandContext context;
+    context.project_id = project_context_.project_uuid;
+    context.scene_id = command_scene_id();
+    context.scene_generation = scene_ == nullptr
+        ? 0
+        : scene_->lifetime_generation();
+    context.target_resolver = this;
+    return context;
+}
+
+void EditorLayer::reset_command_scope() {
+    inspector_transform_transaction_ = {};
+    gizmo_transform_transaction_ = {};
+    inspector_name_transaction_ = {};
+    inspector_transform_object_id_ = {};
+    gizmo_transform_object_id_ = {};
+    inspector_transform_changed_ = false;
+    inspector_name_object_id_ = {};
+    inspector_name_before_.clear();
+    inspector_name_changed_ = false;
+    gizmo_transform_changed_ = false;
+    command_stack_.clear();
+    command_stack_.set_scope(
+        project_context_.project_uuid,
+        command_scene_id());
+}
+
+nexus::editor::EditorCommandResult EditorLayer::apply_transform(
+    const GameObjectId& game_object_id,
+    const Transform& transform) {
+    if (scene_ == nullptr)
+        return nexus::editor::EditorCommandResult::failed(
+            "Scene is unavailable");
+    GameObject* object = scene_->game_object(game_object_id);
+    if (object == nullptr)
+        return nexus::editor::EditorCommandResult::failed(
+            "Transform target GameObject no longer exists");
+    TransformComponent* component =
+        object->component<TransformComponent>();
+    if (component == nullptr)
+        return nexus::editor::EditorCommandResult::failed(
+            "Transform target has no TransformComponent");
+    component->local_transform() = transform;
+    scene_->notify_game_object_changed(game_object_id);
+    return nexus::editor::EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::rename_game_object(
+    const GameObjectId& game_object_id,
+    const std::string& name) {
+    if (scene_ == nullptr)
+        return nexus::editor::EditorCommandResult::failed("Scene is unavailable");
+    GameObject* object = scene_->game_object(game_object_id);
+    if (object == nullptr)
+        return nexus::editor::EditorCommandResult::failed(
+            "Rename target GameObject no longer exists");
+    if (name.empty())
+        return nexus::editor::EditorCommandResult::failed(
+            "GameObject name cannot be empty");
+    object->set_name(name);
+    scene_->notify_game_object_changed(game_object_id);
+    return nexus::editor::EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::set_game_object_active(
+    const GameObjectId& game_object_id,
+    bool active) {
+    if (scene_ == nullptr)
+        return nexus::editor::EditorCommandResult::failed("Scene is unavailable");
+    GameObject* object = scene_->game_object(game_object_id);
+    if (object == nullptr)
+        return nexus::editor::EditorCommandResult::failed(
+            "Active target GameObject no longer exists");
+    object->set_active(active);
+    scene_->notify_game_object_changed(game_object_id);
+    return nexus::editor::EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::restore_game_object(
+    const GameObjectSnapshot& snapshot) {
+    if (scene_ == nullptr)
+        return nexus::editor::EditorCommandResult::failed("Scene is unavailable");
+    std::string error;
+    if (!scene_->restore_game_object_snapshot(snapshot, &error))
+        return nexus::editor::EditorCommandResult::failed(std::move(error));
+    return nexus::editor::EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::remove_created_game_object(
+    const GameObjectId& game_object_id,
+    GameObjectSnapshot& removed_snapshot) {
+    if (scene_ == nullptr)
+        return nexus::editor::EditorCommandResult::failed("Scene is unavailable");
+    auto snapshot = scene_->capture_game_object_subtree(game_object_id);
+    if (!snapshot)
+        return nexus::editor::EditorCommandResult::failed(
+            "Created GameObject no longer exists");
+    if (!scene_->remove_game_object_for_command(game_object_id))
+        return nexus::editor::EditorCommandResult::failed(
+            "Cannot remove created GameObject subtree");
+    removed_snapshot = std::move(*snapshot);
+    return nexus::editor::EditorCommandResult::ok();
+}
+
+bool EditorLayer::game_object_exists(
+    const GameObjectId& game_object_id) const {
+    return scene_ != nullptr && scene_->game_object(game_object_id) != nullptr;
+}
+
+void EditorLayer::select_game_object_after_command(
+    const GameObjectId& game_object_id) {
+    if (game_object_id.valid() && game_object_exists(game_object_id))
+        select_game_object(game_object_id);
+    else {
+        selection_.clear();
+        project_panel_.clear_selection();
+    }
+}
+
+void EditorLayer::undo_editor_command() {
+    if (!command_stack_.can_undo() ||
+        inspector_transform_transaction_.active() ||
+        gizmo_transform_transaction_.active() ||
+        inspector_name_transaction_.active()) return;
+    auto context = command_context();
+    const auto result = command_stack_.undo(context);
+    if (!result.success) NEXUS_ERROR("Undo failed: {}", result.error);
+}
+
+void EditorLayer::redo_editor_command() {
+    if (!command_stack_.can_redo() ||
+        inspector_transform_transaction_.active() ||
+        gizmo_transform_transaction_.active() ||
+        inspector_name_transaction_.active()) return;
+    auto context = command_context();
+    const auto result = command_stack_.redo(context);
+    if (!result.success) NEXUS_ERROR("Redo failed: {}", result.error);
 }
 
 void EditorLayer::validate_selection() {
@@ -561,6 +726,18 @@ void EditorLayer::process_scene_shortcuts() {
     const ImGuiIO& io = ImGui::GetIO();
     if (!io.KeyCtrl || io.WantTextInput) return;
 
+    if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        if (io.KeyShift)
+            redo_editor_command();
+        else
+            undo_editor_command();
+        return;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+        redo_editor_command();
+        return;
+    }
+
     if (ImGui::IsKeyPressed(ImGuiKey_N, false)) {
         request_new_scene();
         return;
@@ -600,8 +777,28 @@ void EditorLayer::draw_main_menu_bar() {
         }
 
         if (ImGui::BeginMenu("Edit")) {
-            ImGui::MenuItem("Undo", "Ctrl+Z");
-            ImGui::MenuItem("Redo", "Ctrl+Y");
+            std::string undo_label = "Undo";
+            if (command_stack_.can_undo())
+                undo_label += " " + command_stack_.next_undo_name();
+            std::string redo_label = "Redo";
+            if (command_stack_.can_redo())
+                redo_label += " " + command_stack_.next_redo_name();
+            if (ImGui::MenuItem(
+                    undo_label.c_str(), "Ctrl+Z", false,
+                    command_stack_.can_undo() &&
+                    !inspector_transform_transaction_.active() &&
+                    !gizmo_transform_transaction_.active() &&
+                    !inspector_name_transaction_.active())) {
+                undo_editor_command();
+            }
+            if (ImGui::MenuItem(
+                    redo_label.c_str(), "Ctrl+Y", false,
+                    command_stack_.can_redo() &&
+                    !inspector_transform_transaction_.active() &&
+                    !gizmo_transform_transaction_.active() &&
+                    !inspector_name_transaction_.active())) {
+                redo_editor_command();
+            }
             ImGui::EndMenu();
         }
 
@@ -1247,8 +1444,7 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
 
     bool active = object.active();
     if (ImGui::Checkbox("##Active", &active)) {
-        object.set_active(active);
-        scene_->notify_game_object_changed(object.id());
+        set_game_object_active_with_command(object, active);
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(active ? "Active" : "Inactive");
@@ -1280,10 +1476,8 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
                 ImGuiInputTextFlags_AutoSelectAll);
         if (submitted || ImGui::IsItemDeactivated()) {
             const std::string name = hierarchy_rename_buffer_.data();
-            if (!name.empty()) {
-                object.set_name(name);
-                scene_->notify_game_object_changed(object.id());
-            }
+            if (!name.empty() && name != object.name())
+                rename_game_object_with_command(object, name);
             renaming_game_object_id_ = {};
         }
     } else {
@@ -1535,12 +1729,32 @@ void EditorLayer::draw_hierarchy() {
         "HierarchyContextMenu",
         ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
         if (ImGui::BeginMenu("Create")) {
+            if (ImGui::MenuItem("Empty GameObject")) {
+                create_game_object_from_snapshot(
+                    scene_->make_game_object_snapshot(
+                        GameObjectSnapshotKind::Empty,
+                        selection_.primary_id()));
+            }
             if (ImGui::MenuItem("Cube")) {
                 create_primitive_object(PrimitiveMeshType::Cube);
             }
 
             if (ImGui::MenuItem("Quad")) {
                 create_primitive_object(PrimitiveMeshType::Quad);
+            }
+
+            if (ImGui::MenuItem("Camera")) {
+                create_game_object_from_snapshot(
+                    scene_->make_game_object_snapshot(
+                        GameObjectSnapshotKind::Camera,
+                        selection_.primary_id()));
+            }
+
+            if (ImGui::MenuItem("Directional Light")) {
+                create_game_object_from_snapshot(
+                    scene_->make_game_object_snapshot(
+                        GameObjectSnapshotKind::DirectionalLight,
+                        selection_.primary_id()));
             }
 
             ImGui::EndMenu();
@@ -1610,8 +1824,7 @@ void EditorLayer::draw_hierarchy() {
 void EditorLayer::draw_game_object_header(GameObject& object) {
     bool active = object.active();
     if (ImGui::Checkbox("##InspectorObjectActive", &active)) {
-        object.set_active(active);
-        scene_->notify_game_object_changed(object.id());
+        set_game_object_active_with_command(object, active);
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(active ? "Active" : "Inactive");
@@ -1621,13 +1834,104 @@ void EditorLayer::draw_game_object_header(GameObject& object) {
         name_buffer.data(), name_buffer.size(),
         "%s", object.name().c_str());
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::InputText(
+    const std::string before_frame = object.name();
+    const bool name_changed = ImGui::InputText(
             "##GameObjectName",
             name_buffer.data(),
-            name_buffer.size())) {
-        object.set_name(name_buffer.data());
-        scene_->notify_game_object_changed(object.id());
+            name_buffer.size());
+    process_inspector_name_item(
+        object, before_frame, name_buffer.data(), name_changed);
+}
+
+void EditorLayer::set_game_object_active_with_command(
+    GameObject& object,
+    bool active) {
+    if (object.active() == active) return;
+    auto context = command_context();
+    const auto result = command_stack_.execute(
+        std::make_unique<nexus::editor::SetGameObjectActiveCommand>(
+            context.scene_id, object.id(), object.active(), active),
+        context);
+    if (!result.success)
+        NEXUS_ERROR("Cannot change GameObject Active: {}", result.error);
+}
+
+void EditorLayer::rename_game_object_with_command(
+    GameObject& object,
+    const std::string& name) {
+    if (name.empty() || object.name() == name) return;
+    auto context = command_context();
+    const auto result = command_stack_.execute(
+        std::make_unique<nexus::editor::RenameGameObjectCommand>(
+            context.scene_id, object.id(), object.name(), name),
+        context);
+    if (!result.success)
+        NEXUS_ERROR("Cannot rename GameObject: {}", result.error);
+}
+
+void EditorLayer::process_inspector_name_item(
+    GameObject& object,
+    const std::string& before_frame,
+    const std::string& candidate,
+    bool value_changed) {
+    const bool activated = ImGui::IsItemActivated();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const bool completed_edit = ImGui::IsItemDeactivatedAfterEdit();
+    auto context = command_context();
+
+    if (activated) {
+        if (inspector_name_transaction_.active())
+            inspector_name_transaction_.cancel(context);
+        inspector_name_object_id_ = object.id();
+        inspector_name_before_ = before_frame;
+        inspector_name_changed_ = false;
+        const auto result = inspector_name_transaction_.begin(
+            std::make_unique<nexus::editor::RenameGameObjectCommand>(
+                context.scene_id, object.id(), before_frame, before_frame),
+            context);
+        if (!result.success)
+            NEXUS_ERROR("Cannot begin GameObject rename: {}", result.error);
     }
+
+    const bool owns_transaction = inspector_name_transaction_.active() &&
+        inspector_name_object_id_ == object.id();
+    if (value_changed && owns_transaction && candidate.empty()) {
+        const auto result = inspector_name_transaction_.cancel(context);
+        if (!result.success)
+            NEXUS_ERROR("Cannot cancel empty GameObject rename: {}", result.error);
+        inspector_name_changed_ = false;
+        inspector_name_object_id_ = {};
+        inspector_name_before_.clear();
+        return;
+    }
+    if (value_changed && owns_transaction) {
+        const auto result = inspector_name_transaction_.update(
+            std::make_unique<nexus::editor::RenameGameObjectCommand>(
+                context.scene_id, object.id(), inspector_name_before_,
+                candidate),
+            context);
+        if (result.success) {
+            inspector_name_changed_ = true;
+        } else {
+            NEXUS_ERROR("Cannot update GameObject rename: {}", result.error);
+            inspector_name_transaction_.cancel(context);
+            inspector_name_changed_ = false;
+            inspector_name_object_id_ = {};
+            return;
+        }
+    }
+
+    if (!owns_transaction || !deactivated) return;
+    const bool has_change = completed_edit && inspector_name_changed_ &&
+        !object.name().empty() && object.name() != inspector_name_before_;
+    const auto result = has_change
+        ? inspector_name_transaction_.commit(command_stack_, context)
+        : inspector_name_transaction_.cancel(context);
+    if (!result.success)
+        NEXUS_ERROR("Cannot finish GameObject rename: {}", result.error);
+    inspector_name_object_id_ = {};
+    inspector_name_before_.clear();
+    inspector_name_changed_ = false;
 }
 
 void EditorLayer::draw_transform_component(
@@ -1637,8 +1941,15 @@ void EditorLayer::draw_transform_component(
             "Transform", ImGuiTreeNodeFlags_DefaultOpen))
         return;
 
-    Transform displayed_transform =
+    const Transform before_frame =
         static_cast<const TransformComponent&>(component).local_transform();
+    Transform displayed_transform = before_frame;
+    ImGui::SetCursorPosX(
+        std::max(ImGui::GetCursorPosX(),
+            ImGui::GetWindowContentRegionMax().x -
+                EditorTheme::px(48.0f)));
+    if (ImGui::SmallButton("Reset")) reset_selected_transform(object);
+
     float position[3] = {
         displayed_transform.position.x,
         displayed_transform.position.y,
@@ -1651,8 +1962,6 @@ void EditorLayer::draw_transform_component(
         displayed_transform.scale.x,
         displayed_transform.scale.y,
         displayed_transform.scale.z};
-    bool changed = false;
-
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
         EditorTheme::size(4.0f, 2.0f));
     if (ImGui::BeginTable("##TransformFields", 2,
@@ -1670,11 +1979,16 @@ void EditorLayer::draw_transform_component(
         ImGui::TextUnformatted("Position");
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::DragFloat3("##TransformPosition", position, 0.01f)) {
+        const bool position_changed = ImGui::DragFloat3(
+            "##TransformPosition", position, 0.01f);
+        if (position_changed) {
             displayed_transform.position =
                 glm::vec3(position[0], position[1], position[2]);
-            changed = true;
         }
+        process_inspector_transform_item(
+            object, before_frame, displayed_transform,
+            nexus::editor::TransformCommandOperation::Position,
+            position_changed);
 
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
@@ -1682,11 +1996,16 @@ void EditorLayer::draw_transform_component(
         ImGui::TextUnformatted("Rotation");
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::DragFloat3("##TransformRotation", rotation, 0.1f)) {
+        const bool rotation_changed = ImGui::DragFloat3(
+            "##TransformRotation", rotation, 0.1f);
+        if (rotation_changed) {
             displayed_transform.set_euler_degrees(
                 glm::vec3(rotation[0], rotation[1], rotation[2]));
-            changed = true;
         }
+        process_inspector_transform_item(
+            object, before_frame, displayed_transform,
+            nexus::editor::TransformCommandOperation::Rotation,
+            rotation_changed);
 
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
@@ -1694,18 +2013,111 @@ void EditorLayer::draw_transform_component(
         ImGui::TextUnformatted("Scale");
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::DragFloat3("##TransformScale", scale, 0.01f)) {
+        const bool scale_changed = ImGui::DragFloat3(
+            "##TransformScale", scale, 0.01f);
+        if (scale_changed) {
             displayed_transform.scale =
                 glm::vec3(scale[0], scale[1], scale[2]);
-            changed = true;
         }
+        process_inspector_transform_item(
+            object, before_frame, displayed_transform,
+            nexus::editor::TransformCommandOperation::Scale,
+            scale_changed);
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
+}
 
-    if (!changed) return;
-    component.local_transform() = displayed_transform;
-    scene_->notify_game_object_changed(object.id());
+void EditorLayer::process_inspector_transform_item(
+    GameObject& object,
+    const Transform& before_frame,
+    const Transform& candidate,
+    nexus::editor::TransformCommandOperation operation,
+    bool value_changed) {
+    const bool activated = ImGui::IsItemActivated();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const bool completed_edit = ImGui::IsItemDeactivatedAfterEdit();
+
+    auto context = command_context();
+    if (activated) {
+        if (inspector_transform_transaction_.active()) {
+            inspector_transform_transaction_.cancel(context);
+        }
+        inspector_transform_object_id_ = object.id();
+        inspector_transform_before_ = before_frame;
+        inspector_transform_operation_ = operation;
+        inspector_transform_changed_ = false;
+        auto result = inspector_transform_transaction_.begin(
+            std::make_unique<nexus::editor::TransformCommand>(
+                context.scene_id, object.id(), before_frame, before_frame,
+                operation),
+            context);
+        if (!result.success)
+            NEXUS_ERROR("Cannot begin Inspector Transform edit: {}", result.error);
+    }
+
+    const bool owns_transaction = inspector_transform_transaction_.active() &&
+        inspector_transform_object_id_ == object.id() &&
+        inspector_transform_operation_ == operation;
+    if (value_changed && owns_transaction) {
+        if (!nexus::editor::valid_transform_snapshot(candidate)) {
+            auto result = inspector_transform_transaction_.cancel(context);
+            if (!result.success)
+                NEXUS_ERROR("Cannot cancel invalid Transform edit: {}", result.error);
+            inspector_transform_changed_ = false;
+            return;
+        }
+        auto result = inspector_transform_transaction_.update(
+            std::make_unique<nexus::editor::TransformCommand>(
+                context.scene_id, object.id(), inspector_transform_before_,
+                candidate, operation),
+            context);
+        if (result.success) {
+            inspector_transform_changed_ = true;
+        } else {
+            NEXUS_ERROR("Cannot update Inspector Transform edit: {}", result.error);
+            inspector_transform_transaction_.cancel(context);
+            inspector_transform_changed_ = false;
+            return;
+        }
+    }
+
+    if (!owns_transaction) return;
+    if (deactivated) {
+        const TransformComponent* component =
+            object.component<TransformComponent>();
+        const bool has_change = completed_edit && inspector_transform_changed_ &&
+            component != nullptr &&
+            !nexus::editor::equal_transform_snapshot(
+                inspector_transform_before_, component->local_transform());
+        const auto result = has_change
+            ? inspector_transform_transaction_.commit(command_stack_, context)
+            : inspector_transform_transaction_.cancel(context);
+        if (!result.success)
+            NEXUS_ERROR("Cannot finish Inspector Transform edit: {}", result.error);
+    } else {
+        return;
+    }
+    inspector_transform_changed_ = false;
+    inspector_transform_object_id_ = {};
+}
+
+void EditorLayer::reset_selected_transform(GameObject& object) {
+    TransformComponent* component = object.component<TransformComponent>();
+    if (component == nullptr) return;
+    const Transform before = component->local_transform();
+    const Transform reset{};
+    if (nexus::editor::equal_transform_snapshot(before, reset)) return;
+    auto context = command_context();
+    if (inspector_transform_transaction_.active())
+        inspector_transform_transaction_.cancel(context);
+    const auto result = command_stack_.execute(
+        std::make_unique<nexus::editor::TransformCommand>(
+            context.scene_id, object.id(), before, reset,
+            nexus::editor::TransformCommandOperation::Reset),
+        context);
+    if (!result.success)
+        NEXUS_ERROR("Cannot reset Transform: {}", result.error);
 }
 
 void EditorLayer::draw_model_component(
@@ -1945,7 +2357,7 @@ void EditorLayer::draw_missing_asset_warning(
         EditorTheme::color(EditorTheme::ColorToken::Warning));
     
 
-
+    ImGui::BeginChild(
         "MissingAssetWarning",
         ImVec2(0.0f, EditorTheme::metrics().warning_height),
         ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
@@ -2145,7 +2557,7 @@ void EditorLayer::draw_inspector() {
 
 void EditorLayer::draw_transform_gizmo() {
     if (scene_hand_tool_active_ || scene_ == nullptr) {
-        if (gizmo_edit_transaction_.active() && !ImGuizmo::IsUsingAny())
+        if (gizmo_transform_transaction_.active() && !ImGuizmo::IsUsingAny())
             commit_gizmo_edit_transaction();
         return;
     }
@@ -2153,6 +2565,9 @@ void EditorLayer::draw_transform_gizmo() {
     Transform* selected_transform = nullptr;
     ModelInstance* selected_model = selected_model_instance();
     GameObject* selected = selected_game_object();
+    TransformComponent* selected_component = selected != nullptr
+        ? selected->component<TransformComponent>()
+        : nullptr;
     TransformComponent* selected_mesh_transform = selected != nullptr &&
         selected->component<MeshRendererComponent>() != nullptr
         ? selected->component<TransformComponent>() : nullptr;
@@ -2173,7 +2588,7 @@ void EditorLayer::draw_transform_gizmo() {
         selected_transform = &selected_mesh_world;
     }
     if (selected_transform == nullptr) {
-        if (gizmo_edit_transaction_.active() && !ImGuizmo::IsUsingAny())
+        if (gizmo_transform_transaction_.active() && !ImGuizmo::IsUsingAny())
             commit_gizmo_edit_transaction();
         return;
     }
@@ -2188,7 +2603,9 @@ void EditorLayer::draw_transform_gizmo() {
         scene_viewport_size_.y);
 
     glm::mat4 model_matrix = selected_transform->matrix();
-    const Transform transform_before_manipulate = *selected_transform;
+    const Transform local_before_manipulate = selected_component != nullptr
+        ? selected_component->local_transform()
+        : Transform{};
     glm::mat4 delta_matrix = glm::mat4(1.0f);
     glm::mat4 gizmo_projection_matrix = scene_projection_matrix_;
     gizmo_projection_matrix[1][1] *= -1.0f;
@@ -2209,15 +2626,26 @@ void EditorLayer::draw_transform_gizmo() {
         glm::value_ptr(delta_matrix),
         editor_snap_enabled_ ? snap_values : nullptr);
     const bool using_gizmo = ImGuizmo::IsUsing();
-    if (using_gizmo && !gizmo_edit_transaction_.active()) {
-        const nexus::editor::TransformEditOperation operation =
+    if (using_gizmo && !gizmo_transform_transaction_.active() &&
+        selected != nullptr && selected_component != nullptr) {
+        const nexus::editor::TransformCommandOperation operation =
             gizmo_operation_ == ImGuizmo::ROTATE
-                ? nexus::editor::TransformEditOperation::Rotation
+                ? nexus::editor::TransformCommandOperation::Rotation
                 : gizmo_operation_ == ImGuizmo::SCALE
-                    ? nexus::editor::TransformEditOperation::Scale
-                    : nexus::editor::TransformEditOperation::Position;
-        gizmo_edit_transaction_.begin(
-            selected->id(), transform_before_manipulate, operation);
+                    ? nexus::editor::TransformCommandOperation::Scale
+                    : nexus::editor::TransformCommandOperation::Position;
+        gizmo_transform_object_id_ = selected->id();
+        gizmo_transform_before_ = local_before_manipulate;
+        gizmo_transform_operation_ = operation;
+        gizmo_transform_changed_ = false;
+        auto context = command_context();
+        const auto result = gizmo_transform_transaction_.begin(
+            std::make_unique<nexus::editor::TransformCommand>(
+                context.scene_id, selected->id(), local_before_manipulate,
+                local_before_manipulate, operation),
+            context);
+        if (!result.success)
+            NEXUS_ERROR("Cannot begin Gizmo Transform edit: {}", result.error);
     }
     if (changed) {
         float translation[3]{};
@@ -2272,25 +2700,54 @@ void EditorLayer::draw_transform_gizmo() {
                     selected_transform->matrix()))
                 selected_mesh_transform->local_transform() = local;
         }
-        if (selected != nullptr)
-            scene_->notify_game_object_changed(selected->id());
-        gizmo_edit_transaction_.update(*selected_transform);
+        if (gizmo_transform_transaction_.active() &&
+            selected_component != nullptr) {
+            auto context = command_context();
+            const Transform local_after =
+                selected_component->local_transform();
+            const auto result = gizmo_transform_transaction_.update(
+                std::make_unique<nexus::editor::TransformCommand>(
+                    context.scene_id, selected->id(),
+                    gizmo_transform_before_, local_after,
+                    gizmo_transform_operation_),
+                context);
+            if (result.success) {
+                gizmo_transform_changed_ = true;
+            } else {
+                NEXUS_ERROR("Cannot update Gizmo Transform edit: {}", result.error);
+                gizmo_transform_transaction_.cancel(context);
+                gizmo_transform_changed_ = false;
+            }
+        }
     }
-    if (!using_gizmo && gizmo_edit_transaction_.active())
+    if (!using_gizmo && gizmo_transform_transaction_.active())
         commit_gizmo_edit_transaction();
 }
 
 void EditorLayer::commit_gizmo_edit_transaction() {
-    const auto transaction = gizmo_edit_transaction_.finish();
-    if (!transaction) return;
-
-    // This explicit commit point is the future Undo/Redo integration seam:
-    // create one SetTransformCommand from transaction->before/after here.
-    scene_document_.mark_modified();
-    NEXUS_TRACE(
-        "Gizmo Transform transaction committed: object='{}' operation={} ",
-        transaction->game_object_id.value(),
-        static_cast<int>(transaction->operation));
+    if (!gizmo_transform_transaction_.active()) return;
+    auto context = command_context();
+    GameObject* object = scene_ == nullptr
+        ? nullptr
+        : scene_->game_object(gizmo_transform_object_id_);
+    const TransformComponent* component = object == nullptr
+        ? nullptr
+        : object->component<TransformComponent>();
+    const bool has_change = gizmo_transform_changed_ && component != nullptr &&
+        !nexus::editor::equal_transform_snapshot(
+            gizmo_transform_before_, component->local_transform());
+    const auto result = has_change
+        ? gizmo_transform_transaction_.commit(command_stack_, context)
+        : gizmo_transform_transaction_.cancel(context);
+    if (!result.success)
+        NEXUS_ERROR("Cannot finish Gizmo Transform edit: {}", result.error);
+    else if (has_change)
+        NEXUS_TRACE(
+            "Gizmo Transform command committed: object='{}' operation={}",
+            gizmo_transform_object_id_.value(),
+            static_cast<int>(gizmo_transform_operation_));
+    gizmo_transform_object_id_ = {};
+    gizmo_transform_changed_ = false;
 }
 
 void EditorLayer::select_scene_object_at(const ImVec2& mouse_position) {
@@ -2805,12 +3262,37 @@ void EditorLayer::sync_selected_material_to_scene() {
 }
 
 void EditorLayer::create_primitive_object(PrimitiveMeshType type) {
-    if (scene_ == nullptr) {
-        return;
-    }
+    if (scene_ == nullptr) return;
+    GameObjectSnapshot snapshot = scene_->make_game_object_snapshot(
+        GameObjectSnapshotKind::Primitive,
+        selection_.primary_id());
+    snapshot.primitive->type = type;
+    const std::string base_name = type == PrimitiveMeshType::Quad
+        ? "Quad"
+        : type == PrimitiveMeshType::Triangle ? "Triangle" : "Cube";
+    snapshot.name = base_name;
+    for (uint32_t suffix = 1; std::any_of(
+             scene_->game_objects().begin(), scene_->game_objects().end(),
+             [&snapshot](const std::unique_ptr<GameObject>& candidate) {
+                 return candidate && candidate->name() == snapshot.name;
+             }); ++suffix)
+        snapshot.name = base_name + " " + std::to_string(suffix);
+    create_game_object_from_snapshot(std::move(snapshot));
+}
 
-    GameObject& object = scene_->create_primitive_object(type);
-    select_game_object(object.id());
+void EditorLayer::create_game_object_from_snapshot(
+    GameObjectSnapshot snapshot) {
+    if (scene_ == nullptr) return;
+    if (snapshot.parent_id.valid() &&
+        scene_->game_object(snapshot.parent_id) == nullptr)
+        snapshot.parent_id = {};
+    auto context = command_context();
+    const auto result = command_stack_.execute(
+        std::make_unique<nexus::editor::CreateGameObjectCommand>(
+            context.scene_id, std::move(snapshot), selection_.primary_id()),
+        context);
+    if (!result.success)
+        NEXUS_ERROR("Cannot create GameObject: {}", result.error);
 }
 
 void EditorLayer::duplicate_selected_object() {
@@ -2974,6 +3456,7 @@ void EditorLayer::create_named_scene() {
     }
 
     scene_->create_empty_scene();
+    reset_command_scope();
     if (!scene_->save_to_file(candidate)) return;
     scene_document_.set_path(candidate);
     mark_scene_saved();
@@ -3049,6 +3532,7 @@ bool EditorLayer::open_scene(const std::filesystem::path& path) {
     }
     if (!scene_->load_from_file(path)) return false;
 
+    reset_command_scope();
     scene_document_.set_path(path);
     mark_scene_saved();
     remember_current_scene();

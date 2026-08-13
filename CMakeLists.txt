@@ -4,12 +4,24 @@ if(POLICY CMP0207)
     cmake_policy(SET CMP0207 NEW)
 endif()
 
-project(NexusEngine LANGUAGES CXX)
+project(NexusEngine VERSION 0.1.0 LANGUAGES CXX)
+
+configure_file(
+    "${CMAKE_SOURCE_DIR}/cmake/BuildVersion.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/BuildVersion.h"
+    @ONLY)
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 include(CTest)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(MSVC)
+    # Visual Studio may compile several translation units from one target in
+    # parallel even when the outer build uses -j 1. Serialize access to each
+    # target's program database to avoid intermittent C1041 failures.
+    add_compile_options(/utf-8 /FS)
+endif()
 
 find_package(Vulkan REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
@@ -18,6 +30,7 @@ find_package(spdlog CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(imguizmo CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(minizip CONFIG REQUIRED)
 find_package(assimp CONFIG REQUIRED)
 find_package(meshoptimizer CONFIG REQUIRED)
 find_package(Threads REQUIRED)
@@ -74,6 +87,12 @@ set(NEXUS_CORE_SOURCES
     src/core/ProjectDescriptor.h
     src/core/ProjectDescriptor.cpp
     src/core/EngineVersionCompatibility.h
+    src/core/EditorStartupValidator.h
+    src/core/EditorStartupValidator.cpp
+    src/hub/EditorManifest.h
+    src/hub/EditorManifest.cpp
+    src/hub/EditorInstallation.h
+    src/hub/EditorInstallation.cpp
     src/core/ProjectLoader.h
     src/core/ProjectLoader.cpp
     src/core/ProjectCreationService.h
@@ -84,6 +103,8 @@ set(NEXUS_CORE_SOURCES
     src/core/EditorStartupProjectSelector.cpp
     src/core/EditorUserDataContext.h
     src/core/EditorUserDataContext.cpp
+    src/core/HubUserDataContext.h
+    src/core/HubUserDataContext.cpp
     src/core/RecentProjectsStore.h
     src/core/RecentProjectsStore.cpp
     src/Camera.h
@@ -111,6 +132,17 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorInspectorModel.cpp
     src/editor/EditorTransformEditTransaction.h
     src/editor/EditorTransformEditTransaction.cpp
+    src/editor/IEditorCommand.h
+    src/editor/EditorCommandStack.h
+    src/editor/EditorCommandStack.cpp
+    src/editor/EditorTransaction.h
+    src/editor/EditorTransaction.cpp
+    src/editor/TransformCommand.h
+    src/editor/TransformCommand.cpp
+    src/editor/GameObjectPropertyCommands.h
+    src/editor/GameObjectPropertyCommands.cpp
+    src/editor/CreateGameObjectCommand.h
+    src/editor/CreateGameObjectCommand.cpp
     src/editor/ScenePickingPolicy.h
     src/editor/EditorTaskViewModel.h
     src/editor/EditorTaskViewModel.cpp
@@ -372,6 +404,8 @@ set(NEXUS_HUB_CORE_SOURCES
     src/core/ProjectCreationService.cpp
     src/core/EditorUserDataContext.h
     src/core/EditorUserDataContext.cpp
+    src/core/HubUserDataContext.h
+    src/core/HubUserDataContext.cpp
     src/core/RecentProjectsStore.h
     src/core/RecentProjectsStore.cpp
 )
@@ -380,6 +414,22 @@ add_executable(NexusHub
     src/hub/main.cpp
     src/hub/HubRuntimeContext.h
     src/hub/HubRuntimeContext.cpp
+    src/hub/EditorInstallation.h
+    src/hub/EditorInstallation.cpp
+    src/hub/EditorInstallationRegistry.h
+    src/hub/EditorInstallationRegistry.cpp
+    src/hub/EditorInstallationScanner.h
+    src/hub/EditorInstallationScanner.cpp
+    src/hub/EditorManifest.h
+    src/hub/EditorManifest.cpp
+    src/hub/EditorDistributionPackage.h
+    src/hub/EditorDistributionPackage.cpp
+    src/hub/EditorInstallationService.h
+    src/hub/EditorInstallationService.cpp
+    src/hub/EditorVersionResolver.h
+    src/hub/EditorVersionResolver.cpp
+    src/hub/EditorUninstallService.h
+    src/hub/EditorUninstallService.cpp
     src/hub/ProjectTemplateCatalog.h
     src/hub/ProjectTemplateCatalog.cpp
     src/hub/HubApplication.h
@@ -402,6 +452,8 @@ add_executable(NexusHub
     src/hub/HubErrorPresenter.cpp
     src/hub/HubTheme.h
     src/hub/HubTheme.cpp
+    src/hub/HubLocalization.h
+    src/hub/HubLocalization.cpp
     src/hub/HubPlatform.h
     src/hub/HubPlatform.cpp
     src/hub/HubPlatformShell.h
@@ -419,6 +471,8 @@ target_link_libraries(NexusHub
         spdlog::spdlog
         imgui::imgui
         nlohmann_json::nlohmann_json
+        $<IF:$<TARGET_EXISTS:MINIZIP::minizip>,MINIZIP::minizip,MINIZIP::minizipstatic>
+        bcrypt
 )
 if(WIN32)
     target_link_libraries(NexusHub PRIVATE comdlg32 shell32)
@@ -426,9 +480,10 @@ endif()
 
 target_compile_definitions(NexusHub
     PRIVATE
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_EDITOR_EXECUTABLE="$<TARGET_FILE:NexusEditor>">
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:NEXUS_DEVELOPMENT_EDITOR_EXECUTABLE="$<TARGET_FILE:NexusEditor>">
+        NEXUS_DEVELOPMENT_BUILD_TYPE="$<CONFIG>"
 )
 
 set_property(TARGET NexusHub
@@ -468,8 +523,12 @@ set_property(TARGET NexusEditor
 # Portable Windows distribution. The installed editor resolves all writable
 # and read-only runtime paths relative to NexusEditor.exe.
 if(MSVC)
-    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION ".")
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "Hub")
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT Hub)
     include(InstallRequiredSystemLibraries)
+    install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+        DESTINATION "Editors/${PROJECT_VERSION}"
+        COMPONENT Editor)
 endif()
 
 install(CODE [[
@@ -479,58 +538,235 @@ install(CODE [[
 ]])
 
 if(WIN32)
-    install(TARGETS NexusEditor NexusHub
+    install(TARGETS NexusHub
         RUNTIME_DEPENDENCIES
             PRE_EXCLUDE_REGEXES
                 "api-ms-.*"
                 "ext-ms-.*"
             POST_EXCLUDE_REGEXES
                 ".*[\\/]system32[\\/].*"
-        RUNTIME DESTINATION .
+        RUNTIME DESTINATION Hub
+        COMPONENT Hub
+    )
+    install(TARGETS NexusEditor
+        RUNTIME_DEPENDENCIES
+            PRE_EXCLUDE_REGEXES
+                "api-ms-.*"
+                "ext-ms-.*"
+            POST_EXCLUDE_REGEXES
+                ".*[\\/]system32[\\/].*"
+        RUNTIME DESTINATION "Editors/${PROJECT_VERSION}"
+        COMPONENT Editor
     )
 else()
-    install(TARGETS NexusEditor NexusHub
-        RUNTIME DESTINATION bin
-    )
+    install(TARGETS NexusHub RUNTIME DESTINATION Hub COMPONENT Hub)
+    install(TARGETS NexusEditor
+        RUNTIME DESTINATION "Editors/${PROJECT_VERSION}"
+        COMPONENT Editor)
 endif()
 install(DIRECTORY "${SHADER_BINARY_DIR}/"
-    DESTINATION shaders
+    DESTINATION "Editors/${PROJECT_VERSION}/shaders"
+    COMPONENT Editor
     FILES_MATCHING PATTERN "*.spv"
 )
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/"
-    DESTINATION assets/editor
+    DESTINATION "Editors/${PROJECT_VERSION}/assets/editor"
+    COMPONENT Editor
 )
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/Templates/"
-    DESTINATION Templates
+    DESTINATION "Editors/${PROJECT_VERSION}/Templates"
+    COMPONENT Editor
 )
-install(FILES "${CMAKE_SOURCE_DIR}/packaging/README-Windows.txt"
+execute_process(
+    COMMAND git rev-parse --short=12 HEAD
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    OUTPUT_VARIABLE NEXUS_BUILD_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(NOT NEXUS_BUILD_COMMIT)
+    set(NEXUS_BUILD_COMMIT "unknown")
+endif()
+configure_file(
+    "${CMAKE_SOURCE_DIR}/cmake/EditorManifest.json.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/EditorManifest.generated.json"
+    @ONLY)
+file(GENERATE
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/EditorManifest.json"
+    INPUT "${CMAKE_CURRENT_BINARY_DIR}/EditorManifest.generated.json")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/.nexus-editor-complete"
+    "NexusEditor ${PROJECT_VERSION} installation complete\n")
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/EditorManifest.json"
+    "${CMAKE_CURRENT_BINARY_DIR}/.nexus-editor-complete"
+    DESTINATION "Editors/${PROJECT_VERSION}"
+    COMPONENT Editor)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/fonts/"
+    DESTINATION "Hub/Resources/fonts"
+    COMPONENT Hub
+)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/icons/"
+    DESTINATION "Hub/Resources/icons"
+    COMPONENT Hub
+)
+configure_file(
+    "${CMAKE_SOURCE_DIR}/packaging/README-Windows.txt"
+    "${CMAKE_CURRENT_BINARY_DIR}/README-Windows.txt"
+    @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/README-Windows.txt"
     DESTINATION .
+    COMPONENT Hub
 )
 
 configure_file(
-    "${CMAKE_SOURCE_DIR}/cmake/VerifyInstalledLayout.cmake.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/VerifyInstalledLayout.cmake"
+    "${CMAKE_SOURCE_DIR}/cmake/VerifyHubPackage.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/VerifyHubPackage.cmake"
+    @ONLY
+)
+configure_file(
+    "${CMAKE_SOURCE_DIR}/cmake/VerifyEditorPackage.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/VerifyEditorPackage.cmake"
     @ONLY
 )
 if(WIN32)
-    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/VerifyInstalledLayout.cmake")
+    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/VerifyHubPackage.cmake"
+        COMPONENT Hub)
+    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/VerifyEditorPackage.cmake"
+        COMPONENT Editor)
 endif()
 
 set(CPACK_GENERATOR "ZIP")
-set(CPACK_PACKAGE_NAME "NexusEditor")
-set(CPACK_PACKAGE_VERSION "0.1.0")
-set(CPACK_PACKAGE_FILE_NAME
-    "NexusEditor-${CPACK_PACKAGE_VERSION}-windows-x64")
+set(CPACK_PACKAGE_NAME "NexusEngine")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
+set(CPACK_COMPONENTS_GROUPING IGNORE)
+set(CPACK_COMPONENTS_ALL Hub Editor)
+set(CPACK_ARCHIVE_HUB_FILE_NAME
+    "NexusHub-${CPACK_PACKAGE_VERSION}-windows-x64")
+set(CPACK_ARCHIVE_EDITOR_FILE_NAME
+    "NexusEditor-${CPACK_PACKAGE_VERSION}-windows-x64")
 include(CPack)
 
+configure_file(
+    "${CMAKE_SOURCE_DIR}/cmake/BuildEditorDistribution.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/BuildEditorDistribution.cmake"
+    @ONLY)
+add_custom_target(NexusEditorDistributionPackage
+    COMMAND "${CMAKE_COMMAND}" -DNEXUS_CONFIG=$<CONFIG>
+        -P "${CMAKE_CURRENT_BINARY_DIR}/BuildEditorDistribution.cmake"
+    DEPENDS NexusEditor CompileShaders
+    COMMENT "Building validated Nexus Editor distribution ZIP"
+    VERBATIM)
+
 if(BUILD_TESTING)
+    add_executable(NexusEditorStartupValidatorTests
+        tests/core/EditorStartupValidatorTests.cpp
+        src/core/EditorStartupValidator.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/hub/EditorManifest.cpp
+        src/hub/EditorInstallation.cpp)
+    target_link_libraries(NexusEditorStartupValidatorTests PRIVATE
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusEditorStartupValidatorTests
+        COMMAND NexusEditorStartupValidatorTests)
+
+    add_executable(NexusBuildVersionTests tests/core/BuildVersionTests.cpp)
+    add_test(NAME NexusBuildVersionTests COMMAND NexusBuildVersionTests)
+
+    add_executable(NexusEditorInstallationTests
+        tests/hub/EditorInstallationTests.cpp
+        src/hub/EditorInstallation.cpp)
+    add_test(NAME NexusEditorInstallationTests
+        COMMAND NexusEditorInstallationTests)
+
+    add_executable(NexusEditorInstallationRegistryTests
+        tests/hub/EditorInstallationRegistryTests.cpp
+        src/hub/EditorInstallation.cpp
+        src/hub/EditorInstallationRegistry.cpp
+        src/core/EditorUserDataContext.cpp
+        src/core/HubUserDataContext.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/ProjectContext.cpp)
+    target_link_libraries(NexusEditorInstallationRegistryTests PRIVATE
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusEditorInstallationRegistryTests
+        COMMAND NexusEditorInstallationRegistryTests)
+
+    add_executable(NexusEditorInstallationScannerTests
+        tests/hub/EditorInstallationScannerTests.cpp
+        src/hub/EditorInstallation.cpp
+        src/hub/EditorInstallationScanner.cpp
+        src/hub/EditorManifest.cpp
+        src/hub/EditorVersionResolver.cpp
+        src/hub/EditorUninstallService.cpp
+        src/hub/EditorInstallationRegistry.cpp
+        src/core/EditorUserDataContext.cpp
+        src/core/HubUserDataContext.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/ProjectContext.cpp)
+    target_link_libraries(NexusEditorInstallationScannerTests PRIVATE
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusEditorInstallationScannerTests
+        COMMAND NexusEditorInstallationScannerTests)
+
+    add_executable(NexusEditorManifestTests
+        tests/hub/EditorManifestTests.cpp
+        src/hub/EditorManifest.cpp
+        src/hub/EditorInstallation.cpp)
+    target_link_libraries(NexusEditorManifestTests PRIVATE
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusEditorManifestTests COMMAND NexusEditorManifestTests)
+
+    add_executable(NexusEditorVersionResolverTests
+        tests/hub/EditorVersionResolverTests.cpp
+        src/hub/EditorVersionResolver.cpp
+        src/hub/EditorInstallation.cpp
+        src/hub/EditorInstallationRegistry.cpp
+        src/core/HubUserDataContext.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/ProjectContext.cpp)
+    target_link_libraries(NexusEditorVersionResolverTests PRIVATE
+        nlohmann_json::nlohmann_json)
+    add_test(NAME NexusEditorVersionResolverTests
+        COMMAND NexusEditorVersionResolverTests)
+
+    add_executable(NexusEditorUninstallServiceTests
+        tests/hub/EditorUninstallServiceTests.cpp
+        src/hub/EditorUninstallService.cpp)
+    add_test(NAME NexusEditorUninstallServiceTests
+        COMMAND NexusEditorUninstallServiceTests)
+
+    add_executable(NexusEditorDistributionPackageTests
+        tests/hub/EditorDistributionPackageTests.cpp
+        src/hub/EditorDistributionPackage.cpp
+        src/hub/EditorInstallationService.cpp
+        src/hub/EditorInstallationRegistry.cpp
+        src/hub/EditorManifest.cpp
+        src/hub/EditorInstallation.cpp
+        src/core/HubUserDataContext.cpp
+        src/core/EditorUserDataContext.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/ProjectContext.cpp)
+    target_link_libraries(NexusEditorDistributionPackageTests PRIVATE
+        nlohmann_json::nlohmann_json
+        $<IF:$<TARGET_EXISTS:MINIZIP::minizip>,MINIZIP::minizip,MINIZIP::minizipstatic>
+        bcrypt)
+    add_test(NAME NexusEditorDistributionPackageTests
+        COMMAND NexusEditorDistributionPackageTests)
+
+    add_executable(NexusHubLocalizationTests
+        tests/hub/HubLocalizationTests.cpp
+        src/hub/HubLocalization.cpp)
+    add_test(NAME NexusHubLocalizationTests COMMAND NexusHubLocalizationTests)
+
     add_executable(NexusHubRuntimeContextTests
         tests/hub/HubRuntimeContextTests.cpp
         src/hub/HubRuntimeContext.cpp
+        src/hub/EditorInstallation.cpp
         src/hub/ProjectTemplateCatalog.cpp
         src/core/EditorRuntimeContext.cpp
-        src/core/EditorUserDataContext.cpp)
+        src/core/EditorUserDataContext.cpp
+        src/core/HubUserDataContext.cpp)
     target_link_libraries(NexusHubRuntimeContextTests PRIVATE
         nlohmann_json::nlohmann_json)
     add_test(NAME NexusHubRuntimeContextTests
@@ -548,11 +784,20 @@ if(BUILD_TESTING)
         src/hub/HubTaskQueue.cpp
         src/hub/HubErrorPresenter.cpp
         src/hub/HubRuntimeContext.cpp
+        src/hub/EditorInstallation.cpp
+        src/hub/EditorInstallationRegistry.cpp
+        src/hub/EditorInstallationScanner.cpp
+        src/hub/EditorManifest.cpp
+        src/hub/EditorDistributionPackage.cpp
+        src/hub/EditorInstallationService.cpp
+        src/hub/EditorVersionResolver.cpp
+        src/hub/EditorUninstallService.cpp
         src/hub/ProjectTemplateCatalog.cpp
         src/hub/HubPlatformShell.cpp
         src/core/Log.cpp
         src/core/EditorRuntimeContext.cpp
         src/core/EditorUserDataContext.cpp
+        src/core/HubUserDataContext.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp
@@ -560,13 +805,16 @@ if(BUILD_TESTING)
         src/core/RecentProjectsStore.cpp)
     target_link_libraries(NexusHubApplicationTests PRIVATE
         spdlog::spdlog
-        nlohmann_json::nlohmann_json)
+        nlohmann_json::nlohmann_json
+        $<IF:$<TARGET_EXISTS:MINIZIP::minizip>,MINIZIP::minizip,MINIZIP::minizipstatic>
+        bcrypt)
     add_test(NAME NexusHubApplicationTests
         COMMAND NexusHubApplicationTests)
 
     add_executable(NexusEditorLaunchServiceTests
         tests/hub/EditorLaunchServiceTests.cpp
         src/hub/EditorLaunchService.cpp
+        src/hub/EditorInstallation.cpp
         src/core/ProjectContext.cpp)
     add_test(NAME NexusEditorLaunchServiceTests
         COMMAND NexusEditorLaunchServiceTests)
@@ -580,6 +828,7 @@ if(BUILD_TESTING)
         tests/hub/HubErrorPresenterTests.cpp
         src/hub/HubErrorPresenter.cpp
         src/hub/EditorLaunchService.cpp
+        src/hub/EditorInstallation.cpp
         src/core/ProjectLoader.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectContext.cpp
@@ -671,6 +920,48 @@ if(BUILD_TESTING)
         spdlog::spdlog)
     add_test(NAME NexusHubEndToEndTests COMMAND NexusHubEndToEndTests)
 
+    add_executable(NexusHubMultiEditorIsolationTests
+        tests/hub/HubMultiEditorIsolationTests.cpp
+        src/hub/EditorInstallation.cpp
+        src/hub/EditorInstallationRegistry.cpp
+        src/hub/EditorInstallationScanner.cpp
+        src/hub/EditorManifest.cpp
+        src/hub/EditorVersionResolver.cpp
+        src/hub/EditorLaunchService.cpp
+        src/hub/EditorUninstallService.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/EditorUserDataContext.cpp
+        src/core/HubUserDataContext.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp
+        src/core/Log.cpp)
+    target_link_libraries(NexusHubMultiEditorIsolationTests PRIVATE
+        nlohmann_json::nlohmann_json spdlog::spdlog)
+    add_test(NAME NexusHubMultiEditorIsolationTests
+        COMMAND NexusHubMultiEditorIsolationTests)
+
+    add_executable(NexusFormalInstallationLayoutEndToEndTests
+        tests/hub/FormalInstallationLayoutEndToEndTests.cpp
+        src/hub/HubRuntimeContext.cpp
+        src/hub/EditorInstallation.cpp
+        src/hub/EditorInstallationRegistry.cpp
+        src/hub/EditorInstallationScanner.cpp
+        src/hub/EditorManifest.cpp
+        src/hub/EditorLaunchService.cpp
+        src/core/EditorRuntimeContext.cpp
+        src/core/EditorUserDataContext.cpp
+        src/core/HubUserDataContext.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/core/ProjectLoader.cpp
+        src/core/ProjectCreationService.cpp
+        src/core/Log.cpp)
+    target_link_libraries(NexusFormalInstallationLayoutEndToEndTests PRIVATE
+        nlohmann_json::nlohmann_json spdlog::spdlog)
+    add_test(NAME NexusFormalInstallationLayoutEndToEndTests
+        COMMAND NexusFormalInstallationLayoutEndToEndTests)
+
     add_executable(NexusProjectValidationJobTests
         tests/hub/ProjectValidationJobTests.cpp
         src/hub/ProjectValidationJob.cpp
@@ -738,6 +1029,12 @@ if(BUILD_TESTING)
     add_test(NAME NexusEditorUserDataContextTests
         COMMAND NexusEditorUserDataContextTests)
 
+    add_executable(NexusHubUserDataContextTests
+        tests/core/HubUserDataContextTests.cpp
+        src/core/HubUserDataContext.cpp)
+    add_test(NAME NexusHubUserDataContextTests
+        COMMAND NexusHubUserDataContextTests)
+
     add_executable(NexusRecentProjectsStoreTests
         tests/core/RecentProjectsStoreTests.cpp
         src/core/Log.cpp
@@ -756,6 +1053,7 @@ if(BUILD_TESTING)
         src/core/ProjectContext.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp
+        src/core/ProjectSettingsService.cpp
         src/editor/EditorSceneSession.cpp
         src/assets/MaterialAssetSerializer.cpp
         src/assets/registry/AssetRegistryEntry.cpp
@@ -879,6 +1177,68 @@ if(BUILD_TESTING)
     add_test(
         NAME NexusEditorTransformEditTransactionTests
         COMMAND NexusEditorTransformEditTransactionTests)
+
+    add_executable(NexusEditorCommandStackTests
+        tests/editor/EditorCommandStackTests.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/EditorTransaction.cpp
+    )
+    target_include_directories(
+        NexusEditorCommandStackTests PRIVATE src)
+    add_test(
+        NAME NexusEditorCommandStackTests
+        COMMAND NexusEditorCommandStackTests)
+
+    add_executable(NexusTransformInspectorCommandTests
+        tests/editor/TransformInspectorCommandTests.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/EditorTransaction.cpp
+        src/editor/TransformCommand.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+    )
+    target_include_directories(
+        NexusTransformInspectorCommandTests PRIVATE src)
+    target_link_libraries(
+        NexusTransformInspectorCommandTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusTransformInspectorCommandTests
+        COMMAND NexusTransformInspectorCommandTests)
+
+    add_executable(NexusGameObjectPropertyCommandTests
+        tests/editor/GameObjectPropertyCommandTests.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/EditorTransaction.cpp
+        src/editor/GameObjectPropertyCommands.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/GameObject.cpp
+        src/scene/Transform.cpp
+        src/scene/TransformComponent.cpp
+        src/scene/GameObjectHierarchy.cpp
+        src/scene/GameObjectContainer.cpp
+    )
+    target_include_directories(
+        NexusGameObjectPropertyCommandTests PRIVATE src)
+    target_link_libraries(
+        NexusGameObjectPropertyCommandTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusGameObjectPropertyCommandTests
+        COMMAND NexusGameObjectPropertyCommandTests)
+
+    add_executable(NexusCreateGameObjectCommandTests
+        tests/editor/CreateGameObjectCommandTests.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/CreateGameObjectCommand.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+    )
+    target_include_directories(
+        NexusCreateGameObjectCommandTests PRIVATE src)
+    target_link_libraries(
+        NexusCreateGameObjectCommandTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusCreateGameObjectCommandTests
+        COMMAND NexusCreateGameObjectCommandTests)
 
     add_executable(NexusScenePickingPolicyTests
         tests/editor/ScenePickingPolicyTests.cpp)

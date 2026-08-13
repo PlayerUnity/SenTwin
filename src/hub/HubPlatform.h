@@ -5,6 +5,7 @@
 #include "HubPlatformShell.h"
 #include "HubTaskQueue.h"
 #include "HubErrorPresenter.h"
+#include "EditorInstallation.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -31,6 +32,21 @@ struct HubUiNotice {
     std::string message;
 };
 
+struct HubEditorInstallationViewModel {
+    std::string editor_id;
+    std::string version;
+    std::string platform;
+    std::string architecture;
+    std::filesystem::path installation_root;
+    uintmax_t installed_bytes = 0;
+    EditorInstallationValidationState validation_state =
+        EditorInstallationValidationState::Unchecked;
+    std::string error_message;
+    std::string build_type;
+    bool development_candidate = false;
+    bool managed_installation = false;
+};
+
 struct HubCreateProjectViewModel {
     bool visible = false;
     std::string template_name = "Empty";
@@ -44,6 +60,8 @@ struct HubCreateProjectViewModel {
     std::string task_state;
     float task_progress = 0.0f;
     bool launch_editor_after_create = true;
+    std::string editor_installation_id;
+    std::vector<HubEditorInstallationViewModel> available_editors;
 };
 
 struct HubLocateProjectMismatchViewModel {
@@ -70,6 +88,21 @@ struct HubEngineVersionWarningViewModel {
     std::string reason;
 };
 
+struct HubMissingEditorViewModel {
+    bool visible = false;
+    std::string project_name;
+    std::string required_version;
+    std::vector<std::string> installed_versions;
+    std::string reason;
+};
+
+struct HubEditorVersionConflictViewModel {
+    bool visible = false;
+    std::string version;
+    std::filesystem::path existing_path;
+    std::filesystem::path candidate_path;
+};
+
 struct HubUiFrame {
     const std::vector<HubProjectViewModel>* projects = nullptr;
     const std::vector<HubUiNotice>* notices = nullptr;
@@ -90,6 +123,14 @@ struct HubUiFrame {
     HubLocateProjectMismatchViewModel locate_mismatch;
     HubEditorAlreadyRunningViewModel editor_already_running;
     HubEngineVersionWarningViewModel engine_version_warning;
+    HubMissingEditorViewModel missing_editor;
+    const std::vector<HubEditorInstallationViewModel>* editor_installations = nullptr;
+    std::string selected_editor_installation_id;
+    HubEditorVersionConflictViewModel editor_version_conflict;
+    std::filesystem::path editors_root;
+    std::filesystem::path editor_registry_file;
+    bool automatic_editor_scan = true;
+    bool development_editor_available = false;
 };
 
 struct HubUiActions {
@@ -113,6 +154,8 @@ struct HubUiActions {
     bool create_project_requested = false;
     std::optional<std::string> create_project_name;
     std::optional<std::string> create_project_template;
+    std::optional<std::string> create_project_editor_installation_id;
+    bool open_installs_page_requested = false;
     std::optional<bool> launch_editor_after_create;
     bool add_located_as_new_requested = false;
     bool cancel_locate_mismatch_requested = false;
@@ -123,6 +166,23 @@ struct HubUiActions {
     bool cancel_version_warning_requested = false;
     std::optional<std::string> language;
     std::optional<bool> dark_theme;
+    std::optional<bool> automatic_editor_scan;
+    bool rescan_editors_requested = false;
+    bool open_editors_root_requested = false;
+    std::optional<std::string> selected_editor_installation_id;
+    std::optional<std::string> show_editor_installation_id;
+    std::optional<std::string> copy_editor_installation_path_id;
+    std::optional<std::string> remove_editor_installation_id;
+    std::optional<std::string> register_development_editor_installation_id;
+    std::optional<std::string> uninstall_editor_installation_id;
+    bool locate_editor_requested = false;
+    bool install_editor_package_requested = false;
+    bool replace_editor_version_requested = false;
+    bool keep_both_editor_versions_requested = false;
+    bool cancel_editor_version_conflict_requested = false;
+    bool missing_editor_go_to_installs_requested = false;
+    bool missing_editor_locate_requested = false;
+    bool missing_editor_cancel_requested = false;
 };
 
 class IHubPlatform {
@@ -151,6 +211,10 @@ public:
         std::string* error) = 0;
     virtual std::optional<std::filesystem::path> choose_directory(
         std::string* error) = 0;
+    virtual std::optional<std::filesystem::path> choose_editor_directory(
+        std::string* error) { return std::nullopt; }
+    virtual std::optional<std::filesystem::path> choose_editor_package(
+        std::string* error) { return std::nullopt; }
 };
 
 class GlfwHubPlatform final : public IHubPlatform {
@@ -177,6 +241,10 @@ public:
     std::optional<std::filesystem::path> choose_project_file(
         std::string* error) override;
     std::optional<std::filesystem::path> choose_directory(
+        std::string* error) override;
+    std::optional<std::filesystem::path> choose_editor_directory(
+        std::string* error) override;
+    std::optional<std::filesystem::path> choose_editor_package(
         std::string* error) override;
 
 private:

@@ -370,7 +370,15 @@ ProjectCreationResult ProjectCreationService::validate_request(
     }
 
     ProjectDescriptor descriptor;
-    descriptor.engine_version = std::string(current_editor_version());
+    descriptor.engine_version = request.editor_version.empty()
+        ? std::string(current_editor_version())
+        : request.editor_version;
+    if (!is_valid_semantic_version(descriptor.engine_version)) {
+        return failure(ProjectCreationError::ProjectValidationFailed,
+            ProjectCreationStage::WriteDescriptor,
+            "Selected EditorVersion is not a valid semantic version",
+            project_root);
+    }
     descriptor.project_name = name;
     descriptor.project_uuid = uuid;
     ProjectCreationResult result;

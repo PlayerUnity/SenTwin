@@ -8,21 +8,91 @@
 #include <nlohmann/json.hpp>
 
 namespace nexus::hub {
+namespace {
+
+const char* platform_name(EditorPlatform value) {
+    switch (value) {
+    case EditorPlatform::Windows: return "Windows";
+    case EditorPlatform::Linux: return "Linux";
+    default: return "Unknown";
+    }
+}
+
+const char* architecture_name(EditorArchitecture value) {
+    switch (value) {
+    case EditorArchitecture::X64: return "x64";
+    case EditorArchitecture::Arm64: return "arm64";
+    default: return "Unknown";
+    }
+}
+
+uintmax_t directory_size(const std::filesystem::path& root) {
+    std::error_code error;
+    uintmax_t result = 0;
+    for (std::filesystem::recursive_directory_iterator iterator(
+             root, std::filesystem::directory_options::skip_permission_denied,
+             error), end;
+         !error && iterator != end; iterator.increment(error)) {
+        if (iterator->is_regular_file(error)) {
+            const auto size = iterator->file_size(error);
+            if (!error) result += size;
+            error.clear();
+        }
+    }
+    return result;
+}
+
+} // namespace
 
 HubApplication::HubApplication(
     HubApplicationOptions options, IHubPlatform& platform)
     : options_(std::move(options)), platform_(platform) {}
+
+const EditorInstallation* HubApplication::find_editor_installation(
+    std::string_view editor_id) const {
+    return editor_registry_.find_by_id(editor_id);
+}
+
+void HubApplication::rebuild_editor_installation_view_models() {
+    editor_installation_views_.clear();
+    editor_installation_views_.reserve(editor_registry_.list().size());
+    for (const auto& editor : editor_registry_.list()) {
+        editor_installation_views_.push_back({
+            editor.editor_id.value,
+            editor.editor_version,
+            platform_name(editor.platform),
+            architecture_name(editor.architecture),
+            editor.installation_root,
+            directory_size(editor.installation_root),
+            editor.validation_state,
+            editor.error_message,
+            editor.build_type,
+            editor.development_candidate});
+        editor_installation_views_.back().managed_installation =
+            editor.managed_installation;
+    }
+    create_project_.available_editors.clear();
+    for (const auto& editor : editor_installation_views_)
+        if (editor.validation_state == EditorInstallationValidationState::Valid)
+            create_project_.available_editors.push_back(editor);
+}
 
 int HubApplication::run() {
     try {
         runtime_context_ = HubRuntimeContext::discover(
             options_.hub_executable, options_.user_data,
             options_.development_root, options_.development_shader_root,
-            options_.development_editor_executable);
+            options_.development_editor_executable,
+            options_.development_build_type);
         std::string error;
-        if (!runtime_context_.user_data.valid(nullptr, nullptr, &error) ||
+        if (!runtime_context_.user_data.valid(&error) ||
             !runtime_context_.user_data.ensure_writable_directories(&error))
             return fail("Cannot initialize Nexus Hub user data: " + error, 1);
+        const auto legacy_editor_data =
+            runtime_context_.user_data.root.parent_path() / "Editor";
+        if (!runtime_context_.user_data.migrate_recognized_legacy_files(
+                legacy_editor_data, &error))
+            return fail("Cannot migrate Nexus Hub user data: " + error, 1);
         std::error_code directory_error;
         std::filesystem::create_directories(
             runtime_context_.hub_logs_root, directory_error);
@@ -38,8 +108,41 @@ int HubApplication::run() {
             !runtime_context_.ensure_writable_directories(&error))
             return fail("Cannot initialize Nexus Hub runtime: " + error, 1);
 
+        settings_ = load_settings();
+
+        auto registry_load = EditorInstallationRegistry::load(
+            runtime_context_.editor_installation_registry_file);
+        editor_registry_ = std::move(registry_load.registry);
+        if (settings_.automatic_editor_scan) {
+            const auto scanned = EditorInstallationScanner::scan(
+                runtime_context_.editors_root);
+            reconcile_editor_installations(editor_registry_, scanned);
+        }
+        if (runtime_context_.development_editor_candidate) {
+            const auto& development = *runtime_context_.development_editor_candidate;
+            if (!editor_registry_.find_by_id(development.editor_id.value) &&
+                !editor_registry_.find_by_path(development.installation_root))
+                editor_registry_.register_installation(development);
+        }
+        editor_registry_.save();
+        const auto selected = std::find_if(editor_registry_.list().begin(),
+            editor_registry_.list().end(), [&](const auto& installation) {
+                return installation.validation_state ==
+                    EditorInstallationValidationState::Valid;
+            });
+        if (selected != editor_registry_.list().end()) {
+            selected_editor_ = *selected;
+            selected_editor_installation_id_ = selected->editor_id.value;
+            selected_editor_runtime_ = core::EditorRuntimeContext::discover(
+                selected->editor_executable, options_.development_root,
+                options_.development_shader_root);
+            runtime_context_.project_template_catalog_root =
+                selected_editor_runtime_.template_root;
+        }
+        rebuild_editor_installation_view_models();
+
         const auto recent_result = project_controller_.load(
-            runtime_context_.recent_projects_file);
+            runtime_context_.user_data.recent_projects_file);
         if (recent_result.damaged) {
             NEXUS_WARN(
                 "Hub.RecentProjects: damaged configuration ignored: {}",
@@ -51,21 +154,21 @@ int HubApplication::run() {
         }
         NEXUS_INFO("Hub.RecentProjects: loaded count={} file='{}'",
             project_controller_.projects().size(),
-            core::path_to_utf8(runtime_context_.recent_projects_file));
+            core::path_to_utf8(runtime_context_.user_data.recent_projects_file));
 
-        settings_ = load_settings();
         if (!platform_.create_window(settings_.width, settings_.height, &error))
             return fail("Cannot create Nexus Hub window: " + error, 2);
         window_created_ = true;
         HubUiInitialization ui_initialization;
         ui_initialization.font_file =
-            runtime_context_.editor.font_root / "Inter-Regular.otf";
+            runtime_context_.hub_resources_root / "fonts" / "Inter-Regular.otf";
         ui_initialization.dark_theme = settings_.dark_theme;
         if (!platform_.initialize_ui(ui_initialization, &error))
             return fail("Cannot initialize Nexus Hub UI: " + error, 3);
         ui_initialized_ = true;
 
-        const auto template_root = runtime_context_.editor.template_root;
+        const auto template_root = runtime_context_.project_template_catalog_root;
+        project_templates_ = ProjectTemplateCatalog::scan(template_root);
         task_queue_.submit(HubTaskType::TemplateScan,
             "Scan Project templates", true,
             [template_root](HubTaskContext& context) {
@@ -88,7 +191,7 @@ int HubApplication::run() {
         NEXUS_INFO(
             "Hub.Startup: ready recentProjects={} templates={}",
             project_controller_.projects().size(),
-            runtime_context_.project_templates.size());
+            project_templates_.size());
         while (!platform_.should_close()) {
             platform_.process_events();
             process_project_operations();
@@ -100,21 +203,32 @@ int HubApplication::run() {
             frame.selected_project_uuid =
                 project_controller_.selected_project_uuid();
             frame.search_query = project_controller_.search_query();
-            frame.hub_version = "0.1.0";
+            frame.hub_version = core::current_hub_version();
             frame.language = settings_.language;
             frame.dark_theme = settings_.dark_theme;
-            frame.editor_executable =
-                runtime_context_.nexus_editor_executable;
+            frame.editor_executable = selected_editor_
+                ? selected_editor_->editor_executable : std::filesystem::path{};
             frame.current_log_file = Log::trace_log_path();
             const auto task_snapshot = task_queue_.snapshot();
             frame.active_task_count = task_queue_.active_count();
             frame.tasks = &task_snapshot;
             frame.status_text = status_text_;
             frame.create_project = create_project_;
-            frame.project_templates = &runtime_context_.project_templates;
+            frame.project_templates = &project_templates_;
             frame.locate_mismatch = locate_mismatch_;
             frame.editor_already_running = editor_already_running_;
             frame.engine_version_warning = engine_version_warning_;
+            frame.missing_editor = missing_editor_;
+            frame.editor_installations = &editor_installation_views_;
+            frame.selected_editor_installation_id =
+                selected_editor_installation_id_;
+            frame.editor_version_conflict = editor_version_conflict_;
+            frame.editors_root = runtime_context_.editors_root;
+            frame.editor_registry_file =
+                runtime_context_.editor_installation_registry_file;
+            frame.automatic_editor_scan = settings_.automatic_editor_scan;
+            frame.development_editor_available =
+                runtime_context_.development_editor_candidate.has_value();
             handle_ui_actions(platform_.render_ui(frame));
         }
 
@@ -123,6 +237,7 @@ int HubApplication::run() {
             final_settings.width, final_settings.height);
         final_settings.language = settings_.language;
         final_settings.dark_theme = settings_.dark_theme;
+        final_settings.automatic_editor_scan = settings_.automatic_editor_scan;
         safe_shutdown();
         if (!save_settings(final_settings, &error))
             NEXUS_WARN("Hub.Settings: save failed: {}", error);
@@ -147,6 +262,8 @@ HubApplication::WindowSettings HubApplication::load_settings() const {
         settings.height = document.value("WindowHeight", settings.height);
         settings.language = document.value("Language", settings.language);
         settings.dark_theme = document.value("DarkTheme", settings.dark_theme);
+        settings.automatic_editor_scan = document.value(
+            "AutomaticEditorScan", settings.automatic_editor_scan);
         if (settings.language != "zh" && settings.language != "en")
             settings.language = "zh";
         if (settings.width < 640 || settings.height < 400)
@@ -168,7 +285,8 @@ bool HubApplication::save_settings(
             {"WindowWidth", settings.width},
             {"WindowHeight", settings.height},
             {"Language", settings.language},
-            {"DarkTheme", settings.dark_theme}};
+            {"DarkTheme", settings.dark_theme},
+            {"AutomaticEditorScan", settings.automatic_editor_scan}};
         {
             std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
             if (!stream) throw std::runtime_error("cannot open temporary file");
@@ -193,6 +311,104 @@ bool HubApplication::save_settings(
 
 void HubApplication::process_project_operations() {
     task_queue_.poll(8);
+    const auto tasks = task_queue_.snapshot();
+    if (locate_editor_result_) {
+        std::optional<EditorInstallation> installation;
+        std::string validation_error;
+        bool ready = false;
+        {
+            std::lock_guard lock(locate_editor_result_->mutex);
+            ready = locate_editor_result_->ready;
+            if (ready) {
+                installation = locate_editor_result_->installation;
+                validation_error = locate_editor_result_->error;
+            }
+        }
+        if (ready) {
+            locate_editor_task_id_ = 0;
+            locate_editor_result_.reset();
+            if (!installation) {
+                add_notice(HubNoticeSeverity::Error,
+                    "Editor installation is invalid", validation_error);
+            } else if (editor_registry_.find_by_id(
+                           installation->editor_id.value)) {
+                editor_registry_.update_installation(*installation);
+                editor_registry_.save();
+                rebuild_editor_installation_view_models();
+                status_text_ = "Editor installation path updated";
+            } else if (const auto* same_version =
+                           editor_registry_.find_by_version(
+                               installation->editor_version);
+                       same_version && same_version->installation_root !=
+                           installation->installation_root) {
+                pending_editor_installation_ = *installation;
+                editor_version_conflict_ = {true,
+                    installation->editor_version,
+                    same_version->installation_root,
+                    installation->installation_root};
+            } else {
+                std::string error;
+                if (editor_registry_.register_installation(
+                        *installation, &error) &&
+                    editor_registry_.save(&error)) {
+                    rebuild_editor_installation_view_models();
+                    status_text_ = "Local Editor installation registered";
+                } else {
+                    add_notice(HubNoticeSeverity::Error,
+                        "Could not register Editor", error);
+                }
+            }
+        }
+    }
+    for (auto iterator = pending_uninstalls_.begin();
+         iterator != pending_uninstalls_.end();) {
+        const auto found = std::find_if(tasks.begin(), tasks.end(),
+            [&](const auto& task) { return task.task_id == iterator->task_id; });
+        if (found != tasks.end() && (found->state == HubTaskState::Queued ||
+            found->state == HubTaskState::Running)) {
+            ++iterator;
+            continue;
+        }
+        if (found != tasks.end() && found->state == HubTaskState::Completed) {
+            if (selected_editor_installation_id_ ==
+                iterator->installation.editor_id.value) {
+                selected_editor_installation_id_.clear();
+                selected_editor_.reset();
+                selected_editor_runtime_ = {};
+            }
+            editor_registry_.remove_record(iterator->installation.editor_id.value);
+            editor_registry_.save();
+            rebuild_editor_installation_view_models();
+            status_text_ = "Editor uninstalled";
+        } else {
+            status_text_ = "Editor uninstall failed";
+            add_notice(HubNoticeSeverity::Error,
+                "Editor uninstall failed",
+                found == tasks.end() ? "Uninstall task result was lost" :
+                    found->error + " You can retry Uninstall.");
+        }
+        iterator = pending_uninstalls_.erase(iterator);
+    }
+    for (auto iterator = pending_installs_.begin();
+         iterator != pending_installs_.end();) {
+        const auto found = std::find_if(tasks.begin(), tasks.end(),
+            [&](const auto& task) { return task.task_id == iterator->task_id; });
+        if (found != tasks.end() && (found->state == HubTaskState::Queued ||
+            found->state == HubTaskState::Running)) { ++iterator; continue; }
+        if (found != tasks.end() && found->state == HubTaskState::Completed) {
+            auto loaded = EditorInstallationRegistry::load(
+                runtime_context_.editor_installation_registry_file);
+            editor_registry_ = std::move(loaded.registry);
+            rebuild_editor_installation_view_models();
+            status_text_ = "Editor installation completed";
+        } else {
+            status_text_ = "Editor installation failed";
+            add_notice(HubNoticeSeverity::Error, "Editor installation failed",
+                found == tasks.end() ? "Installation task result was lost" :
+                    found->error + " You can retry installation.");
+        }
+        iterator = pending_installs_.erase(iterator);
+    }
     editor_launch_service_.refresh_process_states();
     project_controller_.poll_validation_results();
     const auto validation_count = project_controller_.active_validation_count();
@@ -329,9 +545,16 @@ void HubApplication::process_project_operations() {
         NEXUS_INFO("Hub.ProjectCreation: transaction committed project='{}'",
             core::path_to_utf8(completed->creation.context.project_file));
         if (create_project_.launch_editor_after_create) {
+            if (const auto* creation_editor = editor_registry_.find_by_id(
+                    creation_editor_installation_id_)) {
+                selected_editor_ = *creation_editor;
+                selected_editor_installation_id_ =
+                    creation_editor->editor_id.value;
+            }
             launch_editor(completed->creation.context,
                 completed->creation.descriptor.engine_version);
         }
+        creation_editor_installation_id_.clear();
         create_project_.visible = false;
     } else {
         const auto& failure = completed->creation;
@@ -352,6 +575,282 @@ void HubApplication::process_project_operations() {
 }
 
 void HubApplication::handle_ui_actions(const HubUiActions& actions) {
+    if (actions.automatic_editor_scan) {
+        settings_.automatic_editor_scan = *actions.automatic_editor_scan;
+        std::string error;
+        if (!save_settings(settings_, &error)) add_notice(
+            HubNoticeSeverity::Error, "Could not save Hub settings", error);
+    }
+    if (actions.rescan_editors_requested) {
+        const auto scanned = EditorInstallationScanner::scan(
+            runtime_context_.editors_root);
+        reconcile_editor_installations(editor_registry_, scanned);
+        editor_registry_.save();
+        rebuild_editor_installation_view_models();
+        status_text_ = "Editor installations rescanned";
+    }
+    if (actions.open_editors_root_requested) {
+        const auto result = platform_.show_in_file_manager(
+            runtime_context_.editors_root);
+        if (!result.success) add_notice(HubNoticeSeverity::Error,
+            "Could not open Editors directory", result.message);
+    }
+    const auto start_package_install = [&](const std::filesystem::path& package,
+        EditorVersionConflictPolicy policy) {
+        const auto root = runtime_context_.editors_root;
+        const auto registry = editor_registry_;
+        const auto task_id = task_queue_.submit(HubTaskType::EditorInstall,
+            "Verifying Editor package", true,
+            [package, root, registry, policy](HubTaskContext& task) {
+                const auto result = EditorInstallationService::install_local_package(
+                    package, root, registry, policy,
+                    [&](EditorInstallationStage stage, float progress) {
+                        task.report_status(editor_installation_stage_name(stage), progress);
+                    }, [&] { return task.cancellation_requested(); });
+                return HubTaskExecutionResult{result.success, result.message};
+            });
+        pending_installs_.push_back({task_id, package});
+        status_text_ = "Installing Editor in background";
+    };
+    if (actions.install_editor_package_requested) {
+        std::string error;
+        if (const auto package = platform_.choose_editor_package(&error)) {
+            const auto verified = EditorDistributionPackageService::validate(*package);
+            if (!verified.success()) {
+                add_notice(HubNoticeSeverity::Error,
+                    "Editor package validation failed", verified.message);
+            } else if (editor_registry_.find_by_version(
+                           verified.manifest.editor_version)) {
+                pending_editor_package_ = *package;
+                editor_version_conflict_ = {true, verified.manifest.editor_version,
+                    editor_registry_.find_by_version(verified.manifest.editor_version)
+                        ->installation_root, *package};
+            } else start_package_install(*package,
+                EditorVersionConflictPolicy::Cancel);
+        } else if (!error.empty()) add_notice(HubNoticeSeverity::Error,
+            "Editor package selection failed", error);
+    }
+    if (actions.uninstall_editor_installation_id) {
+        if (const auto* editor = find_editor_installation(
+                *actions.uninstall_editor_installation_id)) {
+            editor_launch_service_.refresh_process_states();
+            const bool unique_match = std::any_of(
+                project_controller_.projects().begin(),
+                project_controller_.projects().end(), [&](const auto& project) {
+                    if (project.engine_version != editor->editor_version) return false;
+                    return std::count_if(editor_registry_.list().begin(),
+                        editor_registry_.list().end(), [&](const auto& candidate) {
+                            return candidate.editor_version == project.engine_version &&
+                                candidate.validation_state ==
+                                    EditorInstallationValidationState::Valid;
+                        }) == 1;
+                });
+            const auto validation = EditorUninstallService::validate(*editor,
+                runtime_context_.editors_root,
+                editor_launch_service_.processes(), unique_match);
+            if (!validation.success) {
+                add_notice(HubNoticeSeverity::Warning,
+                    "Editor cannot be uninstalled", validation.message);
+            } else {
+                const auto installation = *editor;
+                const auto editors_root = runtime_context_.editors_root;
+                const auto task_id = task_queue_.submit(
+                    HubTaskType::EditorUninstall,
+                    "Uninstall Editor " + editor->editor_version, false,
+                    [installation, editors_root](HubTaskContext&) {
+                        const auto result = EditorUninstallService::uninstall_validated(
+                            installation, editors_root);
+                        return HubTaskExecutionResult{result.success, result.message};
+                    });
+                pending_uninstalls_.push_back({task_id, installation});
+                status_text_ = "Uninstalling Editor in background";
+            }
+        }
+    }
+    if (actions.register_development_editor_installation_id) {
+        if (const auto* existing = editor_registry_.find_by_id(
+                *actions.register_development_editor_installation_id)) {
+            auto persistent = *existing;
+            persistent.development_candidate = false;
+            persistent.editor_id.value = "registered-" +
+                persistent.editor_id.value;
+            std::string error;
+            editor_registry_.remove_record(
+                *actions.register_development_editor_installation_id);
+            if (editor_registry_.register_installation(persistent, &error) &&
+                editor_registry_.save(&error)) {
+                rebuild_editor_installation_view_models();
+                status_text_ = "Development Editor registered permanently";
+            } else add_notice(HubNoticeSeverity::Error,
+                "Could not register Development Editor", error);
+        }
+    }
+    if (actions.missing_editor_go_to_installs_requested) {
+        missing_editor_ = {};
+        status_text_ = "Open the Installs page to repair the required Editor";
+    }
+    if (actions.missing_editor_locate_requested) {
+        HubUiActions locate;
+        locate.locate_editor_requested = true;
+        missing_editor_ = {};
+        handle_ui_actions(locate);
+    }
+    if (actions.missing_editor_cancel_requested) {
+        missing_editor_ = {};
+        pending_missing_editor_project_file_.clear();
+        status_text_ = "Project open cancelled";
+    }
+    if (actions.locate_editor_requested) {
+        std::string selection_error;
+        const auto root = platform_.choose_editor_directory(
+            &selection_error);
+        if (root) {
+#ifdef _WIN32
+            constexpr auto required_platform = EditorPlatform::Windows;
+            constexpr auto required_architecture = EditorArchitecture::X64;
+#else
+            constexpr auto required_platform = EditorPlatform::Linux;
+            constexpr auto required_architecture = EditorArchitecture::Unknown;
+#endif
+            if (locate_editor_task_id_ != 0) {
+                status_text_ = "Editor validation is already running";
+            } else {
+                auto result = std::make_shared<LocateEditorResult>();
+                locate_editor_result_ = result;
+                const auto selected_root = *root;
+                locate_editor_task_id_ = task_queue_.submit(
+                    HubTaskType::EditorInstall, "Validate local Editor", true,
+                    [selected_root, result](HubTaskContext& context) {
+                        context.report_progress(0.1f);
+                        const auto loaded = EditorManifestLoader::load(
+                            selected_root, required_platform,
+                            required_architecture);
+                        std::optional<EditorInstallation> installation;
+                        std::string error;
+                        if (!loaded.success()) {
+                            error = loaded.message + "\nPath: " +
+                                core::path_to_utf8(loaded.manifest_file);
+                        } else if (!context.cancellation_requested()) {
+                            EditorInstallation candidate;
+                            candidate.editor_id.value = loaded.manifest.editor_id;
+                            candidate.editor_version = loaded.manifest.editor_version;
+                            candidate.installation_root = selected_root;
+                            candidate.editor_executable = loaded.resolved_executable;
+                            candidate.platform = loaded.manifest.platform;
+                            candidate.architecture = loaded.manifest.architecture;
+                            candidate.installed_time =
+                                std::chrono::system_clock::now();
+                            const auto validation = validate_editor_installation(
+                                candidate, required_platform,
+                                required_architecture);
+                            if (validation.valid()) installation = candidate;
+                            else error = validation.error_message;
+                        }
+                        context.report_progress(1.0f);
+                        const bool success = installation.has_value();
+                        const std::string task_error = error;
+                        {
+                            std::lock_guard lock(result->mutex);
+                            result->installation = std::move(installation);
+                            result->error = std::move(error);
+                            result->ready = true;
+                        }
+                        return success
+                            ? HubTaskExecutionResult{}
+                            : HubTaskExecutionResult{false, task_error};
+                    });
+                status_text_ = "Validating local Editor";
+            }
+        } else if (!selection_error.empty()) {
+            add_notice(HubNoticeSeverity::Error,
+                "Editor directory selection failed", selection_error);
+        }
+    }
+    if (!pending_editor_package_.empty() &&
+        actions.keep_both_editor_versions_requested) {
+        start_package_install(pending_editor_package_,
+            EditorVersionConflictPolicy::InstallAlongside);
+        pending_editor_package_.clear();
+        editor_version_conflict_ = {};
+    } else if (!pending_editor_package_.empty() &&
+        (actions.replace_editor_version_requested ||
+         actions.cancel_editor_version_conflict_requested)) {
+        pending_editor_package_.clear();
+        editor_version_conflict_ = {};
+    } else if ((actions.replace_editor_version_requested ||
+            actions.keep_both_editor_versions_requested) &&
+        pending_editor_installation_) {
+        std::string error;
+        if (actions.replace_editor_version_requested) {
+            if (const auto* existing = editor_registry_.find_by_version(
+                    pending_editor_installation_->editor_version))
+                editor_registry_.remove_record(existing->editor_id.value);
+        }
+        if (!editor_registry_.register_installation(
+                *pending_editor_installation_, &error) ||
+            !editor_registry_.save(&error))
+            add_notice(HubNoticeSeverity::Error,
+                "Could not register Editor", error);
+        else {
+            rebuild_editor_installation_view_models();
+            status_text_ = "Local Editor installation registered";
+        }
+        pending_editor_installation_.reset();
+        editor_version_conflict_ = {};
+    }
+    if (actions.cancel_editor_version_conflict_requested) {
+        pending_editor_installation_.reset();
+        editor_version_conflict_ = {};
+    }
+    if (actions.selected_editor_installation_id) {
+        if (const auto* editor = find_editor_installation(
+                *actions.selected_editor_installation_id)) {
+            if (editor->validation_state !=
+                EditorInstallationValidationState::Valid) {
+                status_text_ = "Damaged or missing Editor cannot be selected";
+            } else {
+            selected_editor_installation_id_ = editor->editor_id.value;
+            selected_editor_ = *editor;
+            selected_editor_runtime_ = core::EditorRuntimeContext::discover(
+                editor->editor_executable, options_.development_root,
+                options_.development_shader_root);
+            rebuild_editor_installation_view_models();
+            }
+        }
+    }
+    if (actions.show_editor_installation_id) {
+        if (const auto* editor = find_editor_installation(
+                *actions.show_editor_installation_id)) {
+            const auto result = platform_.show_in_file_manager(
+                editor->editor_executable);
+            if (!result.success)
+                add_notice(HubNoticeSeverity::Error,
+                    "Editor path operation failed", result.message);
+        }
+    }
+    if (actions.copy_editor_installation_path_id) {
+        if (const auto* editor = find_editor_installation(
+                *actions.copy_editor_installation_path_id)) {
+            const auto result = platform_.copy_project_path(
+                editor->installation_root);
+            status_text_ = result.success
+                ? "Editor installation path copied"
+                : "Copy Editor installation path failed";
+        }
+    }
+    if (actions.remove_editor_installation_id) {
+        const auto removed_id = *actions.remove_editor_installation_id;
+        if (editor_registry_.remove_record(removed_id)) {
+            editor_registry_.save();
+            if (selected_editor_installation_id_ == removed_id) {
+                selected_editor_installation_id_.clear();
+                selected_editor_.reset();
+                selected_editor_runtime_ = {};
+            }
+            rebuild_editor_installation_view_models();
+            status_text_ = "Editor installation removed from list";
+        }
+    }
     if (actions.language || actions.dark_theme) {
         if (actions.language) settings_.language = *actions.language;
         if (actions.dark_theme) settings_.dark_theme = *actions.dark_theme;
@@ -454,6 +953,7 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
     if (actions.new_project_requested) {
         create_project_.visible = true;
         create_project_.template_name = "Empty";
+        create_project_.editor_installation_id.clear();
         refresh_create_project_preview();
         status_text_ = "Create a new Nexus Project";
     }
@@ -468,6 +968,11 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
     }
     if (actions.create_project_template) {
         create_project_.template_name = *actions.create_project_template;
+        refresh_create_project_preview();
+    }
+    if (actions.create_project_editor_installation_id) {
+        create_project_.editor_installation_id =
+            *actions.create_project_editor_installation_id;
         refresh_create_project_preview();
     }
     if (actions.launch_editor_after_create)
@@ -485,11 +990,23 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
         }
     }
     if (actions.create_project_requested && create_project_.can_create) {
+        const auto* creation_editor = editor_registry_.find_by_id(
+            create_project_.editor_installation_id);
+        if (!creation_editor) {
+            create_project_.can_create = false;
+            create_project_.validation_message = "Select a valid Editor version";
+            return;
+        }
         core::ProjectCreationRequest request;
         request.parent_directory = create_project_.parent_directory;
         request.project_name = create_project_.project_name;
         request.template_name = create_project_.template_name;
-        if (project_creation_job_.start(request, runtime_context_.editor)) {
+        request.editor_version = creation_editor->editor_version;
+        auto creation_runtime = core::EditorRuntimeContext::discover(
+            creation_editor->editor_executable, options_.development_root,
+            options_.development_shader_root);
+        if (project_creation_job_.start(request, creation_runtime)) {
+            creation_editor_installation_id_ = creation_editor->editor_id.value;
             creation_task_id_ = task_queue_.begin_external(
                 HubTaskType::ProjectCreation,
                 "Create Project: " + request.project_name);
@@ -608,8 +1125,44 @@ bool HubApplication::launch_editor(const core::ProjectContext& project,
     bool allow_new_instance) {
     const auto launch_task = task_queue_.begin_external(
         HubTaskType::EditorLaunch, "Launch Editor: " + project.project_name);
-    const auto result = editor_launch_service_.launch(project, runtime_context_,
-        engine_version, allow_new_instance, allow_version_warning);
+    core::ProjectDescriptor descriptor;
+    descriptor.engine_version = std::string(engine_version);
+    const auto resolution = EditorVersionResolver::resolve(
+        descriptor, editor_registry_);
+    const EditorInstallation* launch_editor = resolution.selected;
+    if (resolution.resolution == EditorVersionResolution::CompatibleMatch &&
+        !allow_version_warning && launch_editor) {
+        pending_version_warning_ = PendingEditorLaunch{
+            project, std::string(engine_version)};
+        engine_version_warning_.visible = true;
+        engine_version_warning_.project_name = project.project_name;
+        engine_version_warning_.project_version = std::string(engine_version);
+        engine_version_warning_.editor_version = launch_editor->editor_version;
+        engine_version_warning_.reason = resolution.reason;
+        status_text_ = "Compatible Editor confirmation required";
+        return false;
+    }
+    if (!launch_editor || resolution.resolution ==
+            EditorVersionResolution::VersionMissing ||
+        resolution.resolution == EditorVersionResolution::InstallationMissing ||
+        resolution.resolution == EditorVersionResolution::InstallationDamaged ||
+        resolution.resolution == EditorVersionResolution::Incompatible) {
+        status_text_ = resolution.reason;
+        missing_editor_.visible = true;
+        missing_editor_.project_name = project.project_name;
+        missing_editor_.required_version = std::string(engine_version);
+        missing_editor_.reason = resolution.reason;
+        missing_editor_.installed_versions.clear();
+        for (const auto& editor : editor_registry_.list())
+            missing_editor_.installed_versions.push_back(
+                editor.editor_version + " (" +
+                (editor.validation_state == EditorInstallationValidationState::Valid
+                    ? "Valid" : "Damaged") + ")");
+        pending_missing_editor_project_file_ = project.project_file;
+        return false;
+    }
+    const auto result = editor_launch_service_.launch(project, *launch_editor,
+        allow_new_instance);
     task_queue_.update_external(launch_task,
         result.success ? HubTaskState::Completed : HubTaskState::Failed,
         result.success ? 1.0f : 0.0f,
@@ -676,8 +1229,18 @@ void HubApplication::refresh_create_project_preview() {
     request.parent_directory = create_project_.parent_directory;
     request.project_name = create_project_.project_name;
     request.template_name = create_project_.template_name;
+    const auto* creation_editor = editor_registry_.find_by_id(
+        create_project_.editor_installation_id);
+    if (!creation_editor || creation_editor->validation_state !=
+            EditorInstallationValidationState::Valid) {
+        create_project_.can_create = false;
+        create_project_.validation_message =
+            "No valid Editor version is selected";
+        return;
+    }
+    request.editor_version = creation_editor->editor_version;
     const auto* project_template = ProjectTemplateCatalog::find(
-        runtime_context_.project_templates, request.template_name);
+        project_templates_, request.template_name);
     if (project_template == nullptr || !project_template->available) {
         create_project_.can_create = false;
         create_project_.validation_message = project_template == nullptr
@@ -694,8 +1257,20 @@ void HubApplication::refresh_create_project_preview() {
         create_project_.project_file.clear();
         return;
     }
+    const auto template_compatibility =
+        ProjectTemplateCatalog::check_compatibility(
+            *project_template, creation_editor->editor_version);
+    if (template_compatibility.compatibility ==
+        core::EngineVersionCompatibility::Incompatible) {
+        create_project_.can_create = false;
+        create_project_.validation_message = template_compatibility.reason;
+        return;
+    }
+    const auto creation_runtime = core::EditorRuntimeContext::discover(
+        creation_editor->editor_executable, options_.development_root,
+        options_.development_shader_root);
     const auto preview = core::ProjectCreationService::validate_request(
-        request, runtime_context_.editor);
+        request, creation_runtime);
     create_project_.can_create = preview.success;
     create_project_.validation_message = preview.success
         ? (preview.sanitized_project_name == request.project_name

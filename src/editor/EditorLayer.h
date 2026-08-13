@@ -3,7 +3,11 @@
 #include "EditorConsole.h"
 #include "EditorProjectPanel.h"
 #include "EditorSelection.h"
-#include "EditorTransformEditTransaction.h"
+#include "EditorCommandStack.h"
+#include "EditorTransaction.h"
+#include "TransformCommand.h"
+#include "GameObjectPropertyCommands.h"
+#include "CreateGameObjectCommand.h"
 #include "EditorBackgroundTasksPanel.h"
 #include "../PrimitiveMeshFactory.h"
 #include "../assets/core/AssetBounds.h"
@@ -32,7 +36,10 @@ class DirectionalLightComponent;
 #include "EditorSceneDocumentState.h"
 #include "EditorSceneSession.h"
 
-class EditorLayer {
+class EditorLayer :
+    private nexus::editor::ITransformCommandTargetResolver,
+    private nexus::editor::IGameObjectPropertyCommandTargetResolver,
+    private nexus::editor::ICreateGameObjectCommandTargetResolver {
 public:
     void set_contexts(
         const nexus::core::EditorRuntimeContext& editor_context,
@@ -128,6 +135,47 @@ private:
     void draw_selected_object_highlight();
     void draw_transform_gizmo();
     void commit_gizmo_edit_transaction();
+    void process_inspector_transform_item(
+        GameObject& object,
+        const Transform& before_frame,
+        const Transform& candidate,
+        nexus::editor::TransformCommandOperation operation,
+        bool value_changed);
+    void reset_selected_transform(GameObject& object);
+    void process_inspector_name_item(
+        GameObject& object,
+        const std::string& before_frame,
+        const std::string& candidate,
+        bool value_changed);
+    void set_game_object_active_with_command(
+        GameObject& object,
+        bool active);
+    void rename_game_object_with_command(
+        GameObject& object,
+        const std::string& name);
+    void undo_editor_command();
+    void redo_editor_command();
+    std::string command_scene_id() const;
+    nexus::editor::EditorCommandContext command_context();
+    void reset_command_scope();
+    nexus::editor::EditorCommandResult apply_transform(
+        const GameObjectId& game_object_id,
+        const Transform& transform) override;
+    nexus::editor::EditorCommandResult rename_game_object(
+        const GameObjectId& game_object_id,
+        const std::string& name) override;
+    nexus::editor::EditorCommandResult set_game_object_active(
+        const GameObjectId& game_object_id,
+        bool active) override;
+    nexus::editor::EditorCommandResult restore_game_object(
+        const GameObjectSnapshot& snapshot) override;
+    nexus::editor::EditorCommandResult remove_created_game_object(
+        const GameObjectId& game_object_id,
+        GameObjectSnapshot& removed_snapshot) override;
+    bool game_object_exists(
+        const GameObjectId& game_object_id) const override;
+    void select_game_object_after_command(
+        const GameObjectId& game_object_id) override;
     void select_scene_object_at(const ImVec2& mouse_position);
     void draw_view_gizmo();
     void draw_project();
@@ -141,6 +189,7 @@ private:
         const std::filesystem::path& path);
     void sync_selected_material_to_scene();
     void create_primitive_object(PrimitiveMeshType type);
+    void create_game_object_from_snapshot(GameObjectSnapshot snapshot);
     void duplicate_selected_object();
     void delete_selected_object();
     void draw_new_scene_dialog();
@@ -229,7 +278,23 @@ private:
     bool play_mode_paused_ = false;
     float editor_grid_base_size_ = 1.0f;
     EditorSelection selection_;
-    nexus::editor::EditorTransformEditTransaction gizmo_edit_transaction_;
+    nexus::editor::EditorCommandStack command_stack_;
+    nexus::editor::EditorTransaction inspector_transform_transaction_;
+    nexus::editor::EditorTransaction inspector_name_transaction_;
+    nexus::editor::EditorTransaction gizmo_transform_transaction_;
+    GameObjectId inspector_transform_object_id_;
+    Transform inspector_transform_before_;
+    nexus::editor::TransformCommandOperation inspector_transform_operation_ =
+        nexus::editor::TransformCommandOperation::Position;
+    bool inspector_transform_changed_ = false;
+    GameObjectId inspector_name_object_id_;
+    std::string inspector_name_before_;
+    bool inspector_name_changed_ = false;
+    GameObjectId gizmo_transform_object_id_;
+    Transform gizmo_transform_before_;
+    nexus::editor::TransformCommandOperation gizmo_transform_operation_ =
+        nexus::editor::TransformCommandOperation::Position;
+    bool gizmo_transform_changed_ = false;
     GameObjectId renaming_game_object_id_;
     std::array<char, 128> hierarchy_rename_buffer_{};
     std::array<char, 128> hierarchy_search_buffer_{};

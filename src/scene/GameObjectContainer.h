@@ -10,7 +10,8 @@ class GameObjectContainer {
 public:
     GameObject& create(
         std::string name = "GameObject",
-        GameObjectId id = {});
+        GameObjectId id = {},
+        size_t insertion_index = static_cast<size_t>(-1));
     GameObject* find(const GameObjectId& id);
     const GameObject* find(const GameObjectId& id) const;
 
@@ -20,6 +21,8 @@ public:
         const GameObjectId& child_id,
         const GameObjectId& parent_id = {},
         bool keep_world_transform = false);
+    bool active_in_hierarchy(const GameObjectId& id) const;
+    size_t index_of(const GameObjectId& id) const;
 
     void update_world_transforms();
     void clear();

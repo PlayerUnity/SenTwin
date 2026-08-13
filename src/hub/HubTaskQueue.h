@@ -17,6 +17,8 @@ enum class HubTaskType : uint8_t {
     ProjectCreation,
     TemplateScan,
     EditorLaunch,
+    EditorUninstall,
+    EditorInstall,
 };
 
 enum class HubTaskState : uint8_t {
@@ -47,6 +49,7 @@ class HubTaskContext {
 public:
     bool cancellation_requested() const;
     void report_progress(float progress);
+    void report_status(std::string display_name, float progress);
 
 private:
     friend class HubTaskQueue;

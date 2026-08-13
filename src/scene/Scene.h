@@ -5,6 +5,7 @@
 #include "CameraComponent.h"
 #include "DirectionalLightComponent.h"
 #include "GameObjectContainer.h"
+#include "GameObjectSnapshot.h"
 #include "LightObject.h"
 #include "ModelInstance.h"
 #include "ModelComponent.h"
@@ -60,6 +61,15 @@ public:
     void update(float time);
 
     GameObject& create_game_object(std::string name = "GameObject");
+    GameObjectSnapshot make_game_object_snapshot(
+        GameObjectSnapshotKind kind,
+        const GameObjectId& parent_id = {}) const;
+    bool restore_game_object_snapshot(
+        const GameObjectSnapshot& snapshot,
+        std::string* error = nullptr);
+    std::optional<GameObjectSnapshot> capture_game_object_subtree(
+        const GameObjectId& id) const;
+    bool remove_game_object_for_command(const GameObjectId& id);
     GameObject* game_object(const GameObjectId& id);
     const GameObject* game_object(const GameObjectId& id) const;
     GameObject* duplicate_game_object(const GameObjectId& id);
@@ -69,6 +79,7 @@ public:
         const GameObjectId& parent_id = {},
         bool keep_world_transform = false);
     void notify_game_object_changed(const GameObjectId& id);
+    bool game_object_active_in_hierarchy(const GameObjectId& id) const;
     const std::vector<std::unique_ptr<GameObject>>& game_objects() const;
     const SceneRenderData& extract_render_data() const;
 
@@ -135,6 +146,9 @@ private:
     PrimitiveMeshType primitive_type_from_string(const std::string& value) const;
     std::string primitive_type_to_string(PrimitiveMeshType type) const;
     std::string make_unique_name(const std::string& base_name) const;
+    bool restore_game_object_snapshot_recursive(
+        const GameObjectSnapshot& snapshot,
+        std::string* error);
     GameObject& attach_model_game_object(ModelInstance& instance);
     GameObject& attach_pending_model_game_object(
         PendingModelInstance& pending);

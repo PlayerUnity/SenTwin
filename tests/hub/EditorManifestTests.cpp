@@ -1,0 +1,65 @@
+#include "../../src/hub/EditorManifest.h"
+
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+namespace {
+
+void write_manifest(const std::filesystem::path& root,
+    std::string_view executable = "NexusEditor.exe",
+    int format_version = 1,
+    std::string_view platform = "windows") {
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "EditorManifest.json", std::ios::binary) <<
+        "{\"FormatVersion\":" << format_version <<
+        ",\"EditorId\":\"editor-010\",\"EditorVersion\":\"0.1.0\"," 
+        "\"Platform\":\"" << platform <<
+        "\",\"Architecture\":\"x64\",\"Executable\":\"" << executable <<
+        "\",\"BuildType\":\"Release\",\"BuildCommit\":\"abc123\"," 
+        "\"MinimumHubVersion\":\"0.1.0\"}";
+}
+
+} // namespace
+
+int main() {
+    using namespace nexus::hub;
+    const auto root = std::filesystem::temp_directory_path() /
+        L"Nexus EditorManifest \u4e2d\u6587 Tests";
+    std::filesystem::remove_all(root);
+
+    write_manifest(root);
+    auto valid = EditorManifestLoader::load(root,
+        EditorPlatform::Windows, EditorArchitecture::X64);
+    assert(valid.success());
+    assert(valid.manifest.editor_version == "0.1.0");
+    assert(valid.manifest.build_type == "Release");
+    assert(valid.manifest.build_commit == "abc123");
+    assert(valid.resolved_executable ==
+        std::filesystem::absolute(root / "NexusEditor.exe").lexically_normal());
+
+    std::ofstream(root / "EditorManifest.json", std::ios::trunc) << "bad json";
+    assert(EditorManifestLoader::load(root).error ==
+        EditorManifestLoadError::InvalidJson);
+
+    write_manifest(root, "NexusEditor.exe", 2);
+    assert(EditorManifestLoader::load(root).error ==
+        EditorManifestLoadError::UnsupportedFormatVersion);
+
+    write_manifest(root, "../NexusEditor.exe");
+    assert(EditorManifestLoader::load(root).error ==
+        EditorManifestLoadError::ExecutableOutsideInstallation);
+
+    write_manifest(root, "C:/Nexus/NexusEditor.exe");
+    assert(EditorManifestLoader::load(root).error ==
+        EditorManifestLoadError::InvalidExecutable);
+
+    write_manifest(root, "NexusEditor.exe", 1, "linux");
+    assert(EditorManifestLoader::load(root, EditorPlatform::Windows).error ==
+        EditorManifestLoadError::PlatformMismatch);
+
+    std::filesystem::remove_all(root);
+    std::cout << "EditorManifest tests passed\n";
+    return 0;
+}

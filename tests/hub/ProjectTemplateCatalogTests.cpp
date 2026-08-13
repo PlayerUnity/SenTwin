@@ -10,13 +10,21 @@ void require(bool value, const char* message) {
 }
 
 void write_descriptor(const std::filesystem::path& directory,
-    std::string_view id, unsigned version = 1) {
+    std::string_view id, unsigned version = 1,
+    std::string_view minimum = {}, std::string_view maximum = {}) {
     std::filesystem::create_directories(directory);
     std::ofstream(directory / "Template.json")
         << "{\"TemplateId\":\"" << id
         << "\",\"DisplayName\":\"" << id
         << " Project\",\"Description\":\"Test template\","
-        << "\"Icon\":\"\",\"FormatVersion\":" << version << "}";
+        << "\"Icon\":\"\",\"FormatVersion\":" << version;
+    if (!minimum.empty())
+        std::ofstream(directory / "Template.json", std::ios::app)
+            << ",\"MinimumEditorVersion\":\"" << minimum << "\"";
+    if (!maximum.empty())
+        std::ofstream(directory / "Template.json", std::ios::app)
+            << ",\"MaximumEditorVersion\":\"" << maximum << "\"";
+    std::ofstream(directory / "Template.json", std::ios::app) << "}";
 }
 }
 
@@ -35,10 +43,12 @@ int main() {
         << "{\"ProjectUuid\":\"fixed\"}";
     std::filesystem::create_directories(root / "Damaged");
     std::ofstream(root / "Damaged/Template.json") << "{broken";
+    write_descriptor(root / "CompatibleRange", "CompatibleRange", 1,
+        "0.1.0", "0.2.0");
 
     const auto templates =
         nexus::hub::ProjectTemplateCatalog::scan(root);
-    require(templates.size() == 5, "Catalog did not retain invalid templates");
+    require(templates.size() == 6, "Catalog did not retain invalid templates");
     const auto* empty = nexus::hub::ProjectTemplateCatalog::find(
         templates, "Empty");
     require(empty && empty->available && empty->display_name == "Empty Project",
@@ -61,6 +71,17 @@ int main() {
     require(damaged && !damaged->available &&
             damaged->error_message.find("invalid") != std::string::npos,
         "Damaged descriptor was not retained as an unavailable template");
+    const auto* range = nexus::hub::ProjectTemplateCatalog::find(
+        templates, "CompatibleRange");
+    require(range != nullptr, "Versioned template was not loaded");
+    require(nexus::hub::ProjectTemplateCatalog::check_compatibility(
+        *range, "0.1.0").compatibility ==
+        nexus::core::EngineVersionCompatibility::Compatible,
+        "Compatible Editor was rejected");
+    require(nexus::hub::ProjectTemplateCatalog::check_compatibility(
+        *range, "0.3.0").compatibility ==
+        nexus::core::EngineVersionCompatibility::Incompatible,
+        "Incompatible Editor was accepted");
 
     std::filesystem::remove_all(root);
     std::cout << "ProjectTemplateCatalog tests passed\n";

@@ -1,6 +1,6 @@
 ﻿# Nexus Engine 当前进度与交接说明
 
-更新时间：2026-08-10
+更新时间：2026-08-12
 
 ## 1. 当前结论
 
@@ -191,6 +191,19 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - 开发构建只在启动边界保留 `NEXUS_DEVELOPMENT_ROOT`、开发 ShaderRoot 和 legacy project fallback；剩余边界及正式安装行为记录在 `runtime-path-compatibility.md`。
 - `ProjectLoader`：验证项目文件、格式版本、UUID、引擎版本、目录安全性和权限，并返回结构化 `ProjectLoadResult` / `ProjectLoadError`。
 - `ProjectCreationService`：支持项目名称与 UUID 生成、Empty 模板、临时目录写入、加载验证和原子发布；不覆盖已有非空目录。
+- `NexusHub` 已是独立可执行程序，提供首页、项目、安装和设置页，不初始化 VulkanRenderer、Scene、AssetManager 或项目 Artifact 系统。
+- `HubRuntimeContext` 已移除 Hub 同目录单 Editor 假设，分别管理 HubInstallationRoot、HubResourcesRoot、EditorsRoot、Registry、Template Catalog 和开发 Editor Candidate。
+- `HubUserDataContext` 已与 `EditorUserDataContext` 分离：HubSettings、InstalledEditors、RecentProjects 和 Hub Logs 位于 `%LOCALAPPDATA%/NexusEngine/Hub`；Editor 设置、日志和 Session 位于 `%LOCALAPPDATA%/NexusEngine/Editor`。
+- `EditorManifest` / Loader 已实现，校验 EditorId、EditorVersion、Platform、Architecture、Executable、BuildType/Commit、MinimumHubVersion、资源目录和安装 Marker。
+- `EditorInstallationRegistry` 已支持多 Editor 安装记录、ID/版本/路径去重查询、默认 Editor、原子保存和损坏配置回退；`EditorInstallationScanner` 可增量发现 EditorsRoot 中带 Manifest 的本地版本。
+- Hub 安装页已由 Registry 数据驱动，可显示版本、平台、架构、路径、校验状态和默认版本，并支持 Locate Editor、重新校验、设置默认版本和 Remove Record。
+- `EditorVersionResolver` 已按项目 EngineVersion 区分精确匹配、兼容匹配、版本缺失、安装缺失/损坏和不兼容；多个兼容候选时按确定性规则选择，不静默用默认 Editor 打开旧项目。
+- 项目创建窗口已从有效本地 Editor 中选择 EngineVersion，并将其写入 `.nproject`；没有可用 Editor 时不允许创建。
+- Distribution Package 已支持本地 `NexusEditor-<version>-windows-x64.zip`，校验 PackageManifest、EditorManifest、文件大小、SHA-256、Zip Slip 和符号链接逃逸。
+- `EditorInstallationService` 已实现验证、临时解压、完整性检查、原子发布和 Registry 登记的事务式本地安装；失败或取消不留半安装版本。
+- `EditorUninstallService` 已区分只移除记录与安全卸载文件；只能删除 EditorsRoot 内带 Marker 的受管安装，外部 Locate 版本不允许由 Hub 删除。
+- Hub 与 Editor 已分别生成发布包，正式目录为 `Hub/` 和 `Editors/<version>/`；包布局验证排除源码、测试项目、Library、Logs、Temp 和构建缓存。
+- `HubLocalizationCatalog` 已将 Hub 主页、项目页、安装页、设置页、创建项目、版本错误和任务状态收敛为 zh-CN/en-US TextId，语言切换写入 HubSettings。
 - `ProjectTemplateCatalog`：Hub 已通过模板描述文件展示 Empty 模板并预检格式与内容安全；接口为后续数字孪生、基础三维和空白 Vulkan 模板预留，目前这些扩展模板尚未启用。
 - `Open Existing Project`：Hub 支持选择明确的 `.nproject`，后台完成路径规范化和完整加载，成功后写入最近项目并启动 Editor；加载失败显示分类、路径和原因。
 - `Locate Project`：失效卡片可重新定位 `.nproject`；UUID 一致才修复原路径，UUID 不一致会显示对比确认窗口，并允许作为独立新项目添加或取消。
@@ -199,11 +212,11 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - Editor 进程状态：Hub 跟踪本次会话启动的 Editor PID 和运行状态；重复打开同一 Project 时显示 Focus Existing、Launch New、Cancel，关闭 Hub 不会终止 Editor。
 - Engine 版本边界：项目版本与本地 Editor 完全一致时直接启动；仅 patch 不同或未声明版本时显示确认警告；major/minor 不同或版本格式非法时阻止启动并显示原因。
 - Hub 后台任务模型：`HubTaskViewModel` / `HubTaskQueue` 已统一接入项目校验、项目创建、模板扫描和 Editor 启动状态；支持进度、耗时、错误、取消标记、主线程限额提交、完成记录限量保留及关闭收尾。
-- Hub 错误体验：`HubErrorPresenter` 已统一 ProjectLoad、ProjectCreation、模板和 EditorLaunch 错误；主页只显示简洁且去重合并的错误卡片，并提供 Copy Details、Open Log 和关闭操作，详细诊断进入 Editor User Data 下的 Hub 日志。
-- Hub 日志：已接入现有 spdlog 封装并按 Hub.Startup、TemplateScan、ProjectValidation、ProjectCreation、RecentProjects 和 EditorProcess 分类；日志只写入 Editor User Data 的 `Logs/Hub`，底部 `Hub Log` 可打开当前 UTF-8 日志，项目 Logs 与高频轮询不会进入该文件。
-- 正式安装布局：Release 安装包含 NexusHub、NexusEditor、运行时 DLL、assets/editor、shaders 和 Templates；DLL 按目标依赖收集，安装后自动检查核心文件。正式启动只使用 InstallationRoot，Debug 继续保留 DevelopmentRoot 注入。
-- `EditorUserDataContext`：Windows 使用 `%LOCALAPPDATA%\NexusEngine\Editor\` 保存跨项目的用户配置、最近项目和编辑器日志，麒麟 Linux 已预留 XDG 配置路径。
-- `RecentProjectsStore`：原子保存、去重、排序和恢复最近成功项目；损坏配置不会阻止显式 `--project` 启动。
+- Hub 错误体验：`HubErrorPresenter` 已统一 ProjectLoad、ProjectCreation、模板和 EditorLaunch 错误；主页只显示简洁且去重合并的错误卡片，并提供 Copy Details、Open Log 和关闭操作，详细诊断进入 Hub User Data 下的 Hub 日志。
+- Hub 日志：已接入现有 spdlog 封装并按 Hub.Startup、TemplateScan、ProjectValidation、ProjectCreation、RecentProjects 和 EditorProcess 分类；日志只写入 `HubUserDataContext::logs_root`，不写入 Editor User Data 或项目 Logs，高频轮询不会进入该文件。
+- 正式安装布局：Hub 包只发布 NexusHub、Hub 依赖和 Resources；Editor 包按版本发布 NexusEditor、EditorManifest、运行依赖、assets/editor、shaders 和 Templates。正式启动只使用 InstallationRoot，开发构建继续保留 DevelopmentRoot 注入。
+- `EditorUserDataContext`：Windows 使用 `%LOCALAPPDATA%\NexusEngine\Editor\` 保存 Editor 设置、Editor Logs 和按 ProjectUuid 隔离的 Session；最近项目不再存放于该目录。
+- `RecentProjectsStore`：在 Hub User Data 内原子保存、去重、排序和恢复最近成功项目；损坏配置不会阻止显式 `--project` 启动。
 - `EditorCommandLine`：支持 `--project`、`--project=<path>`、相对/空格/中文路径和 `--help`。
 - 启动时在 Vulkan、AssetManager 和 Editor UI 之前确定 `ProjectContext`。项目选择顺序是显式命令行、最近成功项目、Debug 开发兼容项目。
 - `EditorProjectLifecycle` 已接入正式 Editor 启动，统一维护 Unloaded、Loading、Loaded、Closing、Closed 和 Failed 状态；强制 ProjectLoader、项目日志、AssetManager、Asset Registry、Artifact Registry、Scene Session、Renderer 的真实初始化顺序，并在退出时包住现有 Renderer/GPU/后台任务/Scene/Asset 反向收尾及最后的日志关闭。加载失败、阶段乱序、初始化取消和正常关闭已有独立测试。
@@ -217,8 +230,10 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 | 类别 | 保存内容 | 约束 |
 | --- | --- | --- |
-| Editor Installation | 可执行文件、编辑器资源、Shader、Font、Icon、Template | 正式环境不保存项目数据 |
-| Editor User Data | 最近项目、编辑器级设置、编辑器级日志 | 跨项目共享，不进入安装目录或项目目录 |
+| Hub Installation | NexusHub、Hub Resources 和运行依赖 | 不保存 Editor 或项目数据 |
+| Editor Installation | 按版本隔离的 Editor、Manifest、资源、Shader 和 Template | 正式环境不保存项目数据 |
+| Hub User Data | HubSettings、InstalledEditors、RecentProjects 和 Hub Logs | 不进入 Editor 用户目录或项目目录 |
+| Editor User Data | Editor 设置、日志和按 ProjectUuid 隔离的 Session | 不进入 Hub 用户目录或项目目录 |
 | User Project | `.nproject`、Assets、Library、Logs、Temp、ProjectSettings | 项目间完全隔离 |
 
 **开发兼容边界**
@@ -228,8 +243,9 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 **尚未实现**
 
-- 编辑器版本下载、安装、列表、切换和升级管理仍未实现；当前只有单个本地 Editor 版本和基础兼容性检查，不能称为完整 Editor Version Manager。
-- 账号、云项目/云同步、在线服务、插件市场和插件安装管理尚未实现。
+- 网络 Editor 版本目录、下载、断点续传、在线更新、安装源签名与自动回滚。当前是本地多 Editor 版本管理 MVP，不是完整的在线 Editor Version Manager。
+- 账号、授权、云项目/云同步、团队协作和远程服务。
+- 插件市场、插件下载/安装、依赖解析和更新。
 
 ## 4. 部分实现与需要继续收敛的内容
 
@@ -268,10 +284,10 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - Windows Debug 构建是当前主要验证路径。
 - 麒麟 Linux、Wayland/X11、国产 Vulkan 驱动和国产 GPU 尚未实机验证。
 
-### 4.7 项目入口体验
+### 4.7 Hub 与项目入口体验
 
-- `.nproject` 正式启动、最近项目恢复和事务式创建服务已经完成，但目前仍通过命令行或开发兼容入口进入编辑器。
-- Hub/Project Browser UI 需要在现有服务之上单独实现，不应重新把项目资源放回编辑器安装目录。
+- Hub/Project Browser UI 和本地多 Editor 版本主流程已实现，但 UI 与安装流程仍处于 MVP 阶段，需继续做真实安装包、路径失效、升级和恢复验证。
+- Development Editor 候选只用于 VS/CMake 开发便利，不默认写入正式 InstalledEditors Registry；正式 Hub 不扫描源码构建目录。
 
 ## 5. 规划功能
 
@@ -285,8 +301,8 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - 阴影、多光源和完整光照体系。
 - 自动化渲染截图对比。
 - Linux / 麒麟持续集成和国产 GPU 兼容矩阵。
-- Hub/Project Browser UI，以及项目创建、打开、最近项目选择和错误展示界面。
-- 编辑器版本安装、切换、更新与项目版本匹配界面。
+- Hub 网络版本目录、下载、在线更新与签名验证。
+- Hub 账号、云项目、团队协作和插件市场。
 
 ### 5.1 BC 纹理压缩
 

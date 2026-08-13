@@ -162,39 +162,27 @@ EditorLaunchService::EditorLaunchService(NativeLauncher launcher,
 
 EditorLaunchResult EditorLaunchService::launch(
     const core::ProjectContext& project,
-    const HubRuntimeContext& hub_runtime,
-    std::string_view project_engine_version,
-    bool allow_new_instance,
-    bool allow_version_warning) {
+    const EditorInstallation& editor_installation,
+    bool allow_new_instance) {
     const std::vector<std::string> arguments{
         "--project", core::path_to_utf8(project.project_file)};
     std::string context_error;
     if (!project.valid(&context_error) ||
-        !project.project_file.is_absolute()) {
+        !project.project_file.is_absolute() ||
+        !std::filesystem::is_regular_file(project.project_file)) {
         return fail(EditorLaunchError::InvalidProjectContext,
-            hub_runtime.nexus_editor_executable, arguments,
+            editor_installation.editor_executable, arguments,
             "ProjectContext is invalid", context_error);
     }
-    const auto compatibility = core::check_engine_version_compatibility(
-        project_engine_version);
-    if (compatibility.compatibility ==
-        core::EngineVersionCompatibility::Incompatible)
-        return fail(EditorLaunchError::VersionIncompatible,
-            hub_runtime.nexus_editor_executable, arguments,
-            compatibility.reason,
-            "Project=" + compatibility.project_version +
-                ", Editor=" + compatibility.editor_version);
-    if (compatibility.compatibility ==
-            core::EngineVersionCompatibility::Warning &&
-        !allow_version_warning)
-        return fail(EditorLaunchError::VersionWarning,
-            hub_runtime.nexus_editor_executable, arguments,
-            compatibility.reason,
-            "Project=" + compatibility.project_version +
-                ", Editor=" + compatibility.editor_version);
-    const auto executable = hub_runtime.nexus_editor_executable;
+    const auto executable = editor_installation.editor_executable;
     std::error_code filesystem_error;
-    if (!executable.is_absolute() ||
+    const auto relative = executable.lexically_normal().lexically_relative(
+        editor_installation.installation_root.lexically_normal());
+    if (editor_installation.editor_id.empty() ||
+        editor_installation.editor_version.empty() ||
+        !editor_installation.installation_root.is_absolute() ||
+        !executable.is_absolute() || relative.empty() ||
+        *relative.begin() == ".." ||
         !std::filesystem::is_regular_file(executable, filesystem_error)) {
         return fail(EditorLaunchError::InvalidEditorExecutable,
             executable, arguments,
@@ -219,7 +207,9 @@ EditorLaunchResult EditorLaunchService::launch(
     auto result = launcher_(executable, arguments);
     if (result.success && result.process_id != 0) {
         const auto now = std::chrono::system_clock::now().time_since_epoch();
-        processes_.push_back({project.project_uuid, result.process_id,
+        processes_.push_back({editor_installation.editor_id.value,
+            editor_installation.editor_version, project.project_uuid,
+            result.process_id,
             std::chrono::duration_cast<std::chrono::milliseconds>(now).count(),
             executable, EditorProcessState::Running});
     }

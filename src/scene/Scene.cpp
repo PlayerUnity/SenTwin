@@ -128,7 +128,9 @@ void Scene::update(float time) {
                 cached.game_object_id);
             const TransformComponent* transform = object
                 ? object->component<TransformComponent>() : nullptr;
-            if (!object || object->active() != cached.active ||
+            if (!object ||
+                game_objects_.active_in_hierarchy(object->id()) !=
+                    cached.active ||
                 (transform && !matrix_equal(
                     transform->world_transform(),
                     cached.world_transform))) {
@@ -144,7 +146,8 @@ void Scene::update(float time) {
                 const TransformComponent* transform = object
                     ? object->component<TransformComponent>() : nullptr;
                 return !object || !transform ||
-                    object->active() != cached_active ||
+                    game_objects_.active_in_hierarchy(object->id()) !=
+                        cached_active ||
                     !matrix_equal(
                         transform->world_transform(),
                         cached_transform);
@@ -180,6 +183,202 @@ GameObject& Scene::create_game_object(std::string name) {
     render_data_cache_dirty_ = true;
     ++content_generation_;
     return game_objects_.create(std::move(name));
+}
+
+GameObjectSnapshot Scene::make_game_object_snapshot(
+    GameObjectSnapshotKind kind,
+    const GameObjectId& parent_id) const {
+    GameObjectSnapshot snapshot;
+    snapshot.id = GameObjectId::generate();
+    snapshot.parent_id = parent_id;
+    snapshot.insertion_index = game_objects_.size();
+    snapshot.kind = kind;
+    switch (kind) {
+    case GameObjectSnapshotKind::Empty:
+        snapshot.name = make_unique_name("GameObject");
+        break;
+    case GameObjectSnapshotKind::Primitive:
+        snapshot.name = make_unique_name("Cube");
+        snapshot.primitive = PrimitiveComponentSnapshot{};
+        break;
+    case GameObjectSnapshotKind::Camera:
+        snapshot.name = make_unique_name("Camera");
+        snapshot.transform.position = glm::vec3(0.0f, 0.0f, 3.0f);
+        snapshot.camera = CameraComponentSnapshot{};
+        break;
+    case GameObjectSnapshotKind::DirectionalLight:
+        snapshot.name = make_unique_name("Directional Light");
+        snapshot.transform.set_euler_radians(
+            glm::vec3(glm::radians(-45.0f), glm::radians(35.0f), 0.0f));
+        snapshot.directional_light = DirectionalLightComponentSnapshot{};
+        break;
+    }
+    return snapshot;
+}
+
+bool Scene::restore_game_object_snapshot(
+    const GameObjectSnapshot& snapshot,
+    std::string* error) {
+    if (!snapshot.id.valid() || game_objects_.find(snapshot.id) != nullptr) {
+        if (error) *error = "GameObject snapshot ID is invalid or already exists";
+        return false;
+    }
+    if (snapshot.parent_id.valid() &&
+        game_objects_.find(snapshot.parent_id) == nullptr) {
+        if (error) *error = "GameObject snapshot parent does not exist";
+        return false;
+    }
+    return restore_game_object_snapshot_recursive(snapshot, error);
+}
+
+bool Scene::restore_game_object_snapshot_recursive(
+    const GameObjectSnapshot& snapshot,
+    std::string* error) {
+    if (game_objects_.find(snapshot.id) != nullptr) {
+        if (error) *error = "GameObject snapshot contains a duplicate ID";
+        return false;
+    }
+    GameObject& object = game_objects_.create(
+        snapshot.name, snapshot.id, snapshot.insertion_index);
+    if (object.id() != snapshot.id) {
+        if (error) *error = "Cannot restore stable GameObject ID";
+        return false;
+    }
+    object.set_name(snapshot.name);
+    object.set_active(snapshot.active);
+    object.add_component<TransformComponent>(snapshot.transform);
+
+    if (snapshot.primitive) {
+        MeshRef mesh;
+        mesh.asset = asset_manager_.get_or_create_primitive_mesh(
+            snapshot.primitive->type);
+        mesh.handle = mesh.asset->handle();
+        MaterialRef material_ref;
+        material_ref.handle = snapshot.primitive->material_ref;
+        if (material_ref.handle.valid())
+            material_ref.asset = asset_manager_.material_asset(
+                material_ref.handle.uuid);
+        if (!material_ref.asset)
+            material_ref.asset = asset_manager_.default_material_asset();
+        material_ref.handle = material_ref.asset->handle;
+        const Material material = snapshot.primitive->material_ref.valid()
+            ? snapshot.primitive->material
+            : material_ref.asset->material;
+        object.add_component<MeshRendererComponent>(
+            std::move(mesh), std::move(material_ref),
+            material);
+    }
+    if (snapshot.camera) {
+        object.add_component<CameraComponent>(
+            snapshot.camera->field_of_view_degrees,
+            snapshot.camera->near_plane,
+            snapshot.camera->far_plane);
+        if (!game_camera_.game_object_id.valid() ||
+            game_objects_.find(game_camera_.game_object_id) == nullptr)
+            game_camera_.game_object_id = object.id();
+    }
+    if (snapshot.directional_light) {
+        object.add_component<DirectionalLightComponent>(
+            snapshot.directional_light->color,
+            snapshot.directional_light->intensity);
+        if (!directional_light_.game_object_id.valid() ||
+            game_objects_.find(directional_light_.game_object_id) == nullptr)
+            directional_light_.game_object_id = object.id();
+    }
+    if (snapshot.parent_id.valid() &&
+        !game_objects_.set_parent(
+            object.id(), snapshot.parent_id, false)) {
+        game_objects_.remove(object.id());
+        if (error) *error = "Cannot restore GameObject parent";
+        return false;
+    }
+    for (const GameObjectSnapshot& child : snapshot.children) {
+        if (!restore_game_object_snapshot_recursive(child, error)) {
+            game_objects_.remove(object.id());
+            return false;
+        }
+    }
+    game_objects_.update_world_transforms();
+    notify_game_object_changed(object.id());
+    return true;
+}
+
+std::optional<GameObjectSnapshot> Scene::capture_game_object_subtree(
+    const GameObjectId& id) const {
+    const GameObject* object = game_objects_.find(id);
+    if (object == nullptr) return std::nullopt;
+    GameObjectSnapshot snapshot;
+    snapshot.id = object->id();
+    snapshot.parent_id = object->parent_id();
+    snapshot.insertion_index = game_objects_.index_of(id);
+    snapshot.name = object->name();
+    snapshot.active = object->active();
+    if (const TransformComponent* transform =
+            object->component<TransformComponent>())
+        snapshot.transform = transform->local_transform();
+    if (const MeshRendererComponent* renderer =
+            object->component<MeshRendererComponent>()) {
+        snapshot.kind = GameObjectSnapshotKind::Primitive;
+        PrimitiveComponentSnapshot primitive;
+        primitive.type = renderer->mesh().asset
+            ? renderer->mesh().asset->primitive_type()
+            : PrimitiveMeshType::Cube;
+        primitive.material_ref = renderer->material_ref().handle;
+        primitive.material = renderer->material();
+        snapshot.primitive = std::move(primitive);
+    } else if (const CameraComponent* camera =
+            object->component<CameraComponent>()) {
+        snapshot.kind = GameObjectSnapshotKind::Camera;
+        snapshot.camera = CameraComponentSnapshot{
+            camera->field_of_view_degrees(), camera->near_plane(),
+            camera->far_plane()};
+    } else if (const DirectionalLightComponent* light =
+            object->component<DirectionalLightComponent>()) {
+        snapshot.kind = GameObjectSnapshotKind::DirectionalLight;
+        snapshot.directional_light = DirectionalLightComponentSnapshot{
+            light->color(), light->intensity()};
+    }
+    for (const GameObjectId& child_id : object->children()) {
+        if (auto child = capture_game_object_subtree(child_id))
+            snapshot.children.push_back(std::move(*child));
+    }
+    return snapshot;
+}
+
+bool Scene::remove_game_object_for_command(const GameObjectId& id) {
+    GameObject* object = game_objects_.find(id);
+    if (object == nullptr) return false;
+    if (object->component<CameraComponent>() != nullptr &&
+        game_camera_.game_object_id == id)
+        game_camera_.game_object_id = {};
+    if (object->component<DirectionalLightComponent>() != nullptr &&
+        directional_light_.game_object_id == id)
+        directional_light_.game_object_id = {};
+    const bool removed = game_objects_.remove(id);
+    if (removed) {
+        if (!game_camera_.game_object_id.valid()) {
+            for (const auto& candidate : game_objects_.objects()) {
+                if (candidate && candidate->component<CameraComponent>()) {
+                    game_camera_.game_object_id = candidate->id();
+                    sync_camera_from_game_object();
+                    break;
+                }
+            }
+        }
+        if (!directional_light_.game_object_id.valid()) {
+            for (const auto& candidate : game_objects_.objects()) {
+                if (candidate &&
+                    candidate->component<DirectionalLightComponent>()) {
+                    directional_light_.game_object_id = candidate->id();
+                    sync_directional_light_from_game_object();
+                    break;
+                }
+            }
+        }
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
+    }
+    return removed;
 }
 
 GameObject* Scene::game_object(const GameObjectId& id) {
@@ -303,16 +502,25 @@ void Scene::notify_game_object_changed(const GameObjectId& id) {
     if (game_objects_.find(id) == nullptr) return;
     game_objects_.update_world_transforms();
     if (const GameObject* object = game_objects_.find(id)) {
-        if (object->component<CameraComponent>() != nullptr)
+        if (object->component<CameraComponent>() != nullptr) {
+            game_camera_.game_object_id = id;
             sync_camera_from_game_object();
-        if (object->component<DirectionalLightComponent>() != nullptr)
+        }
+        if (object->component<DirectionalLightComponent>() != nullptr) {
+            directional_light_.game_object_id = id;
             sync_directional_light_from_game_object();
+        }
     }
     for (const std::unique_ptr<ModelInstance>& instance : model_instances_) {
         if (instance) sync_model_instance_from_game_object(*instance);
     }
     render_data_cache_dirty_ = true;
     ++content_generation_;
+}
+
+bool Scene::game_object_active_in_hierarchy(
+    const GameObjectId& id) const {
+    return game_objects_.active_in_hierarchy(id);
 }
 
 const std::vector<std::unique_ptr<GameObject>>&
@@ -339,7 +547,7 @@ const SceneRenderData& Scene::extract_render_data() const {
                 world_transform = transform->world_transform();
             result.mesh_renderers.push_back({
                 object->id(),
-                object->active(),
+                game_objects_.active_in_hierarchy(object->id()),
                 renderer,
                 world_transform
             });
@@ -356,11 +564,16 @@ const SceneRenderData& Scene::extract_render_data() const {
                     return proxy.game_object_id == object->id();
                 });
             if (previous == previous_models.end()) {
-                result.models.push_back(
-                    extract_model_render_proxy(*object, *model));
+                ModelRenderProxy proxy =
+                    extract_model_render_proxy(*object, *model);
+                proxy.active = game_objects_.active_in_hierarchy(
+                    object->id());
+                result.models.push_back(std::move(proxy));
             } else {
                 ModelRenderProxy proxy = std::move(*previous);
                 update_model_render_proxy(proxy, *object, *model);
+                proxy.active = game_objects_.active_in_hierarchy(
+                    object->id());
                 result.models.push_back(std::move(proxy));
             }
         }
@@ -372,7 +585,7 @@ const SceneRenderData& Scene::extract_render_data() const {
                 transform.set_from_matrix(component->world_transform());
             result.camera = {
                 object->id(),
-                object->active(),
+                game_objects_.active_in_hierarchy(object->id()),
                 transform,
                 camera->field_of_view_degrees(),
                 camera->near_plane(),
@@ -387,7 +600,7 @@ const SceneRenderData& Scene::extract_render_data() const {
                 transform.set_from_matrix(component->world_transform());
             result.directional_light = {
                 object->id(),
-                object->active(),
+                game_objects_.active_in_hierarchy(object->id()),
                 transform,
                 light->color(),
                 light->intensity()

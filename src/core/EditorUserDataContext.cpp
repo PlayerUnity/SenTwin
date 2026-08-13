@@ -62,9 +62,9 @@ EditorUserDataContext from_config_root(
     EditorUserDataContext result;
     result.user_settings_root = normalized_absolute(
         configuration_root / "NexusEngine" / "Editor");
-    result.recent_projects_file =
-        result.user_settings_root / "RecentProjects.json";
+    result.settings_file = result.user_settings_root / "EditorSettings.json";
     result.editor_logs_root = result.user_settings_root / "Logs";
+    result.sessions_root = result.user_settings_root / "Sessions";
     return result;
 }
 
@@ -97,18 +97,25 @@ EditorUserDataContext EditorUserDataContext::from_xdg_config_home(
 std::filesystem::path EditorUserDataContext::last_project_file() const {
     return user_settings_root / "LastProject.txt";
 }
+std::filesystem::path EditorUserDataContext::project_session_file(
+    std::string_view project_uuid) const {
+    return sessions_root / std::filesystem::u8path(project_uuid) /
+        "EditorSession.json";
+}
 
 bool EditorUserDataContext::valid(
     const EditorRuntimeContext* editor_context,
     const ProjectContext* project_context,
     std::string* error) const {
-    if (user_settings_root.empty() || recent_projects_file.empty() ||
-        editor_logs_root.empty()) {
+    if (user_settings_root.empty() || settings_file.empty() ||
+        editor_logs_root.empty() ||
+        sessions_root.empty()) {
         if (error) *error = "Editor user data paths are incomplete";
         return false;
     }
-    if (!path_within(user_settings_root, recent_projects_file) ||
-        !path_within(user_settings_root, editor_logs_root)) {
+    if (!path_within(user_settings_root, settings_file) ||
+        !path_within(user_settings_root, editor_logs_root) ||
+        !path_within(user_settings_root, sessions_root)) {
         if (error) *error = "Editor user data path escapes UserSettingsRoot";
         return false;
     }
@@ -131,7 +138,8 @@ bool EditorUserDataContext::ensure_writable_directories(
     std::string* error) const {
     if (!valid(nullptr, nullptr, error)) return false;
     return ensure_writable_directory(user_settings_root, error) &&
-        ensure_writable_directory(editor_logs_root, error);
+        ensure_writable_directory(editor_logs_root, error) &&
+        ensure_writable_directory(sessions_root, error);
 }
 
 } // namespace nexus::core

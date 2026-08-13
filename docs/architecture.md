@@ -1,6 +1,6 @@
 ﻿# Nexus Engine 架构说明
 
-更新时间：2026-08-10
+更新时间：2026-08-12
 
 ## 1. 文档定位
 
@@ -73,24 +73,40 @@ Command Buffer Submit / Present
 
 ### 2.1 运行环境与目录边界
 
-Nexus 将运行时路径明确分为三类。三类目录具有不同的所有者和生命周期，不能再通过进程当前工作目录混用：
+Nexus 将运行环境明确分为四类。各类目录具有不同的所有者和生命周期，不能通过进程当前工作目录混用：
 
 | 目录类别 | 上下文 | 当前内容 | 写入原则 |
 | --- | --- | --- | --- |
-| Editor Installation | `EditorRuntimeContext` | 编辑器可执行文件、`assets/editor`、Shader、Font、Icon、Template 和内置编辑器资源 | 正式安装环境按只读资源处理，不保存用户项目数据 |
-| Editor User Data | `EditorUserDataContext` | 最近项目记录、编辑器级设置和编辑器级日志 | 位于用户配置目录，可写，跨项目共享 |
+| Hub Installation | `HubRuntimeContext` | `NexusHub`、Hub Resources 和 Hub 运行依赖 | 正式安装环境按只读资源处理，不保存 Editor 或项目数据 |
+| Editor Installation | `EditorRuntimeContext` / `EditorInstallation` | 按版本隔离的编辑器、`assets/editor`、Shader、Template 和运行依赖 | 由 Manifest 标识；正式安装环境按只读资源处理 |
+| Hub / Editor User Data | `HubUserDataContext` / `EditorUserDataContext` | Hub 设置、Editor 安装注册表、最近项目、日志、Editor 设置和会话 | 位于用户配置目录；Hub 与 Editor 相互隔离 |
 | User Project | `ProjectContext` | `.nproject`、Assets、Library、Logs、Temp、ProjectSettings | 只保存该项目的数据，不得回写 Editor Installation |
 
-Windows 上 Editor User Data 默认位于 `%LOCALAPPDATA%\NexusEngine\Editor\`。麒麟 Linux 预留 `$XDG_CONFIG_HOME/NexusEngine/Editor/`。User Project 可以位于用户选择的任意安全、可访问目录，正式打包版本不得把 Editor Installation 当作项目根目录。
+Windows 上 Hub User Data 默认位于 `%LOCALAPPDATA%\NexusEngine\Hub\`，Editor User Data 默认位于 `%LOCALAPPDATA%\NexusEngine\Editor\`；麒麟 Linux 为两者预留对应 XDG 配置目录。User Project 可以位于用户选择的任意安全、可访问目录，正式打包版本不得把 Hub 或 Editor Installation 当作项目根目录。
 
-Windows 正式安装根目录包含 `NexusHub.exe`、`NexusEditor.exe`、运行时 DLL、`assets/editor`、`shaders` 和 `Templates`。CMake 通过目标运行时依赖收集 DLL，不复制构建目录中的任意旧 DLL；安装末尾执行布局校验。Hub 与 Editor 都从可执行文件所在的 InstallationRoot 解析资源，只有 Debug 配置注入 DevelopmentRoot。
+Windows 正式布局已分离 Hub 和 Editor：Hub 位于 `Hub/`，Editor 位于 `Editors/<version>/`，可以并存多个版本。Hub 通过 `EditorInstallationRegistry` 和 `EditorManifest.json` 发现 Editor，不再假定 Editor 与 Hub 位于同一目录。CMake/CPack 分别生成 Hub 与带版本的 Editor 发布包，并执行各自的安装布局检查。开发构建可以由 CMake 注入 Development Editor Candidate，但正式包不扫描源码或 `build` 目录。
 
 ```text
-Editor Installation                 Editor User Data
-├── NexusEditor.exe                 ├── RecentProjects.json
-├── assets/editor                   ├── User Settings
-├── shaders                         └── Editor Logs
-└── Templates
+NexusEngine Installation
+├── Hub/NexusHub.exe
+├── Hub/Resources
+└── Editors/<version>
+    ├── EditorManifest.json
+    ├── NexusEditor.exe
+    ├── assets/editor
+    ├── shaders
+    └── Templates
+
+%LOCALAPPDATA%/NexusEngine
+├── Hub
+│   ├── HubSettings.json
+│   ├── InstalledEditors.json
+│   ├── RecentProjects.json
+│   └── Logs
+└── Editor
+    ├── User Settings
+    ├── Sessions
+    └── Logs
 
 User Project
 ├── <ProjectName>.nproject
@@ -121,14 +137,14 @@ User Project
 - `OpenExistingProjectJob` 在 Hub 后台对用户明确选择的 `.nproject` 执行完整 `ProjectLoader` 加载；只有成功结果才提交到 `RecentProjectsStore` 并启动 Editor，失败结果不会进入最近项目或调用项目创建服务。
 - Hub 的 `Locate Project` 通过后台加载候选 `.nproject` 并比较稳定 `ProjectUuid`：一致时仅更新原记录规范化路径且保留 LastOpenedTime；不一致时要求用户明确选择作为新项目添加，禁止按文件名猜测身份。
 - `HubPlatformShell` 集中处理已校验绝对 `.nproject` 的文件管理器定位与路径复制；Windows 使用 Shell/Clipboard 宽字符 API，不经过命令解释器，麒麟 Linux 保留结构化平台扩展入口。
-- `EditorLaunchService` 只接受已验证 `ProjectContext` 和 `HubRuntimeContext::NexusEditorExecutable`，以独立参数传递绝对 `--project` 路径；不会切换 Hub/Editor 工作目录，也不通过环境变量传递项目上下文。
+- `EditorLaunchService` 只接受已验证的 `ProjectContext` 和具体 `EditorInstallation`，使用该安装的可执行文件传递绝对 `--project` 路径；它不自行搜索版本，不会切换工作目录。
 - `EditorLaunchService` 同时跟踪由当前 Hub 启动的 Editor 进程（ProjectUuid、PID、StartTime、Executable、运行状态）；同项目重复启动必须经用户选择聚焦或新实例，Hub 不拥有或终止 Editor 进程。
 - `EngineVersionCompatibility` 在 Hub 启动 Editor 前比较项目与本地 Editor 的 `major.minor.patch` 版本：完全一致为 Compatible；仅 patch 不同或项目未声明版本为 Warning，必须由用户确认；major/minor 不同或版本格式非法为 Incompatible，并阻止启动。ProjectLoader 允许 Warning 结果继续进入 Hub，但拒绝 Incompatible。
 - `HubTaskQueue` 为 Hub 提供统一任务视图，覆盖项目校验、项目创建、模板扫描和 Editor 启动。任务统一使用 Queued、Running、Completed、Failed、Cancelled 状态，并记录进度、耗时、错误和取消能力；后台结果由主线程按预算提交，完成历史有保留上限，关闭 Hub 时取消并等待尚未结束的可取消任务。
 - `HubErrorPresenter` 将 ProjectLoad、ProjectCreation、Template 和 EditorLaunch 的结构化错误转换为简洁用户提示；底层错误码、路径、参数和文件系统诊断写入 Hub Trace 日志并可复制。相同稳定错误会合并计数，避免重复卡片或弹窗风暴。
-- NexusHub 复用 spdlog 封装，但日志固定写入 `EditorUserDataContext::EditorLogsRoot/Hub`，文件名使用 `NexusHub-<timestamp>.log`。文件 sink 通过 `std::filesystem::path` 打开并写入 UTF-8，支持中文用户目录。事件按 `Hub.Startup`、`Hub.TemplateScan`、`Hub.ProjectValidation`、`Hub.ProjectCreation`、`Hub.RecentProjects` 和 `Hub.EditorProcess` 分类；项目 Logs 不参与 Hub 日志，轮询更新不产生日志。
-- `EditorUserDataContext` 提供 UserSettingsRoot、RecentProjectsFile 和 EditorLogsRoot，始终位于安装目录与项目目录之外。
-- `RecentProjectsStore` 以 UTF-8 原子保存最近项目，按 UUID/规范化路径去重，记录最后一次成功打开的项目；路径失效会标记不可用，而不是删除历史记录。
+- NexusHub 复用 spdlog 封装，但日志固定写入 `HubUserDataContext::logs_root`，文件名使用 `NexusHub-<timestamp>.log`。文件 sink 通过 `std::filesystem::path` 打开并写入 UTF-8，支持中文用户目录。事件按 `Hub.Startup`、`Hub.TemplateScan`、`Hub.ProjectValidation`、`Hub.ProjectCreation`、`Hub.RecentProjects` 和 `Hub.EditorProcess` 分类；Editor User Data 和项目 Logs 不参与 Hub 日志，轮询更新不产生日志。
+- `EditorUserDataContext` 提供 Editor 设置根目录、Editor Logs 和按 ProjectUuid 隔离的会话路径，始终位于安装目录与项目目录之外。
+- `RecentProjectsStore` 使用 `HubUserDataContext::recent_projects_file` 以 UTF-8 原子保存最近项目，按 UUID/规范化路径去重；路径失效会标记不可用，而不是删除历史记录。
 
 ### 2.3 命令行项目启动流程
 
@@ -148,19 +164,29 @@ User Project
 
 项目选择优先级为：显式 `--project`、最后一次成功打开的项目、Debug 开发兼容项目。显式项目加载失败时立即停止，不会静默打开其他项目。最近项目恢复也必须重新通过 `ProjectLoader`，不能复用旧 `ProjectContext`。
 
-### 2.4 开发兼容启动边界与 Hub 状态
+### 2.4 NexusHub 与本地 Editor 版本管理
 
-**部分实现**
+**已实现（本地版本管理 MVP）**
 
 - Development Compatibility 只用于 Debug 开发构建，并且仅在没有显式项目、也没有可恢复最近项目时启用。
 - 兼容入口可以使用源码开发根目录构造旧项目上下文，但不再修改 `std::filesystem::current_path()`；运行时项目路径仍全部来自构造出的 `ProjectContext`。
 - Release/正式打包不注入开发根目录，不得回退读取安装目录内的 Assets、Library、Logs 或 Temp。
 
-**Hub MVP 边界**
+- `HubRuntimeContext` 保存 Hub Installation、Hub Resources、EditorsRoot、Hub Settings、Hub Logs、InstalledEditors Registry 和 Template Catalog 路径，不再持有单一 Editor 路径假设。
+- `HubUserDataContext` 将 HubSettings、InstalledEditors、RecentProjects 和 Hub Logs 隔离到 `%LOCALAPPDATA%/NexusEngine/Hub`；`EditorUserDataContext` 只保留 Editor 设置、日志和按 ProjectUuid 隔离的会话。
+- `EditorManifest` 标识每个 Editor 安装的版本、平台、架构、可执行文件、BuildType/Commit、MinimumHubVersion 与必需资源，并检查格式、路径越界和平台/架构。
+- `EditorInstallationRegistry` 持久化多个本地 Editor，支持 ID/版本/路径查询、去重、校验、默认版本和失效记录；`EditorInstallationScanner` 只扫描受管 EditorsRoot 中带 Manifest 的直接子目录。
+- `EditorVersionResolver` 按项目 EngineVersion 返回 ExactMatch、CompatibleMatch、VersionMissing、InstallationMissing、InstallationDamaged 或 Incompatible；既有项目不会静默改用默认 Editor。
+- Hub 安装页由 Registry 驱动，支持导入本地 Manifest、设置默认 Editor、重新校验和移除记录。Create Project 使用明确 EditorVersion 并写入 `.nproject`。
+- Distribution Package 使用本地 ZIP、PackageManifest、文件大小/SHA-256 和路径安全校验；`EditorInstallationService` 按验证、临时解压、完整性检查、原子发布、Registry 登记的事务流程安装。
+- `EditorUninstallService` 区分 Remove Record 和 Uninstall Managed Editor。只有位于 EditorsRoot、带安全 Marker 且未被运行进程使用的受管安装才允许删除；外部导入版本只能移除记录。
+- Hub 已支持 zh-CN/en-US 的 `HubLocalizationCatalog`，页面、状态、任务和错误文本通过 TextId 集中管理；技术日志、路径和版本号不翻译。
 
-- 已实现本地项目卡片、创建、添加、异步校验、打开、Locate、最近项目以及通过绝对 `--project` 启动 Editor。
-- 当前只有一个随安装提供的本地 Editor 版本；尚未实现 Editor 下载、安装、版本列表、切换和升级，因此基础兼容性检查不能描述为完整 Editor Version Manager。
-- 账号体系、云项目/云同步、在线服务、插件市场及插件安装管理尚未实现。
+**尚未实现**
+
+- 网络 Editor 版本目录、下载、断点续传、在线更新和安装源签名校验。
+- 账号、授权、云项目/云同步、团队协作和远程服务。
+- 插件市场、插件下载/安装、依赖解析和更新。
 
 ## 3. Application、Window 与 RHI
 

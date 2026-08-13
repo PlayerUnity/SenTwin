@@ -1,0 +1,17 @@
+{
+  "FormatVersion": 1,
+  "EditorId": "nexus-editor-@PROJECT_VERSION@-windows-x64",
+  "EditorVersion": "@PROJECT_VERSION@",
+  "Platform": "windows",
+  "Architecture": "x64",
+  "Executable": "NexusEditor.exe",
+  "BuildType": "$<CONFIG>",
+  "BuildCommit": "@NEXUS_BUILD_COMMIT@",
+  "MinimumHubVersion": "@PROJECT_VERSION@",
+  "RequiredDirectories": [
+    "assets/editor",
+    "shaders",
+    "Templates"
+  ],
+  "IntegrityMarker": ".nexus-editor-complete"
+}

@@ -8,18 +8,26 @@
 #include "EditorLaunchService.h"
 #include "HubTaskQueue.h"
 #include "HubErrorPresenter.h"
+#include "EditorInstallationRegistry.h"
+#include "EditorInstallationScanner.h"
+#include "EditorManifest.h"
+#include "EditorVersionResolver.h"
+#include "EditorUninstallService.h"
+#include "EditorInstallationService.h"
 #include "../core/ProjectCreationService.h"
 
 #include <filesystem>
+#include <mutex>
 
 namespace nexus::hub {
 
 struct HubApplicationOptions {
     std::filesystem::path hub_executable;
-    core::EditorUserDataContext user_data;
+    core::HubUserDataContext user_data;
     std::filesystem::path development_root;
     std::filesystem::path development_shader_root;
     std::filesystem::path development_editor_executable;
+    std::string development_build_type = "Debug";
 };
 
 class HubApplication {
@@ -33,6 +41,7 @@ private:
         uint32_t height = 720;
         std::string language = "zh";
         bool dark_theme = true;
+        bool automatic_editor_scan = true;
     };
 
     WindowSettings load_settings() const;
@@ -55,10 +64,41 @@ private:
         std::string_view engine_version,
         bool allow_version_warning = false,
         bool allow_new_instance = false);
+    void rebuild_editor_installation_view_models();
+    const EditorInstallation* find_editor_installation(
+        std::string_view editor_id) const;
 
     HubApplicationOptions options_;
     IHubPlatform& platform_;
     HubRuntimeContext runtime_context_;
+    EditorInstallationRegistry editor_registry_;
+    std::optional<EditorInstallation> selected_editor_;
+    std::vector<HubEditorInstallationViewModel> editor_installation_views_;
+    std::string selected_editor_installation_id_;
+    HubEditorVersionConflictViewModel editor_version_conflict_;
+    std::optional<EditorInstallation> pending_editor_installation_;
+    std::string creation_editor_installation_id_;
+    struct PendingUninstall {
+        uint64_t task_id = 0;
+        EditorInstallation installation;
+    };
+    std::vector<PendingUninstall> pending_uninstalls_;
+    struct PendingInstall {
+        uint64_t task_id = 0;
+        std::filesystem::path package_file;
+    };
+    std::vector<PendingInstall> pending_installs_;
+    std::filesystem::path pending_editor_package_;
+    struct LocateEditorResult {
+        std::mutex mutex;
+        bool ready = false;
+        std::optional<EditorInstallation> installation;
+        std::string error;
+    };
+    uint64_t locate_editor_task_id_ = 0;
+    std::shared_ptr<LocateEditorResult> locate_editor_result_;
+    core::EditorRuntimeContext selected_editor_runtime_;
+    std::vector<ProjectTemplateInfo> project_templates_;
     HubProjectController project_controller_;
     bool log_initialized_ = false;
     bool window_created_ = false;
@@ -79,6 +119,8 @@ private:
     uint64_t open_project_task_id_ = 0;
     HubEditorAlreadyRunningViewModel editor_already_running_;
     HubEngineVersionWarningViewModel engine_version_warning_;
+    HubMissingEditorViewModel missing_editor_;
+    std::filesystem::path pending_missing_editor_project_file_;
     std::optional<PendingEditorLaunch> pending_duplicate_launch_;
     std::optional<PendingEditorLaunch> pending_version_warning_;
     WindowSettings settings_;

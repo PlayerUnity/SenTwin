@@ -6,16 +6,33 @@
 
 GameObject& GameObjectContainer::create(
     std::string name,
-    GameObjectId id) {
+    GameObjectId id,
+    size_t insertion_index) {
     if (!id.valid() || find(id) != nullptr)
         id = GameObjectId::generate();
     auto object = std::make_unique<GameObject>(
         unique_name(name.empty() ? "GameObject" : name),
         std::move(id));
     GameObject& result = *object;
-    objects_.push_back(std::move(object));
+    if (insertion_index >= objects_.size())
+        objects_.push_back(std::move(object));
+    else
+        objects_.insert(
+            objects_.begin() + static_cast<std::ptrdiff_t>(insertion_index),
+            std::move(object));
     hierarchy_.register_object(result);
     return result;
+}
+
+size_t GameObjectContainer::index_of(const GameObjectId& id) const {
+    const auto found = std::find_if(
+        objects_.begin(), objects_.end(),
+        [&id](const std::unique_ptr<GameObject>& object) {
+            return object && object->id() == id;
+        });
+    return found == objects_.end()
+        ? static_cast<size_t>(-1)
+        : static_cast<size_t>(std::distance(objects_.begin(), found));
 }
 
 GameObject* GameObjectContainer::find(const GameObjectId& id) {
@@ -69,6 +86,19 @@ bool GameObjectContainer::set_parent(
         child_id,
         parent_id,
         keep_world_transform);
+}
+
+bool GameObjectContainer::active_in_hierarchy(
+    const GameObjectId& id) const {
+    const GameObject* object = find(id);
+    std::unordered_set<GameObjectId> visited;
+    while (object != nullptr) {
+        if (!visited.insert(object->id()).second) return false;
+        if (!object->active()) return false;
+        if (!object->parent_id().valid()) return true;
+        object = find(object->parent_id());
+    }
+    return false;
 }
 
 void GameObjectContainer::update_world_transforms() {

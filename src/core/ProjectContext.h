@@ -13,6 +13,7 @@ struct ProjectContext {
     std::filesystem::path logs_root;
     std::filesystem::path temp_root;
     std::filesystem::path project_settings_root;
+    std::filesystem::path editor_session_file;
     std::string project_name;
     std::string project_uuid;
 
