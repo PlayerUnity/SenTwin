@@ -5,9 +5,19 @@
 #include "EditorSelection.h"
 #include "EditorCommandStack.h"
 #include "EditorTransaction.h"
+#include "SceneRevisionState.h"
+#include "SceneLoadRequestState.h"
 #include "TransformCommand.h"
 #include "GameObjectPropertyCommands.h"
+#include "ComponentPropertyCommand.h"
+#include "SetMaterialReferenceCommand.h"
+#include "SetMeshReferenceCommand.h"
+#include "SetModelReferenceCommand.h"
+#include "AssetReferenceDropRouting.h"
 #include "CreateGameObjectCommand.h"
+#include "DeleteGameObjectCommand.h"
+#include "DuplicateGameObjectCommand.h"
+#include "ReparentGameObjectCommand.h"
 #include "EditorBackgroundTasksPanel.h"
 #include "../PrimitiveMeshFactory.h"
 #include "../assets/core/AssetBounds.h"
@@ -19,6 +29,8 @@
 #include <ImGuizmo.h>
 #include <array>
 #include <optional>
+#include <atomic>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -36,14 +48,24 @@ class DirectionalLightComponent;
 #include "EditorSceneDocumentState.h"
 #include "EditorSceneSession.h"
 
+namespace nexus::editor { class EditorProjectLifecycle; }
+
 class EditorLayer :
     private nexus::editor::ITransformCommandTargetResolver,
     private nexus::editor::IGameObjectPropertyCommandTargetResolver,
-    private nexus::editor::ICreateGameObjectCommandTargetResolver {
+    private nexus::editor::IComponentPropertyCommandTargetResolver,
+    private nexus::editor::ISetMaterialReferenceCommandTargetResolver,
+    private nexus::editor::ISetMeshReferenceCommandTargetResolver,
+    private nexus::editor::ISetModelReferenceCommandTargetResolver,
+    private nexus::editor::ICreateGameObjectCommandTargetResolver,
+    private nexus::editor::IDeleteGameObjectCommandTargetResolver,
+    private nexus::editor::IDuplicateGameObjectCommandTargetResolver,
+    private nexus::editor::IReparentGameObjectCommandTargetResolver {
 public:
     void set_contexts(
         const nexus::core::EditorRuntimeContext& editor_context,
-        const nexus::core::ProjectContext& project_context);
+        const nexus::core::ProjectContext& project_context,
+        nexus::editor::EditorProjectLifecycle* project_lifecycle = nullptr);
     void set_scene(
         Scene* scene,
         const std::filesystem::path& current_scene_path = {});
@@ -141,6 +163,13 @@ private:
         const Transform& candidate,
         nexus::editor::TransformCommandOperation operation,
         bool value_changed);
+    void process_component_property_item(
+        GameObject& object,
+        ComponentType component_type,
+        nexus::scene::ComponentPropertyId property_id,
+        const nexus::scene::ComponentPropertyValue& before_frame,
+        const nexus::scene::ComponentPropertyValue& candidate,
+        bool value_changed);
     void reset_selected_transform(GameObject& object);
     void process_inspector_name_item(
         GameObject& object,
@@ -156,8 +185,30 @@ private:
     void undo_editor_command();
     void redo_editor_command();
     std::string command_scene_id() const;
+    nexus::editor::EditorCommandScope current_command_scope() const;
+    void begin_new_scene_generation(
+        const std::filesystem::path& scene_path,
+        bool preserve_document_identity);
     nexus::editor::EditorCommandContext command_context();
     void reset_command_scope();
+    void cancel_active_component_property_transaction();
+    bool finish_active_edit_session_before_begin(
+        nexus::editor::EditorCommandContext& context);
+    void reconcile_active_edit_session();
+    void trace_editor_command_merge(
+        const std::string& command_name,
+        const std::string& merge_key) const override;
+    void report_editor_command_result(
+        const char* operation,
+        const nexus::editor::EditorCommandResult& result) const override;
+    void trace_editor_edit_session(const char* event) const override;
+    uint64_t current_scene_revision_state_id() const override;
+    uint64_t record_scene_command_mutation() override;
+    bool supports_scene_revision() const override { return true; }
+    bool restore_scene_command_state(uint64_t state_id) override;
+    void begin_editor_edit_preview() override;
+    void commit_editor_edit_preview() override;
+    void cancel_editor_edit_preview() override;
     nexus::editor::EditorCommandResult apply_transform(
         const GameObjectId& game_object_id,
         const Transform& transform) override;
@@ -167,6 +218,41 @@ private:
     nexus::editor::EditorCommandResult set_game_object_active(
         const GameObjectId& game_object_id,
         bool active) override;
+    nexus::editor::EditorCommandResult validate_component_property(
+        const GameObjectId& object_id,
+        ComponentType component_type,
+        nexus::scene::ComponentPropertyId property_id,
+        const nexus::scene::ComponentPropertyValue& value) const override;
+    nexus::editor::EditorCommandResult write_component_property(
+        const GameObjectId& object_id,
+        ComponentType component_type,
+        nexus::scene::ComponentPropertyId property_id,
+        const nexus::scene::ComponentPropertyValue& value) override;
+    nexus::editor::EditorCommandResult validate_material_reference(
+        const GameObjectId& object_id,
+        const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) const override;
+    nexus::editor::EditorCommandResult write_material_reference(
+        const GameObjectId& object_id,
+        const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) override;
+    nexus::editor::EditorCommandResult validate_mesh_reference(
+        const GameObjectId& object_id,
+        const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) const override;
+    nexus::editor::EditorCommandResult write_mesh_reference(
+        const GameObjectId& object_id,
+        const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) override;
+    nexus::editor::EditorCommandResult validate_model_reference(
+        const GameObjectId& object_id,
+        const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) const override;
+    nexus::editor::EditorCommandResult switch_model_reference(
+        const GameObjectId& object_id,
+        const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value,
+        std::uint64_t* request_generation) override;
     nexus::editor::EditorCommandResult restore_game_object(
         const GameObjectSnapshot& snapshot) override;
     nexus::editor::EditorCommandResult remove_created_game_object(
@@ -176,6 +262,82 @@ private:
         const GameObjectId& game_object_id) const override;
     void select_game_object_after_command(
         const GameObjectId& game_object_id) override;
+    std::optional<nexus::scene::GameObjectSubtreeSnapshot>
+        capture_delete_subtree(
+            const GameObjectId& root_id,
+            std::string* error) const override;
+    nexus::editor::EditorCommandResult delete_scene_subtree(
+        const GameObjectId& root_id) override;
+    nexus::editor::EditorCommandResult restore_delete_subtree(
+        const nexus::scene::GameObjectSubtreeSnapshot& snapshot,
+        const GameObjectId& parent_id,
+        std::size_t sibling_index) override;
+    bool scene_game_object_exists(const GameObjectId& id) const override;
+    nexus::editor::DeleteGameObjectSelectionSnapshot
+        capture_delete_selection() const override;
+    void apply_delete_selection(
+        const nexus::editor::DeleteGameObjectSelectionSnapshot& selection,
+        bool restore) override;
+    void mark_delete_scene_modified() override;
+    void trace_delete_command(
+        const char* phase,
+        const GameObjectId& target_id,
+        std::size_t snapshot_bytes,
+        std::size_t subtree_objects,
+        double elapsed_milliseconds) const override;
+    std::optional<nexus::scene::GameObjectSubtreeSnapshot>
+        capture_duplicate_source(
+            const GameObjectId& source_id,
+            std::string* error) const override;
+    std::optional<nexus::scene::ClonedGameObjectSubtreeSnapshot>
+        clone_duplicate_source(
+            const nexus::scene::GameObjectSubtreeSnapshot& source,
+            std::string* error) const override;
+    nexus::editor::EditorCommandResult restore_duplicate_subtree(
+        const nexus::scene::GameObjectSubtreeSnapshot& snapshot,
+        const GameObjectId& parent_id,
+        std::size_t sibling_index) override;
+    nexus::editor::EditorCommandResult delete_duplicate_subtree(
+        const GameObjectId& duplicate_root_id) override;
+    bool duplicate_game_object_exists(
+        const GameObjectId& id) const override;
+    nexus::editor::DuplicateGameObjectSelectionSnapshot
+        capture_duplicate_selection() const override;
+    void apply_duplicate_selection(
+        const nexus::editor::DuplicateGameObjectSelectionSnapshot&
+            previous_selection,
+        const GameObjectId& duplicate_root_id,
+        bool restore_previous) override;
+    void mark_duplicate_scene_modified() override;
+    void trace_duplicate_command(
+        const char* phase,
+        const GameObjectId& duplicate_root_id,
+        std::size_t snapshot_bytes,
+        std::size_t subtree_objects,
+        std::size_t resource_references,
+        double elapsed_milliseconds) const override;
+    std::optional<nexus::scene::GameObjectHierarchyLocation>
+        query_reparent_location(const GameObjectId& id) const override;
+    std::optional<nexus::editor::ReparentGameObjectTransformState>
+        query_reparent_transform(const GameObjectId& id) const override;
+    std::optional<nexus::scene::GameObjectReparentPlan>
+        can_reparent_game_object(
+            const nexus::scene::GameObjectReparentRequest& request) override;
+    nexus::editor::EditorCommandResult reparent_game_object_for_command(
+        const nexus::scene::GameObjectReparentRequest& request) override;
+    nexus::editor::EditorCommandResult restore_reparent_state_for_command(
+        const GameObjectId& id,
+        const nexus::scene::GameObjectHierarchyLocation& location,
+        const std::optional<Transform>& local_transform) override;
+    void trace_reparent_command(
+        const char* phase,
+        const GameObjectId& object_id,
+        const nexus::scene::GameObjectHierarchyLocation& before,
+        const nexus::scene::GameObjectHierarchyLocation& after,
+        bool keep_world_transform,
+        double elapsed_milliseconds) const override;
+    void submit_hierarchy_reparent(
+        const nexus::scene::GameObjectReparentRequest& request);
     void select_scene_object_at(const ImVec2& mouse_position);
     void draw_view_gizmo();
     void draw_project();
@@ -187,10 +349,16 @@ private:
     bool assign_material_to_object(
         const GameObjectId& object_id,
         const std::filesystem::path& path);
+    bool assign_model_to_object(
+        const GameObjectId& object_id,
+        const std::filesystem::path& path);
+    bool create_model_object_from_path(
+        const std::filesystem::path& path);
     void sync_selected_material_to_scene();
     void create_primitive_object(PrimitiveMeshType type);
     void create_game_object_from_snapshot(GameObjectSnapshot snapshot);
     void duplicate_selected_object();
+    void duplicate_object_with_command(const GameObjectId& source_id);
     void delete_selected_object();
     void draw_new_scene_dialog();
     void draw_unsaved_scene_dialog();
@@ -199,6 +367,7 @@ private:
     void continue_pending_scene_action();
     uint64_t scene_state_fingerprint() const;
     void mark_scene_saved();
+    void record_external_scene_mutation(const char* reason);
     void remember_current_scene();
     void handle_project_scene_event(const ProjectAssetEvent& event);
     void detach_missing_current_scene_file();
@@ -209,6 +378,9 @@ private:
     bool save_scene_as();
     void open_scene_dialog();
     bool open_scene(const std::filesystem::path& path);
+    void pump_scene_load_request();
+    bool scene_commands_allowed() const;
+    void synchronize_project_lifecycle();
     GameObject* selected_game_object();
     const GameObject* selected_game_object() const;
     MeshRendererComponent* selected_mesh_renderer();
@@ -279,9 +451,22 @@ private:
     float editor_grid_base_size_ = 1.0f;
     EditorSelection selection_;
     nexus::editor::EditorCommandStack command_stack_;
-    nexus::editor::EditorTransaction inspector_transform_transaction_;
-    nexus::editor::EditorTransaction inspector_name_transaction_;
-    nexus::editor::EditorTransaction gizmo_transform_transaction_;
+    mutable std::unordered_map<
+        std::string, nexus::editor::EditorCommandClock::time_point>
+        command_console_report_times_;
+    uint64_t command_history_trace_frame_ = 0;
+    uint64_t command_history_traced_generation_ = 0;
+    nexus::editor::EditorEditSession edit_session_;
+    // Transitional UI aliases intentionally reference one state machine. They
+    // cannot be active independently or apply different transaction rules.
+    nexus::editor::EditorEditSession& inspector_transform_transaction_ =
+        edit_session_;
+    nexus::editor::EditorEditSession& inspector_name_transaction_ =
+        edit_session_;
+    nexus::editor::EditorEditSession&
+        inspector_component_property_transaction_ = edit_session_;
+    nexus::editor::EditorEditSession& gizmo_transform_transaction_ =
+        edit_session_;
     GameObjectId inspector_transform_object_id_;
     Transform inspector_transform_before_;
     nexus::editor::TransformCommandOperation inspector_transform_operation_ =
@@ -289,14 +474,45 @@ private:
     bool inspector_transform_changed_ = false;
     GameObjectId inspector_name_object_id_;
     std::string inspector_name_before_;
+    std::array<char, 128> inspector_name_buffer_{};
+    GameObjectId inspector_name_buffer_object_id_;
     bool inspector_name_changed_ = false;
+    GameObjectId inspector_component_property_object_id_;
+    ComponentType inspector_component_property_component_type_ =
+        ComponentType::Unknown;
+    nexus::scene::ComponentPropertyId inspector_component_property_id_ =
+        nexus::scene::ComponentPropertyId::CameraFieldOfViewDegrees;
+    nexus::scene::ComponentPropertyValue inspector_component_property_before_ =
+        false;
+    bool inspector_component_property_changed_ = false;
+    bool edit_session_preview_active_ = false;
+    bool edit_session_modified_before_ = false;
+    std::string command_scene_identity_;
+    uint64_t command_scene_generation_ = 0;
+    nexus::editor::SceneLoadRequestState scene_load_requests_;
+    struct PendingSceneLoadValidation {
+        uint64_t generation = 0;
+        std::filesystem::path path;
+        std::string project_uuid;
+        uint64_t project_operation_token = 0;
+        std::atomic<bool> ready{false};
+        bool valid = false;
+        std::mutex mutex;
+        std::string error;
+    };
+    std::shared_ptr<PendingSceneLoadValidation> pending_scene_load_;
+    nexus::editor::EditorProjectLifecycle* project_lifecycle_ = nullptr;
     GameObjectId gizmo_transform_object_id_;
     Transform gizmo_transform_before_;
     nexus::editor::TransformCommandOperation gizmo_transform_operation_ =
         nexus::editor::TransformCommandOperation::Position;
     bool gizmo_transform_changed_ = false;
+    bool gizmo_was_using_ = false;
+    bool gizmo_cancelled_until_release_ = false;
+    glm::mat4 gizmo_world_before_{1.0f};
     GameObjectId renaming_game_object_id_;
     std::array<char, 128> hierarchy_rename_buffer_{};
+    bool hierarchy_rename_focus_requested_ = false;
     std::array<char, 128> hierarchy_search_buffer_{};
     HierarchyComponentFilter hierarchy_component_filter_ =
         HierarchyComponentFilter::All;
@@ -307,11 +523,14 @@ private:
         hierarchy_visible_model_nodes_;
     GameObjectId hierarchy_duplicate_request_;
     GameObjectId hierarchy_delete_request_;
-    GameObjectId hierarchy_reparent_child_request_;
-    GameObjectId hierarchy_reparent_parent_request_;
+    std::optional<nexus::scene::GameObjectReparentRequest>
+        hierarchy_reparent_request_;
+    std::unordered_set<GameObjectId> hierarchy_force_open_ids_;
+    uint64_t hierarchy_drag_scene_generation_ = 0;
     bool dock_layout_initialized_ = false;
     std::optional<std::filesystem::path> pending_model_drop_;
     nexus::editor::EditorSceneDocumentState scene_document_;
+    nexus::editor::SceneRevisionState scene_revision_;
     std::array<char, 128> new_scene_name_buffer_{"New Scene"};
     bool new_scene_popup_requested_ = false;
     bool unsaved_scene_popup_requested_ = false;

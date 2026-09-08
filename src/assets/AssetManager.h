@@ -12,6 +12,7 @@
 #include <atomic>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,8 @@ public:
         nexus::assets::CpuAssetCacheKey& key,
         std::string* error = nullptr);
     uint64_t artifact_registry_generation() const;
+    std::optional<std::filesystem::path> reference_source_path(
+        const std::string& asset_uuid) const;
     nexus::assets::CpuAssetCache& cpu_asset_cache();
     const nexus::core::ProjectContext& project_context() const {
         return project_context_;

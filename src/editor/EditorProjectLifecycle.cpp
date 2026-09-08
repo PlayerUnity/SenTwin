@@ -60,6 +60,7 @@ bool EditorProjectLifecycle::begin_loaded_context(
         return false;
     }
     state_ = EditorProjectState::Loading;
+    ++operation_token_;
     project_context_ = std::move(loaded_project.context);
     initialized_stages_.clear();
     initialized_stages_.push_back(
@@ -110,6 +111,7 @@ bool EditorProjectLifecycle::fail(std::string message) {
 
 bool EditorProjectLifecycle::begin_close(std::string* error) {
     std::lock_guard lock(mutex_);
+    if (state_ == EditorProjectState::Closing) return true;
     if (state_ != EditorProjectState::Loaded &&
         state_ != EditorProjectState::Loading &&
         state_ != EditorProjectState::Failed) {
@@ -118,6 +120,19 @@ bool EditorProjectLifecycle::begin_close(std::string* error) {
     }
     cancel_requested_ = true;
     state_ = EditorProjectState::Closing;
+    ++operation_token_;
+    return true;
+}
+
+bool EditorProjectLifecycle::cancel_close(std::string* error) {
+    std::lock_guard lock(mutex_);
+    if (state_ != EditorProjectState::Closing) {
+        if (error) *error = "Project is not in Closing state";
+        return false;
+    }
+    cancel_requested_ = false;
+    state_ = EditorProjectState::Loaded;
+    ++operation_token_;
     return true;
 }
 
@@ -131,6 +146,7 @@ bool EditorProjectLifecycle::complete_close(std::string* error) {
     project_context_.reset();
     cancel_requested_ = false;
     state_ = EditorProjectState::Closed;
+    ++operation_token_;
     return true;
 }
 
@@ -153,6 +169,11 @@ std::vector<EditorProjectInitializationStage>
 EditorProjectLifecycle::initialized_stages() const {
     std::lock_guard lock(mutex_);
     return initialized_stages_;
+}
+
+std::uint64_t EditorProjectLifecycle::operation_token() const {
+    std::lock_guard lock(mutex_);
+    return operation_token_;
 }
 
 const char* editor_project_state_name(EditorProjectState state) {

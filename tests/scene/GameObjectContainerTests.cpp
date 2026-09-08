@@ -18,6 +18,14 @@ bool near(const glm::vec3& left, const glm::vec3& right) {
     return glm::length(left - right) < 0.001f;
 }
 
+bool near(const glm::mat4& left, const glm::mat4& right) {
+    for (int column = 0; column < 4; ++column)
+        for (int row = 0; row < 4; ++row)
+            if (std::abs(left[column][row] - right[column][row]) > 0.001f)
+                return false;
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -87,9 +95,14 @@ int main() {
     passed &= require(
         duplicate != nullptr &&
         duplicate->id() != child.id() &&
-        duplicate->name() == "Part Copy" &&
+        duplicate->name() == "Part (1)" &&
         duplicate->parent_id() == root.id(),
         "Container duplication did not preserve identity-independent state");
+    GameObject* second_duplicate = container.duplicate(child.id());
+    passed &= require(
+        second_duplicate != nullptr &&
+            second_duplicate->name() == "Part (2)",
+        "Repeated duplication did not use the unified numbered name");
     TransformComponent* duplicate_transform =
         duplicate->component<TransformComponent>();
     passed &= require(
@@ -128,6 +141,134 @@ int main() {
         container.find(duplicate_id) == nullptr &&
         container.size() == 2,
         "Container left descendants behind after recursive removal");
+
+    GameObjectContainer positions;
+    GameObject& root_a = positions.create("Root A");
+    GameObject& root_b = positions.create("Root B");
+    GameObject& child_a = positions.create("Child A");
+    GameObject& child_b = positions.create("Child B");
+    GameObject& empty_parent = positions.create("Empty Parent");
+    passed &= require(
+        positions.set_parent_at(child_a.id(), root_a.id(), 0) &&
+            positions.set_parent_at(child_b.id(), root_a.id(), 1),
+        "Hierarchy location setup failed");
+
+    const auto root_location = positions.location_of(root_b.id());
+    const auto child_location = positions.location_of(child_b.id());
+    passed &= require(
+        root_location && !root_location->parent_id.valid() &&
+            root_location->sibling_index == 1 && child_location &&
+            child_location->parent_id == root_a.id() &&
+            child_location->sibling_index == 1,
+        "Root or child hierarchy location was incorrect");
+
+    using nexus::scene::GameObjectReparentKind;
+    const auto same_parent = positions.plan_reparent(
+        {child_a.id(), root_a.id(), 99, false});
+    passed &= require(
+        same_parent &&
+            same_parent->kind ==
+                GameObjectReparentKind::ReorderWithinParent &&
+            same_parent->target.sibling_index == 1 &&
+            positions.apply_reparent(same_parent->request) &&
+            root_a.children()[1] == child_a.id(),
+        "Same-parent removal/clamp indexing was incorrect");
+
+    const auto unchanged = positions.plan_reparent(
+        {child_a.id(), root_a.id(), 99, true});
+    passed &= require(
+        unchanged && unchanged->kind == GameObjectReparentKind::NoChange &&
+            unchanged->target.sibling_index == 1,
+        "No-change request was not normalized correctly");
+
+    const auto into_empty = positions.plan_reparent(
+        {child_a.id(), empty_parent.id(), 42, false});
+    passed &= require(
+        into_empty &&
+            into_empty->kind == GameObjectReparentKind::CrossParent &&
+            into_empty->target.sibling_index == 0 &&
+            positions.apply_reparent(into_empty->request) &&
+            empty_parent.children().size() == 1 &&
+            empty_parent.children()[0] == child_a.id(),
+        "Cross-parent insertion into empty Children was incorrect");
+
+    const auto move_to_root = positions.plan_reparent(
+        {child_a.id(), {}, 1, false});
+    passed &= require(
+        move_to_root &&
+            move_to_root->kind == GameObjectReparentKind::MoveToRoot &&
+            positions.apply_reparent(move_to_root->request),
+        "Move-to-root request was not classified or applied");
+    const auto moved_root_location = positions.location_of(child_a.id());
+    passed &= require(
+        moved_root_location && !moved_root_location->parent_id.valid() &&
+            moved_root_location->sibling_index == 1,
+        "Explicit root ordering was not preserved");
+
+    // Keep Local changes world space, while Keep World rebuilds a valid TRS
+    // including rotation and negative/non-uniform scale.
+    GameObjectContainer transforms;
+    GameObject& transform_parent = transforms.create("Transform Parent");
+    GameObject& transform_child = transforms.create("Transform Child");
+    auto* parent_tr = transform_parent.add_component<TransformComponent>();
+    auto* child_tr = transform_child.add_component<TransformComponent>();
+    parent_tr->local_transform().position = glm::vec3(3.0f, -2.0f, 1.0f);
+    parent_tr->local_transform().set_euler_degrees(glm::vec3(0, 35, 0));
+    parent_tr->local_transform().scale = glm::vec3(-2.0f);
+    child_tr->local_transform().position = glm::vec3(1.0f, 2.0f, 3.0f);
+    child_tr->local_transform().set_euler_degrees(glm::vec3(15, 25, 5));
+    child_tr->local_transform().scale = glm::vec3(-1.0f, 2.0f, 0.5f);
+    transforms.update_world_transforms();
+    const glm::mat4 original_world = child_tr->world_transform();
+    const Transform original_local = child_tr->local_transform();
+    passed &= require(
+        transforms.apply_reparent({
+            transform_child.id(), transform_parent.id(), 0, false}) &&
+            near(child_tr->local_transform().matrix(), original_local.matrix()) &&
+            !near(child_tr->world_transform(), original_world),
+        "Keep Local reparent did not preserve Local Transform");
+    passed &= require(
+        transforms.apply_reparent({
+            transform_child.id(), {}, 0, true}) &&
+            near(child_tr->world_transform(),
+                 parent_tr->world_transform() * original_local.matrix()),
+        "Keep World reparent did not preserve rotated negative-scale world TRS");
+
+    // A rotated non-uniform parent can require shear. The TRS-only component
+    // must reject that request without changing hierarchy or transforms.
+    GameObject& shear_parent = transforms.create("Shear Parent");
+    auto* shear_parent_tr =
+        shear_parent.add_component<TransformComponent>();
+    shear_parent_tr->local_transform().set_euler_degrees(
+        glm::vec3(20.0f, 30.0f, 10.0f));
+    shear_parent_tr->local_transform().scale =
+        glm::vec3(2.0f, 1.0f, 0.5f);
+    transforms.update_world_transforms();
+    const GameObjectId parent_before = transform_child.parent_id();
+    const Transform local_before = child_tr->local_transform();
+    const glm::mat4 world_before = child_tr->world_transform();
+    passed &= require(
+        !transforms.apply_reparent({
+            transform_child.id(), shear_parent.id(), 0, true}) &&
+            transform_child.parent_id() == parent_before &&
+            near(child_tr->local_transform().matrix(), local_before.matrix()) &&
+            near(child_tr->world_transform(), world_before),
+        "Unsafe matrix decomposition partially modified hierarchy or Transform");
+    passed &= require(
+        !transforms.can_reparent({
+            transform_child.id(), shear_parent.id(), 0, true}),
+        "Keep World preflight accepted an unsafe matrix decomposition");
+    passed &= require(
+        !transforms.plan_reparent({
+            transform_child.id(), GameObjectId::from_string("other-scene"),
+            0, false}) &&
+            !transforms.plan_reparent({
+                shear_parent.id(), shear_parent.id(), 0, false}),
+        "Invalid/cross-Scene parent or self-parent request was accepted");
+    passed &= require(
+        !positions.plan_reparent({root_a.id(), child_b.id(), 0, false}) &&
+            !root_a.parent_id().valid() && child_b.parent_id() == root_a.id(),
+        "Descendant cycle rejection modified the hierarchy");
 
     container.clear();
     passed &= require(

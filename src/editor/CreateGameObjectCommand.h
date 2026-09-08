@@ -32,6 +32,9 @@ public:
     const EditorCommandMetadata& metadata() const noexcept override {
         return metadata_;
     }
+    std::string diagnostic_target_id() const override {
+        return snapshot_.id.value();
+    }
     EditorCommandResult execute(EditorCommandContext& context) override;
     EditorCommandResult undo(EditorCommandContext& context) override;
     EditorCommandResult redo(EditorCommandContext& context) override;

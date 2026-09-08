@@ -13,6 +13,7 @@ public:
     void clear();
     void mark_saved(uint64_t fingerprint);
     void mark_modified();
+    void mark_scene_mutated(uint64_t current_fingerprint);
     void set_path(const std::filesystem::path& path);
     bool apply_move(
         const std::filesystem::path& source,

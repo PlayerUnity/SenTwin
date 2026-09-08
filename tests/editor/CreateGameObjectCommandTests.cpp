@@ -69,6 +69,9 @@ GameObjectSnapshot snapshot(
         result.camera = CameraComponentSnapshot{};
     if (kind == GameObjectSnapshotKind::DirectionalLight)
         result.directional_light = DirectionalLightComponentSnapshot{};
+    if (kind == GameObjectSnapshotKind::Model)
+        result.model = ModelComponentSnapshot{
+            AssetHandle{"model-artifact-uuid"}};
     return result;
 }
 
@@ -130,7 +133,8 @@ int main() {
             std::tuple{"quad", "Quad", GameObjectSnapshotKind::Primitive},
             std::tuple{"camera", "Camera", GameObjectSnapshotKind::Camera},
             std::tuple{"light", "Directional Light",
-                GameObjectSnapshotKind::DirectionalLight}}) {
+                GameObjectSnapshotKind::DirectionalLight},
+            std::tuple{"model", "Model", GameObjectSnapshotKind::Model}}) {
         GameObjectSnapshot value = snapshot(id, name, kind);
         if (std::string(id) == "quad")
             value.primitive->type = PrimitiveMeshType::Quad;
@@ -138,6 +142,13 @@ int main() {
             std::make_unique<CreateGameObjectCommand>(
                 "scene", value), context).success,
             "Every GameObject kind should use CreateGameObjectCommand");
+        if (kind == GameObjectSnapshotKind::Model) {
+            const GameObjectId model_id = GameObjectId::from_string(id);
+            passed &= check(resolver.objects[model_id].model.has_value() &&
+                resolver.objects[model_id].model->model_ref.uuid ==
+                    "model-artifact-uuid",
+                "Model creation should retain only the persistent Model UUID");
+        }
     }
 
     stack.set_scope("project", "other-scene");

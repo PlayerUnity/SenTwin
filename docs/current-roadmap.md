@@ -1,0 +1,202 @@
+# Nexus Engine 当前路线图
+
+## 文档用途
+
+本文只描述当前里程碑、近期实施顺序和开发边界。完成情况的完整历史以 `editor-progress.md` 为准，长期架构以 `architecture.md` 为准。每次当前工作方向发生变化时，应优先更新本文。
+
+## 当前里程碑
+
+**Editor 基础编辑体验与可靠性闭环。**
+
+Hub 本地项目管理和本地多 Editor 版本管理已经达到 MVP 水平；模型资源与大模型运行时已有较完整的技术骨架。当前不应继续横向增加孤立功能，而应优先让已有编辑行为进入统一、可靠、可撤销的命令体系，并完成真实项目回归。
+
+## 已完成基础
+
+### Hub 与项目环境
+
+- Hub 与 Editor 独立可执行程序和安装目录。
+- `.nproject` 创建、加载、最近项目及项目目录隔离。
+- 本地 Editor Manifest、Registry、版本解析、ZIP 安装和安全卸载 MVP。
+- zh-CN / en-US Hub 本地化基础。
+- Editor、Hub 用户数据与不同 User Project 隔离。
+
+### Editor 与场景
+
+- GameObject + Component 统一对象身份。
+- Transform 父子层级、Active、Hierarchy、Inspector、Picking 和 Gizmo。
+- Scene 创建、打开、保存、脏状态和会话恢复基础流程。
+- SceneRenderData 与 RenderProxy 数据提取基础。
+
+### 资源与渲染
+
+- Material、Model、Texture 与 Registry/Artifact 基础闭环。
+- Assimp 导入 FBX、OBJ、glTF 和 GLB。
+- CPU/GPU Cache、异步加载、分页 Buffer、Chunk Residency 和上传队列。
+- LOD、Meshlet、Hi-Z、Instancing 和 Indexed Draw 回退技术路径。
+- Texture、Visibility 和 Model Draw 子系统已经从 Renderer 中初步拆分。
+
+### Undo / Redo
+
+- `IEditorCommand`、`EditorCommandStack` 和 `EditorTransaction`。
+- `DeleteGameObjectCommand` 已支持完整子树、稳定 ID、原兄弟顺序、Selection、Missing Asset 和 Model RuntimeDetached 恢复。
+- 历史按命令条数和 Snapshot Bytes 双重限制；清空 Redo 会立即释放快照。
+- 磁盘 Project Asset、`.meta` 与 Artifact 删除不属于本阶段 Scene Undo。
+- Transform Inspector 与 Gizmo 共用 `TransformCommand` 路径。
+- Name 和 Active 命令。
+- GameObject 创建命令，Redo 保持稳定 GameObjectId。
+- Edit 菜单 Undo/Redo 基础入口。
+
+## 正在进行与下一步
+
+按以下顺序推进，完成一项后再进入下一项：
+
+1. **建立通用 Component / Add Component 工作流**
+   - 定义可添加性、依赖、互斥和类型安全创建参数。
+   - 实现 Add/Remove Component Command、快照与保存恢复。
+
+2. **完成 Component 生命周期接入**
+   - 接入 Inspector、Revision、ChangeImpact、Selection 和渲染通知。
+   - 对象/Scene/Project 失效及 Missing/异步结果必须安全拒绝。
+
+3. **执行真实项目压力回归**
+   - 超大层级、真实 Model、长时间 Undo/Redo 和历史预算压力。
+   - Hub 双项目 Assets、Library、Logs、Temp、Settings 和 Session 隔离。
+
+4. **持续维护现有 Undo/Redo 闭环**
+   - 不新增旁路 Scene 修改入口。
+   - 保持属性、结构、资源与生命周期三组回归可独立定位。
+
+5. **继续收敛 Renderer 边界**
+   - 只处理已有职责迁移和稳定性，不在此阶段增加新渲染特性。
+   - 固定真实资产集验证模型完整显示、LOD 切换、Residency 和误消失。
+
+## 当前验收标准
+
+- 常用编辑操作能够撤销和重做，连续操作不会污染历史。
+- Undo/Redo 后 Hierarchy、Inspector、Picking、RenderProxy、SceneRenderData 和渲染结果保持同步。
+- 保存、关闭和重新打开 Scene 后对象状态与资源引用正确恢复。
+- 删除或切换对象、Scene、Project 不产生悬空引用和后台任务越界。
+- Debug 构建与相关测试通过；性能和发布结论使用 Release 验证。
+
+## 本阶段不做
+
+- Hub 网络下载、在线更新、账号、云服务和插件市场。
+- 完整 Editor Version Manager 在线服务；当前仅为本地版本管理 MVP。
+- 脚本语言、脚本热重载和用户运行时代码体系。
+- Prefab、完整 Play Mode、动画系统和 GPU Skinning。
+- 任意 Add Component 与完整多选编辑。
+- BC 离线纹理压缩和任意数量 UV Set，除非真实数字孪生资产明确需要。
+- Mesh Shader 专用路径；必须继续保留普通 Indexed Draw 兼容路径。
+
+## 不可越过的边界
+
+- 不恢复 `RenderObject` 等旧 Scene 对象所有权体系。
+- 不在 Command 历史中保存 GameObject、Component、Asset 或 Scene 裸指针。
+- 不让上层模块依赖 Assimp、GLFW 或 Vulkan 具体类型。
+- 不直接修改 Artifact 格式而不升级版本并提供 Reimport 提示。
+- 不把项目 Assets、Library、Logs、Temp 或 Settings 写入 Hub/Editor 安装目录。
+- 不让 Warm Cache 进入没有 Active Instance 的每帧可见性计算。
+- 不以优化为由删除 Missing Asset、默认资源或 Indexed Draw 安全回退。
+- 不把技术雏形、MVP 或测试实现描述为生产完成能力。
+
+## 已完成：GameObject Reparent
+
+- Delete、Duplicate、Reparent 已接入统一 EditorCommandStack。
+- Reparent 已覆盖 Root/Parent 间移动、跨 Parent、Root 排序、同 Parent 排序、
+  Keep World/Keep Local、稳定 GameObjectId 及 Undo/Redo。
+- Hierarchy 拖拽只在合法 Drop 时提交一条命令；取消、循环、无效 Parent 和
+  NoChange 不进入历史。
+- Scene v5 已显式持久化 Parent、Root/Children 顺序和 Local Transform，并兼容
+  旧 Scene 稳定迁移；该范围不包含 Project Asset、`.meta` 或 Artifact Undo。
+
+后续 Reparent 工作仅保留超大层级、真实 Model 资产和长时间 Editor 会话压力回归，
+不再新增旁路 Scene 层级修改路径。
+
+## 已完成：组件普通属性 Undo/Redo
+
+- CameraComponent：Field of View、Near Plane、Far Plane。
+- DirectionalLightComponent：Color、Intensity；方向继续由 TransformCommand 管理。
+- Inspector 拖动使用 EditorTransaction 实时预览并只产生一条历史；Escape 恢复。
+- 属性命令验证 Project/Scene Generation、对象、组件、类型、范围和读写权限。
+- 属性值计入历史内存；NoChange/Failed/Cancelled 不入历史，结构命令阻断合并。
+- Scene/Project/Editor 生命周期会取消活跃属性事务；Save 保留历史和保存点指纹。
+
+当前明确不支持 Camera Projection Mode、Orthographic Size，以及组件级 Double Sided、
+Cast Shadow、Receive Shadow。ModelComponent 和 MeshRendererComponent 当前没有普通
+可编辑持久属性。MaterialRef、MeshRef、ModelRef 已由专用资源命令接入 Undo/Redo，
+不通过普通 ComponentPropertyCommand 写入。
+
+## 已完成：Scene 资源引用 Undo/Redo
+
+- MaterialRef、MeshRef、ModelRef 的绑定、替换和清除使用专用命令。
+- Project 拖拽、Inspector 资源选择器与清除按钮不直接修改 Component 或 Runtime。
+- UUID 是唯一持久身份；Scene 文件不保存资源绝对路径，Missing UUID 可持久恢复。
+- 快速 Undo/Redo、Loading/Uploading、对象/Component 消失和 Scene/Project Scope 变化
+  通过 Request/Registry/Scene Generation 拒绝过期结果。
+- Save 不清空历史，保存点星号随 Undo/Redo 指纹变化；New/Open/Project Switch 清理
+  旧历史和活跃交互。
+- Project Asset 删除、移动、改名和 Reimport 明确不属于 Scene Undo/Redo；Missing
+  Asset 只恢复引用身份，不恢复文件、Artifact 或旧 CPU/GPU 对象。
+
+## 每次接手前检查
+
+## 已完成：连续编辑生命周期收敛
+
+- Inspector Transform、Camera/Light、Name、Hierarchy Rename 和 Scene Gizmo 共用
+  `EditorEditSession`，Preview 不入历史，Commit 一次，Escape/Cancel 恢复 Before。
+- 对象/Component/Selection/Scene/Project、模态弹窗、Play Mode 与 Editor Shutdown
+  边界统一处理，不保留悬空目标或永久 Editing 状态。
+- 自动合并要求完整 Merge Identity、相同命令类型和限定时间窗口；结构命令、不同
+  Inspector/Gizmo 操作、Save 及 Scene/Project 边界不会跨越合并。
+- 当前支持 Transform 数值与 Gizmo Move/Rotate/Scale（Local/World、Snap）、Camera
+  FOV/Near/Far、DirectionalLight Color/Intensity 和 GameObject Name。
+
+## 已完成：Scene Modified 单一权威
+
+- SceneRevisionState 统一驱动标题栏 `*`、未保存弹窗和保存点。
+- Save 不清空历史；Save As 成功后更换 Scope 并清空历史。
+- Scene 切换立即清空历史，当前不为多个 Scene 长期保留独立 CommandStack。
+- Runtime 派生状态不改变 Modified；Project A/B 的历史和异步结果完全隔离。
+
+1. 阅读本文、`editor-progress.md` 和 `architecture.md`。
+2. 查看 Git 分支、工作区、最近提交和未提交差异。
+3. 查看根 CMake、Presets、依赖和目标目录结构。
+4. 对照文档检查当前任务相关的真实代码与测试。
+5. 未完成上述检查前不修改代码。
+
+## 当前阶段结论：Scene Undo/Redo 已收敛
+
+当前已支持 Transform Inspector、Gizmo Move/Rotate/Scale、Name、Active、Camera
+FOV/Near/Far、DirectionalLight Color/Intensity、MaterialRef、MeshRef、ModelRef、
+Create、Delete、Duplicate、Reparent、父子层级以及 Root/兄弟排序。Selection、Picking、
+Bounds、SceneRenderData、RenderProxy 和 Visibility 已通过统一 Scene 通知同步。
+
+明确不在 Scene Undo 范围内：Project 磁盘 Asset 创建、删除、移动、改名、`.meta` 与
+Reimport。资源命令只恢复 UUID；Missing Material 使用默认材质，Missing Mesh 不保留旧
+GPU Mesh，Missing Model 不伪造 Runtime Instance。移动/改名按 UUID 解析，Reimport
+使用当前 Artifact Generation。过期异步结果返回 `AsyncResultExpired`；GPU 资源继续按
+Unreferenced/Retired/Warm Cache 与 Timeline/Fence 延迟回收。
+
+历史默认限制为 256 条和 64 MiB 快照预算（可配置）。超限淘汰最旧历史，Redo 清空立即
+释放。单条命令超过预算时允许执行但不记录，并明确提示不可撤销。Failed、Cancelled、
+NoChange 不占历史。
+
+Parent 丢失策略：Delete/Duplicate 快照恢复到 Scene Root 并报告降级；Reparent/Create
+严格拒绝，不改变当前层级。Scene/Project 切换清空历史，Save 保留历史，Save As 更换
+Scope 后清空历史。
+
+### 下一里程碑：通用 Component / Add Component
+
+1. 定义稳定 Component 类型、可添加性、依赖和互斥描述。
+2. 建立类型安全、无裸指针的 Component 创建参数和组件快照。
+3. 实现 `AddComponentCommand` 与 `RemoveComponentCommand`，支持 Undo/Redo。
+4. Inspector 与 Hierarchy 只提交命令，不直接修改组件容器。
+5. 接入 Scene Revision、保存迁移、Selection、Bounds、RenderProxy、Picking 与
+   ChangeImpact 通知。
+6. 处理对象/组件/Scene/Project 失效、Missing Asset 和异步结果过期。
+7. 增加 Camera、Light、Model、MeshRenderer 的添加/删除、Undo/Redo、保存重启和
+   生命周期回归。
+
+当前已知限制：尚无任意 Add/Remove Component、完整多选组件编辑和 Prefab；Camera
+Projection/Orthographic 以及组件级 Cast/Receive Shadow、Double Sided 尚未由当前数据
+模型完整提供；自动化测试之外仍需真实 GPU、超大模型和长时间 Editor 压力验证。

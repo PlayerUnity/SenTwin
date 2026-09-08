@@ -4,6 +4,9 @@
 #include "../../src/editor/ProjectDirectoryCache.h"
 #include "../../src/core/Log.h"
 #include "../../src/scene/ChunkDemandSet.h"
+#include "../../src/scene/GameObjectSubtreeSnapshot.h"
+#include "../../src/scene/MeshRendererComponent.h"
+#include "../../src/scene/ModelComponent.h"
 #include "../../src/scene/ModelRuntimeResourceReferences.h"
 #include "../../src/scene/Scene.h"
 
@@ -11,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <thread>
 
 namespace {
@@ -68,6 +72,154 @@ int main() {
     Log::init(std::filesystem::temp_directory_path() /
         "NexusModelDeleteLifecycleTestLogs");
 
+    const auto hierarchy_nonce =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path hierarchy_root =
+        std::filesystem::temp_directory_path() /
+        ("nexus-reparent-scene-" + std::to_string(hierarchy_nonce));
+    const std::filesystem::path hierarchy_scene_path =
+        hierarchy_root / "Hierarchy.nscene";
+    const std::filesystem::path migrated_scene_path =
+        hierarchy_root / "HierarchyMigrated.nscene";
+    Scene saved_hierarchy;
+    saved_hierarchy.create_empty_scene();
+    GameObject& saved_root_a = saved_hierarchy.create_game_object("Root A");
+    GameObject& saved_root_b = saved_hierarchy.create_game_object("Root B");
+    GameObject& saved_child_a = saved_hierarchy.create_game_object("Child A");
+    GameObject& saved_child_b = saved_hierarchy.create_game_object("Child B");
+    saved_root_a.add_component<TransformComponent>();
+    saved_root_b.add_component<TransformComponent>();
+    saved_child_a.add_component<TransformComponent>();
+    auto* saved_child_transform =
+        saved_child_b.add_component<TransformComponent>();
+    saved_child_b.add_component<ModelComponent>(
+        AssetHandle{"model:reparent-save"}, nullptr);
+    saved_child_transform->local_position() = glm::vec3(7.0f, 8.0f, 9.0f);
+    const GameObjectId root_a_id = saved_root_a.id();
+    const GameObjectId root_b_id = saved_root_b.id();
+    const GameObjectId child_a_id = saved_child_a.id();
+    const GameObjectId child_b_id = saved_child_b.id();
+    saved_hierarchy.reparent_game_object({child_a_id, root_a_id, 0, false});
+    saved_hierarchy.reparent_game_object({child_b_id, root_a_id, 0, false});
+    saved_hierarchy.reparent_game_object({root_b_id, {}, 0, false});
+    passed &= require(saved_hierarchy.save_to_file(hierarchy_scene_path),
+        "Cannot save reordered Scene hierarchy");
+    Scene reopened_hierarchy;
+    passed &= require(reopened_hierarchy.load_from_file(hierarchy_scene_path),
+        "Cannot reopen reordered Scene hierarchy");
+    const auto reopened_root_b =
+        reopened_hierarchy.query_hierarchy_location(root_b_id);
+    const auto reopened_child_b =
+        reopened_hierarchy.query_hierarchy_location(child_b_id);
+    const auto reopened_child_a =
+        reopened_hierarchy.query_hierarchy_location(child_a_id);
+    const GameObject* reopened_child_object =
+        reopened_hierarchy.game_object(child_b_id);
+    passed &= require(
+        reopened_root_b && reopened_root_b->sibling_index == 0 &&
+            reopened_child_b && reopened_child_b->parent_id == root_a_id &&
+            reopened_child_b->sibling_index == 0 && reopened_child_a &&
+            reopened_child_a->sibling_index == 1 && reopened_child_object &&
+            reopened_child_object->component<TransformComponent>() &&
+            reopened_child_object->component<TransformComponent>()
+                    ->local_position() == glm::vec3(7.0f, 8.0f, 9.0f) &&
+            reopened_child_object->component<ModelComponent>() &&
+            reopened_child_object->component<ModelComponent>()
+                    ->model_ref().uuid == "model:reparent-save",
+        "Scene reopen lost hierarchy, Local Transform, or resource UUID");
+
+    nlohmann::json legacy_hierarchy;
+    {
+        std::ifstream input(hierarchy_scene_path);
+        input >> legacy_hierarchy;
+    }
+    legacy_hierarchy["version"] = 4;
+    for (auto& object : legacy_hierarchy["game_objects"])
+        object.erase("sibling_index");
+    {
+        std::ofstream output(hierarchy_scene_path, std::ios::trunc);
+        output << legacy_hierarchy.dump(2);
+    }
+    Scene legacy_reopened;
+    passed &= require(
+        legacy_reopened.load_from_file(hierarchy_scene_path) &&
+            legacy_reopened.requires_save_migration() &&
+            legacy_reopened.save_to_file(migrated_scene_path),
+        "Legacy Scene hierarchy migration was not marked as persistent work");
+    nlohmann::json migrated_hierarchy;
+    {
+        std::ifstream input(migrated_scene_path);
+        input >> migrated_hierarchy;
+    }
+    bool all_locations_explicit = migrated_hierarchy.value("version", 0) == 5;
+    for (const auto& object : migrated_hierarchy["game_objects"])
+        all_locations_explicit &= object.contains("sibling_index");
+    passed &= require(all_locations_explicit,
+        "Legacy Scene first save did not write explicit hierarchy order");
+    std::error_code hierarchy_cleanup_error;
+    std::filesystem::remove_all(hierarchy_root, hierarchy_cleanup_error);
+
+    // Reparent invalidation is instance-local: moving one Model GameObject
+    // updates its root/node/chunk bounds and RenderProxy, while the unrelated
+    // shared instance and resource identities remain untouched.
+    Scene reparent_scene;
+    ModelInstance* moved_model =
+        reparent_scene.create_model_instance(model_create_info());
+    ModelInstance* static_model =
+        reparent_scene.create_model_instance(model_create_info());
+    GameObject& model_parent =
+        reparent_scene.create_game_object_for_snapshot(
+            "Model Parent", GameObjectId::generate(), 0);
+    auto* model_parent_transform =
+        model_parent.add_component<TransformComponent>();
+    model_parent_transform->local_position() = glm::vec3(5.0f, 2.0f, 0.0f);
+    reparent_scene.notify_game_object_changed(model_parent.id());
+    GameObject* moved_object =
+        reparent_scene.game_object_for_model(moved_model);
+    const uint64_t moved_generation_before = moved_model->update_generation();
+    const uint64_t static_generation_before = static_model->update_generation();
+    const glm::mat4 model_node_local_before =
+        moved_model->nodes().front().local_transform;
+    const AssetHandle moved_model_ref_before =
+        moved_object->component<ModelComponent>()->model_ref();
+    const uint64_t scene_generation_before =
+        reparent_scene.extract_render_data().generation;
+    const auto move_plan = reparent_scene.reparent_game_object({
+        moved_object->id(), model_parent.id(), 0, false});
+    if (move_plan) reparent_scene.notify_game_object_reparented(*move_plan);
+    const SceneRenderData& reparent_render_data =
+        reparent_scene.extract_render_data();
+    const auto moved_proxy = std::find_if(
+        reparent_render_data.models.begin(), reparent_render_data.models.end(),
+        [&](const ModelRenderProxy& proxy) {
+            return proxy.game_object_id == moved_object->id();
+        });
+    passed &= require(
+        move_plan && moved_model->update_generation() > moved_generation_before &&
+            static_model->update_generation() == static_generation_before &&
+            moved_model->nodes().front().local_transform ==
+                model_node_local_before &&
+            moved_object->component<ModelComponent>()->model_ref().uuid ==
+                moved_model_ref_before.uuid &&
+            reparent_scene.model_instances().size() == 2 &&
+            reparent_scene.model_instances()[0].get() == moved_model &&
+            reparent_scene.model_instances()[1].get() == static_model &&
+            reparent_render_data.generation > scene_generation_before &&
+            moved_proxy != reparent_render_data.models.end() &&
+            !moved_proxy->nodes.empty() &&
+            moved_proxy->source_update_generation ==
+                moved_model->update_generation(),
+        "Reparent invalidation rebuilt unrelated runtime state or lost proxy updates");
+    const uint64_t no_change_generation = reparent_scene.content_generation();
+    const auto no_change = reparent_scene.reparent_game_object({
+        moved_object->id(), model_parent.id(), 0, true});
+    if (no_change) reparent_scene.notify_game_object_reparented(*no_change);
+    passed &= require(
+        no_change && no_change->kind ==
+            nexus::scene::GameObjectReparentKind::NoChange &&
+            reparent_scene.content_generation() == no_change_generation,
+        "NoChange Reparent invalidated SceneRenderData");
+
     // Scene deletion: deleting one shared instance must retain the other;
     // deleting the last instance must detach it and leave no Scene demand.
     Scene scene;
@@ -99,6 +251,28 @@ int main() {
             before_observer_calls == 2 &&
             scene.take_last_model_cleanup_queued() == 1,
         "Deleting the final Model instance did not complete Scene detach");
+
+    // Deleting the disk asset is different from deleting a Scene object: the
+    // persistent UUID and GameObject must survive as a Missing Model.
+    ModelInstance* missing_instance =
+        scene.create_model_instance(model_create_info(), &scene_error);
+    const GameObject* missing_owner =
+        scene.game_object_for_model(missing_instance);
+    const GameObjectId missing_owner_id = missing_owner
+        ? missing_owner->id() : GameObjectId{};
+    passed &= require(
+        missing_instance != nullptr && missing_owner_id.valid() &&
+            scene.remove_model_instances("model:lifecycle", true) == 1,
+        "Asset deletion could not RuntimeDetach the Model instance");
+    const GameObject* retained_missing_object =
+        scene.game_object(missing_owner_id);
+    const ModelComponent* missing_component = retained_missing_object
+        ? retained_missing_object->component<ModelComponent>() : nullptr;
+    passed &= require(
+        missing_component != nullptr &&
+            missing_component->model_ref().uuid == "model:lifecycle" &&
+            missing_component->runtime_instance() == nullptr,
+        "Asset deletion removed the GameObject or lost its Missing Model UUID");
 
     // Explicit references model deletion while an upload is still pending.
     ModelRuntimeResourceReferenceTracker references;
@@ -141,6 +315,107 @@ int main() {
             demands.statistics().active_demand_meshes == 0 &&
             demands.statistics().chunk_candidates == 0,
         "Warm Cache participated in visibility after final Model deletion");
+
+    // Duplicate/restore requests have an instance-local generation. Undo
+    // invalidates a queued request before the Renderer consumes it, while
+    // Redo reuses the stable GameObjectId with a newer generation.
+    Scene loading_scene;
+    const GameObjectId duplicate_id =
+        GameObjectId::from_string("duplicate-loading-model");
+    GameObject& loading_duplicate =
+        loading_scene.create_game_object_for_snapshot(
+            "Imported Model (1)", duplicate_id, 0);
+    loading_duplicate.add_component<TransformComponent>();
+    loading_duplicate.add_component<ModelComponent>(
+        AssetHandle{"model:lifecycle"}, nullptr);
+    loading_scene.queue_restored_model_runtime(duplicate_id);
+    const uint64_t first_generation =
+        loading_scene.model_runtime_generation(duplicate_id);
+    passed &= require(
+        first_generation != 0 &&
+            loading_scene.remove_game_object_for_command(duplicate_id) &&
+            loading_scene.take_pending_model_instances().empty() &&
+            loading_scene.model_runtime_generation(duplicate_id) >
+                first_generation,
+        "Undo during Loading did not invalidate the duplicate request");
+
+    GameObject& redone_duplicate =
+        loading_scene.create_game_object_for_snapshot(
+            "Imported Model (1)", duplicate_id, 0);
+    redone_duplicate.add_component<TransformComponent>();
+    redone_duplicate.add_component<ModelComponent>(
+        AssetHandle{"model:lifecycle"}, nullptr);
+    loading_scene.queue_restored_model_runtime(duplicate_id);
+    const auto redone_pending = loading_scene.take_pending_model_instances();
+    passed &= require(
+        redone_pending.size() == 1 &&
+            redone_pending.front().game_object_id == duplicate_id &&
+            redone_pending.front().runtime_generation ==
+                loading_scene.model_runtime_generation(duplicate_id) &&
+            redone_pending.front().runtime_generation > first_generation,
+        "Redo did not create a new valid runtime generation");
+
+    // A result produced by the pre-Undo request must not mark the stable ID's
+    // newer Redo incarnation missing.
+    Scene::PendingModelInstance stale_result = redone_pending.front();
+    stale_result.runtime_generation = first_generation;
+    loading_scene.mark_model_missing(std::move(stale_result));
+    passed &= require(
+        loading_scene.missing_model_instances().empty() &&
+            loading_scene.game_object(duplicate_id) != nullptr,
+        "A stale load result overwrote the Redo incarnation");
+
+    // Snapshot restoration keeps resource identity as UUIDs. Missing render
+    // resources remain explicitly missing (with the material render fallback),
+    // and a missing model never receives a fabricated runtime instance.
+    Scene missing_scene;
+    nexus::scene::GameObjectSubtreeSnapshot missing_snapshot;
+    missing_snapshot.root_id =
+        GameObjectId::from_string("duplicate-missing-assets");
+    missing_snapshot.root.id = missing_snapshot.root_id;
+    missing_snapshot.root.name = "Missing Assets (1)";
+    missing_snapshot.root.components.emplace_back(
+        nexus::scene::TransformSnapshot{});
+    missing_snapshot.root.components.emplace_back(
+        nexus::scene::MeshRendererSnapshot{
+        AssetHandle{"mesh:moved-or-missing"},
+        AssetHandle{"material:moved-or-missing"}, Material{}});
+    missing_snapshot.root.components.emplace_back(
+        nexus::scene::ModelSnapshot{AssetHandle{"model:moved-or-missing"}});
+    const nexus::scene::SnapshotResult missing_restore =
+        nexus::scene::restore_subtree(
+        missing_scene, missing_snapshot, {}, 0);
+    GameObject* missing_object =
+        missing_scene.game_object(missing_snapshot.root_id);
+    MeshRendererComponent* missing_renderer = missing_object
+        ? missing_object->component<MeshRendererComponent>() : nullptr;
+    ModelComponent* missing_model = missing_object
+        ? missing_object->component<ModelComponent>() : nullptr;
+    passed &= require(
+        missing_restore.success && missing_renderer != nullptr &&
+            missing_renderer->mesh().handle.uuid ==
+                "mesh:moved-or-missing" &&
+            missing_renderer->mesh().asset == nullptr &&
+            missing_renderer->material_ref().handle.uuid ==
+                "material:moved-or-missing" &&
+            missing_renderer->material_ref().asset ==
+                missing_scene.asset_manager().default_material_asset() &&
+            missing_model != nullptr &&
+            missing_model->model_ref().uuid ==
+                "model:moved-or-missing" &&
+            missing_model->runtime_instance() == nullptr,
+        "Missing asset restore lost UUID identity or fabricated runtime data");
+
+    auto missing_requests = missing_scene.take_pending_model_instances();
+    passed &= require(missing_requests.size() == 1,
+        "Missing Model restore did not use the asynchronous resolution path");
+    if (!missing_requests.empty()) {
+        missing_scene.mark_model_missing(std::move(missing_requests.front()));
+    }
+    passed &= require(
+        missing_scene.missing_model_instances().size() == 1 &&
+            missing_model->runtime_instance() == nullptr,
+        "Missing Model state was not retained safely");
 
     // Project directory mutation must be immediate and independent of disk
     // rescans.

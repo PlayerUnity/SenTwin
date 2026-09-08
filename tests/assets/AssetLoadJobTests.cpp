@@ -442,6 +442,36 @@ int main() {
             std::string::npos,
         "Damaged Chunk payload checksum was accepted");
 
+    // Every async pipeline can carry the same value-only request identity.
+    // Undo/Redo advances request_generation, while reimport advances
+    // artifact_generation; either change must expire the old result.
+    AsyncRequestIdentity completed_identity{
+        "project-a", "scene-a", 7, "object-a", 4, 12,
+        "model:test", 21, 9};
+    passed &= require(validate_async_request_identity(
+            completed_identity, completed_identity).success(),
+        "Matching async request identity was rejected");
+    AsyncRequestIdentity after_undo = completed_identity;
+    ++after_undo.request_generation;
+    const auto undo_expired = validate_async_request_identity(
+        completed_identity, after_undo);
+    passed &= require(!undo_expired.success() &&
+            undo_expired.status ==
+                AsyncRequestValidationStatus::AsyncResultExpired &&
+            undo_expired.diagnostic.find("AsyncResultExpired") !=
+                std::string::npos,
+        "Undo/Redo request generation did not expire an old async result");
+    AsyncRequestIdentity after_reimport = completed_identity;
+    ++after_reimport.artifact_generation;
+    passed &= require(!validate_async_request_identity(
+            completed_identity, after_reimport).success(),
+        "Reimport Artifact generation did not expire an old async result");
+    AsyncRequestIdentity another_object = completed_identity;
+    another_object.game_object_id = "object-b";
+    passed &= require(!validate_async_request_identity(
+            completed_identity, another_object).success(),
+        "Async result crossed GameObject identity");
+
     std::filesystem::remove_all(root, filesystem_error);
     return passed ? 0 : 1;
 }

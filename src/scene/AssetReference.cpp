@@ -1,0 +1,184 @@
+#include "AssetReference.h"
+
+#include "GameObject.h"
+#include "MeshRendererComponent.h"
+#include "ModelComponent.h"
+#include "Scene.h"
+
+#include <array>
+#include <utility>
+
+namespace nexus::scene {
+namespace {
+
+constexpr std::array<AssetReferenceSlot, 3> kSlots{{
+    {ComponentType::MeshRenderer,
+     ComponentPropertyId::MeshRendererMaterialReference, 0,
+     AssetReferenceType::Material},
+    {ComponentType::MeshRenderer,
+     ComponentPropertyId::MeshRendererMeshReference, 0,
+     AssetReferenceType::Mesh},
+    {ComponentType::Model, ComponentPropertyId::ModelReference, 0,
+     AssetReferenceType::Model},
+}};
+
+std::optional<AssetReferenceType> reference_type(
+    nexus::assets::AssetType type) noexcept {
+    switch (type) {
+    case nexus::assets::AssetType::Material:
+        return AssetReferenceType::Material;
+    case nexus::assets::AssetType::Mesh:
+        return AssetReferenceType::Mesh;
+    case nexus::assets::AssetType::Model:
+        return AssetReferenceType::Model;
+    default:
+        return std::nullopt;
+    }
+}
+
+AssetReferenceResult validate_slot(const AssetReferenceSlot& slot) {
+    const AssetReferenceSlot* registered = find_asset_reference_slot(
+        slot.component_type, slot.property_id, slot.slot_index);
+    if (registered == nullptr || registered->asset_type != slot.asset_type)
+        return AssetReferenceResult::failed(
+            AssetReferenceError::SlotMissing,
+            "Asset reference slot is not registered");
+    return AssetReferenceResult::ok();
+}
+
+} // namespace
+
+AssetReferenceResult AssetReferenceResult::ok(
+    std::optional<AssetReferenceValue> value,
+    bool missing,
+    bool changed) {
+    return {true, missing, changed, AssetReferenceError::None, {},
+            std::move(value)};
+}
+
+AssetReferenceResult AssetReferenceResult::failed(
+    AssetReferenceError code,
+    std::string message) {
+    return {false, false, false, code, std::move(message), std::nullopt};
+}
+
+const AssetReferenceSlot* find_asset_reference_slot(
+    ComponentType component_type,
+    ComponentPropertyId property_id,
+    std::uint32_t slot_index) noexcept {
+    for (const AssetReferenceSlot& slot : kSlots) {
+        if (slot.component_type == component_type &&
+            slot.property_id == property_id &&
+            slot.slot_index == slot_index) return &slot;
+    }
+    return nullptr;
+}
+
+AssetReferenceResult read_asset_reference(
+    const Scene& scene,
+    const GameObjectId& object_id,
+    const AssetReferenceSlot& slot) {
+    if (auto valid = validate_slot(slot); !valid.success) return valid;
+    const GameObject* object = scene.game_object(object_id);
+    if (object == nullptr)
+        return AssetReferenceResult::failed(
+            AssetReferenceError::ObjectMissing, "GameObject does not exist");
+    if (object->component(slot.component_type) == nullptr)
+        return AssetReferenceResult::failed(
+            AssetReferenceError::ComponentMissing,
+            "GameObject does not contain the asset reference component");
+    if (slot.property_id == ComponentPropertyId::ModelReference)
+        return AssetReferenceResult::ok(AssetReferenceValue{
+            object->component<ModelComponent>()->model_ref().uuid});
+    const auto* renderer = object->component<MeshRendererComponent>();
+    if (slot.property_id ==
+        ComponentPropertyId::MeshRendererMeshReference)
+        return AssetReferenceResult::ok(
+            AssetReferenceValue{renderer->mesh().handle.uuid});
+    return AssetReferenceResult::ok(
+        AssetReferenceValue{renderer->material_ref().handle.uuid});
+}
+
+AssetReferenceResult validate_asset_reference(
+    const AssetReferenceSlot& slot,
+    const AssetReferenceValue& value,
+    const nexus::assets::AssetRegistry& source_registry,
+    const nexus::assets::AssetRegistry& artifact_registry) {
+    if (auto valid = validate_slot(slot); !valid.success) return valid;
+    if (value.empty()) return AssetReferenceResult::ok(value);
+    const nexus::assets::AssetRegistryEntry* entry =
+        artifact_registry.find_by_uuid(value.uuid);
+    if (entry == nullptr) entry = source_registry.find_by_uuid(value.uuid);
+    if (entry == nullptr)
+        return AssetReferenceResult::ok(value, true);
+    const auto actual = reference_type(entry->type);
+    if (!actual || *actual != slot.asset_type)
+        return AssetReferenceResult::failed(
+            AssetReferenceError::TypeMismatch,
+            "Asset UUID type does not match the reference slot");
+    return AssetReferenceResult::ok(value, entry->missing);
+}
+
+AssetReferenceResult validate_asset_reference(
+    const Scene& scene,
+    const GameObjectId& object_id,
+    const AssetReferenceSlot& slot,
+    const AssetReferenceValue& value) {
+    const auto current = read_asset_reference(scene, object_id, slot);
+    if (!current.success) return current;
+    return validate_asset_reference(
+        slot, value, scene.asset_manager().asset_registry(),
+        scene.asset_manager().artifact_registry());
+}
+
+AssetReferenceResult write_asset_reference(
+    Scene& scene,
+    const GameObjectId& object_id,
+    const AssetReferenceSlot& slot,
+    const AssetReferenceValue& value) {
+    auto valid = validate_asset_reference(scene, object_id, slot, value);
+    if (!valid.success) return valid;
+    auto before = read_asset_reference(scene, object_id, slot);
+    if (!before.success) return before;
+    if (*before.value == value)
+        return AssetReferenceResult::ok(value, valid.missing, false);
+    GameObject* object = scene.game_object(object_id);
+    if (slot.property_id == ComponentPropertyId::ModelReference) {
+        object->component<ModelComponent>()->set_model_ref(
+            AssetHandle{value.uuid});
+    } else if (slot.property_id ==
+               ComponentPropertyId::MeshRendererMeshReference) {
+        object->component<MeshRendererComponent>()->mesh().handle.uuid =
+            value.uuid;
+    } else {
+        object->component<MeshRendererComponent>()
+            ->material_ref().handle.uuid = value.uuid;
+    }
+    return AssetReferenceResult::ok(value, valid.missing, true);
+}
+
+AssetReferenceResult notify_asset_reference_changed(
+    Scene& scene,
+    const GameObjectId& object_id,
+    const AssetReferenceSlot& slot,
+    const AssetReferenceValue& before,
+    const AssetReferenceValue& after,
+    std::uint64_t request_generation,
+    IAssetReferenceRuntimeAdapter& adapter) {
+    switch (slot.asset_type) {
+    case AssetReferenceType::Material:
+        return adapter.material_reference_changed(
+            scene, object_id, slot, before, after, request_generation);
+    case AssetReferenceType::Mesh:
+        return adapter.mesh_reference_changed(
+            scene, object_id, slot, before, after, request_generation);
+    case AssetReferenceType::Model:
+        return adapter.model_reference_changed(
+            scene, object_id, slot, before, after, request_generation);
+    }
+    return AssetReferenceResult::failed(
+        AssetReferenceError::RuntimeNotificationFailed,
+        "Unknown asset reference type");
+}
+
+} // namespace nexus::scene

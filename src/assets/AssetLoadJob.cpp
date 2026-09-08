@@ -196,6 +196,7 @@ MeshChunkLoadResult MeshChunkLoadJob::run(
     result.mesh_key = request.mesh_key;
     result.chunk_index = request.chunk_index;
     result.registry_generation = request.registry_generation;
+    result.request_identity = request.request_identity;
     const auto cancelled = [&]() {
         if (!ticket->cancel_requested_.load()) return false;
         ticket->state_.store(AssetLoadState::Cancelled);
@@ -278,6 +279,7 @@ ModelAssetLoadResult AssetLoadJob::run_model(
     ModelAssetLoadResult result;
     const auto load_started = std::chrono::steady_clock::now();
     result.registry_generation = request.registry_generation;
+    result.request_identity = request.request_identity;
     auto cancelled = [&]() {
         if (!ticket->cancel_requested_.load()) return false;
         ticket->state_.store(AssetLoadState::Cancelled);
@@ -491,13 +493,19 @@ bool validate_model_asset_load_commit(
     uint64_t current_registry_generation,
     bool artifact_present,
     const CpuAssetCacheKey* current_key,
-    std::string* error) {
+    std::string* error,
+    const AsyncRequestIdentity* current_request_identity) {
     auto reject = [&](const char* message) {
         if (error) *error = message;
         return false;
     };
     if (!result.model || !result.error.empty())
         return reject("Background Asset load did not produce a valid result");
+    if (current_request_identity) {
+        const auto identity = validate_async_request_identity(
+            result.request_identity, *current_request_identity);
+        if (!identity.success()) return reject(identity.diagnostic.c_str());
+    }
     if (!artifact_present || current_key == nullptr)
         return reject("Asset was deleted while loading");
     if (result.registry_generation != current_registry_generation)
@@ -519,7 +527,8 @@ bool validate_mesh_chunk_load_commit(
     uint64_t current_registry_generation,
     bool artifact_present,
     const CpuAssetCacheKey* current_key,
-    std::string* error) {
+    std::string* error,
+    const AsyncRequestIdentity* current_request_identity) {
     const auto reject = [&](const char* message) {
         if (error) *error = message;
         return false;
@@ -530,6 +539,11 @@ bool validate_mesh_chunk_load_commit(
         result.payload.vertices.positions.empty())
         return reject(
             "Background Mesh Chunk load did not produce a valid result");
+    if (current_request_identity) {
+        const auto identity = validate_async_request_identity(
+            result.request_identity, *current_request_identity);
+        if (!identity.success()) return reject(identity.diagnostic.c_str());
+    }
     if (!artifact_present || current_key == nullptr)
         return reject("Mesh Asset was deleted while Chunk was loading");
     if (result.registry_generation != current_registry_generation)

@@ -411,7 +411,7 @@ void draw_hub_installs_legacy(const HubUiFrame& frame) {
     ImGui::BeginChild("##InstalledEditor", {0.0f, card_height},
         ImGuiChildFlags_Borders,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-
+   
     const ImVec2 badge_min = ImGui::GetCursorScreenPos();
     const ImVec2 badge_max{
         badge_min.x + HubTheme::px(66.0f),
@@ -624,14 +624,6 @@ void draw_hub_settings(const HubUiFrame& frame, HubUiActions& actions) {
         });
     ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
 
-    draw_settings_row("Appearance", hub_text(HubTextId::Appearance),
-        hub_text(HubTextId::SwitchBetweenDarkAndLightHubThemes), [&] {
-            bool dark_theme = frame.dark_theme;
-            if (ImGui::Checkbox(hub_text(HubTextId::Dark), &dark_theme))
-                actions.dark_theme = dark_theme;
-        });
-    ImGui::Dummy({0.0f, HubTheme::px(6.0f)});
-
     draw_settings_row("EditorsRoot", "EditorsRoot",
         hub_text(HubTextId::ManagedEditorInstallationDirectoryReadOnly), [&] {
             const auto path = core::path_to_utf8(frame.editors_root);
@@ -814,7 +806,7 @@ bool GlfwHubPlatform::initialize_ui(
     glfwGetWindowContentScale(
         impl_->window.native_handle(), &x_scale, &y_scale);
     dpi_scale_ = std::max(x_scale, y_scale);
-    HubTheme::apply(dpi_scale_, initialization.dark_theme);
+    HubTheme::apply(dpi_scale_, false);
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     const std::string font_path = core::path_to_utf8(initialization.font_file);
@@ -873,8 +865,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
     g_hub_language = frame.language == "en" ? HubLanguage::EnUS : HubLanguage::ZhCN;
-    if (HubTheme::dark() != frame.dark_theme)
-        HubTheme::apply(dpi_scale_, frame.dark_theme);
+    if (HubTheme::dark()) HubTheme::apply(dpi_scale_, false);
 
     if (!ImGui::IsAnyItemActive() &&
         frame.search_query != search_buffer_) {

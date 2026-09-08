@@ -51,15 +51,30 @@ int main() {
             "Valid initialization stage was rejected");
     require(lifecycle.state() == EditorProjectState::Loaded,
         "Renderer completion did not enter Loaded");
+    const auto loaded_token = lifecycle.operation_token();
     require(lifecycle.begin_close() &&
             lifecycle.state() == EditorProjectState::Closing &&
             lifecycle.cancellation_requested() &&
             lifecycle.project_context().has_value(),
         "Closing must cancel new work while retaining ProjectContext");
+    require(lifecycle.operation_token() != loaded_token &&
+            lifecycle.cancel_close() &&
+            lifecycle.state() == EditorProjectState::Loaded &&
+            lifecycle.project_context().has_value(),
+        "Cancelling Project close did not restore Loaded state");
+    require(lifecycle.begin_close(),
+        "Project could not re-enter Closing after cancellation");
     require(lifecycle.complete_close() &&
             lifecycle.state() == EditorProjectState::Closed &&
             !lifecycle.project_context(),
         "Normal Project close did not release lifecycle context");
+
+    const auto project_a_token = lifecycle.operation_token();
+    require(lifecycle.load(project_file).success &&
+            lifecycle.operation_token() != project_a_token,
+        "Loading a replacement Project did not invalidate Project A tokens");
+    require(lifecycle.begin_close() && lifecycle.complete_close(),
+        "Replacement Project did not close safely");
 
     EditorProjectLifecycle missing;
     const auto missing_result = missing.load(root / "Missing.nproject");

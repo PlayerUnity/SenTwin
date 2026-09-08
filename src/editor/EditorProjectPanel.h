@@ -48,6 +48,7 @@ public:
         MaterialAsset& asset,
         std::string* error = nullptr) const;
     std::vector<std::filesystem::path> material_asset_paths() const;
+    std::vector<std::filesystem::path> model_asset_paths() const;
     std::vector<std::string> take_deleted_model_uuids();
     void report_model_runtime_detached(
         const std::string& model_uuid,

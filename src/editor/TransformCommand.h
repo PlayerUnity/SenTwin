@@ -1,19 +1,13 @@
 #pragma once
 
 #include "IEditorCommand.h"
+#include "TransformCommandOperation.h"
 #include "../scene/GameObjectId.h"
 #include "../scene/Transform.h"
 
 #include <cstdint>
 
 namespace nexus::editor {
-
-enum class TransformCommandOperation : uint8_t {
-    Position,
-    Rotation,
-    Scale,
-    Reset,
-};
 
 class ITransformCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
@@ -47,6 +41,9 @@ public:
     EditorCommandResult undo(EditorCommandContext& context) override;
     EditorCommandResult redo(EditorCommandContext& context) override;
     bool try_merge(const IEditorCommand& newer) override;
+    bool has_effect() const noexcept override {
+        return !equal_transform_snapshot(before_, after_);
+    }
 
     const GameObjectId& game_object_id() const noexcept {
         return game_object_id_;

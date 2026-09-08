@@ -51,6 +51,10 @@ set(SHADER_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_SOURCES
     "${SHADER_SOURCE_DIR}/mesh.vert"
     "${SHADER_SOURCE_DIR}/mesh.frag"
+    "${SHADER_SOURCE_DIR}/procedural_sky.vert"
+    "${SHADER_SOURCE_DIR}/procedural_sky.frag"
+    "${SHADER_SOURCE_DIR}/grid.vert"
+    "${SHADER_SOURCE_DIR}/grid.frag"
     "${SHADER_SOURCE_DIR}/hiz_build.comp"
     "${SHADER_SOURCE_DIR}/occlusion_cull.comp"
 )
@@ -137,12 +141,32 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorCommandStack.cpp
     src/editor/EditorTransaction.h
     src/editor/EditorTransaction.cpp
+    src/editor/SceneRevisionState.h
+    src/editor/SceneRevisionState.cpp
+    src/editor/SceneLoadRequestState.h
+    src/editor/EditorShortcutRouting.h
+    src/editor/TransformCommandOperation.h
     src/editor/TransformCommand.h
     src/editor/TransformCommand.cpp
     src/editor/GameObjectPropertyCommands.h
     src/editor/GameObjectPropertyCommands.cpp
+    src/editor/ComponentPropertyCommand.h
+    src/editor/ComponentPropertyCommand.cpp
+    src/editor/SetMaterialReferenceCommand.h
+    src/editor/SetMaterialReferenceCommand.cpp
+    src/editor/SetMeshReferenceCommand.h
+    src/editor/SetMeshReferenceCommand.cpp
+    src/editor/SetModelReferenceCommand.h
+    src/editor/SetModelReferenceCommand.cpp
+    src/editor/AssetReferenceDropRouting.h
     src/editor/CreateGameObjectCommand.h
     src/editor/CreateGameObjectCommand.cpp
+    src/editor/DeleteGameObjectCommand.h
+    src/editor/DeleteGameObjectCommand.cpp
+    src/editor/DuplicateGameObjectCommand.h
+    src/editor/DuplicateGameObjectCommand.cpp
+    src/editor/ReparentGameObjectCommand.h
+    src/editor/ReparentGameObjectCommand.cpp
     src/editor/ScenePickingPolicy.h
     src/editor/EditorTaskViewModel.h
     src/editor/EditorTaskViewModel.cpp
@@ -226,14 +250,24 @@ set(NEXUS_SCENE_SOURCES
     src/scene/GameObjectId.h
     src/scene/GameObjectId.cpp
     src/scene/Component.h
+    src/scene/ComponentProperty.h
+    src/scene/ComponentProperty.cpp
+    src/scene/ComponentPropertyRegistry.h
+    src/scene/ComponentPropertyRegistry.cpp
+    src/scene/AssetReference.h
+    src/scene/AssetReference.cpp
     src/scene/GameObject.h
     src/scene/GameObject.cpp
     src/scene/TransformComponent.h
     src/scene/TransformComponent.cpp
+    src/scene/ComponentPropertyId.h
     src/scene/GameObjectHierarchy.h
     src/scene/GameObjectHierarchy.cpp
     src/scene/GameObjectContainer.h
     src/scene/GameObjectContainer.cpp
+    src/scene/GameObjectSubtreeSnapshot.h
+    src/scene/GameObjectSubtreeSnapshot.cpp
+    src/scene/GameObjectSubtreeSnapshotClone.cpp
     src/scene/ModelComponent.h
     src/scene/ModelComponent.cpp
     src/scene/MeshRendererComponent.h
@@ -1127,6 +1161,20 @@ if(BUILD_TESTING)
         NAME NexusGameObjectContainerTests
         COMMAND NexusGameObjectContainerTests)
 
+    add_executable(NexusGameObjectSubtreeSnapshotCloneTests
+        tests/scene/GameObjectSubtreeSnapshotCloneTests.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+        src/scene/GameObjectSubtreeSnapshotClone.cpp
+    )
+    target_include_directories(
+        NexusGameObjectSubtreeSnapshotCloneTests PRIVATE src)
+    target_link_libraries(
+        NexusGameObjectSubtreeSnapshotCloneTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusGameObjectSubtreeSnapshotCloneTests
+        COMMAND NexusGameObjectSubtreeSnapshotCloneTests)
+
     add_executable(NexusEditorSelectionTests
         tests/editor/EditorSelectionTests.cpp
         src/editor/EditorSelection.cpp
@@ -1163,6 +1211,14 @@ if(BUILD_TESTING)
     add_test(
         NAME NexusEditorInspectorModelTests
         COMMAND NexusEditorInspectorModelTests)
+
+    add_executable(NexusComponentPropertyTests
+        tests/scene/ComponentPropertyTests.cpp
+        src/scene/ComponentProperty.cpp)
+    target_include_directories(NexusComponentPropertyTests PRIVATE src)
+    target_link_libraries(NexusComponentPropertyTests PRIVATE glm::glm)
+    add_test(NAME NexusComponentPropertyTests
+        COMMAND NexusComponentPropertyTests)
 
     add_executable(NexusEditorTransformEditTransactionTests
         tests/editor/EditorTransformEditTransactionTests.cpp
@@ -1240,6 +1296,57 @@ if(BUILD_TESTING)
         NAME NexusCreateGameObjectCommandTests
         COMMAND NexusCreateGameObjectCommandTests)
 
+    add_executable(NexusDeleteGameObjectCommandTests
+        tests/editor/DeleteGameObjectCommandTests.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/DeleteGameObjectCommand.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+    )
+    target_include_directories(
+        NexusDeleteGameObjectCommandTests PRIVATE src)
+    target_link_libraries(
+        NexusDeleteGameObjectCommandTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusDeleteGameObjectCommandTests
+        COMMAND NexusDeleteGameObjectCommandTests)
+
+    add_executable(NexusDuplicateGameObjectCommandTests
+        tests/editor/DuplicateGameObjectCommandTests.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/DuplicateGameObjectCommand.cpp
+        src/scene/GameObjectSubtreeSnapshotClone.cpp
+        src/scene/ModelRuntimeResourceReferences.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+    )
+    target_include_directories(
+        NexusDuplicateGameObjectCommandTests PRIVATE src)
+    target_link_libraries(
+        NexusDuplicateGameObjectCommandTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusDuplicateGameObjectCommandTests
+        COMMAND NexusDuplicateGameObjectCommandTests)
+
+    add_executable(NexusReparentGameObjectCommandTests
+        tests/editor/ReparentGameObjectCommandTests.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/ReparentGameObjectCommand.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/GameObject.cpp
+        src/scene/Transform.cpp
+        src/scene/TransformComponent.cpp
+        src/scene/GameObjectHierarchy.cpp
+        src/scene/GameObjectContainer.cpp
+    )
+    target_include_directories(
+        NexusReparentGameObjectCommandTests PRIVATE src)
+    target_link_libraries(
+        NexusReparentGameObjectCommandTests PRIVATE glm::glm)
+    add_test(
+        NAME NexusReparentGameObjectCommandTests
+        COMMAND NexusReparentGameObjectCommandTests)
+
     add_executable(NexusScenePickingPolicyTests
         tests/editor/ScenePickingPolicyTests.cpp)
     target_include_directories(
@@ -1275,6 +1382,7 @@ if(BUILD_TESTING)
         src/core/ProjectContext.cpp
         src/core/ProjectSettingsService.cpp
         src/editor/EditorSceneDocumentState.cpp
+        src/editor/SceneRevisionState.cpp
         src/editor/EditorSceneSession.cpp
     )
     target_link_libraries(
@@ -1665,4 +1773,33 @@ if(BUILD_TESTING)
     add_test(
         NAME NexusModelDeleteLifecycleTests
         COMMAND NexusModelDeleteLifecycleTests)
+
+    add_executable(NexusComponentPropertyRegistryTests
+        tests/scene/ComponentPropertyRegistryTests.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/EditorTransaction.cpp
+        src/editor/ComponentPropertyCommand.cpp
+        src/editor/SetMaterialReferenceCommand.cpp
+        src/editor/SetMeshReferenceCommand.cpp
+        src/editor/SetModelReferenceCommand.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(
+        NexusComponentPropertyRegistryTests PRIVATE ${STB_INCLUDE_DIR})
+    target_link_libraries(
+        NexusComponentPropertyRegistryTests PRIVATE
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusComponentPropertyRegistryTests
+        COMMAND NexusComponentPropertyRegistryTests)
 endif()

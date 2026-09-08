@@ -411,6 +411,9 @@ VulkanBufferPagePool::statistics_locked(
                 page_result->largest_free_range);
         result.fragmented_bytes += page_result->fragmented_bytes;
         result.allocation_count += page_result->allocation_count;
+       
+
+
     }
     if (type) {
         result.reuse_count = reuse_counts_[type_index(*type)];

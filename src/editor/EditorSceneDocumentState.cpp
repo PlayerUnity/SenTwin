@@ -48,6 +48,13 @@ void EditorSceneDocumentState::mark_modified() {
     explicitly_modified_ = true;
 }
 
+void EditorSceneDocumentState::mark_scene_mutated(
+    uint64_t current_fingerprint) {
+    // Scene commands are fully represented by the fingerprint. This lets an
+    // undo that returns to the saved revision clear the title-bar '*'.
+    explicitly_modified_ = current_fingerprint != saved_fingerprint_;
+}
+
 void EditorSceneDocumentState::set_path(
     const std::filesystem::path& path) {
     path_ = path;

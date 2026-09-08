@@ -21,6 +21,15 @@ bool GameObject::add_child_id(const GameObjectId& child_id) {
     return true;
 }
 
+bool GameObject::insert_child_id(const GameObjectId& child_id, size_t index) {
+    if (!child_id.valid() || child_id == id_ ||
+        std::find(children_.begin(), children_.end(), child_id) != children_.end())
+        return false;
+    index = std::min(index, children_.size());
+    children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index), child_id);
+    return true;
+}
+
 bool GameObject::remove_child_id(const GameObjectId& child_id) {
     const auto found =
         std::find(children_.begin(), children_.end(), child_id);

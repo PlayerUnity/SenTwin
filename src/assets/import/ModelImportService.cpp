@@ -197,7 +197,7 @@ bool copy_gltf_dependencies(
             filesystem_error);
         if (filesystem_error) {
             error_message = "Cannot copy glTF dependency '" +
-                dependency_source.string() + "': " +
+                nexus::core::path_to_utf8(dependency_source) + "': " +
                 filesystem_error.message();
             return false;
         }
@@ -436,7 +436,8 @@ ModelImportServiceResult ModelImportService::import_model(
     if (!std::filesystem::is_regular_file(request.source_path, error)) {
         return failed_result(request, format,
             "ModelImport.SourceNotFound",
-            "Model source is not a readable file: " + request.source_path.string());
+            "Model source is not a readable file: " +
+                nexus::core::path_to_utf8(request.source_path));
     }
     if (format == ModelSourceFormat::Fbx) {
         const std::optional<uint32_t> version =
@@ -488,7 +489,8 @@ ModelImportServiceResult ModelImportService::import_model(
         if (request.existing_model_policy == ExistingModelPolicy::Reject) {
             return failed_result(request, format,
                 "ModelImport.DestinationExists",
-                "A model source already exists at '" + destination.string() + "'");
+                "A model source already exists at '" +
+                    nexus::core::path_to_utf8(destination) + "'");
         }
         if (request.existing_model_policy == ExistingModelPolicy::ReuseIfIdentical) {
             const bool identical = files_are_identical(request.source_path, destination, error);
@@ -500,7 +502,7 @@ ModelImportServiceResult ModelImportService::import_model(
                 return failed_result(request, format,
                     "ModelImport.DestinationConflict",
                     "Project model has the same file name but different content: " +
-                        destination.string());
+                        nexus::core::path_to_utf8(destination));
             }
         } else {
             std::filesystem::copy_file(request.source_path, destination,
@@ -570,15 +572,17 @@ ModelImportServiceResult ModelImportService::import_model(
                 ImportSeverity::Info,
                 "ModelImport.FailedSourceRemoved",
                 "Import failed; removed the invalid copied Project source: " +
-                    destination.string());
+                    nexus::core::path_to_utf8(destination));
         }
     }
     result.import_result.add_message(
         ImportSeverity::Info,
         result.source_copied ? "ModelImport.SourceCopied" : "ModelImport.SourceReused",
         result.source_copied
-            ? "Model source copied into project: " + destination.string()
-            : "Using project model source: " + destination.string());
+            ? "Model source copied into project: " +
+                nexus::core::path_to_utf8(destination)
+            : "Using project model source: " +
+                nexus::core::path_to_utf8(destination));
     return result;
 }
 

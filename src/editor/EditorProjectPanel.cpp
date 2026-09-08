@@ -412,6 +412,17 @@ std::vector<std::filesystem::path> EditorProjectPanel::material_asset_paths() co
     return paths;
 }
 
+std::vector<std::filesystem::path> EditorProjectPanel::model_asset_paths() const {
+    std::vector<std::filesystem::path> paths;
+    if (asset_manager_) {
+        for (const auto& entry : asset_manager_->asset_registry().entries())
+            if (entry.type == nexus::assets::AssetType::Model && !entry.missing)
+                paths.push_back(root_path_ / entry.relative_path);
+    }
+    std::sort(paths.begin(), paths.end());
+    return paths;
+}
+
 std::vector<std::string> EditorProjectPanel::take_deleted_model_uuids() {
     std::vector<std::string> result = std::move(deleted_model_uuids_);
     deleted_model_uuids_.clear();
@@ -1151,6 +1162,7 @@ void EditorProjectPanel::finish_model_import(
     }
     if (background_result.canceled) {
         last_import_status_ = "Canceled";
+        directory_cache_.request_full_rebuild();
         NEXUS_WARN(
             "Model import canceled: '{}'",
             active_import_source_.string());
@@ -1158,6 +1170,7 @@ void EditorProjectPanel::finish_model_import(
     }
     if (!background_result.success) {
         last_import_status_ = "Failed";
+        directory_cache_.request_full_rebuild();
         NEXUS_ERROR(
             "Model import failed: '{}': {}",
             active_import_source_.string(),

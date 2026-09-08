@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CpuAssetCache.h"
+#include "AsyncRequestIdentity.h"
 
 #include <atomic>
 #include <filesystem>
@@ -29,12 +30,14 @@ struct ModelAssetLoadRequest {
     std::filesystem::path model_artifact_path;
     std::map<std::string, std::filesystem::path> artifact_paths;
     uint64_t registry_generation = 0;
+    AsyncRequestIdentity request_identity;
 };
 
 struct ModelAssetLoadResult {
     CpuAssetCacheKey model_key;
     std::map<std::string, CpuAssetCacheKey> mesh_keys;
     uint64_t registry_generation = 0;
+    AsyncRequestIdentity request_identity;
     std::shared_ptr<ModelAsset> model;
     std::vector<std::shared_ptr<MeshAsset>> meshes;
     std::vector<std::shared_ptr<MaterialAsset>> materials;
@@ -49,12 +52,14 @@ struct MeshChunkLoadRequest {
     std::filesystem::path mesh_artifact_path;
     uint32_t chunk_index = 0;
     uint64_t registry_generation = 0;
+    AsyncRequestIdentity request_identity;
 };
 
 struct MeshChunkLoadResult {
     CpuAssetCacheKey mesh_key;
     uint32_t chunk_index = 0;
     uint64_t registry_generation = 0;
+    AsyncRequestIdentity request_identity;
     MeshChunkArtifactPayload payload;
     ArtifactLoadStatistics statistics;
     bool payload_checksum_verified = false;
@@ -155,7 +160,8 @@ bool validate_model_asset_load_commit(
     uint64_t current_registry_generation,
     bool artifact_present,
     const CpuAssetCacheKey* current_key,
-    std::string* error = nullptr);
+    std::string* error = nullptr,
+    const AsyncRequestIdentity* current_request_identity = nullptr);
 
 bool validate_mesh_chunk_load_commit(
     const MeshChunkLoadResult& result,
@@ -164,6 +170,7 @@ bool validate_mesh_chunk_load_commit(
     uint64_t current_registry_generation,
     bool artifact_present,
     const CpuAssetCacheKey* current_key,
-    std::string* error = nullptr);
+    std::string* error = nullptr,
+    const AsyncRequestIdentity* current_request_identity = nullptr);
 
 } // namespace nexus::assets

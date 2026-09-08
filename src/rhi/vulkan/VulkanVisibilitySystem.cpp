@@ -898,6 +898,8 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
     VisibleDrawList result;
     result.content_signature = 1469598103934665603ull;
     result.cache_key_hash = cache_key_hash;
+    const Frustum frustum =
+        Frustum::from_view_projection(input.camera.view_projection);
     for (const SceneMeshRenderData& mesh :
          scene.mesh_renderers) {
         hash_combine(
@@ -910,12 +912,11 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
         hash_matrix(
             result.content_signature,
             mesh.world_transform);
-        if (mesh.active) result.mesh_renderers.push_back(mesh);
+        if (mesh.active && mesh.mesh_ready && mesh.world_bounds.valid() &&
+            frustum.intersects(mesh.world_bounds))
+            result.mesh_renderers.push_back(mesh);
     }
 
-    const Frustum frustum =
-        Frustum::from_view_projection(
-            input.camera.view_projection);
     LodDrawItemRegistry visible_lod_draw_items;
     for (const SceneModelRenderData& model : scene.models) {
         hash_combine(

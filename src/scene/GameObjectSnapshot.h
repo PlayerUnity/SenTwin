@@ -16,6 +16,7 @@ enum class GameObjectSnapshotKind : uint8_t {
     Primitive,
     Camera,
     DirectionalLight,
+    Model,
 };
 
 struct PrimitiveComponentSnapshot {
@@ -35,6 +36,8 @@ struct DirectionalLightComponentSnapshot {
     float intensity = 1.0f;
 };
 
+struct ModelComponentSnapshot { AssetHandle model_ref; };
+
 struct GameObjectSnapshot {
     GameObjectId id;
     GameObjectId parent_id;
@@ -46,5 +49,6 @@ struct GameObjectSnapshot {
     std::optional<PrimitiveComponentSnapshot> primitive;
     std::optional<CameraComponentSnapshot> camera;
     std::optional<DirectionalLightComponentSnapshot> directional_light;
+    std::optional<ModelComponentSnapshot> model;
     std::vector<GameObjectSnapshot> children;
 };

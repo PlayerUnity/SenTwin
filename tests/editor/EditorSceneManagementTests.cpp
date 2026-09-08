@@ -1,5 +1,7 @@
 #include "editor/EditorSceneDocumentState.h"
 #include "editor/EditorSceneSession.h"
+#include "editor/SceneRevisionState.h"
+#include "editor/SceneLoadRequestState.h"
 #include "core/ProjectContext.h"
 #include "core/ProjectSettingsService.h"
 
@@ -21,6 +23,37 @@ int main() {
     using nexus::editor::EditorSceneSession;
 
     bool passed = true;
+    nexus::editor::SceneLoadRequestState load_requests;
+    const uint64_t first_open = load_requests.begin_request();
+    const uint64_t second_open = load_requests.begin_request();
+    passed &= require(!load_requests.is_current(first_open) &&
+        load_requests.is_current(second_open),
+        "A stale first Open result could overwrite the newer request");
+    load_requests.invalidate();
+    passed &= require(!load_requests.is_current(second_open),
+        "New Scene did not invalidate pending Open results");
+    nexus::editor::SceneRevisionState revision;
+    revision.initialize_clean();
+    passed &= require(!revision.is_modified(),
+        "A loaded or new Untitled Scene must begin at a clean revision");
+    const auto initial_state = revision.current_state_id();
+    const auto state_a = revision.record_command_mutation();
+    const auto state_b = revision.record_command_mutation();
+    revision.restore_state(state_a); // Undo B.
+    revision.mark_saved();
+    passed &= require(!revision.is_modified(),
+        "Saving an Undo state must establish that exact state as saved");
+    revision.restore_state(state_b); // Redo B.
+    passed &= require(revision.is_modified(),
+        "Redo after saving the Undo state must become modified");
+    revision.restore_state(state_a);
+    const auto state_c = revision.record_command_mutation();
+    passed &= require(state_c != state_b && state_c > state_b,
+        "A new branch after Undo reused an abandoned Redo StateId");
+    revision.restore_state(initial_state);
+    passed &= require(revision.is_modified(),
+        "Restoring a non-saved historical state reported clean");
+
     EditorSceneDocumentState document;
     const std::filesystem::path first = "assets/scenes/First.nscene";
     const std::filesystem::path second = "assets/scenes/Second.nscene";
@@ -51,6 +84,12 @@ int main() {
     document.mark_saved(201);
     passed &= require(document.path() == saved_as && !document.modified(201),
         "Save As must update the path and clear dirty state");
+    document.mark_scene_mutated(202);
+    passed &= require(document.modified(202),
+        "Scene command mutation must mark the saved document dirty");
+    document.mark_scene_mutated(201);
+    passed &= require(!document.modified(201),
+        "Undo to the saved Scene revision must clear the dirty marker");
 
     const std::filesystem::path moved =
         "assets/archive/SavedAs.nscene";
@@ -65,6 +104,12 @@ int main() {
     passed &= require(document.path().empty() && document.modified(201) &&
         document.source_missing(),
         "deleting the current Scene must preserve memory as Untitled Unsaved");
+    nexus::editor::SceneRevisionState deleted_source_revision;
+    deleted_source_revision.initialize_clean();
+    deleted_source_revision.record_external_mutation();
+    passed &= require(deleted_source_revision.is_modified(),
+        "deleting the current Scene source must use RevisionState rather than "
+        "a second dirty authority");
 
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /

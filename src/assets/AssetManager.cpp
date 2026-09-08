@@ -524,6 +524,30 @@ uint64_t AssetManager::artifact_registry_generation() const {
     return artifact_registry_generation_.load();
 }
 
+std::optional<std::filesystem::path> AssetManager::reference_source_path(
+    const std::string& asset_uuid) const {
+    if (asset_uuid.empty()) return std::nullopt;
+    if (const auto* source = asset_registry_.find_by_uuid(asset_uuid);
+        source != nullptr && !source->missing) {
+        return project_context_.assets_root / source->relative_path;
+    }
+    const auto persistent = persistent_artifact_registry_.entries().find(
+        asset_uuid);
+    if (persistent == persistent_artifact_registry_.entries().end() ||
+        persistent->second.state ==
+            nexus::assets::ArtifactLifecycleState::SourceMissing ||
+        persistent->second.state ==
+            nexus::assets::ArtifactLifecycleState::Deleting ||
+        persistent->second.state ==
+            nexus::assets::ArtifactLifecycleState::Deleted ||
+        persistent->second.source_path.empty()) {
+        return std::nullopt;
+    }
+    return persistent->second.source_path.is_absolute()
+        ? persistent->second.source_path
+        : project_context_.assets_root / persistent->second.source_path;
+}
+
 nexus::assets::CpuAssetCache& AssetManager::cpu_asset_cache() {
     return cpu_asset_cache_;
 }

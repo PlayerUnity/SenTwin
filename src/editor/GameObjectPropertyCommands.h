@@ -31,10 +31,14 @@ public:
     const EditorCommandMetadata& metadata() const noexcept override {
         return metadata_;
     }
+    std::string diagnostic_target_id() const override {
+        return game_object_id_.value();
+    }
     EditorCommandResult execute(EditorCommandContext& context) override;
     EditorCommandResult undo(EditorCommandContext& context) override;
     EditorCommandResult redo(EditorCommandContext& context) override;
     bool try_merge(const IEditorCommand& newer) override;
+    bool has_effect() const noexcept override { return before_ != after_; }
 
 private:
     EditorCommandResult apply(
@@ -60,10 +64,14 @@ public:
     const EditorCommandMetadata& metadata() const noexcept override {
         return metadata_;
     }
+    std::string diagnostic_target_id() const override {
+        return game_object_id_.value();
+    }
     EditorCommandResult execute(EditorCommandContext& context) override;
     EditorCommandResult undo(EditorCommandContext& context) override;
     EditorCommandResult redo(EditorCommandContext& context) override;
     bool try_merge(const IEditorCommand& newer) override;
+    bool has_effect() const noexcept override { return before_ != after_; }
 
 private:
     EditorCommandResult apply(

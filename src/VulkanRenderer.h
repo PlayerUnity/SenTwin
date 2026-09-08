@@ -83,8 +83,6 @@ private:
         double elapsed_milliseconds);
     void create_graphics_pipeline();
     void cleanup_graphics_pipeline();
-    void create_editor_grid();
-    void cleanup_editor_grid();
     VkShaderModule create_shader_module(const std::vector<char>& code);
     void create_uniform_buffers();
     void cleanup_uniform_buffers();
@@ -133,7 +131,8 @@ private:
         bool active = true,
         GameObjectId game_object_id = {},
         GameObjectId parent_id = {},
-        bool transform_is_local = false);
+        bool transform_is_local = false,
+        uint64_t runtime_generation = 0);
     bool commit_artifact_model(
         const AssetHandle& model_ref,
         const Transform& transform,
@@ -142,6 +141,7 @@ private:
         GameObjectId game_object_id,
         GameObjectId parent_id,
         bool transform_is_local,
+        uint64_t runtime_generation,
         const nexus::assets::ModelAssetLoadResult* loaded_result = nullptr,
         std::chrono::steady_clock::time_point asset_load_queued_at = {});
     void process_asset_load_jobs();
@@ -190,6 +190,10 @@ private:
         bool restore = false;
         bool cancelled = false;
         std::string error;
+        uint64_t runtime_generation = 0;
+        std::string project_uuid;
+        uint64_t scene_generation = 0;
+        uint64_t registry_generation = 0;
     };
 
     struct PendingAssetLoad {
@@ -202,6 +206,9 @@ private:
         GameObjectId parent_id;
         bool transform_is_local = false;
         uint64_t registry_generation = 0;
+        uint64_t runtime_generation = 0;
+        std::string project_uuid;
+        uint64_t scene_generation = 0;
         std::chrono::steady_clock::time_point queued_at;
     };
 
@@ -337,6 +344,8 @@ private:
 
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline graphics_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline procedural_sky_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline procedural_grid_pipeline_ = VK_NULL_HANDLE;
     VkPipeline double_sided_pipeline_ = VK_NULL_HANDLE;
     VkPipeline blend_pipeline_ = VK_NULL_HANDLE;
     VkPipeline blend_double_sided_pipeline_ = VK_NULL_HANDLE;
@@ -361,7 +370,6 @@ private:
     nexus::core::ProjectContext project_context_;
     VkExtent2D performance_baseline_extent_{1280, 720};
     Scene scene_;
-    std::unique_ptr<VulkanMesh> editor_grid_mesh_;
     VulkanOffscreenRenderTarget offscreen_render_target_;
     VulkanOffscreenRenderTarget game_render_target_;
     nexus::rhi::vulkan::ResizeDebounce

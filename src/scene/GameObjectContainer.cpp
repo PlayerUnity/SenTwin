@@ -49,7 +49,7 @@ GameObject* GameObjectContainer::duplicate(const GameObjectId& id) {
 
     std::unique_ptr<GameObject> duplicate = source->clone(
         GameObjectId::generate(),
-        unique_name(source->name() + " Copy"));
+        make_unique_duplicate_name(source->name()));
     GameObject* result = duplicate.get();
     objects_.push_back(std::move(duplicate));
     hierarchy_.register_object(*result);
@@ -60,6 +60,21 @@ GameObject* GameObjectContainer::duplicate(const GameObjectId& id) {
             false);
     }
     return result;
+}
+
+std::string GameObjectContainer::make_unique_duplicate_name(
+    const std::string& source_name) const {
+    const std::string base = source_name.empty() ? "GameObject" : source_name;
+    for (uint32_t suffix = 1;; ++suffix) {
+        const std::string candidate =
+            base + " (" + std::to_string(suffix) + ")";
+        if (std::none_of(
+                objects_.begin(), objects_.end(),
+                [&candidate](const std::unique_ptr<GameObject>& object) {
+                    return object && object->name() == candidate;
+                }))
+            return candidate;
+    }
 }
 
 bool GameObjectContainer::remove(const GameObjectId& id) {
@@ -86,6 +101,129 @@ bool GameObjectContainer::set_parent(
         child_id,
         parent_id,
         keep_world_transform);
+}
+
+bool GameObjectContainer::set_parent_at(
+    const GameObjectId& child_id,
+    const GameObjectId& parent_id,
+    size_t sibling_index) {
+    return apply_reparent({child_id, parent_id, sibling_index, false});
+}
+
+std::optional<nexus::scene::GameObjectHierarchyLocation>
+GameObjectContainer::location_of(const GameObjectId& id) const {
+    const GameObject* object = find(id);
+    if (object == nullptr) return std::nullopt;
+    if (const GameObject* parent = find(object->parent_id())) {
+        const auto found = std::find(
+            parent->children().begin(), parent->children().end(), id);
+        if (found == parent->children().end()) return std::nullopt;
+        return nexus::scene::GameObjectHierarchyLocation{
+            parent->id(), static_cast<size_t>(
+                std::distance(parent->children().begin(), found))};
+    }
+    const std::vector<GameObjectId> roots = root_ids();
+    const auto found = std::find(roots.begin(), roots.end(), id);
+    if (found == roots.end()) return std::nullopt;
+    return nexus::scene::GameObjectHierarchyLocation{
+        {}, static_cast<size_t>(std::distance(roots.begin(), found))};
+}
+
+std::optional<nexus::scene::GameObjectReparentPlan>
+GameObjectContainer::plan_reparent(
+    const nexus::scene::GameObjectReparentRequest& request) const {
+    const auto source = location_of(request.object_id);
+    if (!source || !request.object_id.valid() ||
+        (request.target_parent_id.valid() &&
+         find(request.target_parent_id) == nullptr) ||
+        hierarchy_.would_create_cycle(
+            request.object_id, request.target_parent_id)) {
+        return std::nullopt;
+    }
+
+    size_t target_count = request.target_parent_id.valid()
+        ? find(request.target_parent_id)->children().size()
+        : root_ids().size();
+    if (source->parent_id == request.target_parent_id && target_count > 0)
+        --target_count; // The final list is indexed after removing the object.
+    const size_t final_index = std::min(
+        request.target_sibling_index, target_count);
+
+    nexus::scene::GameObjectReparentKind kind;
+    if (source->parent_id == request.target_parent_id &&
+        source->sibling_index == final_index) {
+        kind = nexus::scene::GameObjectReparentKind::NoChange;
+    } else if (source->parent_id == request.target_parent_id) {
+        kind = nexus::scene::GameObjectReparentKind::ReorderWithinParent;
+    } else if (!request.target_parent_id.valid()) {
+        kind = nexus::scene::GameObjectReparentKind::MoveToRoot;
+    } else {
+        kind = nexus::scene::GameObjectReparentKind::CrossParent;
+    }
+    auto normalized = request;
+    normalized.target_sibling_index = final_index;
+    return nexus::scene::GameObjectReparentPlan{
+        normalized, *source,
+        {request.target_parent_id, final_index}, kind};
+}
+
+std::optional<nexus::scene::GameObjectReparentPlan>
+GameObjectContainer::can_reparent(
+    const nexus::scene::GameObjectReparentRequest& request) {
+    auto plan = plan_reparent(request);
+    if (!plan || !hierarchy_.can_reparent(
+            request.object_id, request.target_parent_id,
+            request.keep_world_transform)) {
+        return std::nullopt;
+    }
+    return plan;
+}
+
+bool GameObjectContainer::apply_reparent(
+    const nexus::scene::GameObjectReparentRequest& request,
+    nexus::scene::GameObjectReparentPlan* applied_plan) {
+    const auto plan = can_reparent(request);
+    if (!plan) return false;
+    if (plan->kind == nexus::scene::GameObjectReparentKind::NoChange) {
+        if (applied_plan) *applied_plan = *plan;
+        return true;
+    }
+
+    if (plan->source.parent_id == plan->target.parent_id) {
+        if (plan->target.parent_id.valid()) {
+            GameObject* parent = find(plan->target.parent_id);
+            if (parent == nullptr ||
+                !parent->remove_child_id(request.object_id) ||
+                !parent->insert_child_id(
+                    request.object_id, plan->target.sibling_index)) {
+                return false;
+            }
+        } else if (!reorder_root(
+                       request.object_id, plan->target.sibling_index)) {
+            return false;
+        }
+    } else {
+        if (!hierarchy_.reparent(
+                request.object_id, request.target_parent_id,
+                request.keep_world_transform)) {
+            return false;
+        }
+        if (plan->target.parent_id.valid()) {
+            GameObject* parent = find(plan->target.parent_id);
+            if (parent == nullptr ||
+                !parent->remove_child_id(request.object_id) ||
+                !parent->insert_child_id(
+                    request.object_id, plan->target.sibling_index)) {
+                return false;
+            }
+        } else if (!reorder_root(
+                       request.object_id, plan->target.sibling_index)) {
+            return false;
+        }
+    }
+    update_world_transforms();
+    if (applied_plan) *applied_plan = *plan;
+    return true;
 }
 
 bool GameObjectContainer::active_in_hierarchy(
@@ -134,4 +272,37 @@ void GameObjectContainer::collect_subtree(
     for (const GameObjectId& child_id : object->children()) {
         collect_subtree(child_id, result);
     }
+}
+
+std::vector<GameObjectId> GameObjectContainer::root_ids() const {
+    std::vector<GameObjectId> result;
+    result.reserve(objects_.size());
+    for (const auto& object : objects_)
+        if (object && !object->parent_id().valid())
+            result.push_back(object->id());
+    return result;
+}
+
+bool GameObjectContainer::reorder_root(
+    const GameObjectId& id, size_t sibling_index) {
+    auto moved = std::find_if(
+        objects_.begin(), objects_.end(),
+        [&id](const auto& object) { return object && object->id() == id; });
+    if (moved == objects_.end() || (*moved)->parent_id().valid()) return false;
+    std::unique_ptr<GameObject> object = std::move(*moved);
+    objects_.erase(moved);
+
+    size_t root_index = 0;
+    auto insertion = objects_.end();
+    for (auto iterator = objects_.begin(); iterator != objects_.end(); ++iterator) {
+        if (!(*iterator)->parent_id().valid()) {
+            if (root_index == sibling_index) {
+                insertion = iterator;
+                break;
+            }
+            ++root_index;
+        }
+    }
+    objects_.insert(insertion, std::move(object));
+    return true;
 }

@@ -3,6 +3,7 @@
 #include "GameObjectId.h"
 #include "RenderProxy.h"
 #include "Transform.h"
+#include "../assets/core/AssetBounds.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <vector>
@@ -16,6 +17,9 @@ struct SceneMeshRenderData {
     bool active = true;
     const MeshRendererComponent* component = nullptr;
     glm::mat4 world_transform{1.0f};
+    Aabb local_bounds = Aabb::invalid();
+    Aabb world_bounds = Aabb::invalid();
+    bool mesh_ready = false;
 };
 
 struct SceneCameraRenderData {

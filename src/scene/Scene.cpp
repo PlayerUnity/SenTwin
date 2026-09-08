@@ -17,7 +17,33 @@
 #include <string>
 #include <utility>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
+#endif
+
 namespace {
+
+bool publish_scene_file_atomically(
+    const std::filesystem::path& temporary,
+    const std::filesystem::path& destination,
+    std::string& error) {
+#ifdef _WIN32
+    if (MoveFileExW(
+            temporary.c_str(), destination.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return true;
+    error = "cannot atomically replace Scene file (Windows error " +
+        std::to_string(GetLastError()) + ")";
+    return false;
+#else
+    std::error_code code;
+    std::filesystem::rename(temporary, destination, code);
+    if (!code) return true;
+    error = "cannot atomically replace Scene file: " + code.message();
+    return false;
+#endif
+}
 
 bool matrix_equal(const glm::mat4& left, const glm::mat4& right) {
     for (int column = 0; column < 4; ++column)
@@ -44,6 +70,7 @@ glm::vec3 json_to_vec3(const nlohmann::json& value, const glm::vec3& fallback) {
 } // namespace
 
 void Scene::create_default_scene(VkPhysicalDevice physical_device, VkDevice device) {
+    requires_save_migration_ = false;
     physical_device_ = physical_device;
     device_ = device;
     // Preserve the standalone Scene compatibility path used by tests and
@@ -87,6 +114,7 @@ void Scene::initialize_artifact_registry() {
 }
 
 void Scene::create_empty_scene() {
+    requires_save_migration_ = false;
     clear();
     game_camera_ = create_default_game_camera();
     directional_light_ = LightObject{};
@@ -185,6 +213,104 @@ GameObject& Scene::create_game_object(std::string name) {
     return game_objects_.create(std::move(name));
 }
 
+std::string Scene::make_unique_duplicate_name(
+    const std::string& source_name) const {
+    return game_objects_.make_unique_duplicate_name(source_name);
+}
+
+std::string Scene::make_unique_game_object_name(
+    const std::string& base_name) const {
+    return make_unique_name(base_name);
+}
+
+GameObject& Scene::create_game_object_for_snapshot(
+    std::string name, GameObjectId id, std::size_t insertion_index) {
+    return game_objects_.create(
+        std::move(name), std::move(id), insertion_index);
+}
+
+bool Scene::set_game_object_parent_at(
+    const GameObjectId& child_id, const GameObjectId& parent_id,
+    std::size_t sibling_index) {
+    return game_objects_.set_parent_at(child_id, parent_id, sibling_index);
+}
+
+std::optional<nexus::scene::GameObjectHierarchyLocation>
+Scene::game_object_hierarchy_location(const GameObjectId& id) const {
+    return game_objects_.location_of(id);
+}
+
+std::optional<nexus::scene::GameObjectReparentPlan>
+Scene::plan_game_object_reparent(
+    const nexus::scene::GameObjectReparentRequest& request) const {
+    return game_objects_.plan_reparent(request);
+}
+
+bool Scene::apply_game_object_reparent(
+    const nexus::scene::GameObjectReparentRequest& request,
+    nexus::scene::GameObjectReparentPlan* applied_plan) {
+    return game_objects_.apply_reparent(request, applied_plan);
+}
+
+std::optional<nexus::scene::GameObjectHierarchyLocation>
+Scene::query_hierarchy_location(const GameObjectId& id) const {
+    return game_objects_.location_of(id);
+}
+
+std::optional<nexus::scene::GameObjectReparentPlan> Scene::can_reparent(
+    const nexus::scene::GameObjectReparentRequest& request) {
+    return game_objects_.can_reparent(request);
+}
+
+std::optional<nexus::scene::GameObjectReparentPlan>
+Scene::reparent_game_object(
+    const nexus::scene::GameObjectReparentRequest& request) {
+    nexus::scene::GameObjectReparentPlan applied;
+    if (!game_objects_.apply_reparent(request, &applied)) return std::nullopt;
+    return applied;
+}
+
+bool Scene::restore_hierarchy_location(
+    const GameObjectId& object_id,
+    const nexus::scene::GameObjectHierarchyLocation& location,
+    bool keep_world_transform) {
+    return reparent_game_object({
+        object_id, location.parent_id, location.sibling_index,
+        keep_world_transform}).has_value();
+}
+
+std::size_t Scene::game_object_index(const GameObjectId& id) const {
+    return game_objects_.index_of(id);
+}
+
+void Scene::resolve_restored_asset_references(const GameObjectId& root_id) {
+    GameObject* object = game_objects_.find(root_id);
+    if (object == nullptr) return;
+    if (auto* renderer = object->component<MeshRendererComponent>()) {
+        // UUID remains the authoritative identity. Resolution always uses the
+        // current registries, so moves, renames, and reimports are naturally
+        // observed and no stale CPU/GPU pointer is restored.
+        renderer->mesh().asset = renderer->mesh().handle.valid()
+            ? asset_manager_.mesh_asset(renderer->mesh().handle.uuid)
+            : nullptr;
+        const AssetHandle material_identity = renderer->material_ref().handle;
+        renderer->material_ref().asset = material_identity.valid()
+            ? asset_manager_.material_asset(material_identity.uuid)
+            : nullptr;
+        if (!renderer->material_ref().asset) {
+            renderer->material_ref().asset =
+                asset_manager_.default_material_asset();
+            // Preserve the missing UUID in handle; the asset pointer is only
+            // the rendering fallback and must not replace reference identity.
+            renderer->material_ref().handle = material_identity;
+        } else {
+            renderer->material() = renderer->material_ref().asset->material;
+        }
+    }
+    for (const GameObjectId& child_id : object->children())
+        resolve_restored_asset_references(child_id);
+}
+
 GameObjectSnapshot Scene::make_game_object_snapshot(
     GameObjectSnapshotKind kind,
     const GameObjectId& parent_id) const {
@@ -211,6 +337,10 @@ GameObjectSnapshot Scene::make_game_object_snapshot(
         snapshot.transform.set_euler_radians(
             glm::vec3(glm::radians(-45.0f), glm::radians(35.0f), 0.0f));
         snapshot.directional_light = DirectionalLightComponentSnapshot{};
+        break;
+    case GameObjectSnapshotKind::Model:
+        snapshot.name = make_unique_name("Model");
+        snapshot.model = ModelComponentSnapshot{};
         break;
     }
     return snapshot;
@@ -260,7 +390,9 @@ bool Scene::restore_game_object_snapshot_recursive(
                 material_ref.handle.uuid);
         if (!material_ref.asset)
             material_ref.asset = asset_manager_.default_material_asset();
-        material_ref.handle = material_ref.asset->handle;
+        // Runtime fallback must not replace the persistent user UUID. This is
+        // especially important for Missing and explicitly cleared refs.
+        material_ref.handle = snapshot.primitive->material_ref;
         const Material material = snapshot.primitive->material_ref.valid()
             ? snapshot.primitive->material
             : material_ref.asset->material;
@@ -285,6 +417,8 @@ bool Scene::restore_game_object_snapshot_recursive(
             game_objects_.find(directional_light_.game_object_id) == nullptr)
             directional_light_.game_object_id = object.id();
     }
+    if (snapshot.model)
+        object.add_component<ModelComponent>(snapshot.model->model_ref, nullptr);
     if (snapshot.parent_id.valid() &&
         !game_objects_.set_parent(
             object.id(), snapshot.parent_id, false)) {
@@ -300,6 +434,8 @@ bool Scene::restore_game_object_snapshot_recursive(
     }
     game_objects_.update_world_transforms();
     notify_game_object_changed(object.id());
+    if (snapshot.model && snapshot.model->model_ref.valid())
+        queue_model_reference_runtime(object.id());
     return true;
 }
 
@@ -337,6 +473,10 @@ std::optional<GameObjectSnapshot> Scene::capture_game_object_subtree(
         snapshot.kind = GameObjectSnapshotKind::DirectionalLight;
         snapshot.directional_light = DirectionalLightComponentSnapshot{
             light->color(), light->intensity()};
+    } else if (const ModelComponent* model =
+                   object->component<ModelComponent>()) {
+        snapshot.kind = GameObjectSnapshotKind::Model;
+        snapshot.model = ModelComponentSnapshot{model->model_ref()};
     }
     for (const GameObjectId& child_id : object->children()) {
         if (auto child = capture_game_object_subtree(child_id))
@@ -348,6 +488,29 @@ std::optional<GameObjectSnapshot> Scene::capture_game_object_subtree(
 bool Scene::remove_game_object_for_command(const GameObjectId& id) {
     GameObject* object = game_objects_.find(id);
     if (object == nullptr) return false;
+    const std::vector<GameObjectId> children = object->children();
+    for (const GameObjectId& child_id : children) {
+        if (!remove_game_object_for_command(child_id)) return false;
+    }
+    object = game_objects_.find(id);
+    if (object == nullptr) return true;
+    if (object->component<ModelComponent>() != nullptr)
+        invalidate_model_runtime_request(id);
+    if (ModelComponent* model = object->component<ModelComponent>();
+        model != nullptr && model->runtime_instance() != nullptr) {
+        return remove_model_instance(model->runtime_instance());
+    }
+    std::optional<ModelInstanceDeletionContext> pending_model_deletion;
+    if (const ModelComponent* model = object->component<ModelComponent>();
+        model != nullptr && model->model_ref().valid()) {
+        pending_model_deletion.emplace();
+        pending_model_deletion->game_object_id = object->id();
+        pending_model_deletion->model_uuid = model->model_ref().uuid;
+        pending_model_deletion->instance_name = object->name();
+        if (model_instance_deletion_observer_)
+            model_instance_deletion_observer_(
+                true, *pending_model_deletion, 0.0);
+    }
     if (object->component<CameraComponent>() != nullptr &&
         game_camera_.game_object_id == id)
         game_camera_.game_object_id = {};
@@ -377,8 +540,137 @@ bool Scene::remove_game_object_for_command(const GameObjectId& id) {
         }
         render_data_cache_dirty_ = true;
         ++content_generation_;
+        if (pending_model_deletion && model_instance_deletion_observer_)
+            model_instance_deletion_observer_(
+                false, *pending_model_deletion, 0.0);
     }
     return removed;
+}
+
+void Scene::queue_restored_model_runtime(const GameObjectId& root_id) {
+    GameObject* object = game_objects_.find(root_id);
+    if (object == nullptr) return;
+    if (ModelComponent* model = object->component<ModelComponent>();
+        model != nullptr && model->runtime_instance() == nullptr &&
+        model->model_ref().valid()) {
+        std::erase_if(
+            pending_model_instances_,
+            [&root_id](const PendingModelInstance& pending) {
+                return pending.game_object_id == root_id;
+            });
+        const uint64_t runtime_generation =
+            ++model_runtime_generations_[root_id];
+        Transform local;
+        if (const auto* transform = object->component<TransformComponent>())
+            local = transform->local_transform();
+        pending_model_instances_.push_back({
+            model->model_ref(), object->name(), local, object->active(),
+            object->id(), object->parent_id(), true, runtime_generation});
+    }
+    for (const GameObjectId& child_id : object->children())
+        queue_restored_model_runtime(child_id);
+}
+
+uint64_t Scene::model_runtime_generation(
+    const GameObjectId& game_object_id) const {
+    const auto found = model_runtime_generations_.find(game_object_id);
+    return found == model_runtime_generations_.end() ? 0 : found->second;
+}
+
+bool Scene::detach_model_runtime_for_reference_change(
+    const GameObjectId& game_object_id) {
+    GameObject* object = game_objects_.find(game_object_id);
+    ModelComponent* component = object
+        ? object->component<ModelComponent>() : nullptr;
+    if (!component) return false;
+    invalidate_model_runtime_request(game_object_id);
+
+    ModelInstance* instance = component->runtime_instance();
+    ModelInstanceDeletionContext deletion;
+    deletion.game_object_id = game_object_id;
+    deletion.model_uuid = component->model_ref().uuid;
+    deletion.instance_name = object->name();
+    if (instance) {
+        for (const ModelInstanceNode& node : instance->nodes()) {
+            for (const ModelInstanceMeshBinding& binding : node.meshes) {
+                if (binding.mesh_ref.uuid.empty() ||
+                    std::find(deletion.mesh_uuids.begin(),
+                        deletion.mesh_uuids.end(), binding.mesh_ref.uuid) !=
+                        deletion.mesh_uuids.end()) continue;
+                deletion.mesh_uuids.push_back(binding.mesh_ref.uuid);
+            }
+        }
+        instance->set_runtime_detached(true);
+    }
+    if (deletion.model_uuid.empty() && !instance) return true;
+    const auto started = std::chrono::steady_clock::now();
+    if (model_instance_deletion_observer_)
+        model_instance_deletion_observer_(true, deletion, 0.0);
+    component->set_runtime_instance(nullptr);
+    if (instance) {
+        std::erase_if(model_instances_, [instance](const auto& candidate) {
+            return candidate.get() == instance;
+        });
+    }
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
+    if (model_instance_deletion_observer_)
+        model_instance_deletion_observer_(
+            false, deletion,
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - started).count());
+    return true;
+}
+
+uint64_t Scene::queue_model_reference_runtime(
+    const GameObjectId& game_object_id) {
+    GameObject* object = game_objects_.find(game_object_id);
+    ModelComponent* component = object
+        ? object->component<ModelComponent>() : nullptr;
+    if (!component) return 0;
+    std::erase_if(pending_model_instances_, [&](const auto& pending) {
+        return pending.game_object_id == game_object_id;
+    });
+    std::erase_if(missing_model_instances_, [&](const auto& missing) {
+        return missing.game_object_id == game_object_id;
+    });
+    const uint64_t generation =
+        ++model_runtime_generations_[game_object_id];
+    if (!component->model_ref().valid()) {
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
+        return generation;
+    }
+    Transform local;
+    if (const auto* transform = object->component<TransformComponent>())
+        local = transform->local_transform();
+    PendingModelInstance pending{
+        component->model_ref(), object->name(), local, object->active(),
+        game_object_id, object->parent_id(), true, generation};
+    if (asset_manager_.artifact_registry().contains_uuid(
+            component->model_ref().uuid))
+        pending_model_instances_.push_back(std::move(pending));
+    else
+        missing_model_instances_.push_back(std::move(pending));
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
+    return generation;
+}
+
+void Scene::invalidate_model_runtime_request(
+    const GameObjectId& game_object_id) {
+    if (!game_object_id.valid()) return;
+    ++model_runtime_generations_[game_object_id];
+    std::erase_if(
+        pending_model_instances_,
+        [&game_object_id](const PendingModelInstance& pending) {
+            return pending.game_object_id == game_object_id;
+        });
+    std::erase_if(
+        missing_model_instances_,
+        [&game_object_id](const MissingModelInstance& missing) {
+            return missing.game_object_id == game_object_id;
+        });
 }
 
 GameObject* Scene::game_object(const GameObjectId& id) {
@@ -518,6 +810,64 @@ void Scene::notify_game_object_changed(const GameObjectId& id) {
     ++content_generation_;
 }
 
+bool Scene::notify_component_changed(
+    const GameObjectId& id,
+    ComponentType component_type,
+    nexus::scene::ComponentPropertyChangeImpact impacts) {
+    const GameObject* object = game_objects_.find(id);
+    if (object == nullptr || object->component(component_type) == nullptr)
+        return false;
+    using Impact = nexus::scene::ComponentPropertyChangeImpact;
+    if (nexus::scene::has_change_impact(impacts, Impact::Camera)) {
+        game_camera_.game_object_id = id;
+        sync_camera_from_game_object();
+    }
+    if (nexus::scene::has_change_impact(impacts, Impact::Lighting)) {
+        directional_light_.game_object_id = id;
+        sync_directional_light_from_game_object();
+    }
+    if (nexus::scene::has_change_impact(impacts, Impact::RenderData) ||
+        nexus::scene::has_change_impact(impacts, Impact::RenderProxy) ||
+        nexus::scene::has_change_impact(impacts, Impact::Bounds) ||
+        nexus::scene::has_change_impact(impacts, Impact::Picking) ||
+        nexus::scene::has_change_impact(impacts, Impact::Visibility) ||
+        nexus::scene::has_change_impact(impacts, Impact::Material) ||
+        nexus::scene::has_change_impact(impacts, Impact::Pipeline)) {
+        render_data_cache_dirty_ = true;
+    }
+    ++content_generation_;
+    return true;
+}
+
+void Scene::notify_game_object_reparented(
+    const nexus::scene::GameObjectReparentPlan& plan) {
+    if (plan.kind == nexus::scene::GameObjectReparentKind::NoChange ||
+        game_objects_.find(plan.request.object_id) == nullptr) {
+        return;
+    }
+
+    // GameObjectContainer has already refreshed the moved subtree's world
+    // transforms. Only ModelInstances owned by that subtree need their root
+    // transform propagated into ModelNode/chunk bounds. Unrelated instances
+    // keep their Transform/Bounds/RenderProxy generations unchanged.
+    sync_model_instances_in_subtree(plan.request.object_id);
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
+}
+
+bool Scene::sync_model_instances_in_subtree(const GameObjectId& root_id) {
+    GameObject* object = game_objects_.find(root_id);
+    if (object == nullptr) return false;
+    bool changed = false;
+    if (ModelComponent* model = object->component<ModelComponent>()) {
+        if (ModelInstance* instance = model->runtime_instance())
+            changed |= sync_model_instance_from_game_object(*instance);
+    }
+    for (const GameObjectId& child_id : object->children())
+        changed |= sync_model_instances_in_subtree(child_id);
+    return changed;
+}
+
 bool Scene::game_object_active_in_hierarchy(
     const GameObjectId& id) const {
     return game_objects_.active_in_hierarchy(id);
@@ -549,7 +899,15 @@ const SceneRenderData& Scene::extract_render_data() const {
                 object->id(),
                 game_objects_.active_in_hierarchy(object->id()),
                 renderer,
-                world_transform
+                world_transform,
+                renderer->mesh().asset
+                    ? renderer->mesh().asset->local_bounds()
+                    : Aabb::invalid(),
+                renderer->mesh().asset
+                    ? renderer->mesh().asset->local_bounds().transformed(
+                          world_transform)
+                    : Aabb::invalid(),
+                renderer->mesh().asset != nullptr
             });
         }
         if (const ModelComponent* model =
@@ -734,6 +1092,7 @@ size_t Scene::remove_model_instances(
         GameObject* object = game_object_for_model(instance);
 
         ModelInstanceDeletionContext deletion;
+        deletion.detach_all_model_instances = true;
         deletion.model_uuid = instance->model_ref().uuid;
         deletion.instance_name = instance->name();
         if (object != nullptr) deletion.game_object_id = object->id();
@@ -1027,13 +1386,87 @@ bool Scene::assign_material_asset(
     return true;
 }
 
+bool Scene::resolve_material_reference_binding(
+    const GameObjectId& object_id, std::uint32_t slot_index, bool* missing) {
+    if (missing) *missing = false;
+    GameObject* object = game_objects_.find(object_id);
+    MeshRendererComponent* renderer = object
+        ? object->component<MeshRendererComponent>() : nullptr;
+    if (renderer == nullptr || slot_index != 0) return false;
+    ++material_reference_generations_[object_id];
+
+    const std::string uuid = renderer->material_ref().handle.uuid;
+    const std::shared_ptr<MaterialAsset> fallback =
+        asset_manager_.default_material_asset();
+    std::shared_ptr<MaterialAsset> resolved;
+    if (!uuid.empty() && uuid != fallback->handle.uuid) {
+        resolved = asset_manager_.loaded_material_asset(uuid);
+        const bool registered =
+            asset_manager_.artifact_registry().find_by_uuid(uuid) != nullptr ||
+            asset_manager_.asset_registry().find_by_uuid(uuid) != nullptr;
+        if (!resolved && registered)
+            resolved = asset_manager_.material_asset(uuid);
+    }
+    const bool is_missing = !uuid.empty() && !resolved;
+    renderer->material_ref().asset = resolved ? resolved : fallback;
+    renderer->material() = renderer->material_ref().asset->material;
+    // Deliberately do not replace handle with the fallback handle. Empty is a
+    // cleared user reference and an unresolved UUID is a persistent Missing ref.
+    renderer->material_ref().handle.uuid = uuid;
+    if (missing) *missing = is_missing;
+    render_data_cache_dirty_ = true;
+    ++material_binding_generation_;
+    ++content_generation_;
+    return true;
+}
+
+std::uint64_t Scene::material_reference_request_generation(
+    const GameObjectId& object_id) const {
+    const auto found = material_reference_generations_.find(object_id);
+    return found == material_reference_generations_.end()
+        ? 0 : found->second;
+}
+
+bool Scene::resolve_mesh_reference_binding(
+    const GameObjectId& object_id, std::uint32_t slot_index,
+    std::uint64_t request_generation, bool* missing) {
+    if (missing) *missing = false;
+    GameObject* object = game_objects_.find(object_id);
+    MeshRendererComponent* renderer = object
+        ? object->component<MeshRendererComponent>() : nullptr;
+    if (!renderer || slot_index != 0) return false;
+    std::uint64_t& current_generation =
+        mesh_reference_generations_[object_id];
+    if (request_generation <= current_generation) return false;
+    current_generation = request_generation;
+
+    const std::string uuid = renderer->mesh().handle.uuid;
+    std::shared_ptr<MeshAsset> resolved;
+    const bool builtin = uuid == "mesh:primitive:triangle" ||
+        uuid == "mesh:primitive:quad" ||
+        uuid == "mesh:primitive:cube";
+    if (builtin) resolved = asset_manager_.mesh_asset(uuid);
+    renderer->mesh().asset = resolved;
+    renderer->mesh().handle.uuid = uuid;
+    if (missing) *missing = !uuid.empty() && !resolved;
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
+    return true;
+}
+
+std::uint64_t Scene::mesh_reference_request_generation(
+    const GameObjectId& object_id) const {
+    const auto found = mesh_reference_generations_.find(object_id);
+    return found == mesh_reference_generations_.end() ? 0 : found->second;
+}
+
 
 bool Scene::save_to_file(const std::filesystem::path& path) const {
     try {
         std::filesystem::create_directories(path.parent_path());
 
         nlohmann::json root{};
-        root["version"] = 4;
+        root["version"] = 5;
         root["game_objects"] = nlohmann::json::array();
         const auto transform_component_json =
             [](const Transform& transform) {
@@ -1055,6 +1488,8 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                 {"active", object->active()},
                 {"components", nlohmann::json::array()}
             };
+            if (const auto location = game_objects_.location_of(object->id()))
+                object_json["sibling_index"] = location->sibling_index;
             if (const TransformComponent* transform =
                     object->component<TransformComponent>()) {
                 object_json["components"].push_back(
@@ -1077,8 +1512,7 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                 object_json["components"].push_back({
                     {"type", "Model"},
                     {"model_ref", {
-                        {"uuid", model->model_ref().uuid}}},
-                    {"missing", model->runtime_instance() == nullptr}
+                        {"uuid", model->model_ref().uuid}}}
                 });
             }
             if (const CameraComponent* camera =
@@ -1101,13 +1535,36 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
             }
             root["game_objects"].push_back(std::move(object_json));
         }
-        std::ofstream file(path);
+        const auto nonce = std::chrono::steady_clock::now().
+            time_since_epoch().count();
+        std::filesystem::path temporary = path;
+        temporary += ".tmp-" + std::to_string(nonce);
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         if (!file.is_open()) {
             NEXUS_ERROR("Failed to open scene file for writing: {}", path.string());
             return false;
         }
 
         file << root.dump(4);
+        file.flush();
+        if (!file.good()) {
+            file.close();
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            NEXUS_ERROR("Failed to write scene file: {}", path.string());
+            return false;
+        }
+        file.close();
+        std::string publish_error;
+        if (!publish_scene_file_atomically(
+                temporary, path, publish_error)) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            NEXUS_ERROR(
+                "Failed to save scene '{}': {}", path.string(),
+                publish_error);
+            return false;
+        }
         NEXUS_INFO("Scene saved: {}", path.string());
         return true;
     } catch (const std::exception& error) {
@@ -1134,11 +1591,14 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
         const int source_version = root.value("version", 1);
         if (component_scene) {
             nlohmann::json legacy_root{
-                {"version", 4},
+                {"version", source_version},
                 {"objects", nlohmann::json::array()},
                 {"model_instances", nlohmann::json::array()},
-                {"generic_game_objects", nlohmann::json::array()}
+                {"generic_game_objects", nlohmann::json::array()},
+                {"hierarchy_locations", nlohmann::json::array()}
             };
+            std::unordered_map<std::string, std::size_t>
+                compatibility_sibling_indices;
             for (const nlohmann::json& game_object :
                  root["game_objects"]) {
                 if (!game_object.is_object()) continue;
@@ -1150,6 +1610,17 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                      game_object.value("name", "GameObject")},
                     {"active", game_object.value("active", true)}
                 };
+                const std::string parent_id =
+                    game_object.value("parent_id", "");
+                const std::size_t sibling_index =
+                    game_object.contains("sibling_index")
+                    ? game_object.value("sibling_index", std::size_t{0})
+                    : compatibility_sibling_indices[parent_id]++;
+                legacy_root["hierarchy_locations"].push_back({
+                    {"id", game_object.value("id", "")},
+                    {"parent_id", parent_id},
+                    {"sibling_index", sibling_index}
+                });
                 bool has_runtime_component = false;
                 if (game_object.contains("components") &&
                     game_object["components"].is_array()) {
@@ -1183,8 +1654,6 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                             migrated["model_ref"] = component.value(
                                 "model_ref",
                                 nlohmann::json::object());
-                            migrated["missing"] =
-                                component.value("missing", false);
                             legacy_root["model_instances"].push_back(
                                 migrated);
                             has_runtime_component = true;
@@ -1228,6 +1697,27 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
         }
 
         asset_manager_.reload_material_assets();
+
+        struct LoadedHierarchyLocation {
+            GameObjectId id;
+            nexus::scene::GameObjectHierarchyLocation location;
+        };
+        std::vector<LoadedHierarchyLocation> loaded_hierarchy_locations;
+        if (root.contains("hierarchy_locations") &&
+            root["hierarchy_locations"].is_array()) {
+            for (const nlohmann::json& location_json :
+                 root["hierarchy_locations"]) {
+                LoadedHierarchyLocation loaded;
+                loaded.id = GameObjectId::from_string(
+                    location_json.value("id", ""));
+                loaded.location.parent_id = GameObjectId::from_string(
+                    location_json.value("parent_id", ""));
+                loaded.location.sibling_index = location_json.value(
+                    "sibling_index", std::size_t{0});
+                if (loaded.id.valid())
+                    loaded_hierarchy_locations.push_back(std::move(loaded));
+            }
+        }
 
         struct LoadedMeshObject {
             GameObjectId id;
@@ -1302,12 +1792,8 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                     pending.model_ref.uuid =
                         instance_json["model_ref"].value("uuid", "");
                 }
-                if (pending.model_ref.uuid.empty()) {
-                    NEXUS_ERROR(
-                        "Missing Asset: type=Model uuid='' object='{}' fallback=None",
-                        pending.name);
-                    continue;
-                }
+                // Empty is a valid cleared ModelRef. Keep the ModelComponent
+                // and GameObject, but do not queue runtime loading below.
                 const nlohmann::json& transform_json =
                     instance_json.contains("transform")
                     ? instance_json["transform"]
@@ -1417,13 +1903,18 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 if (object.mesh.asset) {
                     object.mesh.handle = object.mesh.asset->handle();
                 } else {
-                    object.mesh.asset =
-                        asset_manager_.get_or_create_primitive_mesh(
-                            PrimitiveMeshType::Cube);
+                    // Component scenes retain a Missing Mesh with no runtime
+                    // mesh. Legacy scenes keep their historical Cube fallback.
+                    if (!component_scene) {
+                        object.mesh.asset =
+                            asset_manager_.get_or_create_primitive_mesh(
+                                PrimitiveMeshType::Cube);
+                    }
                     NEXUS_ERROR(
-                        "Missing Asset: type=Mesh uuid='{}' object='{}' fallback='mesh:primitive:cube'",
+                        "Missing Asset: type=Mesh uuid='{}' object='{}' fallback='{}'",
                         mesh_uuid,
-                        name);
+                        name,
+                        component_scene ? "None" : "mesh:primitive:cube");
                 }
             }
 
@@ -1471,7 +1962,10 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 }
             } else {
                 object.material_ref.asset = asset_manager_.default_material_asset();
-                object.material_ref.handle = object.material_ref.asset->handle;
+                if (!component_scene)
+                    object.material_ref.handle = object.material_ref.asset->handle;
+                else
+                    object.material_ref.handle.uuid.clear();
             }
             if (object.material_ref.asset) {
                 object.material = object.material_ref.asset->material;
@@ -1523,30 +2017,39 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                         PendingParentBinding{
                             child, parent, !component_scene});
             };
-        restore_parent(
-            game_camera_.game_object_id,
-            loaded_camera_parent);
-        restore_parent(
-            directional_light_.game_object_id,
-            loaded_light_parent);
-        for (size_t index = 0;
-             index < loaded_mesh_ids.size() &&
-             index < loaded_object_parents.size();
-             ++index) {
+        if (!loaded_hierarchy_locations.empty()) {
+            for (const LoadedHierarchyLocation& loaded :
+                 loaded_hierarchy_locations) {
+                if (!game_objects_.set_parent_at(
+                        loaded.id, loaded.location.parent_id,
+                        loaded.location.sibling_index)) {
+                    pending_parent_bindings_.emplace_back(
+                        PendingParentBinding{
+                            loaded.id, loaded.location.parent_id, false});
+                }
+            }
+        } else {
+            restore_parent(game_camera_.game_object_id, loaded_camera_parent);
             restore_parent(
-                loaded_mesh_ids[index],
-                loaded_object_parents[index]);
+                directional_light_.game_object_id, loaded_light_parent);
+            for (size_t index = 0;
+                 index < loaded_mesh_ids.size() &&
+                 index < loaded_object_parents.size(); ++index) {
+                restore_parent(
+                    loaded_mesh_ids[index], loaded_object_parents[index]);
+            }
+            for (const LoadedGenericGameObject& loaded :
+                 loaded_generic_game_objects)
+                restore_parent(loaded.id, loaded.parent_id);
+            for (const PendingModelInstance& pending :
+                 loaded_model_instances)
+                restore_parent(pending.game_object_id, pending.parent_id);
         }
-        for (const LoadedGenericGameObject& loaded :
-             loaded_generic_game_objects) {
-            restore_parent(loaded.id, loaded.parent_id);
-        }
-        for (const PendingModelInstance& pending :
-             loaded_model_instances) {
-            restore_parent(
-                pending.game_object_id,
-                pending.parent_id);
-        }
+        std::erase_if(
+            loaded_model_instances,
+            [](const PendingModelInstance& pending) {
+                return !pending.model_ref.valid();
+            });
         pending_model_instances_ = std::move(loaded_model_instances);
 
         NEXUS_INFO(
@@ -1555,9 +2058,37 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             path.string(),
             source_version,
             game_objects_.size());
+        requires_save_migration_ = source_version < 5;
         return true;
     } catch (const std::exception& error) {
         NEXUS_ERROR("Failed to load scene '{}': {}", path.string(), error.what());
+        return false;
+    }
+}
+
+bool Scene::validate_scene_file(
+    const std::filesystem::path& path,
+    std::string* error) {
+    try {
+        std::ifstream file(path);
+        if (!file.is_open()) {
+            if (error) *error = "Scene file cannot be opened";
+            return false;
+        }
+        nlohmann::json root;
+        file >> root;
+        const bool component_scene = root.value("version", 0) >= 4 &&
+            root.contains("game_objects") && root["game_objects"].is_array();
+        const bool legacy_scene = root.contains("objects") &&
+            root["objects"].is_array();
+        if (!component_scene && !legacy_scene) {
+            if (error) *error = "Scene root contains no valid object collection";
+            return false;
+        }
+        if (error) error->clear();
+        return true;
+    } catch (const std::exception& exception) {
+        if (error) *error = exception.what();
         return false;
     }
 }
@@ -1579,11 +2110,25 @@ Scene::take_pending_model_instances() {
 }
 
 void Scene::mark_model_missing(PendingModelInstance instance) {
+    // A load result belongs to one concrete incarnation of a restored model
+    // object. Undo/redo can reuse the stable GameObjectId, so existence alone
+    // is insufficient: an older result must not mutate the newer incarnation.
+    if (instance.runtime_generation != 0 &&
+        instance.runtime_generation !=
+            model_runtime_generation(instance.game_object_id)) {
+        return;
+    }
+    GameObject* object = game_objects_.find(instance.game_object_id);
+    if (object == nullptr) return;
+    ModelComponent* model = object->component<ModelComponent>();
+    if (model == nullptr ||
+        model->model_ref().uuid != instance.model_ref.uuid) {
+        return;
+    }
     const auto found = std::find_if(
         missing_model_instances_.begin(), missing_model_instances_.end(),
         [&](const MissingModelInstance& missing) {
-            return missing.model_ref.uuid == instance.model_ref.uuid &&
-                missing.name == instance.name;
+            return missing.game_object_id == instance.game_object_id;
         });
     if (found == missing_model_instances_.end()) {
         attach_pending_model_game_object(instance);
@@ -1596,6 +2141,10 @@ void Scene::retry_missing_models() {
     for (MissingModelInstance& missing : missing_model_instances_) {
         if (asset_manager_.artifact_registry().contains_uuid(
                 missing.model_ref.uuid)) {
+            // A registry change (move, rename or reimport) starts a fresh
+            // request against the current registry/artifact generation.
+            missing.runtime_generation =
+                ++model_runtime_generations_[missing.game_object_id];
             pending_model_instances_.push_back(std::move(missing));
         } else {
             still_missing.push_back(std::move(missing));
@@ -1612,9 +2161,6 @@ Scene::missing_model_instances() const {
 void Scene::refresh_material_references() {
     const std::shared_ptr<MaterialAsset> default_material =
         asset_manager_.default_material_asset();
-    const std::shared_ptr<MeshAsset> default_mesh =
-        asset_manager_.get_or_create_primitive_mesh(
-            PrimitiveMeshType::Cube);
     bool changed = false;
     for (const std::unique_ptr<GameObject>& object :
          game_objects_.objects()) {
@@ -1624,24 +2170,25 @@ void Scene::refresh_material_references() {
         if (renderer == nullptr) continue;
 
         const std::string mesh_uuid = renderer->mesh().handle.uuid;
-        if (!mesh_uuid.empty()) {
-            std::shared_ptr<MeshAsset> resolved_mesh =
-                asset_manager_.mesh_asset(mesh_uuid);
-            if (resolved_mesh) {
-                if (renderer->mesh().asset != resolved_mesh) {
-                    renderer->mesh().asset = std::move(resolved_mesh);
-                    changed = true;
-                }
-            } else if (renderer->mesh().asset != default_mesh) {
-                renderer->mesh().asset = default_mesh;
-                changed = true;
-            }
+        const bool builtin_mesh =
+            mesh_uuid == "mesh:primitive:triangle" ||
+            mesh_uuid == "mesh:primitive:quad" ||
+            mesh_uuid == "mesh:primitive:cube";
+        std::shared_ptr<MeshAsset> resolved_mesh = builtin_mesh
+            ? asset_manager_.mesh_asset(mesh_uuid) : nullptr;
+        if (renderer->mesh().asset != resolved_mesh) {
+            renderer->mesh().asset = std::move(resolved_mesh);
+            changed = true;
         }
         const std::string referenced_uuid =
             renderer->material_ref().handle.uuid;
-        if (referenced_uuid.empty() || referenced_uuid == default_material->handle.uuid) {
+        if (referenced_uuid.empty() ||
+            referenced_uuid == default_material->handle.uuid) {
+            changed |= renderer->material_ref().asset != default_material;
             renderer->material_ref().asset = default_material;
-            renderer->material_ref().handle = default_material->handle;
+            // Empty remains the canonical "no user override" value. Preserve
+            // legacy explicit default UUIDs without creating new ones.
+            renderer->material_ref().handle.uuid = referenced_uuid;
             renderer->material() = default_material->material;
             continue;
         }
@@ -1659,13 +2206,14 @@ void Scene::refresh_material_references() {
         changed |= renderer->material_ref().asset != default_material;
         renderer->material_ref().asset = default_material;
         renderer->material() = default_material->material;
-        NEXUS_ERROR(
+        NEXUS_TRACE(
             "Missing Asset: type=Material uuid='{}' object='{}' fallback='material:default'",
             referenced_uuid,
             object->name());
     }
     if (changed) {
         render_data_cache_dirty_ = true;
+        ++material_binding_generation_;
         ++content_generation_;
     }
 }
@@ -1678,6 +2226,9 @@ void Scene::clear() {
     game_objects_.clear();
     pending_model_instances_.clear();
     missing_model_instances_.clear();
+    model_runtime_generations_.clear();
+    mesh_reference_generations_.clear();
+    material_reference_generations_.clear();
     pending_parent_bindings_.clear();
 
 }

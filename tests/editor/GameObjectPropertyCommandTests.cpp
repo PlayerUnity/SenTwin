@@ -1,6 +1,7 @@
 #include "../../src/editor/GameObjectPropertyCommands.h"
 #include "../../src/editor/EditorCommandStack.h"
 #include "../../src/editor/EditorTransaction.h"
+#include "../../src/editor/EditorShortcutRouting.h"
 #include "../../src/scene/GameObjectContainer.h"
 
 #include <iostream>
@@ -72,16 +73,25 @@ int main() {
 
     // Inspector's continuous text input is one transaction/history item.
     stack.clear();
-    EditorTransaction rename;
-    passed &= check(rename.begin(
+    EditorEditSession rename;
+    passed &= check(rename.begin_edit(
+        EditorEditDescriptor{
+            .project_uuid = context.project_id,
+            .scene_id = context.scene_id,
+            .scene_generation = context.scene_generation,
+            .game_object_id = child.id(),
+            .component_type = ComponentType::Unknown,
+            .merge_key = "game-object-name:child",
+            .source = EditorEditSource::Inspector,
+            .before_value = std::string("Pump")},
         std::make_unique<RenameGameObjectCommand>(
             "scene-a", child.id(), "Pump", "Pump"), context).success,
         "Rename transaction should begin");
-    passed &= check(rename.update(
+    passed &= check(rename.preview_update(std::string("Pump A"),
         std::make_unique<RenameGameObjectCommand>(
             "scene-a", child.id(), "Pump", "Pump A"), context).success,
         "Rename transaction should accept text");
-    passed &= check(rename.update(
+    passed &= check(rename.preview_update(std::string("Pump Final"),
         std::make_unique<RenameGameObjectCommand>(
             "scene-a", child.id(), "Pump", "Pump Final"), context).success,
         "Rename transaction should merge text");
@@ -89,6 +99,58 @@ int main() {
         "Rename transaction should commit");
     passed &= check(stack.undo_count() == 1 && child.name() == "Pump Final",
         "Continuous rename should produce one history entry");
+    passed &= check(!should_route_scene_shortcuts(true, true, true) &&
+        !should_route_scene_shortcuts(true, false, true) &&
+        should_route_scene_shortcuts(true, false, false),
+        "Text Ctrl+Z/Y/C/V routing leaked into Scene shortcuts");
+
+    // Escape restores the complete Before string and creates no history.
+    stack.clear();
+    EditorEditSession escaped;
+    const std::string escape_before = child.name();
+    passed &= check(escaped.begin(
+            std::make_unique<RenameGameObjectCommand>(
+                "scene-a", child.id(), escape_before, escape_before),
+            context).success &&
+        escaped.preview_update(std::string("Temporary"),
+            std::make_unique<RenameGameObjectCommand>(
+                "scene-a", child.id(), escape_before, "Temporary"),
+            context).success && child.name() == "Temporary" &&
+        escaped.cancel_edit(context).success &&
+        child.name() == escape_before && stack.undo_count() == 0,
+        "Escape did not restore the full Before name without history");
+
+    // Empty input is invalid and is rolled back instead of being committed.
+    EditorEditSession empty_name;
+    passed &= check(empty_name.begin(
+            std::make_unique<RenameGameObjectCommand>(
+                "scene-a", child.id(), child.name(), child.name()),
+            context).success &&
+        !empty_name.preview_update(std::string{},
+            std::make_unique<RenameGameObjectCommand>(
+                "scene-a", child.id(), child.name(), ""), context).success &&
+        empty_name.cancel_edit(context).success &&
+        child.name() == escape_before && stack.undo_count() == 0,
+        "Empty GameObject name was committed or not restored");
+
+    // Deleting the stable-ID target during text editing must only cancel.
+    GameObject& transient = resolver.objects.create(
+        "Transient", GameObjectId::from_string("transient"));
+    const GameObjectId transient_id = transient.id();
+    EditorEditSession deleted_target;
+    passed &= check(deleted_target.begin(
+            std::make_unique<RenameGameObjectCommand>(
+                "scene-a", transient_id, "Transient", "Transient"),
+            context).success &&
+        deleted_target.preview_update(std::string("Transient Edit"),
+            std::make_unique<RenameGameObjectCommand>(
+                "scene-a", transient_id, "Transient", "Transient Edit"),
+            context).success,
+        "Deleted-target rename session could not begin");
+    resolver.objects.remove(transient_id);
+    passed &= check(!deleted_target.cancel_edit(context).success &&
+        !deleted_target.active() && stack.undo_count() == 0,
+        "Deleting an edited object left a text session or history entry");
 
     stack.clear();
     passed &= check(stack.execute(

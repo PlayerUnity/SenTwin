@@ -3,9 +3,11 @@
 #include "../assets/AssetManager.h"
 #include "CameraObject.h"
 #include "CameraComponent.h"
+#include "ComponentProperty.h"
 #include "DirectionalLightComponent.h"
 #include "GameObjectContainer.h"
 #include "GameObjectSnapshot.h"
+#include "GameObjectSubtreeSnapshot.h"
 #include "LightObject.h"
 #include "ModelInstance.h"
 #include "ModelComponent.h"
@@ -19,6 +21,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -32,6 +35,7 @@ public:
         std::string model_uuid;
         std::string instance_name;
         std::vector<std::string> mesh_uuids;
+        bool detach_all_model_instances = false;
         size_t cleanup_queued = 0;
         uint64_t cleanup_queued_bytes = 0;
     };
@@ -48,6 +52,7 @@ public:
         GameObjectId game_object_id;
         GameObjectId parent_id;
         bool transform_is_local = false;
+        uint64_t runtime_generation = 0;
     };
     using MissingModelInstance = PendingModelInstance;
     // Temporary startup content for the renderer prototype.
@@ -61,6 +66,35 @@ public:
     void update(float time);
 
     GameObject& create_game_object(std::string name = "GameObject");
+    std::string make_unique_game_object_name(
+        const std::string& base_name) const;
+    std::string make_unique_duplicate_name(
+        const std::string& source_name) const;
+    GameObject& create_game_object_for_snapshot(
+        std::string name, GameObjectId id, std::size_t insertion_index);
+    bool set_game_object_parent_at(
+        const GameObjectId& child_id, const GameObjectId& parent_id,
+        std::size_t sibling_index);
+    std::optional<nexus::scene::GameObjectHierarchyLocation>
+        game_object_hierarchy_location(const GameObjectId& id) const;
+    std::optional<nexus::scene::GameObjectReparentPlan>
+        plan_game_object_reparent(
+            const nexus::scene::GameObjectReparentRequest& request) const;
+    bool apply_game_object_reparent(
+        const nexus::scene::GameObjectReparentRequest& request,
+        nexus::scene::GameObjectReparentPlan* applied_plan = nullptr);
+    std::optional<nexus::scene::GameObjectHierarchyLocation>
+        query_hierarchy_location(const GameObjectId& id) const;
+    std::optional<nexus::scene::GameObjectReparentPlan> can_reparent(
+        const nexus::scene::GameObjectReparentRequest& request);
+    std::optional<nexus::scene::GameObjectReparentPlan> reparent_game_object(
+        const nexus::scene::GameObjectReparentRequest& request);
+    bool restore_hierarchy_location(
+        const GameObjectId& object_id,
+        const nexus::scene::GameObjectHierarchyLocation& location,
+        bool keep_world_transform);
+    std::size_t game_object_index(const GameObjectId& id) const;
+    void resolve_restored_asset_references(const GameObjectId& root_id);
     GameObjectSnapshot make_game_object_snapshot(
         GameObjectSnapshotKind kind,
         const GameObjectId& parent_id = {}) const;
@@ -70,6 +104,7 @@ public:
     std::optional<GameObjectSnapshot> capture_game_object_subtree(
         const GameObjectId& id) const;
     bool remove_game_object_for_command(const GameObjectId& id);
+    void queue_restored_model_runtime(const GameObjectId& root_id);
     GameObject* game_object(const GameObjectId& id);
     const GameObject* game_object(const GameObjectId& id) const;
     GameObject* duplicate_game_object(const GameObjectId& id);
@@ -79,6 +114,12 @@ public:
         const GameObjectId& parent_id = {},
         bool keep_world_transform = false);
     void notify_game_object_changed(const GameObjectId& id);
+    bool notify_component_changed(
+        const GameObjectId& id,
+        ComponentType component_type,
+        nexus::scene::ComponentPropertyChangeImpact impacts);
+    void notify_game_object_reparented(
+        const nexus::scene::GameObjectReparentPlan& plan);
     bool game_object_active_in_hierarchy(const GameObjectId& id) const;
     const std::vector<std::unique_ptr<GameObject>>& game_objects() const;
     const SceneRenderData& extract_render_data() const;
@@ -100,8 +141,33 @@ public:
     bool assign_material_asset(
         const GameObjectId& object_id,
         const MaterialAsset& material_asset);
+    // Resolves the already-persisted MaterialRef UUID for one component slot.
+    // Missing/empty references retain their UUID identity and use the default
+    // material only as a runtime fallback.
+    bool resolve_material_reference_binding(
+        const GameObjectId& object_id, std::uint32_t slot_index,
+        bool* missing = nullptr);
+    std::uint64_t material_reference_request_generation(
+        const GameObjectId& object_id) const;
+    bool resolve_mesh_reference_binding(
+        const GameObjectId& object_id, std::uint32_t slot_index,
+        std::uint64_t request_generation, bool* missing = nullptr);
+    std::uint64_t mesh_reference_request_generation(
+        const GameObjectId& object_id) const;
+    std::uint64_t material_binding_generation() const {
+        return material_binding_generation_;
+    }
     bool save_to_file(const std::filesystem::path& path) const;
     bool load_from_file(const std::filesystem::path& path);
+    bool requires_save_migration() const noexcept {
+        return requires_save_migration_;
+    }
+    void acknowledge_save_migration() noexcept {
+        requires_save_migration_ = false;
+    }
+    static bool validate_scene_file(
+        const std::filesystem::path& path,
+        std::string* error = nullptr);
     ModelInstance* create_model_instance(
         ModelInstanceCreateInfo create_info,
         std::string* error = nullptr);
@@ -124,6 +190,12 @@ public:
     bool sync_model_instance_from_game_object(ModelInstance& instance);
     void sync_game_object_from_model_instance(ModelInstance& instance);
     std::vector<PendingModelInstance> take_pending_model_instances();
+    uint64_t model_runtime_generation(
+        const GameObjectId& game_object_id) const;
+    bool detach_model_runtime_for_reference_change(
+        const GameObjectId& game_object_id);
+    uint64_t queue_model_reference_runtime(
+        const GameObjectId& game_object_id);
     void mark_model_missing(PendingModelInstance instance);
     void retry_missing_models();
     const std::vector<MissingModelInstance>& missing_model_instances() const;
@@ -152,6 +224,9 @@ private:
     GameObject& attach_model_game_object(ModelInstance& instance);
     GameObject& attach_pending_model_game_object(
         PendingModelInstance& pending);
+    void invalidate_model_runtime_request(
+        const GameObjectId& game_object_id);
+    bool sync_model_instances_in_subtree(const GameObjectId& root_id);
     GameObject& attach_camera_game_object();
     GameObject& attach_directional_light_game_object();
 
@@ -170,12 +245,18 @@ private:
     std::vector<std::unique_ptr<ModelInstance>> model_instances_;
     std::vector<PendingModelInstance> pending_model_instances_;
     std::vector<MissingModelInstance> missing_model_instances_;
+    std::unordered_map<GameObjectId, uint64_t> model_runtime_generations_;
+    std::unordered_map<GameObjectId, uint64_t> mesh_reference_generations_;
+    std::unordered_map<GameObjectId, uint64_t>
+        material_reference_generations_;
     std::vector<PendingParentBinding> pending_parent_bindings_;
     ModelInstanceDeletionObserver model_instance_deletion_observer_;
     size_t last_model_cleanup_queued_ = 0;
     uint64_t last_model_cleanup_queued_bytes_ = 0;
     uint64_t content_generation_ = 1;
+    uint64_t material_binding_generation_ = 1;
     uint64_t lifetime_generation_ = 1;
     mutable SceneRenderData render_data_cache_;
     mutable bool render_data_cache_dirty_ = true;
+    bool requires_save_migration_ = false;
 };

@@ -3,12 +3,34 @@
 #include "TransformComponent.h"
 
 #include <cmath>
+#include <algorithm>
 #include <utility>
 
 namespace {
 
 bool decompose_transform(const glm::mat4& matrix, Transform& transform) {
-    return transform.set_from_matrix(matrix);
+    Transform candidate = transform;
+    if (!candidate.set_from_matrix(matrix)) return false;
+    const glm::mat4 rebuilt = candidate.matrix();
+    float magnitude = 1.0f;
+    float maximum_error = 0.0f;
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            if (!std::isfinite(matrix[column][row]) ||
+                !std::isfinite(rebuilt[column][row])) {
+                return false;
+            }
+            magnitude = std::max(magnitude, std::abs(matrix[column][row]));
+            maximum_error = std::max(
+                maximum_error,
+                std::abs(matrix[column][row] - rebuilt[column][row]));
+        }
+    }
+    // Transform stores TRS only. Reject shear/perspective instead of silently
+    // approximating it and changing the requested world transform.
+    if (maximum_error > magnitude * 1.0e-4f) return false;
+    transform = std::move(candidate);
+    return true;
 }
 
 } // namespace
@@ -118,6 +140,35 @@ bool GameObjectHierarchy::reparent(
 
     update_world_transforms();
     return true;
+}
+
+bool GameObjectHierarchy::can_reparent(
+    const GameObjectId& child_id,
+    const GameObjectId& parent_id,
+    bool keep_world_transform) {
+    GameObject* child = find(child_id);
+    GameObject* new_parent = parent_id.valid() ? find(parent_id) : nullptr;
+    if (child == nullptr || (parent_id.valid() && new_parent == nullptr) ||
+        would_create_cycle(child_id, parent_id)) {
+        return false;
+    }
+    if (!keep_world_transform || child->parent_id() == parent_id) return true;
+    update_world_transforms();
+    TransformComponent* child_transform =
+        child->component<TransformComponent>();
+    if (child_transform == nullptr) return true;
+    glm::mat4 parent_world(1.0f);
+    if (new_parent != nullptr) {
+        if (const TransformComponent* parent_transform =
+                new_parent->component<TransformComponent>()) {
+            parent_world = parent_transform->world_transform();
+        }
+    }
+    if (std::abs(glm::determinant(parent_world)) < 1.0e-7f) return false;
+    Transform candidate = child_transform->local_transform();
+    return decompose_transform(
+        glm::inverse(parent_world) * child_transform->world_transform(),
+        candidate);
 }
 
 void GameObjectHierarchy::update_world_transforms() {

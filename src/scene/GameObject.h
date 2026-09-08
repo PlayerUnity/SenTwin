@@ -37,6 +37,7 @@ public:
 
     const std::vector<GameObjectId>& children() const { return children_; }
     bool add_child_id(const GameObjectId& child_id);
+    bool insert_child_id(const GameObjectId& child_id, size_t index);
     bool remove_child_id(const GameObjectId& child_id);
 
     Component* component(ComponentType type);

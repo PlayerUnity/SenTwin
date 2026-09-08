@@ -8,6 +8,8 @@
 #include "../core/EditorRuntimeContext.h"
 #include "../core/ProjectContext.h"
 
+namespace nexus::editor { class EditorProjectLifecycle; }
+
 #include <glm/glm.hpp>
 #include <filesystem>
 #include <optional>
@@ -21,7 +23,8 @@ public:
         VulkanContext* context,
         VulkanSwapchain* swapchain,
         const nexus::core::EditorRuntimeContext& editor_context,
-        const nexus::core::ProjectContext& project_context);
+        const nexus::core::ProjectContext& project_context,
+        nexus::editor::EditorProjectLifecycle* project_lifecycle = nullptr);
     void cleanup();
     void begin_project_close();
 

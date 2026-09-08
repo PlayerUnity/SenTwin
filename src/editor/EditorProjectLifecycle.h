@@ -63,12 +63,14 @@ public:
     void request_cancel();
     bool fail(std::string message);
     bool begin_close(std::string* error = nullptr);
+    bool cancel_close(std::string* error = nullptr);
     bool complete_close(std::string* error = nullptr);
 
     EditorProjectState state() const;
     bool cancellation_requested() const;
     std::optional<core::ProjectContext> project_context() const;
     std::vector<EditorProjectInitializationStage> initialized_stages() const;
+    std::uint64_t operation_token() const;
     const std::string& last_error() const { return last_error_; }
 
 private:
@@ -81,6 +83,7 @@ private:
     std::optional<core::ProjectContext> project_context_;
     std::vector<EditorProjectInitializationStage> initialized_stages_;
     std::atomic<bool> cancel_requested_{false};
+    std::uint64_t operation_token_ = 0;
     std::string last_error_;
 };
 

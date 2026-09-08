@@ -1,0 +1,996 @@
+#include "../../src/scene/CameraComponent.h"
+#include "../../src/scene/AssetReference.h"
+#include "../../src/scene/ComponentPropertyRegistry.h"
+#include "../../src/scene/DirectionalLightComponent.h"
+#include "../../src/scene/GameObject.h"
+#include "../../src/scene/MeshRendererComponent.h"
+#include "../../src/scene/ModelComponent.h"
+#include "../../src/scene/Scene.h"
+#include "../../src/core/Log.h"
+#include "../../src/editor/ComponentPropertyCommand.h"
+#include "../../src/editor/SetMaterialReferenceCommand.h"
+#include "../../src/editor/SetMeshReferenceCommand.h"
+#include "../../src/editor/SetModelReferenceCommand.h"
+#include "../../src/editor/AssetReferenceDropRouting.h"
+#include "../../src/editor/EditorCommandStack.h"
+#include "../../src/editor/EditorTransaction.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <nlohmann/json.hpp>
+
+namespace {
+bool require(bool condition, const char* message) {
+    if (!condition) std::cerr << message << '\n';
+    return condition;
+}
+
+class PropertyResolver final :
+    public nexus::editor::IComponentPropertyCommandTargetResolver {
+public:
+    explicit PropertyResolver(Scene& scene) : scene_(scene) {}
+
+    nexus::editor::EditorCommandResult validate_component_property(
+        const GameObjectId& object_id,
+        ComponentType component_type,
+        nexus::scene::ComponentPropertyId property_id,
+        const nexus::scene::ComponentPropertyValue& value) const override {
+        return convert(nexus::scene::validate_property_value(
+            scene_, object_id, component_type, property_id, value));
+    }
+
+    nexus::editor::EditorCommandResult write_component_property(
+        const GameObjectId& object_id,
+        ComponentType component_type,
+        nexus::scene::ComponentPropertyId property_id,
+        const nexus::scene::ComponentPropertyValue& value) override {
+        return convert(nexus::scene::write_property(
+            scene_, object_id, component_type, property_id, value));
+    }
+
+private:
+    static nexus::editor::EditorCommandResult convert(
+        const nexus::scene::ComponentPropertyAccessResult& result) {
+        using Access = nexus::scene::ComponentPropertyAccessError;
+        using Error = nexus::editor::EditorCommandError;
+        if (result.success) return nexus::editor::EditorCommandResult::ok();
+        Error error = Error::InvalidProperty;
+        if (result.error_code == Access::ObjectMissing)
+            error = Error::TargetMissing;
+        else if (result.error_code == Access::ComponentMissing)
+            error = Error::ComponentMissing;
+        return nexus::editor::EditorCommandResult::failed(result.error, error);
+    }
+
+    Scene& scene_;
+};
+
+class ReferenceAdapter final :
+    public nexus::scene::IAssetReferenceRuntimeAdapter {
+public:
+    nexus::scene::AssetReferenceResult material_reference_changed(
+        Scene&, const GameObjectId&, const nexus::scene::AssetReferenceSlot&,
+        const nexus::scene::AssetReferenceValue&,
+        const nexus::scene::AssetReferenceValue& after,
+        std::uint64_t generation) override {
+        material_generation = generation;
+        return nexus::scene::AssetReferenceResult::ok(after);
+    }
+    nexus::scene::AssetReferenceResult mesh_reference_changed(
+        Scene&, const GameObjectId&, const nexus::scene::AssetReferenceSlot&,
+        const nexus::scene::AssetReferenceValue&,
+        const nexus::scene::AssetReferenceValue& after,
+        std::uint64_t generation) override {
+        mesh_generation = generation;
+        return nexus::scene::AssetReferenceResult::ok(after);
+    }
+    nexus::scene::AssetReferenceResult model_reference_changed(
+        Scene&, const GameObjectId&, const nexus::scene::AssetReferenceSlot&,
+        const nexus::scene::AssetReferenceValue&,
+        const nexus::scene::AssetReferenceValue& after,
+        std::uint64_t generation) override {
+        model_generation = generation;
+        return nexus::scene::AssetReferenceResult::ok(after);
+    }
+    std::uint64_t material_generation = 0;
+    std::uint64_t mesh_generation = 0;
+    std::uint64_t model_generation = 0;
+};
+
+class MaterialCommandResolver final :
+    public nexus::editor::ISetMaterialReferenceCommandTargetResolver {
+public:
+    explicit MaterialCommandResolver(Scene& scene) : scene_(scene) {}
+
+    nexus::editor::EditorCommandResult validate_material_reference(
+        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) const override {
+        if (value.uuid == "material:default")
+            return nexus::editor::EditorCommandResult::failed(
+                "Default is runtime-only",
+                nexus::editor::EditorCommandError::InvalidProperty);
+        const auto result = nexus::scene::validate_asset_reference(
+            scene_, id, slot, value);
+        if (result.success) return nexus::editor::EditorCommandResult::ok();
+        auto error = nexus::editor::EditorCommandError::InvalidProperty;
+        if (result.error_code == nexus::scene::AssetReferenceError::ObjectMissing)
+            error = nexus::editor::EditorCommandError::TargetMissing;
+        else if (result.error_code ==
+                 nexus::scene::AssetReferenceError::ComponentMissing)
+            error = nexus::editor::EditorCommandError::ComponentMissing;
+        return nexus::editor::EditorCommandResult::failed(result.error, error);
+    }
+
+    nexus::editor::EditorCommandResult write_material_reference(
+        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) override {
+        const auto result = nexus::scene::write_asset_reference(
+            scene_, id, slot, value);
+        if (!result.success)
+            return nexus::editor::EditorCommandResult::failed(result.error);
+        if (result.changed &&
+            !scene_.resolve_material_reference_binding(id, slot.slot_index))
+            return nexus::editor::EditorCommandResult::failed(
+                "Runtime binding failed");
+        return nexus::editor::EditorCommandResult::ok();
+    }
+
+private:
+    Scene& scene_;
+};
+
+class MeshCommandResolver final :
+    public nexus::editor::ISetMeshReferenceCommandTargetResolver {
+public:
+    explicit MeshCommandResolver(Scene& scene) : scene_(scene) {}
+    nexus::editor::EditorCommandResult validate_mesh_reference(
+        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) const override {
+        const auto result = nexus::scene::validate_asset_reference(
+            scene_, id, slot, value);
+        if (result.success) return nexus::editor::EditorCommandResult::ok();
+        auto error = nexus::editor::EditorCommandError::InvalidProperty;
+        if (result.error_code == nexus::scene::AssetReferenceError::ObjectMissing)
+            error = nexus::editor::EditorCommandError::TargetMissing;
+        else if (result.error_code ==
+                 nexus::scene::AssetReferenceError::ComponentMissing)
+            error = nexus::editor::EditorCommandError::ComponentMissing;
+        return nexus::editor::EditorCommandResult::failed(result.error, error);
+    }
+    nexus::editor::EditorCommandResult write_mesh_reference(
+        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) override {
+        const auto write = nexus::scene::write_asset_reference(
+            scene_, id, slot, value);
+        if (!write.success)
+            return nexus::editor::EditorCommandResult::failed(write.error);
+        if (!write.changed) return nexus::editor::EditorCommandResult::ok();
+        const std::uint64_t generation =
+            scene_.mesh_reference_request_generation(id) + 1;
+        if (!scene_.resolve_mesh_reference_binding(
+                id, slot.slot_index, generation))
+            return nexus::editor::EditorCommandResult::failed(
+                "Mesh runtime binding failed");
+        return nexus::editor::EditorCommandResult::ok();
+    }
+private:
+    Scene& scene_;
+};
+
+class ModelCommandResolver final :
+    public nexus::editor::ISetModelReferenceCommandTargetResolver {
+public:
+    explicit ModelCommandResolver(Scene& scene) : scene_(scene) {}
+    nexus::editor::EditorCommandResult validate_model_reference(
+        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value) const override {
+        const auto result = nexus::scene::validate_asset_reference(
+            scene_, id, slot, value);
+        if (result.success) return nexus::editor::EditorCommandResult::ok();
+        auto error = nexus::editor::EditorCommandError::InvalidProperty;
+        if (result.error_code == nexus::scene::AssetReferenceError::ObjectMissing)
+            error = nexus::editor::EditorCommandError::TargetMissing;
+        else if (result.error_code == nexus::scene::AssetReferenceError::ComponentMissing)
+            error = nexus::editor::EditorCommandError::ComponentMissing;
+        return nexus::editor::EditorCommandResult::failed(result.error, error);
+    }
+    nexus::editor::EditorCommandResult switch_model_reference(
+        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
+        const nexus::scene::AssetReferenceValue& value,
+        std::uint64_t* generation) override {
+        const auto before = nexus::scene::read_asset_reference(scene_, id, slot);
+        if (!before.success || !before.value)
+            return nexus::editor::EditorCommandResult::failed(before.error);
+        if (*before.value == value) return nexus::editor::EditorCommandResult::ok();
+        if (!scene_.detach_model_runtime_for_reference_change(id))
+            return nexus::editor::EditorCommandResult::failed("Detach failed");
+        const auto write = nexus::scene::write_asset_reference(scene_, id, slot, value);
+        if (!write.success)
+            return nexus::editor::EditorCommandResult::failed(write.error);
+        const auto next = scene_.queue_model_reference_runtime(id);
+        if (generation) *generation = next;
+        return next ? nexus::editor::EditorCommandResult::ok()
+                    : nexus::editor::EditorCommandResult::failed("Queue failed");
+    }
+private:
+    Scene& scene_;
+};
+} // namespace
+
+int main() {
+    using namespace nexus::scene;
+    bool passed = true;
+    using nexus::editor::AssetReferenceDropAction;
+    using nexus::editor::AssetReferenceDropTarget;
+    using nexus::editor::ProjectAssetDragKind;
+    using nexus::editor::route_asset_reference_drop;
+    passed &= require(
+        route_asset_reference_drop({ProjectAssetDragKind::Material,
+            AssetReferenceDropTarget::InspectorMaterial, true, false, false}) ==
+            AssetReferenceDropAction::SetMaterialReference &&
+        route_asset_reference_drop({ProjectAssetDragKind::Model,
+            AssetReferenceDropTarget::InspectorModel, false, true, false}) ==
+            AssetReferenceDropAction::SetModelReference &&
+        route_asset_reference_drop({ProjectAssetDragKind::Model,
+            AssetReferenceDropTarget::SceneBlank, false, false, false}) ==
+            AssetReferenceDropAction::CreateModelObject &&
+        route_asset_reference_drop({ProjectAssetDragKind::Mesh,
+            AssetReferenceDropTarget::InspectorMesh, true, false, false}) ==
+            AssetReferenceDropAction::Reject &&
+        route_asset_reference_drop({ProjectAssetDragKind::Material,
+            AssetReferenceDropTarget::InspectorModel, false, true, false}) ==
+            AssetReferenceDropAction::Reject,
+        "Asset reference UI routing accepted an invalid type or target");
+    Log::init(std::filesystem::temp_directory_path() /
+              "NexusComponentPropertyRegistryTestLogs");
+    Scene scene;
+    scene.create_empty_scene();
+
+    GameObject& camera_object = scene.create_game_object("Registry Camera");
+    camera_object.add_component<CameraComponent>();
+    const GameObjectId camera_id = camera_object.id();
+    const ComponentPropertyDescriptor* fov = find_property(
+        ComponentType::Camera,
+        ComponentPropertyId::CameraFieldOfViewDegrees);
+    passed &= require(
+        fov && fov->display_name == "Field of View" && fov->readable &&
+        fov->writable && fov->value_range &&
+        has_change_impact(fov->change_impact,
+                          ComponentPropertyChangeImpact::Camera) &&
+        fov->version == kComponentPropertySchemaVersion,
+        "Camera FOV registration is incomplete");
+    passed &= require(
+        find_property(ComponentType::Model,
+                      ComponentPropertyId::CameraFieldOfViewDegrees) == nullptr,
+        "Property identity was accepted for the wrong ComponentType");
+
+    const std::uint64_t before_generation = scene.content_generation();
+    auto write = write_property(
+        scene, camera_id, ComponentType::Camera,
+        ComponentPropertyId::CameraFieldOfViewDegrees,
+        ComponentPropertyValue{72.0f});
+    auto read = read_property(
+        scene, camera_id, ComponentType::Camera,
+        ComponentPropertyId::CameraFieldOfViewDegrees);
+    passed &= require(
+        write.success && write.changed && read.success &&
+        std::get<float>(*read.value) == 72.0f &&
+        scene.game_camera().field_of_view_degrees == 72.0f &&
+        scene.content_generation() == before_generation + 1,
+        "Camera property write did not use the unified notification path");
+
+    const float before_invalid =
+        camera_object.component<CameraComponent>()->field_of_view_degrees();
+    auto invalid_type = write_property(
+        scene, camera_id, ComponentType::Camera,
+        ComponentPropertyId::CameraFieldOfViewDegrees,
+        ComponentPropertyValue{std::int32_t{90}});
+    auto invalid_range = write_property(
+        scene, camera_id, ComponentType::Camera,
+        ComponentPropertyId::CameraFieldOfViewDegrees,
+        ComponentPropertyValue{180.0f});
+    passed &= require(
+        !invalid_type.success &&
+        invalid_type.error_code == ComponentPropertyAccessError::TypeMismatch &&
+        !invalid_range.success &&
+        invalid_range.error_code == ComponentPropertyAccessError::OutOfRange &&
+        camera_object.component<CameraComponent>()->field_of_view_degrees() ==
+            before_invalid,
+        "Invalid property write partially changed the component");
+
+    GameObject& light_object = scene.create_game_object("Registry Light");
+    light_object.add_component<DirectionalLightComponent>();
+    const auto light_write = write_property(
+        scene, light_object.id(), ComponentType::DirectionalLight,
+        ComponentPropertyId::DirectionalLightColor,
+        ComponentPropertyValue{glm::vec3(0.2f, 0.3f, 0.4f)});
+    passed &= require(
+        light_write.success &&
+        scene.directional_light().color == glm::vec3(0.2f, 0.3f, 0.4f),
+        "Directional light notification did not synchronize Scene lighting");
+    const SceneRenderData& render_data = scene.extract_render_data();
+    passed &= require(
+        render_data.camera.field_of_view_degrees == 72.0f &&
+        render_data.directional_light.color == glm::vec3(0.2f, 0.3f, 0.4f) &&
+        render_data.generation == scene.content_generation(),
+        "Camera or Lighting property did not reach SceneRenderData");
+
+    GameObject& model_object = scene.create_game_object("Registry Model");
+    model_object.add_component<ModelComponent>(
+        AssetHandle{"model:stable"}, nullptr);
+    const auto model_read = read_property(
+        scene, model_object.id(), ComponentType::Model,
+        ComponentPropertyId::ModelReference);
+    const auto model_write = write_property(
+        scene, model_object.id(), ComponentType::Model,
+        ComponentPropertyId::ModelReference,
+        ComponentPropertyValue{ComponentAssetUuid{
+            ComponentAssetReferenceKind::Model, "model:new"}});
+    passed &= require(
+        model_read.success &&
+        std::get<ComponentAssetUuid>(*model_read.value).uuid ==
+            "model:stable" && !model_write.success &&
+        model_write.error_code == ComponentPropertyAccessError::NotWritable &&
+        model_object.component<ModelComponent>()->model_ref().uuid ==
+            "model:stable",
+        "ModelRef identity access bypassed resource lifecycle protection");
+
+    GameObject& cube_object = scene.create_game_object("Cube");
+    cube_object.add_component<MeshRendererComponent>();
+    const auto* mesh_reference = find_property(
+        ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMeshReference);
+    const auto* material_reference = find_property(
+        ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMaterialReference);
+    const std::uint64_t generation_before_cube_rejection =
+        scene.content_generation();
+    const auto cube_write = write_property(
+        scene, cube_object.id(), ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMeshReference,
+        ComponentPropertyValue{ComponentAssetUuid{
+            ComponentAssetReferenceKind::Mesh, "mesh:new"}});
+    passed &= require(
+        mesh_reference && material_reference &&
+        mesh_reference->readable && !mesh_reference->writable &&
+        material_reference->readable && !material_reference->writable &&
+        !cube_write.success &&
+        cube_write.error_code == ComponentPropertyAccessError::NotWritable &&
+        scene.content_generation() == generation_before_cube_rejection,
+        "Cube resource identities were treated as ordinary writable properties");
+
+    const AssetReferenceSlot* material_slot = find_asset_reference_slot(
+        ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMaterialReference, 0);
+    const AssetReferenceSlot* mesh_slot = find_asset_reference_slot(
+        ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMeshReference, 0);
+    const AssetReferenceSlot* model_slot = find_asset_reference_slot(
+        ComponentType::Model, ComponentPropertyId::ModelReference, 0);
+    passed &= require(
+        material_slot && mesh_slot && model_slot &&
+        find_asset_reference_slot(
+            ComponentType::MeshRenderer,
+            ComponentPropertyId::MeshRendererMaterialReference, 1) == nullptr,
+        "Stable asset reference slots or SlotIndex validation are incorrect");
+
+    nexus::assets::AssetRegistry source_registry;
+    nexus::assets::AssetRegistry artifact_registry;
+    nexus::assets::AssetRegistryEntry material_entry;
+    material_entry.handle.uuid = "uuid-material";
+    material_entry.type = nexus::assets::AssetType::Material;
+    material_entry.relative_path = "materials/registered.nmat";
+    passed &= require(
+        source_registry.apply_created(material_entry) ==
+            nexus::assets::AssetRegistrationResult::Added &&
+        validate_asset_reference(
+            *material_slot, AssetReferenceValue{"uuid-material"},
+            source_registry, artifact_registry).success &&
+        !validate_asset_reference(
+            *model_slot, AssetReferenceValue{"uuid-material"},
+            source_registry, artifact_registry).success &&
+        validate_asset_reference(
+            *model_slot, AssetReferenceValue{}, source_registry,
+            artifact_registry).success &&
+        validate_asset_reference(
+            *model_slot, AssetReferenceValue{"uuid-missing"},
+            source_registry, artifact_registry).missing,
+        "Asset reference UUID type, empty, or Missing validation failed");
+
+    GameObject& reference_model = scene.create_game_object("Reference Model");
+    reference_model.add_component<ModelComponent>(
+        AssetHandle{"model:before"}, nullptr);
+    const auto reference_write = write_asset_reference(
+        scene, reference_model.id(), *model_slot,
+        AssetReferenceValue{"model:after"});
+    const auto reference_read = read_asset_reference(
+        scene, reference_model.id(), *model_slot);
+    ReferenceAdapter adapter;
+    const auto notification = notify_asset_reference_changed(
+        scene, reference_model.id(), *model_slot,
+        AssetReferenceValue{"model:before"},
+        AssetReferenceValue{"model:after"}, 42, adapter);
+    passed &= require(
+        reference_write.success && reference_write.changed &&
+        reference_read.success &&
+        reference_read.value->uuid == "model:after" &&
+        reference_model.component<ModelComponent>()->runtime_instance() ==
+            nullptr && notification.success && adapter.model_generation == 42 &&
+        adapter.mesh_generation == 0 && adapter.material_generation == 0,
+        "Persistent Model UUID write or typed runtime dispatch failed");
+
+    const auto scene_path = std::filesystem::temp_directory_path() /
+        "NexusComponentPropertyRegistryScene.nscene";
+    passed &= require(scene.save_to_file(scene_path),
+                      "Property coverage Scene could not be saved");
+    nlohmann::json saved_scene;
+    if (std::ifstream input(scene_path); input.is_open()) input >> saved_scene;
+    bool serialized_runtime_missing = false;
+    for (const auto& saved_object : saved_scene.value(
+             "game_objects", nlohmann::json::array())) {
+        for (const auto& saved_component : saved_object.value(
+                 "components", nlohmann::json::array())) {
+            if (saved_component.value("type", "") == "Model" &&
+                saved_component.contains("missing"))
+                serialized_runtime_missing = true;
+        }
+    }
+    passed &= require(
+        !serialized_runtime_missing,
+        "Transient Model missing state was serialized as a component property");
+    std::error_code remove_error;
+    std::filesystem::remove(scene_path, remove_error);
+
+    const auto missing_component = read_property(
+        scene, camera_id, ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMeshReference);
+    passed &= require(
+        !missing_component.success &&
+        missing_component.error_code ==
+            ComponentPropertyAccessError::ComponentMissing,
+        "Missing component access was not rejected safely");
+
+    using nexus::editor::ComponentPropertyCommand;
+    using nexus::editor::EditorCommandClock;
+    using nexus::editor::EditorCommandContext;
+    using nexus::editor::EditorCommandError;
+    using nexus::editor::EditorCommandStack;
+    PropertyResolver resolver(scene);
+    EditorCommandContext context{
+        "project", "scene", scene.lifetime_generation(), &resolver};
+    EditorCommandStack stack;
+    stack.set_scope("project", "scene");
+    const auto command_time = EditorCommandClock::now();
+    passed &= require(
+        stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), camera_id,
+            ComponentType::Camera,
+            ComponentPropertyId::CameraFieldOfViewDegrees,
+            ComponentPropertyValue{72.0f}, ComponentPropertyValue{80.0f},
+            "camera-fov", command_time), context).success &&
+        stack.undo_count() == 1 &&
+        camera_object.component<CameraComponent>()->field_of_view_degrees() ==
+            80.0f && stack.undo(context).success &&
+        camera_object.component<CameraComponent>()->field_of_view_degrees() ==
+            72.0f && stack.redo(context).success &&
+        camera_object.component<CameraComponent>()->field_of_view_degrees() ==
+            80.0f,
+        "Component property execute/undo/redo did not share Registry writes");
+
+    passed &= require(
+        stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), camera_id,
+            ComponentType::Camera,
+            ComponentPropertyId::CameraFieldOfViewDegrees,
+            ComponentPropertyValue{80.0f}, ComponentPropertyValue{90.0f},
+            "camera-fov", command_time + std::chrono::milliseconds(10)),
+            context).success &&
+        stack.undo_count() == 1 && stack.undo(context).success &&
+        camera_object.component<CameraComponent>()->field_of_view_degrees() ==
+            72.0f,
+        "Matching property commands did not merge");
+
+    nexus::editor::EditorTransaction drag;
+    EditorCommandStack drag_stack;
+    drag_stack.set_scope("project", "scene");
+    passed &= require(
+        drag.begin(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), camera_id,
+            ComponentType::Camera,
+            ComponentPropertyId::CameraFieldOfViewDegrees,
+            ComponentPropertyValue{72.0f}, ComponentPropertyValue{72.0f},
+            "drag-fov"), context).success &&
+        drag.update(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), camera_id,
+            ComponentType::Camera,
+            ComponentPropertyId::CameraFieldOfViewDegrees,
+            ComponentPropertyValue{72.0f}, ComponentPropertyValue{76.0f},
+            "drag-fov"), context).success &&
+        drag.update(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), camera_id,
+            ComponentType::Camera,
+            ComponentPropertyId::CameraFieldOfViewDegrees,
+            ComponentPropertyValue{72.0f}, ComponentPropertyValue{78.0f},
+            "drag-fov"), context).success &&
+        drag.commit(drag_stack, context).success &&
+        drag_stack.undo_count() == 1 && drag_stack.undo(context).success &&
+        camera_object.component<CameraComponent>()->field_of_view_degrees() ==
+            72.0f,
+        "Continuous property transaction did not create one undo step");
+
+    const std::size_t history_before_no_change = stack.undo_count();
+    const std::uint64_t generation_before_no_change =
+        scene.content_generation();
+    passed &= require(
+        stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), camera_id,
+            ComponentType::Camera,
+            ComponentPropertyId::CameraFieldOfViewDegrees,
+            ComponentPropertyValue{72.0f}, ComponentPropertyValue{72.0f},
+            "camera-fov"), context).success &&
+        stack.undo_count() == history_before_no_change &&
+        scene.content_generation() == generation_before_no_change,
+        "NoChange property command entered history or changed revision");
+
+    const auto rejected = [&](ComponentPropertyValue value) {
+        const std::uint64_t generation = scene.content_generation();
+        const auto result = stack.execute(
+            std::make_unique<ComponentPropertyCommand>(
+                "project", "scene", scene.lifetime_generation(), camera_id,
+                ComponentType::Camera,
+                ComponentPropertyId::CameraFieldOfViewDegrees,
+                ComponentPropertyValue{72.0f}, std::move(value), "camera-fov"),
+            context);
+        return !result.success &&
+            result.category == EditorCommandError::InvalidProperty &&
+            scene.content_generation() == generation;
+    };
+    passed &= require(
+        rejected(ComponentPropertyValue{std::int32_t{90}}) &&
+        rejected(ComponentPropertyValue{180.0f}) &&
+        rejected(ComponentPropertyValue{ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::Invalid, 1}}),
+        "Invalid type, range, or typed enum changed Scene revision");
+
+    const std::uint64_t generation_before_read_only =
+        scene.content_generation();
+    const auto read_only_command = stack.execute(
+        std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), model_object.id(),
+            ComponentType::Model, ComponentPropertyId::ModelReference,
+            ComponentPropertyValue{ComponentAssetUuid{
+                ComponentAssetReferenceKind::Model, "model:stable"}},
+            ComponentPropertyValue{ComponentAssetUuid{
+                ComponentAssetReferenceKind::Model, "model:new"}}),
+        context);
+    passed &= require(
+        !read_only_command.success &&
+        read_only_command.category == EditorCommandError::InvalidProperty &&
+        scene.content_generation() == generation_before_read_only,
+        "Read-only resource property command was accepted");
+
+    auto wrong_scope = std::make_unique<ComponentPropertyCommand>(
+        "other-project", "scene", scene.lifetime_generation(), camera_id,
+        ComponentType::Camera,
+        ComponentPropertyId::CameraFieldOfViewDegrees,
+        ComponentPropertyValue{72.0f}, ComponentPropertyValue{75.0f});
+    passed &= require(
+        !stack.execute(std::move(wrong_scope), context).success,
+        "Project scope mismatch was accepted");
+
+    GameObject& transient = scene.create_game_object("Transient Property");
+    transient.add_component<MeshRendererComponent>();
+    const GameObjectId transient_id = transient.id();
+    scene.remove_game_object(transient_id);
+    const std::uint64_t generation_after_delete = scene.content_generation();
+    auto missing_target = stack.execute(
+        std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), transient_id,
+            ComponentType::Camera,
+            ComponentPropertyId::CameraFieldOfViewDegrees,
+            ComponentPropertyValue{45.0f}, ComponentPropertyValue{60.0f}),
+        context);
+    passed &= require(
+        !missing_target.success &&
+        missing_target.category == EditorCommandError::TargetMissing &&
+        scene.content_generation() == generation_after_delete,
+        "Deleted property target was not rejected safely");
+
+    GameObject& componentless = scene.create_game_object("No Camera");
+    const std::uint64_t generation_before_missing_component =
+        scene.content_generation();
+    const auto missing_component_command = stack.execute(
+        std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), componentless.id(),
+            ComponentType::Camera,
+            ComponentPropertyId::CameraFieldOfViewDegrees,
+            ComponentPropertyValue{45.0f}, ComponentPropertyValue{60.0f}),
+        context);
+    passed &= require(
+        !missing_component_command.success &&
+        missing_component_command.category ==
+            EditorCommandError::ComponentMissing &&
+        scene.content_generation() == generation_before_missing_component,
+        "Missing Component command changed Scene revision");
+
+    // Material-reference commands operate on the one real persistent slot in
+    // MeshRendererComponent. Model materials remain ModelAsset-owned.
+    MaterialCommandResolver material_resolver(scene);
+    nexus::editor::EditorCommandContext material_context{
+        "project", "scene", scene.lifetime_generation(), &material_resolver};
+    nexus::editor::EditorCommandStack material_history;
+    material_history.set_scope("project", "scene");
+    MaterialAsset red{};
+    red.handle.uuid = "material:red";
+    red.name = "Red";
+    red.material.base_color = glm::vec4(1, 0, 0, 1);
+    MaterialAsset blue{};
+    blue.handle.uuid = "material:blue";
+    blue.name = "Blue";
+    blue.material.base_color = glm::vec4(0, 0, 1, 1);
+    auto red_asset = scene.asset_manager().register_material_asset(red);
+    auto blue_asset = scene.asset_manager().register_material_asset(blue);
+    GameObject& material_a = scene.create_game_object("Material A");
+    GameObject& material_b = scene.create_game_object("Material B");
+    material_a.add_component<MeshRendererComponent>();
+    material_b.add_component<MeshRendererComponent>();
+    auto* renderer_a = material_a.component<MeshRendererComponent>();
+    auto* renderer_b = material_b.component<MeshRendererComponent>();
+    renderer_a->material_ref().handle.uuid = red.handle.uuid;
+    renderer_b->material_ref().handle.uuid = red.handle.uuid;
+    scene.resolve_material_reference_binding(material_a.id(), 0);
+    scene.resolve_material_reference_binding(material_b.id(), 0);
+    const auto* command_material_slot = find_asset_reference_slot(
+        ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMaterialReference, 0);
+    using nexus::editor::SetMaterialReferenceCommand;
+    passed &= require(red_asset && blue_asset && command_material_slot,
+        "Material command fixtures could not be created");
+    const std::uint64_t material_generation_before =
+        scene.material_reference_request_generation(material_a.id());
+    passed &= require(material_history.execute(
+        std::make_unique<SetMaterialReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), material_a.id(),
+            *command_material_slot, AssetReferenceValue{red.handle.uuid},
+            AssetReferenceValue{blue.handle.uuid}), material_context).success &&
+        renderer_a->material_ref().handle.uuid == blue.handle.uuid &&
+        renderer_a->material_ref().asset == blue_asset &&
+            renderer_b->material_ref().handle.uuid == red.handle.uuid &&
+            renderer_b->material_ref().asset == red_asset,
+        "Replacing one shared Material reference affected another object");
+    passed &= require(
+        scene.material_reference_request_generation(material_a.id()) >
+            material_generation_before,
+        "Material reference change did not advance Request Generation");
+    const std::uint64_t material_generation_after_execute =
+        scene.material_reference_request_generation(material_a.id());
+    passed &= require(material_history.undo(material_context).success &&
+        renderer_a->material_ref().handle.uuid == red.handle.uuid &&
+        renderer_a->material_ref().asset == red_asset &&
+        material_history.redo(material_context).success &&
+        renderer_a->material_ref().handle.uuid == blue.handle.uuid &&
+        scene.material_reference_request_generation(material_a.id()) >
+            material_generation_after_execute,
+        "Material reference Undo/Redo did not restore UUID binding");
+    passed &= require(material_history.execute(
+        std::make_unique<SetMaterialReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), material_a.id(),
+            *command_material_slot, AssetReferenceValue{blue.handle.uuid},
+            AssetReferenceValue{}), material_context).success &&
+        renderer_a->material_ref().handle.uuid.empty() &&
+        renderer_a->material_ref().asset ==
+            scene.asset_manager().default_material_asset(),
+        "Clearing Material reference did not preserve empty UUID semantics");
+    passed &= require(material_history.execute(
+        std::make_unique<SetMaterialReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), material_a.id(),
+            *command_material_slot, AssetReferenceValue{},
+            AssetReferenceValue{"material:missing"}), material_context).success &&
+        renderer_a->material_ref().handle.uuid == "material:missing" &&
+        renderer_a->material_ref().asset ==
+            scene.asset_manager().default_material_asset(),
+        "Missing Material UUID was not retained with default fallback");
+    const std::size_t history_before_same = material_history.undo_count();
+    passed &= require(material_history.execute(
+        std::make_unique<SetMaterialReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), material_a.id(),
+            *command_material_slot, AssetReferenceValue{"material:missing"},
+            AssetReferenceValue{"material:missing"}), material_context).success &&
+        material_history.undo_count() == history_before_same,
+        "NoChange Material reference entered history");
+    passed &= require(find_asset_reference_slot(
+        ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMaterialReference, 1) == nullptr &&
+        find_asset_reference_slot(ComponentType::Model,
+            ComponentPropertyId::MeshRendererMaterialReference, 0) == nullptr,
+        "Unsupported multi-slot or Model material reference was fabricated");
+    const GameObjectId dead_material_id = material_b.id();
+    scene.remove_game_object(dead_material_id);
+    const auto dead_result = material_history.execute(
+        std::make_unique<SetMaterialReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), dead_material_id,
+            *command_material_slot, AssetReferenceValue{red.handle.uuid},
+            AssetReferenceValue{blue.handle.uuid}), material_context);
+    passed &= require(!dead_result.success &&
+        dead_result.category == EditorCommandError::TargetMissing,
+        "Deleted Material reference target was not rejected safely");
+
+    const auto* command_mesh_slot = find_asset_reference_slot(
+        ComponentType::MeshRenderer,
+        ComponentPropertyId::MeshRendererMeshReference, 0);
+    MeshCommandResolver mesh_resolver(scene);
+    nexus::editor::EditorCommandContext mesh_context{
+        "project", "scene", scene.lifetime_generation(), &mesh_resolver};
+    nexus::editor::EditorCommandStack mesh_history;
+    mesh_history.set_scope("project", "scene");
+    GameObject& mesh_a = scene.create_game_object("Mesh A");
+    GameObject& mesh_b = scene.create_game_object("Mesh B");
+    mesh_a.add_component<TransformComponent>();
+    mesh_b.add_component<TransformComponent>();
+    mesh_a.add_component<MeshRendererComponent>();
+    mesh_b.add_component<MeshRendererComponent>();
+    auto* mesh_renderer_a = mesh_a.component<MeshRendererComponent>();
+    auto* mesh_renderer_b = mesh_b.component<MeshRendererComponent>();
+    mesh_renderer_a->mesh().handle.uuid = "mesh:primitive:cube";
+    mesh_renderer_b->mesh().handle.uuid = "mesh:primitive:cube";
+    scene.resolve_mesh_reference_binding(mesh_a.id(), 0, 1);
+    scene.resolve_mesh_reference_binding(mesh_b.id(), 0, 1);
+    const auto shared_cube = mesh_renderer_a->mesh().asset;
+    using nexus::editor::SetMeshReferenceCommand;
+    passed &= require(command_mesh_slot && shared_cube &&
+        mesh_renderer_b->mesh().asset == shared_cube,
+        "Built-in Cube Mesh was not shared through AssetManager");
+    const GameObjectId mesh_a_id = mesh_a.id();
+    const GameObjectId mesh_b_id = mesh_b.id();
+    const std::string name_before = mesh_a.name();
+    const Transform transform_before =
+        mesh_a.component<TransformComponent>()->local_transform();
+    passed &= require(mesh_history.execute(
+        std::make_unique<SetMeshReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), mesh_a_id,
+            *command_mesh_slot, AssetReferenceValue{"mesh:primitive:cube"},
+            AssetReferenceValue{"mesh:primitive:quad"}), mesh_context).success &&
+        mesh_renderer_a->mesh().handle.uuid == "mesh:primitive:quad" &&
+        mesh_renderer_b->mesh().asset == shared_cube &&
+        mesh_a.id() == mesh_a_id && mesh_a.name() == name_before &&
+        mesh_a.component<TransformComponent>()->local_transform().matrix() ==
+            transform_before.matrix(),
+        "Mesh switch changed identity/state or another shared Mesh user");
+    const SceneMeshRenderData* quad_render = nullptr;
+    for (const auto& entry : scene.extract_render_data().mesh_renderers)
+        if (entry.game_object_id == mesh_a_id) quad_render = &entry;
+    passed &= require(quad_render && quad_render->mesh_ready &&
+        quad_render->local_bounds.valid() &&
+        quad_render->local_bounds.min.z == 0.0f &&
+        quad_render->local_bounds.max.z == 0.0f,
+        "Quad Mesh did not update SceneRenderData bounds");
+    passed &= require(mesh_history.undo(mesh_context).success &&
+        mesh_renderer_a->mesh().handle.uuid == "mesh:primitive:cube" &&
+        mesh_history.redo(mesh_context).success &&
+        mesh_renderer_a->mesh().handle.uuid == "mesh:primitive:quad",
+        "Mesh reference Undo/Redo failed");
+    passed &= require(mesh_history.execute(
+        std::make_unique<SetMeshReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), mesh_a_id,
+            *command_mesh_slot, AssetReferenceValue{"mesh:primitive:quad"},
+            AssetReferenceValue{}), mesh_context).success &&
+        mesh_renderer_a->mesh().handle.uuid.empty() &&
+        !mesh_renderer_a->mesh().asset,
+        "Cleared Mesh continued displaying the old Mesh");
+    passed &= require(mesh_history.execute(
+        std::make_unique<SetMeshReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), mesh_a_id,
+            *command_mesh_slot, AssetReferenceValue{},
+            AssetReferenceValue{"mesh:missing"}), mesh_context).success &&
+        mesh_renderer_a->mesh().handle.uuid == "mesh:missing" &&
+        !mesh_renderer_a->mesh().asset,
+        "Missing Mesh UUID was not retained in a safe state");
+    const SceneMeshRenderData* missing_render = nullptr;
+    for (const auto& entry : scene.extract_render_data().mesh_renderers)
+        if (entry.game_object_id == mesh_a_id) missing_render = &entry;
+    passed &= require(missing_render && !missing_render->mesh_ready &&
+        !missing_render->world_bounds.valid(),
+        "Missing Mesh remained pickable or retained stale bounds");
+    const std::uint64_t current_request =
+        scene.mesh_reference_request_generation(mesh_a_id);
+    mesh_renderer_a->mesh().handle.uuid = "mesh:primitive:cube";
+    passed &= require(!scene.resolve_mesh_reference_binding(
+            mesh_a_id, 0, current_request) &&
+        !mesh_renderer_a->mesh().asset,
+        "Stale Mesh load result overwrote the current runtime binding");
+    // Restore the persistent identity after directly simulating a stale result.
+    mesh_renderer_a->mesh().handle.uuid = "mesh:missing";
+    const std::size_t mesh_history_before = mesh_history.undo_count();
+    passed &= require(mesh_history.execute(
+        std::make_unique<SetMeshReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), mesh_a_id,
+            *command_mesh_slot, AssetReferenceValue{"mesh:missing"},
+            AssetReferenceValue{"mesh:missing"}), mesh_context).success &&
+        mesh_history.undo_count() == mesh_history_before,
+        "NoChange Mesh reference entered history");
+    scene.remove_game_object(mesh_b_id);
+    const auto deleted_mesh_result = mesh_history.execute(
+        std::make_unique<SetMeshReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), mesh_b_id,
+            *command_mesh_slot, AssetReferenceValue{"mesh:primitive:cube"},
+            AssetReferenceValue{"mesh:primitive:quad"}), mesh_context);
+    passed &= require(!deleted_mesh_result.success &&
+        deleted_mesh_result.category == EditorCommandError::TargetMissing,
+        "Deleted Mesh reference target was not rejected safely");
+
+    const auto* command_model_slot = find_asset_reference_slot(
+        ComponentType::Model, ComponentPropertyId::ModelReference, 0);
+    ModelCommandResolver model_resolver(scene);
+    nexus::editor::EditorCommandContext model_context{
+        "project", "scene", scene.lifetime_generation(), &model_resolver};
+    nexus::editor::EditorCommandStack model_history;
+    model_history.set_scope("project", "scene");
+    GameObject& switch_model = scene.create_game_object("Switch Model");
+    switch_model.add_component<TransformComponent>();
+    switch_model.add_component<ModelComponent>(AssetHandle{"model:a"}, nullptr);
+    GameObject& shared_model = scene.create_game_object("Shared Model");
+    shared_model.add_component<TransformComponent>();
+    shared_model.add_component<ModelComponent>(AssetHandle{"model:a"}, nullptr);
+    const GameObjectId switch_id = switch_model.id();
+    const GameObjectId shared_id = shared_model.id();
+    scene.queue_model_reference_runtime(switch_id);
+    scene.queue_model_reference_runtime(shared_id);
+    std::size_t detach_notifications = 0;
+    scene.set_model_instance_deletion_observer(
+        [&](bool before, Scene::ModelInstanceDeletionContext& context,
+            double) {
+            if (before && context.game_object_id == switch_id)
+                ++detach_notifications;
+        });
+    using nexus::editor::SetModelReferenceCommand;
+    auto switch_command = std::make_unique<SetModelReferenceCommand>(
+        "project", "scene", scene.lifetime_generation(), switch_id,
+        *command_model_slot, AssetReferenceValue{"model:a"},
+        AssetReferenceValue{"model:b"});
+    SetModelReferenceCommand* switch_command_view = switch_command.get();
+    const uint64_t generation_a = scene.model_runtime_generation(switch_id);
+    passed &= require(command_model_slot && model_history.execute(
+            std::move(switch_command), model_context).success &&
+        switch_model.component<ModelComponent>()->model_ref().uuid == "model:b" &&
+        shared_model.component<ModelComponent>()->model_ref().uuid == "model:a" &&
+        scene.model_runtime_generation(switch_id) > generation_a &&
+        switch_command_view->request_generation() ==
+            scene.model_runtime_generation(switch_id) &&
+        detach_notifications == 1,
+        "Model switch did not detach/queue independently with a new Generation");
+    const uint64_t generation_b = scene.model_runtime_generation(switch_id);
+    passed &= require(model_history.undo(model_context).success &&
+        switch_model.component<ModelComponent>()->model_ref().uuid == "model:a" &&
+        scene.model_runtime_generation(switch_id) > generation_b,
+        "Model reference Undo did not create a fresh A request");
+    const uint64_t generation_undo = scene.model_runtime_generation(switch_id);
+    passed &= require(model_history.redo(model_context).success &&
+        switch_model.component<ModelComponent>()->model_ref().uuid == "model:b" &&
+        scene.model_runtime_generation(switch_id) > generation_undo,
+        "Model reference Redo did not create a fresh B request");
+    const auto missing_b = std::find_if(
+        scene.missing_model_instances().begin(),
+        scene.missing_model_instances().end(), [&](const auto& missing) {
+            return missing.game_object_id == switch_id &&
+                missing.model_ref.uuid == "model:b";
+        });
+    passed &= require(missing_b != scene.missing_model_instances().end() &&
+        switch_model.component<ModelComponent>()->runtime_instance() == nullptr,
+        "Missing Model did not retain UUID without a fake runtime instance");
+    Scene::PendingModelInstance stale{
+        AssetHandle{"model:a"}, switch_model.name(), Transform{}, true,
+        switch_id, {}, true, generation_a};
+    scene.mark_model_missing(stale);
+    passed &= require(
+        switch_model.component<ModelComponent>()->model_ref().uuid == "model:b" &&
+        std::none_of(scene.missing_model_instances().begin(),
+            scene.missing_model_instances().end(), [&](const auto& missing) {
+                return missing.game_object_id == switch_id &&
+                    missing.model_ref.uuid == "model:a";
+            }),
+        "Stale Model result overwrote the current UUID/Generation");
+    passed &= require(model_history.execute(
+        std::make_unique<SetModelReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), switch_id,
+            *command_model_slot, AssetReferenceValue{"model:b"},
+            AssetReferenceValue{}), model_context).success &&
+        switch_model.component<ModelComponent>()->model_ref().uuid.empty() &&
+        switch_model.component<ModelComponent>()->runtime_instance() == nullptr,
+        "Clearing ModelRef left a runtime instance or stale UUID");
+    const std::size_t model_history_before = model_history.undo_count();
+    passed &= require(model_history.execute(
+        std::make_unique<SetModelReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), switch_id,
+            *command_model_slot, AssetReferenceValue{}, AssetReferenceValue{}),
+        model_context).success &&
+        model_history.undo_count() == model_history_before,
+        "NoChange Model reference entered history");
+    scene.remove_game_object(shared_id);
+    const auto deleted_model_result = model_history.execute(
+        std::make_unique<SetModelReferenceCommand>(
+            "project", "scene", scene.lifetime_generation(), shared_id,
+            *command_model_slot, AssetReferenceValue{"model:a"},
+            AssetReferenceValue{"model:b"}), model_context);
+    passed &= require(!deleted_model_result.success,
+        "Deleted Model reference target was not rejected");
+
+    // Scene persistence stores reference identity only. Missing and cleared
+    // references must survive a full close/reopen-equivalent load.
+    GameObject& persisted_mesh = scene.create_game_object("Persisted Missing Mesh");
+    persisted_mesh.add_component<TransformComponent>();
+    persisted_mesh.add_component<MeshRendererComponent>();
+    const GameObjectId persisted_mesh_id = persisted_mesh.id();
+    auto* persisted_renderer =
+        persisted_mesh.component<MeshRendererComponent>();
+    persisted_renderer->mesh().handle.uuid = "mesh:persisted-missing";
+    persisted_renderer->material_ref().handle.uuid =
+        "material:persisted-missing";
+    scene.resolve_mesh_reference_binding(persisted_mesh_id, 0, 1);
+    scene.resolve_material_reference_binding(persisted_mesh_id, 0);
+
+    GameObject& persisted_model = scene.create_game_object("Persisted Missing Model");
+    persisted_model.add_component<TransformComponent>();
+    persisted_model.add_component<ModelComponent>(
+        AssetHandle{"model:persisted-missing"}, nullptr);
+    const GameObjectId persisted_model_id = persisted_model.id();
+
+    GameObject& cleared_model = scene.create_game_object("Persisted Cleared Model");
+    cleared_model.add_component<TransformComponent>();
+    cleared_model.add_component<ModelComponent>(AssetHandle{}, nullptr);
+    const GameObjectId cleared_model_id = cleared_model.id();
+
+    const auto reference_scene_path = std::filesystem::temp_directory_path() /
+        "NexusAssetReferenceRoundTrip.nscene";
+    passed &= require(scene.save_to_file(reference_scene_path),
+        "Asset reference Scene could not be saved");
+    nlohmann::json reference_json;
+    if (std::ifstream input(reference_scene_path); input.is_open())
+        input >> reference_json;
+    bool serialized_path = false;
+    for (const auto& object_json : reference_json.value(
+             "game_objects", nlohmann::json::array())) {
+        for (const auto& component_json : object_json.value(
+                 "components", nlohmann::json::array())) {
+            serialized_path |= component_json.contains("path") ||
+                component_json.contains("absolute_path") ||
+                component_json.contains("asset_path");
+        }
+    }
+    passed &= require(!serialized_path,
+        "Scene serialized an Asset path instead of UUID identity");
+    passed &= require(scene.load_from_file(reference_scene_path),
+        "Asset reference Scene could not be reopened");
+    const GameObject* reloaded_mesh = scene.game_object(persisted_mesh_id);
+    const auto* reloaded_renderer = reloaded_mesh
+        ? reloaded_mesh->component<MeshRendererComponent>() : nullptr;
+    const GameObject* reloaded_model = scene.game_object(persisted_model_id);
+    const auto* reloaded_model_component = reloaded_model
+        ? reloaded_model->component<ModelComponent>() : nullptr;
+    const GameObject* reloaded_cleared = scene.game_object(cleared_model_id);
+    const auto* reloaded_cleared_component = reloaded_cleared
+        ? reloaded_cleared->component<ModelComponent>() : nullptr;
+    passed &= require(
+        reloaded_renderer != nullptr &&
+            reloaded_renderer->mesh().handle.uuid ==
+                "mesh:persisted-missing" &&
+            !reloaded_renderer->mesh().asset &&
+            reloaded_renderer->material_ref().handle.uuid ==
+                "material:persisted-missing" &&
+            reloaded_renderer->material_ref().asset ==
+                scene.asset_manager().default_material_asset(),
+        "Missing Mesh/Material UUID did not survive Scene reopen safely");
+    passed &= require(
+        reloaded_model_component != nullptr &&
+            reloaded_model_component->model_ref().uuid ==
+                "model:persisted-missing" &&
+            reloaded_model_component->runtime_instance() == nullptr &&
+            reloaded_cleared_component != nullptr &&
+            reloaded_cleared_component->model_ref().uuid.empty(),
+        "Missing or cleared ModelRef did not survive Scene reopen");
+    std::filesystem::remove(reference_scene_path, remove_error);
+
+    scene.cleanup();
+    Log::shutdown();
+    return passed ? 0 : 1;
+}

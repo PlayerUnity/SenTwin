@@ -1,6 +1,32 @@
 #include "CreateGameObjectCommand.h"
 
+#include <unordered_set>
 #include <utility>
+
+namespace {
+nexus::editor::EditorCommandResult validate_create_snapshot(
+    const GameObjectSnapshot& snapshot,
+    const GameObjectId& expected_parent,
+    const nexus::editor::ICreateGameObjectCommandTargetResolver& target,
+    std::unordered_set<GameObjectId>& ids) {
+    using nexus::editor::EditorCommandError;
+    using nexus::editor::EditorCommandResult;
+    if (!snapshot.id.valid() || snapshot.name.empty() ||
+        snapshot.parent_id != expected_parent || !ids.insert(snapshot.id).second)
+        return EditorCommandResult::failed(
+            "Create GameObject snapshot hierarchy is invalid",
+            EditorCommandError::InvalidSnapshot);
+    if (target.game_object_exists(snapshot.id))
+        return EditorCommandResult::failed(
+            "Create GameObject stable ID already exists",
+            EditorCommandError::InvalidSnapshot);
+    for (const auto& child : snapshot.children) {
+        auto result = validate_create_snapshot(child, snapshot.id, target, ids);
+        if (!result.success) return result;
+    }
+    return EditorCommandResult::ok();
+}
+}
 
 namespace nexus::editor {
 
@@ -22,12 +48,15 @@ EditorCommandResult CreateGameObjectCommand::execute(
     if (target == nullptr)
         return EditorCommandResult::failed(
             "Create GameObject command resolver is unavailable");
-    if (!snapshot_.id.valid())
+    if (snapshot_.parent_id.valid() &&
+        !target->game_object_exists(snapshot_.parent_id))
         return EditorCommandResult::failed(
-            "Create GameObject snapshot has an invalid ID");
-    if (target->game_object_exists(snapshot_.id))
-        return EditorCommandResult::failed(
-            "Create GameObject target ID already exists");
+            "Create GameObject Parent no longer exists",
+            EditorCommandError::TargetMissing);
+    std::unordered_set<GameObjectId> ids;
+    if (auto validation = validate_create_snapshot(
+            snapshot_, snapshot_.parent_id, *target, ids);
+        !validation.success) return validation;
     auto result = target->restore_game_object(snapshot_);
     if (result.success)
         target->select_game_object_after_command(snapshot_.id);

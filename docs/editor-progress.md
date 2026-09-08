@@ -293,7 +293,8 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 - 完整 Play Mode 和运行时状态隔离。
 - 通用 Add Component。
-- Undo/Redo。
+- Undo/Redo 已支持 Transform、Name、Active、创建 GameObject 和删除完整 GameObject 子树。删除命令恢复稳定 ID、原父级/兄弟顺序与安全选择，并覆盖 Missing Asset、Model RuntimeDetached、异步恢复和历史内存预算。剩余命令为复制、Reparent、组件属性和资源引用。
+- Scene GameObject 删除不会删除磁盘 Model、`.meta` 或 Artifact；Project Asset 删除仍不进入 Scene Undo History。
 - Prefab。
 - 多选和完善的 Snap。
 - 脚本系统与运行时热重载。
@@ -320,40 +321,34 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 ## 6. 推荐开发顺序
 
-当前步骤中的基础模块已经存在，接下来重点是完善、回归和收敛：
+当前步骤中的基础模块已经存在。近期以 `current-roadmap.md` 为唯一短期优先级入口，接下来先完成 Editor 命令化，再做资源回归和 Renderer 收敛：
 
 ```text
-1. FBX 外部贴图自动复制
-   完善真实资产路径、中文、同名贴图和移动/Reimport。
+1. 建立通用 Component / Add Component 工作流
+   定义可添加性、依赖、互斥、创建参数和类型安全快照。
 
-2. 纹理异步 GPU 上传
-   完善预算、取消、失败回收、场景切换和 Shutdown。
+2. 实现 Add/Remove Component 命令
+   接入 Inspector、Revision、保存恢复和统一 ChangeImpact 通知。
 
-3. VulkanTextureSystem
-   继续移除 Renderer 中的纹理职责。
+3. 完成 Component 生命周期保护
+   覆盖对象/Scene/Project 失效、Missing Asset 和异步结果过期。
 
-4. VulkanVisibilitySystem
-   稳定 Active Demand、Chunk/LOD/Meshlet/Hi-Z 和统计。
+4. 继续执行真实资产与历史压力回归
+   验证超大层级、长时间 Undo/Redo、预算淘汰和 Editor Shutdown。
 
-5. VulkanModelDrawPass
-   稳定批次、Instancing、Indirect Draw 和 Indexed 回退。
+5. 固定真实资产集验证
+   验证 FBX 外部贴图、大模型完整性、LOD 和 Residency。
 
-6. 收敛 VulkanRenderer
-   只保留帧、Target、Pass、Command Submit 和 Present。
+6. 继续收敛 VulkanRenderer
+   只迁移已有职责，不在本阶段横向增加渲染特性。
 
-7. 更新文档
-   每次架构边界变化后同步 architecture.md 和本文件。
-
-8. 按实际需求深化多 UV
-   当前 UV0/UV1 足够时不要提前扩展。
-
-9. 按实际需求实现 BC 离线压缩
-   数字孪生前期不作为阻塞项。
+7. 按真实需求深化多 UV 和 BC 压缩
+   当前不作为数字孪生主流程的阻塞项。
 ```
 
 ## 7. 当前测试与构建
 
-当前 CMake 注册 60 项测试，测试集还覆盖以下项目环境能力：
+当前 CMake 配置注册 83 项测试；实际数量以 `ctest -N` 为准。测试集还覆盖以下项目环境能力：
 
 - GameObject、Transform、Hierarchy、Selection。
 - Model Instance、InitialCoverage 和运行时引用。
@@ -366,6 +361,8 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - EditorUserDataContext 与 RecentProjectsStore。
 - 两个独立项目的 Assets、Library、Logs、Temp、ProjectSettings、Scene 和 Registry 隔离。
 - 显式/相对/中文项目路径、最近项目恢复、损坏项目和非项目工作目录启动。
+- Hub 本地多 Editor Registry、Manifest、Distribution Package、安装/卸载、版本解析和正式安装布局。
+- EditorCommandStack、事务、Transform、Name、Active、CreateGameObject 与 DeleteGameObject 命令；历史按条数和快照字节双重限制。
 
 常用命令：
 
@@ -375,6 +372,34 @@ ctest --test-dir build -C Debug --output-on-failure
 ```
 
 并行 MSVC 构建如果出现同一个 `vc143.pdb` 写锁竞争，应避免同时从 Visual Studio 和命令行构建，或暂时降低并发。
+
+## Component 属性命令收敛
+
+- Camera 的 FOV、Near、Far 和 DirectionalLight 的 Color、Intensity 已支持实时
+  预览、单事务提交、Escape 取消、合并和 Undo/Redo。
+- 属性值计入历史内存预算；Failed、Cancelled、NoChange 不入历史，清空 Redo
+  立即释放值快照。
+- New/Open/Switch Scene、Project/Editor Close 会取消未提交属性事务；普通 Save
+  不清历史，保存点指纹负责标题栏 `*` 的 Undo/Redo 状态。
+- ModelComponent 与 MeshRendererComponent 当前没有普通可编辑持久属性。
+- ModelRef、MeshRef、MaterialRef 在普通属性 Registry 中维持只读，并已通过
+  SetMaterialReferenceCommand、SetMeshReferenceCommand、SetModelReferenceCommand
+  接入专用 Undo/Redo 和运行时同步。
+
+## Scene 资源引用 Undo/Redo（已完成）
+
+- Material 绑定、替换、清除及 Missing 默认材质回退已进入命令历史。
+- MeshRef 切换、清除和 Missing 安全状态已进入命令历史；当前产品仍只公开已有的
+  Primitive/正式 Mesh 入口，不虚构 `.nmesh` UI。
+- ModelRef 切换、清除、Loading/Uploading 取消、RuntimeDetach、Warm Cache 重建及
+  Missing Model 已进入命令历史。
+- Scene 保存只写 UUID；Missing 和空引用可以关闭、重启后恢复。
+- Save 保留历史和保存点；New/Open Scene、Project 切换与关闭会取消活跃交互并清理
+  不同 Scope 的历史。
+- Project Asset 文件删除、移动、改名、Reimport 不属于 Scene Undo/Redo。Missing Asset
+  Undo/Redo 只恢复引用 UUID，不恢复磁盘 Asset、`.meta` 或 Artifact。
+- 当前不存在 Camera Projection Mode、Orthographic Size，也不存在组件级 Double
+  Sided、Cast Shadow 或 Receive Shadow。
 
 ## 8. 修改约束
 
@@ -397,40 +422,110 @@ ctest --test-dir build -C Debug --output-on-failure
 ## 9. 建议接手阅读顺序
 
 1. `docs/editor-progress.md`
-2. `docs/architecture.md`
-3. `CMakeLists.txt`
-4. `src/core/EditorRuntimeContext.h`
-5. `src/core/ProjectDescriptor.h`
-6. `src/core/ProjectContext.h`
-7. `src/core/ProjectLoader.h`
-8. `src/core/ProjectCreationService.h`
-9. `src/core/EditorUserDataContext.h`
-10. `src/core/RecentProjectsStore.h`
-11. `src/core/EditorCommandLine.h`
-12. `src/VulkanApp.cpp`
-13. `src/scene/Scene.h`
-14. `src/scene/GameObject.h`
-15. `src/scene/SceneRenderData.h`
-16. `src/assets/AssetManager.h`
-17. `src/assets/registry/AssetRegistry.h`
-18. `src/assets/artifact/PersistentArtifactRegistry.h`
-19. `src/assets/import/ModelImportService.h`
-20. `src/assets/import/AssimpMeshImporter.h`
-21. `src/assets/artifact/ModelArtifact.h`
-22. `src/rhi/vulkan/VulkanTextureSystem.h`
-23. `src/rhi/vulkan/VulkanVisibilitySystem.h`
-24. `src/rhi/vulkan/VulkanModelDrawPass.h`
-25. `src/VulkanRenderer.h`
-26. `src/editor/EditorLayer.h`
-27. `src/editor/EditorProjectPanel.h`
+2. `docs/current-roadmap.md`
+3. `docs/architecture.md`
+4. `docs/development-guide.md`
+5. `CMakeLists.txt`
+6. `src/core/EditorRuntimeContext.h`
+7. `src/core/ProjectDescriptor.h`
+8. `src/core/ProjectContext.h`
+9. `src/core/ProjectLoader.h`
+10. `src/core/ProjectCreationService.h`
+11. `src/core/EditorUserDataContext.h`
+12. `src/core/RecentProjectsStore.h`
+13. `src/core/EditorCommandLine.h`
+14. `src/VulkanApp.cpp`
+15. `src/scene/Scene.h`
+16. `src/scene/GameObject.h`
+17. `src/scene/SceneRenderData.h`
+18. `src/assets/AssetManager.h`
+19. `src/assets/registry/AssetRegistry.h`
+20. `src/assets/artifact/PersistentArtifactRegistry.h`
+21. `src/assets/import/ModelImportService.h`
+22. `src/assets/import/AssimpMeshImporter.h`
+23. `src/assets/artifact/ModelArtifact.h`
+24. `src/rhi/vulkan/VulkanTextureSystem.h`
+25. `src/rhi/vulkan/VulkanVisibilitySystem.h`
+26. `src/rhi/vulkan/VulkanModelDrawPass.h`
+27. `src/VulkanRenderer.h`
+28. `src/editor/EditorLayer.h`
+29. `src/editor/EditorProjectPanel.h`
 
 ## 10. 交接判断
 
 当前最重要的不是继续增加孤立功能，而是：
 
-1. 用固定真实资产集验证模型和纹理导入。
-2. 用 Release 固定场景验证大模型性能和误消失。
-3. 完成 Renderer 各子系统边界收敛。
-4. 保持文档、Artifact 版本和测试同步。
+1. 完成 GameObject 复制、Reparent 和组件属性的 Undo/Redo 接入；删除已完成。
+2. 完成 Scene、资源引用和 Hub 双项目隔离回归。
+3. 用固定真实资产集和 Release 场景继续验证模型、纹理及大模型稳定性。
+4. 收敛 Renderer 子系统边界，并保持文档、Artifact 版本和测试同步。
+
+## Reparent 收敛状态
+
+- `ReparentGameObjectCommand` 已接入 Hierarchy 上方/主体/下方与 Root 空白落点。
+- 已支持 Root/兄弟排序、跨 Parent、Keep World/Keep Local 和多次 Undo/Redo。
+- Scene/Project 切换、对象或 Parent 删除、循环与 NoChange 均安全拒绝或清理历史。
+- Reparent 后通过 Scene mutation 入口更新移动子树 Transform、Model Bounds、
+  RenderProxy、SceneRenderData、Picking、Visibility 和 Scene 脏状态；无关 Model
+  Instance generation 保持不变。
+- Scene v5 显式保存 Parent、Root/Children 顺序和 Local Transform；旧 Scene
+  按文件出现顺序稳定迁移。World Transform 不作为权威数据重复保存。
 
 数字孪生前期应优先保证节点层级、资源引用、场景交互、大模型稳定显示和可诊断性。完整 PBR、任意多 UV 和 BC 压缩可以根据项目数据需求后置。
+
+## 连续编辑生命周期
+
+- Transform 数值输入、Camera/Light、GameObject Name、Hierarchy Rename 和 Gizmo
+  Move/Rotate/Scale 使用同一 `EditorEditSession` 规则。
+- 对象/Component 删除、Selection 或 Scope 改变、模态窗口、Play Mode 和 Shutdown
+  不会遗留 Editing 状态。Trace 汇总 Began、Committed、Cancelled、NoChange、
+  InvalidScope、DuplicateCommitPrevented；高频 Preview 不进入普通 Console。
+- 自动合并使用完整稳定身份及限定窗口；不同对象、属性、来源和命令类型不合并。
+  Create/Delete/Duplicate/Reparent 默认禁止自动合并，Save 和结构命令形成边界。
+
+## Scene Revision 审计完成
+
+- Inspector、Gizmo、Hierarchy、结构、Name/Active、组件属性和资源引用编辑均走命令栈。
+- 标题栏星号与未保存确认只查询 SceneRevisionState；Save 保留历史，Save As 和 Scene
+  切换清空历史并释放快照。
+- 旧 Scene 迁移通过 external mutation 标记待保存；Runtime Model/GPU/Chunk、Missing、
+  Bounds、Picking 和 Visibility 更新不会污染 Modified。
+- Project UUID、Scene Identity/Generation 与异步 Request/Operation Token 隔离旧结果。
+
+## Scene Undo/Redo 最终覆盖状态（2026-09）
+
+已接入统一 `EditorCommandStack`：Transform Inspector、Gizmo Move/Rotate/Scale、Name、
+Active、Camera FOV/Near/Far、DirectionalLight Color/Intensity、MaterialRef、MeshRef、
+ModelRef，以及 Create、Delete、Duplicate、Reparent、Root/兄弟排序和完整父子子树恢复。
+Hierarchy、Inspector、Selection、Picking、Bounds、SceneRenderData、RenderProxy 与
+Visibility 使用现有 Scene mutation 通知同步，不维护第二套缓存路径。
+
+ModelComponent 与 MeshRendererComponent 当前没有资源引用之外的普通可编辑持久属性；
+Camera Projection/Orthographic、组件级阴影和 Double Sided 也尚不存在。上述项目不是
+遗漏接入，而是当前数据模型/Renderer 尚未提供对应属性。
+
+资源引用历史只保存 UUID。Missing Material 使用默认材质；Missing Mesh 保留 UUID 并
+进入无旧 Mesh 的安全状态；Missing Model 保留 GameObject/ModelComponent/UUID，不伪造
+Runtime Instance。资源移动或改名按 UUID 继续解析，Reimport 使用当前 Artifact；旧
+Asset/Model/Mesh/Texture/GPU/Chunk 异步结果由统一请求身份判定为
+`AsyncResultExpired`。运行时回收继续使用 Unreferenced、Retired、Warm Cache 和
+Timeline/Fence，不同步销毁 GPU 使用中的对象。
+
+Project Asset 文件创建、删除、移动、改名、`.meta` 和 Reimport 不支持 Undo，也不会
+进入 Scene 历史。Scene Undo 仅恢复引用身份，不恢复磁盘文件。
+
+Parent 丢失策略已固定：Delete/Duplicate 的快照恢复降级到 Scene Root，并返回带诊断的
+Success；Reparent 和 Create 严格拒绝缺失 Parent，不部分修改层级。恢复前统一检查
+Snapshot 完整性及全部稳定 GameObjectId 冲突。
+
+历史默认上限 256 条、默认快照预算 64 MiB且可配置。超限从最旧项淘汰，Redo 清空立即
+释放；超预算单命令执行但不记录，并提示不可撤销。Failed、Cancelled、NoChange 不计入
+历史。Trace 记录 Undo/Redo/Merged/Dropped Count 和 Snapshot Bytes。
+
+按属性、结构、资源与生命周期三组完成回归；当前 CMake 注册 83 项测试，最近一次
+Debug `NexusEditor` 构建成功且全量 CTest 为 83/83。
+
+下一阶段：通用 Component/Add Component 工作流，包括稳定组件身份、类型安全创建与
+删除快照、依赖/互斥校验、Add/Remove Component 命令、Inspector 入口、保存迁移和统一
+ChangeImpact 通知。当前不支持任意 Add Component、Remove Component Undo 或完整多选
+组件编辑。

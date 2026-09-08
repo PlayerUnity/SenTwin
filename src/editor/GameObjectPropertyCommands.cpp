@@ -58,7 +58,9 @@ EditorCommandResult RenameGameObjectCommand::apply(
     EditorCommandContext& context,
     const std::string& name) const {
     if (!game_object_id_.valid())
-        return EditorCommandResult::failed("Rename target GameObjectId is invalid");
+        return EditorCommandResult::failed(
+            "Rename target GameObjectId is invalid",
+            EditorCommandError::TargetMissing);
     if (name.empty())
         return EditorCommandResult::failed("GameObject name cannot be empty");
     auto* target = resolver(context);
@@ -110,7 +112,9 @@ EditorCommandResult SetGameObjectActiveCommand::apply(
     EditorCommandContext& context,
     bool active) const {
     if (!game_object_id_.valid())
-        return EditorCommandResult::failed("Active target GameObjectId is invalid");
+        return EditorCommandResult::failed(
+            "Active target GameObjectId is invalid",
+            EditorCommandError::TargetMissing);
     auto* target = resolver(context);
     if (target == nullptr)
         return EditorCommandResult::failed(

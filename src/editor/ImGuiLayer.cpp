@@ -30,7 +30,8 @@ void ImGuiLayer::init(
     VulkanContext* context,
     VulkanSwapchain* swapchain,
     const nexus::core::EditorRuntimeContext& editor_context,
-    const nexus::core::ProjectContext& project_context) {
+    const nexus::core::ProjectContext& project_context,
+    nexus::editor::EditorProjectLifecycle* project_lifecycle) {
     window_ = window;
     context_ = context;
     swapchain_ = swapchain;
@@ -60,7 +61,8 @@ void ImGuiLayer::init(
     const float dpi_scale = EditorTheme::sanitize_dpi_scale(
         std::max(content_scale_x, content_scale_y));
     const float editor_font_size = 15.5f * dpi_scale;
-    editor_layer_.set_contexts(editor_context, project_context);
+    editor_layer_.set_contexts(
+        editor_context, project_context, project_lifecycle);
     editor_layer_.restore_editor_session(session_state_);
     const std::filesystem::path font_directory = editor_context.font_root;
     const std::filesystem::path regular_path =

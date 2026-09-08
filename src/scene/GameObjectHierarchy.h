@@ -20,6 +20,10 @@ public:
         const GameObjectId& child_id,
         const GameObjectId& parent_id = {},
         bool keep_world_transform = false);
+    bool can_reparent(
+        const GameObjectId& child_id,
+        const GameObjectId& parent_id = {},
+        bool keep_world_transform = false);
     bool would_create_cycle(
         const GameObjectId& child_id,
         const GameObjectId& parent_id) const;

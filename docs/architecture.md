@@ -234,6 +234,8 @@ User Project
 - 父子关系支持循环检测。
 - `TransformComponent` 保存 Local Position/Rotation/Scale，并传播 World Transform。
 - Reparent 支持选择是否保持世界坐标。
+- Scene GameObject 删除已通过 `DeleteGameObjectCommand` 接入 Undo/Redo。命令只保存纯值子树快照、稳定 ID、原父级/兄弟位置和选择状态，不保存运行时或 GPU 指针。
+- EditorCommandStack 同时限制历史条数和快照字节；大型子树计入 Undo History Bytes，超限释放最旧命令，Redo 清空立即释放快照。
 
 当前组件：
 
@@ -309,11 +311,13 @@ SceneRenderData
 - W/E/R Gizmo 支持移动、旋转和缩放。
 - Q/鼠标中键支持 Scene 相机平移。
 - Project 支持创建 Material、导入模型、刷新、移动、重命名、删除和 Reimport。
+- Hierarchy/Inspector 的 Scene GameObject 删除支持撤销和重做，并复用 Scene mutation 路径同步 Selection、Transform、Bounds、SceneRenderData、RenderProxy、Picking 与 Visibility。
 
 **部分实现**
 
 - Play/Pause/Step 目前主要是编辑器工具栏与状态入口，不代表完整运行时 Play Mode。
 - 尚未形成通用 Add Component、Undo/Redo、Prefab、多选和脚本工作流。
+- Project Asset 文件删除（包括 `.meta` 与 Artifact）不属于 Scene Undo/Redo；当前删除历史只覆盖 Scene GameObject。
 - 场景资源管理仍以默认场景和打开/保存操作为主，不是完整的多场景工作流。
 
 ## 6. Asset Registry 与 AssetManager
@@ -643,7 +647,7 @@ PixelFormat 已为 BC1、BC3、BC5、BC7 预留枚举，但当前没有完整的
 
 **已实现**
 
-- 当前 CMake 注册 60 项自动化测试，除 GameObject、Scene、Asset、Artifact、GPU Residency、LOD、Meshlet、Hi-Z 和 Texture 等引擎能力外，也覆盖 Runtime/Project Context、ProjectSettings、EditorProjectLifecycle、项目加载与事务式创建、命令行解析、最近项目、双项目隔离、项目启动和 Hub 无窗口端到端流程。Hub 端到端测试使用独立临时 RecentProjectsStore 与假 Editor 进程启动器，不读取用户真实配置，也不要求 Vulkan 窗口；同时验证 Editor Installation、Editor User Data 与两个 User Project 的 Assets、Library、Logs、Temp、ProjectSettings 和会话边界。
+- 当前 CMake 配置注册 83 项自动化测试，实际数量以 `ctest -N` 为准。除 GameObject、Scene、Asset、Artifact、GPU Residency、LOD、Meshlet、Hi-Z 和 Texture 等引擎能力外，也覆盖 Runtime/Project Context、ProjectSettings、EditorProjectLifecycle、项目加载与事务式创建、命令行解析、最近项目、双项目隔离、项目启动、Undo/Redo 命令以及 Hub 无窗口端到端流程。Hub 端到端测试使用独立临时 RecentProjectsStore 与假 Editor 进程启动器，不读取用户真实配置，也不要求 Vulkan 窗口；同时验证 Editor Installation、Editor User Data 与两个 User Project 的 Assets、Library、Logs、Temp、ProjectSettings 和会话边界。
 
 **仍需补足**
 
@@ -670,3 +674,158 @@ FBX 外部贴图自动复制（完善真实资产兼容）
 ```
 
 数字孪生前期优先保证模型层级、资源稳定性、交互、可见性和大模型性能。完整 PBR、任意多 UV 和 BC 压缩不应抢占上述主流程的稳定化工作。
+
+## 14. Scene GameObject 层级编辑
+
+Scene GameObject 层级位置统一由 `ParentId + SiblingIndex` 表示，空 Parent 表示
+有序 Scene Root。`ReparentGameObjectCommand` 已覆盖 Root/Parent 间移动、跨
+Parent、Root 排序、同 Parent 兄弟排序及 Keep World/Keep Local Undo/Redo。
+Hierarchy 拖拽只在合法 Drop 时提交命令，不先修改 Scene。
+
+Scene 文件 v5 为每个 GameObject 保存 ParentId、显式 SiblingIndex 和 Local
+Transform；World Transform 仍是运行时派生数据。v4 及更早文件缺少显式顺序时，
+加载器按文件中的稳定出现顺序推导，首次保存升级为 v5。该升级不改变 Asset、
+Artifact 或资源 UUID 格式。
+
+## 15. Component 属性编辑与 Undo/Redo
+
+`ComponentPropertyRegistry` 是可序列化组件属性的统一访问层，属性身份使用稳定
+`ComponentPropertyId`，值使用受控的 `ComponentPropertyValue`。Inspector 实时预览、
+`ComponentPropertyCommand` Execute、Undo 和 Redo 均通过 Registry 写入并按
+`ChangeImpact` 通知 Scene；命令历史不保存 Scene、Component、Asset 或 Vulkan 指针。
+
+- CameraComponent：Field of View、Near Plane、Far Plane。
+- DirectionalLightComponent：Color、Intensity；方向由 GameObject Transform 决定。
+- ModelComponent、MeshRendererComponent：当前无普通可编辑持久属性。
+
+Camera 尚无 Projection Mode 和 Orthographic Size。MeshRenderer 尚无组件级 Double
+Sided、Cast Shadow、Receive Shadow；DrawPass 的 Double Sided 来自导入材质。
+ModelRef、MeshRef、MaterialRef 使用专用类型安全命令修改；普通组件属性命令仍将
+它们登记为只读，避免绕过资源运行时生命周期。
+
+属性控件激活时保存 Before，拖动期间通过事务预览，结束时提交一条历史，Escape
+恢复 Before。New/Open/Switch Scene、Project Close 和 Editor Close 会先取消活跃
+属性事务。普通 Save 与保持同一 Scene Identity 的 Save As 保留历史；保存点通过
+Scene 指纹判断，使 Undo 回到保存状态时标题栏 `*` 消失，Redo 离开后恢复。
+
+## 16. Scene 资源引用命令
+
+`SetMaterialReferenceCommand`、`SetMeshReferenceCommand` 和
+`SetModelReferenceCommand` 只保存 Project/Scene Scope、GameObjectId、稳定 Slot、
+Before/After UUID 与必要的 Request Generation，不持有 Asset、ModelInstance、
+GpuMesh、Upload Ticket 或 Vulkan Handle。Inspector、Project 拖拽、资源选择器和清除
+按钮均通过这些命令进入同一持久引用与运行时同步路径。
+
+Scene v5 对 MeshRenderer/Model 组件只序列化 `mesh_ref.uuid`、
+`material_ref.uuid` 和 `model_ref.uuid`，不序列化绝对路径或运行时对象。空 UUID 表示
+清除引用；Missing UUID 原样保存。加载时通过当前 Registry 解析，因此资源移动或改名
+不会改变 Scene 身份，Reimport 使用当前 Artifact Version/Content Hash。Missing Material
+使用默认材质，Missing Mesh 不保留旧运行时 Mesh，Missing Model 不伪造 ModelInstance。
+
+Scene 内的资源引用修改支持 Undo/Redo。Project Asset 文件的删除、移动、改名和
+Reimport 是项目文件/Registry 操作，不进入 Scene Undo 历史；Scene Undo 只恢复 UUID
+身份，不恢复磁盘文件、旧 Artifact 或已退休的 CPU/GPU 对象。
+
+## 17. 连续编辑事务与命令合并
+
+Inspector 数值/文本、Hierarchy Name 与 Scene Gizmo 共用唯一的
+`EditorEditSession`。Begin 保存稳定 Scope、GameObjectId、Component/Property 身份和
+完整 Before；Preview 只走统一命令写入路径且不进入历史；Commit 最多记录一条命令；
+Cancel 通过稳定 ID 恢复 Before。会话不保存 Scene、GameObject、Component、ImGui
+控件或渲染资源地址。
+
+对象或 Component 消失时取消；Selection 改变时先结束合法编辑；Scene/Project 切换、
+Editor Shutdown、模态弹窗和 Play Mode 边界统一关闭当前会话。Scope 失效不会向新
+Scene 应用旧命令，同时会关闭 Preview 标记。Preview 不推进文档保存 Revision，Commit
+只推进一次，Cancel 恢复保存点状态。
+
+自动时间合并只适用于命令显式提供的稳定 `EditorCommandMergeIdentity`，并要求相同
+Project、Scene Identity/Generation、GameObject、Component、Property、Merge Key、
+编辑来源与 C++ 命令类型。结构命令默认禁止合并；Save 建立合并屏障，Scene/Project
+切换清空历史。
+
+## 19. Scene Revision State
+
+标题栏 `*`、保存提示与关闭确认以 `SceneRevisionState` 为唯一修改状态权威。状态包含
+CurrentStateId、SavedStateId、单调递增 NextStateId 和 MutationGeneration。新加载的
+Scene 与新建 Untitled Scene 都从 clean 初始状态开始；Save 只把当前 StateId 记为
+SavedStateId。
+
+命令成功进入历史时由 `EditorCommandStack` 分配唯一 AfterStateId，并在命令中保存
+Before/After StateId。Undo 恢复 Before，Redo 恢复原 After；从 Undo 状态产生新命令时
+仍从单调 NextStateId 分配，因此清空 Redo 不会复用废弃分支。Preview 和 Cancel 不改变
+Revision，EditSession Commit 只分配一次。非命令修改使用
+`SceneRevisionState::record_external_mutation()`。
+
+## 18. Editor Command Scope
+
+编辑命令统一使用 `EditorCommandScope { ProjectUuid, SceneIdentity,
+SceneGeneration }`。ProjectUuid 来自 `ProjectContext`；SceneIdentity 是编辑器会话内的
+内存 Scene 文档身份，不使用显示名称或文件路径；SceneGeneration 在 Scene 实例替换
+或同一文件重新加载时递增。Untitled Scene 同样分配独立身份。文件移动或改名只更新
+文档路径，不改变当前内存 Scene Scope。
+
+`EditorCommandStack` 在 Execute、Undo、Redo 和事务 Commit 前集中验证当前 Scope。
+Scope 失配返回 ProjectMismatch 或 SceneMismatch，清理/隔离旧历史，不向当前 Scene
+执行命令。历史命令仍只持有稳定身份和值快照，不保存 Scene 裸指针。
+
+## 20. Scene Modified 与历史生命周期
+
+`SceneRevisionState::is_modified()` 是标题栏 `*` 和未保存确认的唯一权威来源。用户可
+撤销编辑全部通过 `EditorCommandStack`；旧格式迁移与持久化自动修复使用统一
+`record_external_mutation()`。Model Loading、Missing 解析、Bounds、Visibility、
+RenderProxy、Chunk/GPU Residency 和 Runtime Reference Count 不推进 Revision。
+
+Save 建立保存点但保留历史；Save As 成功后建立新的 Scene Identity/Generation 并
+清空历史。New/Open/Scene 切换清空当前历史，Project 间 Undo/Redo 完全隔离。
+
+## 21. Scene Undo/Redo 支持矩阵与安全边界
+
+Scene 编辑历史当前覆盖以下用户操作：
+
+- Transform Inspector 数值编辑，以及 Gizmo Move、Rotate、Scale（Local/World、Snap）。
+- GameObject Name、Active。
+- CameraComponent 的 Field of View、Near Plane、Far Plane。
+- DirectionalLightComponent 的 Color、Intensity。
+- MaterialRef、MeshRef、ModelRef 的绑定、替换与清除。
+- GameObject Create、Delete、Duplicate、Reparent。
+- 完整子树删除/复制恢复、Root 顺序、Parent/Children 关系和兄弟排序。
+
+ModelComponent 和 MeshRendererComponent 当前除专用资源引用外，没有可由普通
+`ComponentPropertyCommand` 修改的持久属性。Camera 尚无 Projection Mode 和
+Orthographic Size；Renderer 尚无组件级 Cast Shadow、Receive Shadow、Double Sided。
+这些不存在的字段不得为了扩充 Undo/Redo 覆盖而虚构。
+
+Project 磁盘 Asset 的创建、删除、移动、改名、`.meta` 变更和 Reimport 不属于 Scene
+Undo/Redo。磁盘操作不会创建 Scene Command；Scene Undo 也不会恢复磁盘文件、旧
+Artifact 或旧 CPU/GPU 对象。
+
+资源命令只保存 UUID。资源移动或改名后按当前 Registry 解析；Reimport 后使用当前
+Artifact Generation、Version 和 Content Hash。资源不存在时仍恢复 UUID：Missing
+Material 使用默认材质，Missing Mesh 不沿用旧 GpuMesh/Bounds/Picking，Missing Model
+不创建伪 ModelInstance。异步结果提交前校验 Project、Scene、GameObject、Component/
+Property、Asset UUID、Request Generation 和 Artifact Generation；旧结果返回
+`AsyncResultExpired`，不得覆盖 Undo/Redo 后的新引用。GPU 使用中的资源继续进入现有
+Unreferenced/Retired/Warm Cache 和 Timeline/Fence 回收流程，不同步销毁。
+
+Parent 丢失采用按命令区分的统一策略：Delete Undo 与 Duplicate Redo 恢复快照时，若
+原 Parent 已不存在，则完整子树降级恢复到 Scene Root，并在成功结果中记录诊断；
+Reparent 的目标或历史 Parent 丢失时严格返回 `TargetMissing`，不改变当前层级或
+Transform。Create 的目标 Parent 丢失同样拒绝执行。所有快照恢复先验证完整结构和整棵
+子树的稳定 GameObjectId 冲突，失败时不得留下半棵子树。
+
+`EditorCommandStack` 默认最多保存 256 条命令，并使用可配置的快照内存预算（默认
+64 MiB）。容量或字节超限时从最旧历史开始释放；清空 Redo 会立即析构其全部快照。
+单条命令超过总预算时允许完成编辑和 Revision 更新，但不进入历史，并明确提示该操作
+不可撤销。Failed、Cancelled、NoChange 不占用历史。Trace 在历史状态变化或每 120 帧
+记录 Undo/Redo/Merged/Dropped Count 与 Snapshot Bytes。
+
+当前已知限制：历史不跨 Scene/Project 保存；Save As 更换 Scope 后清空历史；不支持
+Prefab、任意多选属性编辑和通用 Add/Remove Component；独立 `.nmesh` 绑定 UI 仍以
+当前产品实际入口为准；自动化测试不替代真实 GPU、超大模型和长时间 Editor 压力回归。
+
+下一阶段建立通用 Component 工作流：稳定 Component 类型与创建参数、Add Component
+可用性/依赖/互斥验证、类型安全组件快照、`AddComponentCommand` 与
+`RemoveComponentCommand`、Inspector/Hierarchy 统一入口、保存迁移、Selection 与渲染
+通知，以及对象/Scene/Project/异步生命周期失效保护。该阶段继续禁止命令持有组件裸
+指针或复制 GPU Runtime 数据。

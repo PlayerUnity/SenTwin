@@ -92,7 +92,8 @@ EditorCommandResult TransformCommand::execute(EditorCommandContext& context) {
     if (equal_transform_snapshot(before_, after_)) {
         if (!game_object_id_.valid())
             return EditorCommandResult::failed(
-                "Transform target GameObjectId is invalid");
+                "Transform target GameObjectId is invalid",
+                EditorCommandError::TargetMissing);
         if (!valid_transform_snapshot(after_))
             return EditorCommandResult::failed(
                 "Transform snapshot contains a non-finite value");
@@ -131,7 +132,9 @@ EditorCommandResult TransformCommand::apply(
     EditorCommandContext& context,
     const Transform& transform) const {
     if (!game_object_id_.valid())
-        return EditorCommandResult::failed("Transform target GameObjectId is invalid");
+        return EditorCommandResult::failed(
+            "Transform target GameObjectId is invalid",
+            EditorCommandError::TargetMissing);
     if (!valid_transform_snapshot(transform))
         return EditorCommandResult::failed("Transform snapshot contains a non-finite value");
     auto* resolver = dynamic_cast<ITransformCommandTargetResolver*>(
