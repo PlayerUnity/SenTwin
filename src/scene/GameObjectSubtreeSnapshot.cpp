@@ -104,15 +104,7 @@ std::size_t node_bytes(const GameObjectSubtreeNodeSnapshot& node) noexcept {
         node.components.capacity() * sizeof(ComponentSnapshot) +
         node.children.capacity() * sizeof(GameObjectSubtreeNodeSnapshot);
     for (const auto& component : node.components) {
-        std::visit([&](const auto& value) {
-            using T = std::decay_t<decltype(value)>;
-            if constexpr (std::is_same_v<T, MeshRendererSnapshot>)
-                bytes += value.mesh_ref.uuid.capacity() +
-                    value.material_ref.uuid.capacity() +
-                    value.material.texture_slot.capacity();
-            else if constexpr (std::is_same_v<T, ModelSnapshot>)
-                bytes += value.model_ref.uuid.capacity();
-        }, component);
+        bytes += estimate_memory_bytes(component) - sizeof(ComponentSnapshot);
     }
     for (const auto& child : node.children) bytes += node_bytes(child);
     return bytes;

@@ -55,6 +55,20 @@ public:
         (void)operation;
         (void)result;
     }
+    virtual void trace_editor_command_result_policy(
+        const char* operation,
+        const EditorCommandResult& result,
+        std::size_t undo_count,
+        std::size_t redo_count,
+        std::size_t snapshot_bytes,
+        bool dangerous_operations_blocked) const {
+        (void)operation;
+        (void)result;
+        (void)undo_count;
+        (void)redo_count;
+        (void)snapshot_bytes;
+        (void)dangerous_operations_blocked;
+    }
 };
 
 struct EditorCommandContext {
@@ -128,7 +142,16 @@ struct EditorCommandResult {
         return result;
     }
     static EditorCommandResult no_change(std::string message = {}) {
-        return {true, std::move(message), EditorCommandStatus::NoChange};
+        EditorCommandResult result{
+            true, message, EditorCommandStatus::NoChange};
+        result.diagnostic = std::move(message);
+        return result;
+    }
+    static EditorCommandResult cancelled(std::string message = {}) {
+        EditorCommandResult result{
+            true, message, EditorCommandStatus::Cancelled};
+        result.diagnostic = std::move(message);
+        return result;
     }
     static EditorCommandResult failed(
         std::string message,
@@ -151,11 +174,12 @@ struct EditorCommandResult {
         EditorCommandScope command_scope,
         std::string target,
         std::string details = {}) {
-        command_name = std::move(name);
+        command_name = name.empty() ? "<unnamed-command>" : std::move(name);
         scope = std::move(command_scope);
-        target_id = std::move(target);
+        target_id = target.empty() ? "<no-target>" : std::move(target);
         if (!details.empty()) diagnostic = std::move(details);
         else if (diagnostic.empty()) diagnostic = error;
+        if (diagnostic.empty()) diagnostic = editor_command_status_name(category);
     }
 };
 

@@ -1,0 +1,156 @@
+#include "../../src/editor/AddComponentCommand.h"
+#include "../../src/editor/EditorCommandStack.h"
+
+#include <iostream>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace {
+
+class AddResolver final :
+    public nexus::editor::IAddComponentCommandTargetResolver {
+public:
+    nexus::editor::EditorCommandResult add_component_for_command(
+        const GameObjectId& id,
+        ComponentType type,
+        nexus::scene::ComponentSnapshot& created) override {
+        if (!objects.contains(id))
+            return nexus::editor::EditorCommandResult::failed(
+                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
+        if (components.contains(id))
+            return nexus::editor::EditorCommandResult::no_change(
+                "component already exists");
+        if (type != ComponentType::Camera)
+            return nexus::editor::EditorCommandResult::failed(
+                "unsupported test component",
+                nexus::editor::EditorCommandStatus::InvalidProperty);
+        created = nexus::scene::CameraSnapshot{61.0f, 0.25f, 2048.0f};
+        components.emplace(id, created);
+        return nexus::editor::EditorCommandResult::ok();
+    }
+
+    nexus::editor::EditorCommandResult remove_component_for_command(
+        const GameObjectId& id,
+        ComponentType) override {
+        if (!objects.contains(id))
+            return nexus::editor::EditorCommandResult::failed(
+                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
+        if (components.erase(id) == 0)
+            return nexus::editor::EditorCommandResult::failed(
+                "component missing",
+                nexus::editor::EditorCommandStatus::ComponentMissing);
+        return nexus::editor::EditorCommandResult::ok();
+    }
+
+    nexus::editor::EditorCommandResult restore_component_for_command(
+        const GameObjectId& id,
+        const nexus::scene::ComponentSnapshot& snapshot) override {
+        if (!objects.contains(id))
+            return nexus::editor::EditorCommandResult::failed(
+                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
+        if (components.contains(id))
+            return nexus::editor::EditorCommandResult::no_change(
+                "component already exists");
+        if (!nexus::scene::validate_component_snapshot(snapshot).success)
+            return nexus::editor::EditorCommandResult::failed(
+                "invalid snapshot",
+                nexus::editor::EditorCommandStatus::InvalidSnapshot);
+        components.emplace(id, snapshot);
+        return nexus::editor::EditorCommandResult::ok();
+    }
+
+    bool supports_scene_revision() const override { return true; }
+    uint64_t current_scene_revision_state_id() const override {
+        return revision;
+    }
+    uint64_t record_scene_command_mutation() override {
+        return revision = next_revision++;
+    }
+    bool restore_scene_command_state(uint64_t state) override {
+        revision = state;
+        return state != 0;
+    }
+
+    std::unordered_set<GameObjectId> objects;
+    std::unordered_map<GameObjectId, nexus::scene::ComponentSnapshot> components;
+    uint64_t revision = 1;
+    uint64_t next_revision = 2;
+};
+
+bool require(bool value, const char* message) {
+    if (!value) std::cerr << message << '\n';
+    return value;
+}
+
+std::unique_ptr<nexus::editor::AddComponentCommand> command(
+    const GameObjectId& id,
+    std::string project = "project",
+    std::string scene = "scene",
+    uint64_t generation = 1) {
+    return std::make_unique<nexus::editor::AddComponentCommand>(
+        std::move(project), std::move(scene), generation,
+        id, ComponentType::Camera);
+}
+
+} // namespace
+
+int main() {
+    using namespace nexus::editor;
+    bool passed = true;
+    AddResolver resolver;
+    const GameObjectId object = GameObjectId::from_string("camera-owner");
+    resolver.objects.insert(object);
+    EditorCommandContext context{"project", "scene", 1, &resolver};
+    EditorCommandStack stack(16, std::chrono::milliseconds(500), 1024 * 1024);
+    stack.set_scope(context.command_scope());
+
+    auto add = command(object);
+    const auto* add_view = add.get();
+    passed &= require(stack.execute(std::move(add), context).success &&
+        resolver.components.contains(object) && stack.can_undo() &&
+        resolver.revision == 2 && add_view->snapshot().has_value(),
+        "Add did not create a component, snapshot, history, and revision");
+    const std::size_t snapshot_bytes = stack.statistics().snapshot_bytes;
+    passed &= require(snapshot_bytes >= sizeof(AddComponentCommand) &&
+        snapshot_bytes >= add_view->estimated_snapshot_bytes(),
+        "Add snapshot was not included in history byte accounting");
+
+    // Later edits must not replace the command's first-execute snapshot.
+    resolver.components[object] =
+        nexus::scene::CameraSnapshot{25.0f, 1.0f, 10.0f};
+    passed &= require(stack.undo(context).success &&
+        !resolver.components.contains(object) && resolver.revision == 1,
+        "Undo Add did not remove the component or restore revision");
+    passed &= require(stack.redo(context).success &&
+        resolver.components.contains(object) && resolver.revision == 2,
+        "Redo Add did not restore the component or revision");
+    const auto& restored = std::get<nexus::scene::CameraSnapshot>(
+        resolver.components.at(object));
+    passed &= require(restored.field_of_view_degrees == 61.0f &&
+        restored.near_plane == 0.25f && restored.far_plane == 2048.0f,
+        "Redo did not use the original full component snapshot");
+
+    const auto history_before_duplicate = stack.statistics().undo_count;
+    auto duplicate = stack.execute(command(object), context);
+    passed &= require(duplicate.status() == EditorCommandStatus::NoChange &&
+        stack.statistics().undo_count == history_before_duplicate,
+        "Duplicate Add entered command history");
+
+    const GameObjectId missing = GameObjectId::from_string("missing-owner");
+    auto missing_result = stack.execute(command(missing), context);
+    passed &= require(missing_result.status() == EditorCommandStatus::TargetMissing &&
+        stack.statistics().undo_count == history_before_duplicate,
+        "Missing object Add entered history");
+
+    AddResolver scoped_resolver;
+    scoped_resolver.objects.insert(object);
+    EditorCommandContext wrong_scope{"other-project", "scene", 1, &scoped_resolver};
+    EditorCommandStack scoped_stack;
+    scoped_stack.set_scope(EditorCommandScope{"project", "scene", 1});
+    auto scope_result = scoped_stack.execute(command(object), wrong_scope);
+    passed &= require(scope_result.status() == EditorCommandStatus::ProjectMismatch &&
+        scoped_resolver.components.empty() && !scoped_stack.can_undo(),
+        "Scope mismatch modified the target or entered history");
+
+    return passed ? 0 : 1;
+}

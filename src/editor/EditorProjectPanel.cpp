@@ -415,9 +415,26 @@ std::vector<std::filesystem::path> EditorProjectPanel::material_asset_paths() co
 std::vector<std::filesystem::path> EditorProjectPanel::model_asset_paths() const {
     std::vector<std::filesystem::path> paths;
     if (asset_manager_) {
-        for (const auto& entry : asset_manager_->asset_registry().entries())
-            if (entry.type == nexus::assets::AssetType::Model && !entry.missing)
-                paths.push_back(root_path_ / entry.relative_path);
+        // Imported model identities live in the Artifact Registry.  The
+        // source Asset Registry currently contains authored Project assets
+        // such as materials, so querying it for AssetType::Model always
+        // produced an empty picker even after a successful FBX/glTF import.
+        // Resolve each model Artifact UUID back to its source path through
+        // the persistent registry so the picker continues to bind the stable
+        // model UUID while presenting the user-owned source file.
+        std::set<std::filesystem::path> unique_paths;
+        for (const auto& entry :
+             asset_manager_->artifact_registry().entries()) {
+            if (entry.type != nexus::assets::AssetType::Model ||
+                entry.missing) {
+                continue;
+            }
+            const auto source =
+                asset_manager_->reference_source_path(entry.handle.uuid);
+            if (!source || source->empty()) continue;
+            unique_paths.insert(source->lexically_normal());
+        }
+        paths.assign(unique_paths.begin(), unique_paths.end());
     }
     std::sort(paths.begin(), paths.end());
     return paths;

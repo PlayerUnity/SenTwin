@@ -16,6 +16,7 @@
 #include "rhi/vulkan/ResizeDebounce.h"
 #include "assets/artifact/ModelArtifact.h"
 #include "assets/AssetLoadJob.h"
+#include "assets/AsyncRequestIdentity.h"
 #include "rhi/vulkan/VulkanHiZPyramid.h"
 #include "scene/Scene.h"
 #include "scene/ModelRuntimeResourceReferences.h"
@@ -194,6 +195,7 @@ private:
         std::string project_uuid;
         uint64_t scene_generation = 0;
         uint64_t registry_generation = 0;
+        nexus::assets::AsyncRequestIdentity request_identity;
     };
 
     struct PendingAssetLoad {
@@ -209,6 +211,7 @@ private:
         uint64_t runtime_generation = 0;
         std::string project_uuid;
         uint64_t scene_generation = 0;
+        nexus::assets::AsyncRequestIdentity request_identity;
         std::chrono::steady_clock::time_point queued_at;
     };
 

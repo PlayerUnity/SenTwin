@@ -34,6 +34,25 @@
 
 namespace {
 
+nexus::assets::AsyncRequestIdentity model_async_request_identity(
+    const std::string& project_uuid,
+    const Scene& scene,
+    const GameObjectId& object_id,
+    const std::string& model_uuid,
+    std::uint64_t request_generation) {
+    return {
+        project_uuid,
+        "scene-runtime:" + std::to_string(scene.lifetime_generation()),
+        scene.lifetime_generation(),
+        object_id.value(),
+        static_cast<std::uint16_t>(ComponentType::Model),
+        static_cast<std::uint32_t>(
+            nexus::scene::ComponentPropertyId::ModelReference),
+        model_uuid,
+        request_generation,
+        scene.asset_manager().artifact_registry_generation()};
+}
+
 // These paths are preserved for continued validation, but must remain
 // opt-in until they are proven conservative across real imported models.
 // Incorrect visibility results are worse than the performance they save.
@@ -1006,6 +1025,9 @@ bool VulkanRenderer::instantiate_artifact_model(
     pending->runtime_generation = runtime_generation;
     pending->project_uuid = project_context_.project_uuid;
     pending->scene_generation = scene_.lifetime_generation();
+    pending->request_identity = model_async_request_identity(
+        project_context_.project_uuid, scene_, pending->game_object_id,
+        pending->model_ref.uuid, pending->runtime_generation);
     pending->queued_at = std::chrono::steady_clock::now();
     std::string start_error;
     if (!pending->job->start_model(
@@ -1103,6 +1125,10 @@ bool VulkanRenderer::commit_artifact_model(
     pending->scene_generation = scene_.lifetime_generation();
     pending->registry_generation =
         scene_.asset_manager().artifact_registry_generation();
+    pending->request_identity = model_async_request_identity(
+        project_context_.project_uuid, scene_,
+        pending->create_info.game_object_id, pending->model_ref.uuid,
+        pending->runtime_generation);
     pending->started_at = total_begin;
     pending->asset_load_queued_at =
         asset_load_queued_at ==
@@ -1504,6 +1530,20 @@ void VulkanRenderer::process_asset_load_jobs() {
             scene_.game_object(pending.game_object_id);
         const ModelComponent* pending_component = pending_object
             ? pending_object->component<ModelComponent>() : nullptr;
+        const auto current_identity = model_async_request_identity(
+            project_context_.project_uuid, scene_, pending.game_object_id,
+            pending_component ? pending_component->model_ref().uuid
+                              : pending.model_ref.uuid,
+            scene_.model_runtime_generation(pending.game_object_id));
+        const auto identity_validation =
+            nexus::assets::validate_async_request_identity(
+                pending.request_identity, current_identity);
+        if (!identity_validation.success()) {
+            pending.job->cancel();
+            NEXUS_TRACE(
+                "Model AssetLoadJob result rejected: {}",
+                identity_validation.diagnostic);
+        }
         if (pending.project_uuid != project_context_.project_uuid ||
             pending.scene_generation != scene_.lifetime_generation() ||
             !pending_component ||
@@ -1520,9 +1560,14 @@ void VulkanRenderer::process_asset_load_jobs() {
             continue;
         }
         auto result = pending.job->take_result();
-        bool accepted = result.has_value() && result->model;
+        bool accepted = result.has_value() && result->model &&
+            identity_validation.success() && pending_component != nullptr;
         std::string rejection;
-        if (!result) {
+        if (!identity_validation.success()) {
+            rejection = identity_validation.diagnostic;
+        } else if (!pending_component) {
+            rejection = "AsyncResultExpired: ModelComponent was removed";
+        } else if (!result) {
             accepted = false;
             rejection = "Background load returned no result";
         } else if (!result->error.empty()) {
@@ -1626,15 +1671,26 @@ void VulkanRenderer::process_model_uploads() {
             model_upload.create_info.game_object_id);
         const ModelComponent* upload_component = upload_object
             ? upload_object->component<ModelComponent>() : nullptr;
+        const auto current_identity = model_async_request_identity(
+            project_context_.project_uuid, scene_,
+            model_upload.create_info.game_object_id,
+            upload_component ? upload_component->model_ref().uuid
+                             : model_upload.model_ref.uuid,
+            scene_.model_runtime_generation(
+                model_upload.create_info.game_object_id));
+        const auto identity_validation =
+            nexus::assets::validate_async_request_identity(
+                model_upload.request_identity, current_identity);
         if (model_upload.project_uuid != project_context_.project_uuid ||
             model_upload.scene_generation != scene_.lifetime_generation() ||
             model_upload.registry_generation !=
                 scene_.asset_manager().artifact_registry_generation() ||
-            !upload_component ||
+            !identity_validation.success() || !upload_component ||
             upload_component->model_ref().uuid !=
                 model_upload.model_ref.uuid) {
             model_upload.cancelled = true;
-            model_upload.error = "RuntimeDetached";
+            model_upload.error = identity_validation.success()
+                ? "RuntimeDetached" : identity_validation.diagnostic;
         }
         if (runtime_detached_model_uuids_.contains(
                 model_upload.model_ref.uuid)) {
@@ -3733,15 +3789,16 @@ void VulkanRenderer::update_uniform_buffer(uint32_t image_index) {
 
 void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
     const SceneRenderData& render_data = scene_.extract_render_data();
-    if (!render_data.camera.game_object_id.valid() ||
-        !render_data.directional_light.game_object_id.valid()) {
-        return;
-    }
+    glm::vec3 light_direction(0.0f, -1.0f, 0.0f);
+    glm::vec3 light_color(0.0f);
     const SceneDirectionalLightRenderData& directional_light =
         render_data.directional_light;
-    glm::vec3 light_direction = glm::normalize(
-        directional_light.transform.rotation * glm::vec3(0.0f, 0.0f, -1.0f));
-    glm::vec3 light_color = directional_light.color * directional_light.intensity;
+    if (directional_light.game_object_id.valid() && directional_light.active) {
+        light_direction = glm::normalize(
+            directional_light.transform.rotation *
+            glm::vec3(0.0f, 0.0f, -1.0f));
+        light_color = directional_light.color * directional_light.intensity;
+    }
 
     VkExtent2D scene_extent = offscreen_render_target_.extent();
     float scene_aspect_ratio =
@@ -3758,14 +3815,17 @@ void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
     float game_aspect_ratio =
         static_cast<float>(game_extent.width) / static_cast<float>(game_extent.height);
 
-    const SceneCameraRenderData& game_camera =
-        render_data.camera;
-    UniformBufferObject game_ubo{};
-    game_ubo.view = game_camera.view_matrix();
-    game_ubo.projection = game_camera.projection_matrix(game_aspect_ratio);
-    game_ubo.light_direction = glm::vec4(light_direction, 0.0f);
-    game_ubo.light_color = glm::vec4(light_color, 1.0f);
-    std::memcpy(game_uniform_buffers_mapped_[image_index], &game_ubo, sizeof(game_ubo));
+    if (render_data.camera.game_object_id.valid()) {
+        const SceneCameraRenderData& game_camera = render_data.camera;
+        UniformBufferObject game_ubo{};
+        game_ubo.view = game_camera.view_matrix();
+        game_ubo.projection = game_camera.projection_matrix(game_aspect_ratio);
+        game_ubo.light_direction = glm::vec4(light_direction, 0.0f);
+        game_ubo.light_color = glm::vec4(light_color, 1.0f);
+        std::memcpy(
+            game_uniform_buffers_mapped_[image_index], &game_ubo,
+            sizeof(game_ubo));
+    }
 }
 
 void VulkanRenderer::create_camera_uniform_buffers(
@@ -4079,7 +4139,7 @@ void VulkanRenderer::record_scene_objects_pass(
     bool scene_view,
     bool draw_editor_grid) {
     const SceneRenderData& render_data = scene_.extract_render_data();
-    if (!render_data.camera.game_object_id.valid()) return;
+    if (!scene_view && !render_data.camera.game_object_id.valid()) return;
     if (scene_view) scene_frame_rendered_ = true;
     const float aspect =
         static_cast<float>(render_target.extent().width) /

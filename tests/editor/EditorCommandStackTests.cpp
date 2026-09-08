@@ -1,6 +1,7 @@
 #include "../../src/editor/EditorCommandStack.h"
 #include "../../src/editor/EditorTransaction.h"
 
+#include <array>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -53,15 +54,21 @@ public:
         EditorCommandMergeSource source = EditorCommandMergeSource::Discrete,
         bool allow_merge = true,
         EditorCommandStatus failure_status = EditorCommandStatus::TargetMissing,
-        std::size_t snapshot_bytes = 128)
+        std::size_t snapshot_bytes = 128,
+        std::shared_ptr<int> destruction_count = {})
         : target_id_(std::move(target_id)), before_(before), after_(after),
           fail_execute_(fail_execute), fail_undo_(fail_undo), fail_redo_(fail_redo),
           property_id_(property_id), source_(source), allow_merge_(allow_merge),
-          failure_status_(failure_status), snapshot_bytes_(snapshot_bytes) {
+          failure_status_(failure_status), snapshot_bytes_(snapshot_bytes),
+          destruction_count_(std::move(destruction_count)) {
         metadata_.name = std::move(name);
         metadata_.target_scene_id = std::move(scene_id);
         metadata_.merge_key = std::move(merge_key);
         metadata_.timestamp = timestamp;
+    }
+
+    ~SetValueCommand() override {
+        if (destruction_count_) ++*destruction_count_;
     }
 
     const EditorCommandMetadata& metadata() const noexcept override {
@@ -131,6 +138,7 @@ private:
     bool allow_merge_ = true;
     EditorCommandStatus failure_status_ = EditorCommandStatus::TargetMissing;
     std::size_t snapshot_bytes_ = 128;
+    std::shared_ptr<int> destruction_count_;
 };
 
 std::unique_ptr<IEditorCommand> command(
@@ -144,6 +152,42 @@ std::unique_ptr<IEditorCommand> command(
 int main() {
     using namespace nexus::editor;
     bool passed = true;
+
+    const std::array<EditorCommandStatus, 12> unified_statuses{
+        EditorCommandStatus::Success,
+        EditorCommandStatus::NoChange,
+        EditorCommandStatus::TargetMissing,
+        EditorCommandStatus::ComponentMissing,
+        EditorCommandStatus::AssetMissing,
+        EditorCommandStatus::SceneMismatch,
+        EditorCommandStatus::ProjectMismatch,
+        EditorCommandStatus::InvalidSnapshot,
+        EditorCommandStatus::InvalidProperty,
+        EditorCommandStatus::AsyncResultExpired,
+        EditorCommandStatus::Cancelled,
+        EditorCommandStatus::InternalError};
+    for (EditorCommandStatus status : unified_statuses) {
+        passed &= require(
+            std::string(editor_command_status_name(status)).empty() == false,
+            "Unified command status has no stable diagnostic name");
+    }
+    auto invariant_result = EditorCommandResult::failed(
+        "invariant diagnostic", EditorCommandStatus::InvalidProperty);
+    invariant_result.attach_context(
+        "Invariant Command", {"project-a", "scene-a", 1}, "object-a");
+    passed &= require(
+        invariant_result.command_name == "Invariant Command" &&
+        invariant_result.scope.valid() &&
+        invariant_result.target_id == "object-a" &&
+        invariant_result.diagnostic == "invariant diagnostic",
+        "Unified failure result lost command diagnostic context");
+    auto cancelled_result = EditorCommandResult::cancelled("user cancelled");
+    cancelled_result.attach_context(
+        "Cancelled Command", {"project-a", "scene-a", 1}, "object-a");
+    passed &= require(cancelled_result.success &&
+        cancelled_result.status() == EditorCommandStatus::Cancelled &&
+        cancelled_result.diagnostic == "user cancelled",
+        "Cancelled result did not preserve unified status or diagnostic");
     TestResolver resolver;
     EditorCommandContext scene_a{"project-a", "scene-a", 1, &resolver};
     EditorCommandContext scene_b{"project-a", "scene-b", 1, &resolver};
@@ -183,6 +227,28 @@ int main() {
     passed &= require(stack.execute(command("Replacement", "scene-a", "object-a", 1, 7), scene_a).success,
         "Replacement command failed");
     passed &= require(!stack.can_redo(), "New command did not clear Redo history");
+
+    // Clearing Redo must destroy the retained command and release snapshots
+    // immediately, rather than waiting for stack shutdown.
+    auto redo_snapshot_releases = std::make_shared<int>(0);
+    EditorCommandStack redo_lifetime(8);
+    redo_lifetime.set_scope("project-a", "scene-a");
+    passed &= require(redo_lifetime.execute(
+        std::make_unique<SetValueCommand>(
+            "Snapshot Owner", "scene-a", "snapshot-owner", 0, 1, "",
+            false, false, false, EditorCommandClock::now(), 0,
+            EditorCommandMergeSource::Discrete, true,
+            EditorCommandStatus::TargetMissing, 4096,
+            redo_snapshot_releases), scene_a).success &&
+        redo_lifetime.undo(scene_a).success &&
+        redo_lifetime.statistics().redo_count == 1 &&
+        redo_lifetime.statistics().snapshot_bytes == 4096,
+        "Redo snapshot lifetime fixture failed");
+    passed &= require(redo_lifetime.execute(command(
+        "New Branch", "scene-a", "new-branch", 0, 1), scene_a).success &&
+        *redo_snapshot_releases == 1 && !redo_lifetime.can_redo() &&
+        redo_lifetime.statistics().snapshot_bytes == 128,
+        "Clearing Redo did not immediately release its snapshot");
 
     // Matching merge keys inside the merge window collapse into one entry.
     const auto merge_time = EditorCommandClock::now();
@@ -439,6 +505,21 @@ int main() {
         generation_two.scene_generation, &resolver};
     passed &= require(!scoped.undo(reloaded_context).success && !scoped.can_undo(),
         "Reloaded Scene mismatch did not clear old history");
+
+    EditorCommandStack project_mismatch(8);
+    project_mismatch.set_scope(generation_one);
+    passed &= require(project_mismatch.execute(command(
+        "Project Scoped", generation_one.scene_identity.c_str(),
+        "project-target", 0, 1), scoped_context).success,
+        "Project mismatch fixture failed");
+    EditorCommandContext another_project{
+        "project-b", generation_one.scene_identity,
+        generation_one.scene_generation, &resolver};
+    passed &= require(
+        project_mismatch.undo(another_project).status() ==
+            EditorCommandStatus::ProjectMismatch &&
+        !project_mismatch.can_undo() && !project_mismatch.can_redo(),
+        "ProjectMismatch did not reject execution and clear history");
     scoped.set_scope(generation_two);
     passed &= require(!scoped.can_undo() &&
         scoped.current_command_scope() == generation_two,

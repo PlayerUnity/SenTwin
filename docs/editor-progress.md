@@ -292,7 +292,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 ## 5. 规划功能
 
 - 完整 Play Mode 和运行时状态隔离。
-- 通用 Add Component。
+- 未登记的自定义 Component、Descriptor 创建参数 UI 和批量 Add/Remove。
 - Undo/Redo 已支持 Transform、Name、Active、创建 GameObject 和删除完整 GameObject 子树。删除命令恢复稳定 ID、原父级/兄弟顺序与安全选择，并覆盖 Missing Asset、Model RuntimeDetached、异步恢复和历史内存预算。剩余命令为复制、Reparent、组件属性和资源引用。
 - Scene GameObject 删除不会删除磁盘 Model、`.meta` 或 Artifact；Project Asset 删除仍不进入 Scene Undo History。
 - Prefab。
@@ -321,17 +321,17 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 ## 6. 推荐开发顺序
 
-当前步骤中的基础模块已经存在。近期以 `current-roadmap.md` 为唯一短期优先级入口，接下来先完成 Editor 命令化，再做资源回归和 Renderer 收敛：
+当前步骤中的基础模块和通用 Component Add/Remove 闭环已经存在。近期以 `current-roadmap.md` 为唯一短期优先级入口：
 
 ```text
-1. 建立通用 Component / Add Component 工作流
-   定义可添加性、依赖、互斥、创建参数和类型安全快照。
+1. 扩展 Component 工作流
+   增加多选批量编辑、Descriptor 创建参数 UI 和未来组件登记。
 
-2. 实现 Add/Remove Component 命令
-   接入 Inspector、Revision、保存恢复和统一 ChangeImpact 通知。
+2. 执行 Component 真实项目回归
+   覆盖复杂组合、Missing Asset、异步恢复和保存重启。
 
-3. 完成 Component 生命周期保护
-   覆盖对象/Scene/Project 失效、Missing Asset 和异步结果过期。
+3. 完善生命周期压力验证
+   覆盖对象/Scene/Project 失效、过期异步结果和 Shutdown。
 
 4. 继续执行真实资产与历史压力回归
    验证超大层级、长时间 Undo/Redo、预算淘汰和 Editor Shutdown。
@@ -522,10 +522,23 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
 释放；超预算单命令执行但不记录，并提示不可撤销。Failed、Cancelled、NoChange 不计入
 历史。Trace 记录 Undo/Redo/Merged/Dropped Count 和 Snapshot Bytes。
 
-按属性、结构、资源与生命周期三组完成回归；当前 CMake 注册 83 项测试，最近一次
-Debug `NexusEditor` 构建成功且全量 CTest 为 83/83。
+## Component Add/Remove 阶段完成（2026-09）
 
-下一阶段：通用 Component/Add Component 工作流，包括稳定组件身份、类型安全创建与
-删除快照、依赖/互斥校验、Add/Remove Component 命令、Inspector 入口、保存迁移和统一
-ChangeImpact 通知。当前不支持任意 Add Component、Remove Component Undo 或完整多选
-组件编辑。
+- 稳定 ComponentDescriptor、依赖/互斥/重复约束和类型安全 Snapshot 已完成；Transform
+  始终不可重复添加或删除。
+- Camera、DirectionalLight、MeshRenderer、Model 支持 Add、Remove、Undo、Redo；
+  Snapshot Bytes 计入历史，Failed/Cancelled/NoChange 不入历史。
+- Inspector Add Component 支持搜索、分类和不可用原因；标题菜单 Remove 只提交命令，
+  Undo/Redo 后 Drawer 从真实组件集合立即刷新。
+- Camera/Light Generation、活动选择、Scene/Game View、Picking 和无灯光回退已同步。
+- MeshRenderer RenderData、Bounds、Picking、Visibility、资源引用、Missing 与缓存生命周期
+  已同步。Model Remove 进入 RuntimeDetach，Undo 仅按 UUID 建立新异步实例请求。
+- 异步 Model CPU Load/GPU Upload 提交验证 Project、Scene、GameObject、Component/Property、
+  Asset UUID、Request Generation 和 Artifact Generation，旧结果返回 AsyncResultExpired。
+- Scene v5 保存真实多组件集合、持久属性和资源 UUID，不保存 Runtime/GPU 状态；重开后
+  稳定 ID、组件集合和 Missing UUID 保持一致。
+- Save 保留历史；Save As、Scene/Project 切换与 Shutdown 按 Scope 规则清理交互和历史。
+  命令析构不访问已释放的 Scene、Asset 或 Renderer。
+
+当前 CMake 注册 89 项测试，最近一次 Debug `NexusEditor` 构建及全量 CTest 为 89/89。
+下一阶段保留完整多选组件编辑、Prefab、组件创建参数 UI，以及真实 GPU/超大模型压力回归。

@@ -28,7 +28,12 @@ EditorCommandStack::EditorCommandStack(
 EditorCommandResult EditorCommandStack::execute(
     std::unique_ptr<IEditorCommand> command,
     EditorCommandContext& context) {
-    if (!command) return EditorCommandResult::failed("Editor command is null");
+    if (!command) {
+        auto result = EditorCommandResult::failed("Editor command is null");
+        result.attach_context(
+            "EditorCommandStack::Execute", context.command_scope(), {});
+        return apply_result_policy(std::move(result), context, "Execute");
+    }
     command->bind_command_scope(context.command_scope());
     const auto finish = [&](EditorCommandResult result) {
         return apply_result_policy(
@@ -58,7 +63,12 @@ EditorCommandResult EditorCommandStack::execute(
 }
 
 EditorCommandResult EditorCommandStack::undo(EditorCommandContext& context) {
-    if (!can_undo()) return EditorCommandResult::failed("No command to undo");
+    if (!can_undo()) {
+        auto result = EditorCommandResult::no_change("No command to undo");
+        result.attach_context(
+            "EditorCommandStack::Undo", context.command_scope(), {});
+        return apply_result_policy(std::move(result), context, "Undo");
+    }
     IEditorCommand& command = *undo_history_.back();
     const auto finish = [&](EditorCommandResult result) {
         return apply_result_policy(
@@ -94,7 +104,12 @@ EditorCommandResult EditorCommandStack::undo(EditorCommandContext& context) {
 }
 
 EditorCommandResult EditorCommandStack::redo(EditorCommandContext& context) {
-    if (!can_redo()) return EditorCommandResult::failed("No command to redo");
+    if (!can_redo()) {
+        auto result = EditorCommandResult::no_change("No command to redo");
+        result.attach_context(
+            "EditorCommandStack::Redo", context.command_scope(), {});
+        return apply_result_policy(std::move(result), context, "Redo");
+    }
     IEditorCommand& command = *redo_history_.back();
     const auto finish = [&](EditorCommandResult result) {
         return apply_result_policy(
@@ -132,7 +147,12 @@ EditorCommandResult EditorCommandStack::redo(EditorCommandContext& context) {
 
 EditorCommandResult EditorCommandStack::skip_next_undo(
     EditorCommandContext& context) {
-    if (!can_undo()) return EditorCommandResult::failed("No command to skip");
+    if (!can_undo()) {
+        auto result = EditorCommandResult::no_change("No command to skip");
+        result.attach_context(
+            "EditorCommandStack::SkipUndo", context.command_scope(), {});
+        return apply_result_policy(std::move(result), context, "SkipUndo");
+    }
     if (auto validation = validate(*undo_history_.back(), context);
         !validation.success) {
         return apply_result_policy(
@@ -150,7 +170,12 @@ EditorCommandResult EditorCommandStack::skip_next_undo(
 
 EditorCommandResult EditorCommandStack::skip_next_redo(
     EditorCommandContext& context) {
-    if (!can_redo()) return EditorCommandResult::failed("No command to skip");
+    if (!can_redo()) {
+        auto result = EditorCommandResult::no_change("No command to skip");
+        result.attach_context(
+            "EditorCommandStack::SkipRedo", context.command_scope(), {});
+        return apply_result_policy(std::move(result), context, "SkipRedo");
+    }
     if (auto validation = validate(*redo_history_.back(), context);
         !validation.success) {
         return apply_result_policy(
@@ -191,6 +216,9 @@ EditorCommandResult EditorCommandStack::apply_result_policy(
         break;
     }
     if (context.target_resolver) {
+        context.target_resolver->trace_editor_command_result_policy(
+            operation, result, undo_history_.size(), redo_history_.size(),
+            history_memory_bytes(), dangerous_operations_blocked_);
         context.target_resolver->report_editor_command_result(
             operation, result);
         result.reported = true;

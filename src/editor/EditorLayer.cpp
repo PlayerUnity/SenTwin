@@ -40,6 +40,35 @@ namespace {
 
 std::atomic<uint64_t> next_scene_document_identity{1};
 
+nexus::editor::EditorCommandResult component_mutation_command_result(
+    const nexus::scene::SceneComponentMutationResult& result) {
+    using MutationStatus = nexus::scene::SceneComponentMutationStatus;
+    using CommandStatus = nexus::editor::EditorCommandStatus;
+    switch (result.status) {
+    case MutationStatus::Success:
+        return nexus::editor::EditorCommandResult::ok(result.diagnostic);
+    case MutationStatus::NoChange:
+        return nexus::editor::EditorCommandResult::no_change(result.diagnostic);
+    case MutationStatus::TargetMissing:
+        return nexus::editor::EditorCommandResult::failed(
+            result.diagnostic, CommandStatus::TargetMissing);
+    case MutationStatus::ComponentMissing:
+        return nexus::editor::EditorCommandResult::failed(
+            result.diagnostic, CommandStatus::ComponentMissing);
+    case MutationStatus::InvalidComponent:
+        return nexus::editor::EditorCommandResult::failed(
+            result.diagnostic, CommandStatus::InvalidProperty);
+    case MutationStatus::InvalidSnapshot:
+        return nexus::editor::EditorCommandResult::failed(
+            result.diagnostic, CommandStatus::InvalidSnapshot);
+    case MutationStatus::InternalError:
+        return nexus::editor::EditorCommandResult::failed(
+            result.diagnostic, CommandStatus::InternalError);
+    }
+    return nexus::editor::EditorCommandResult::failed(
+        "Unknown Scene component mutation result", CommandStatus::InternalError);
+}
+
 float main_toolbar_height() { return EditorTheme::metrics().menu_toolbar_height; }
 
 std::filesystem::path path_from_utf8(std::string_view value) {
@@ -483,6 +512,10 @@ void EditorLayer::reset_command_scope() {
     hierarchy_reparent_request_.reset();
     hierarchy_force_open_ids_.clear();
     hierarchy_drag_scene_generation_ = 0;
+    inspector_remove_component_request_.reset();
+    inspector_add_component_popup_open_ = false;
+    inspector_add_component_object_id_ = {};
+    inspector_component_search_.fill('\0');
     renaming_game_object_id_ = {};
     hierarchy_rename_buffer_.fill('\0');
     hierarchy_rename_focus_requested_ = false;
@@ -562,6 +595,22 @@ void EditorLayer::report_editor_command_result(
         result.command_name.empty() ? "Editor command" : result.command_name,
         operation ? operation : "operation", status,
         result.error.empty() ? result.diagnostic : result.error);
+}
+
+void EditorLayer::trace_editor_command_result_policy(
+    const char* operation,
+    const nexus::editor::EditorCommandResult& result,
+    std::size_t undo_count,
+    std::size_t redo_count,
+    std::size_t snapshot_bytes,
+    bool dangerous_operations_blocked) const {
+    NEXUS_TRACE(
+        "EditorCommandPolicy Operation='{}' Status='{}' UndoCount={} "
+        "RedoCount={} SnapshotBytes={} DangerousBlocked={}",
+        operation ? operation : "Unknown",
+        nexus::editor::editor_command_status_name(result.status()),
+        undo_count, redo_count, snapshot_bytes,
+        dangerous_operations_blocked);
 }
 
 void EditorLayer::trace_editor_edit_session(const char* event) const {
@@ -734,6 +783,86 @@ nexus::editor::EditorCommandResult EditorLayer::write_component_property(
     else if (result.error_code == AccessError::ComponentMissing)
         category = CommandError::ComponentMissing;
     return nexus::editor::EditorCommandResult::failed(result.error, category);
+}
+
+nexus::editor::EditorCommandResult EditorLayer::add_component_for_command(
+    const GameObjectId& object_id,
+    ComponentType component_type,
+    nexus::scene::ComponentSnapshot& created_snapshot) {
+    using namespace nexus::editor;
+    if (!scene_)
+        return EditorCommandResult::failed(
+            "Scene is unavailable", EditorCommandStatus::SceneMismatch);
+    auto added = scene_->add_component(object_id, component_type);
+    if (!added.success()) return component_mutation_command_result(added);
+    GameObject* object = scene_->game_object(object_id);
+    Component* component = object ? object->component(component_type) : nullptr;
+    std::string capture_error;
+    auto captured = component
+        ? nexus::scene::capture_component_snapshot(*component, &capture_error)
+        : std::nullopt;
+    if (!captured) {
+        const auto rollback = scene_->remove_component(object_id, component_type);
+        return EditorCommandResult::failed(
+            rollback.success()
+                ? (capture_error.empty()
+                    ? "Added component could not be captured; addition was rolled back"
+                    : capture_error + "; addition was rolled back")
+                : "Added component capture and rollback both failed",
+            EditorCommandStatus::InternalError);
+    }
+    created_snapshot = std::move(*captured);
+    return EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::capture_component_for_command(
+    const GameObjectId& object_id,
+    ComponentType component_type,
+    nexus::scene::ComponentSnapshot& snapshot) const {
+    using namespace nexus::editor;
+    if (!scene_)
+        return EditorCommandResult::failed(
+            "Scene is unavailable", EditorCommandStatus::SceneMismatch);
+    const GameObject* object = scene_->game_object(object_id);
+    if (!object)
+        return EditorCommandResult::failed(
+            "Target GameObject does not exist",
+            EditorCommandStatus::TargetMissing);
+    const Component* component = object->component(component_type);
+    if (!component)
+        return EditorCommandResult::failed(
+            "Component does not exist on the target GameObject",
+            EditorCommandStatus::ComponentMissing);
+    std::string error;
+    auto captured = nexus::scene::capture_component_snapshot(*component, &error);
+    if (!captured)
+        return EditorCommandResult::failed(
+            error.empty() ? "Component snapshot capture failed" : error,
+            EditorCommandStatus::InvalidSnapshot);
+    snapshot = std::move(*captured);
+    return EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::remove_component_for_command(
+    const GameObjectId& object_id,
+    ComponentType component_type) {
+    if (!scene_)
+        return nexus::editor::EditorCommandResult::failed(
+            "Scene is unavailable",
+            nexus::editor::EditorCommandStatus::SceneMismatch);
+    return component_mutation_command_result(
+        scene_->remove_component(object_id, component_type));
+}
+
+nexus::editor::EditorCommandResult EditorLayer::restore_component_for_command(
+    const GameObjectId& object_id,
+    const nexus::scene::ComponentSnapshot& snapshot) {
+    if (!scene_)
+        return nexus::editor::EditorCommandResult::failed(
+            "Scene is unavailable",
+            nexus::editor::EditorCommandStatus::SceneMismatch);
+    return component_mutation_command_result(
+        scene_->restore_component(object_id, snapshot));
 }
 
 nexus::editor::EditorCommandResult EditorLayer::validate_material_reference(
@@ -1614,7 +1743,8 @@ void EditorLayer::process_scene_shortcuts() {
     const bool text_session_active = edit_session_.active() &&
         edit_session_.descriptor().before_value.type() == typeid(std::string);
     if (!nexus::editor::should_route_scene_shortcuts(
-            io.KeyCtrl, io.WantTextInput, text_session_active)) return;
+            io.KeyCtrl, io.WantTextInput, text_session_active,
+            inspector_add_component_popup_open_)) return;
 
     if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
         if (io.KeyShift)
@@ -2872,6 +3002,134 @@ void EditorLayer::draw_game_object_header(GameObject& object) {
         object, before_frame, inspector_name_buffer_.data(), name_changed);
 }
 
+bool EditorLayer::draw_component_header(
+    GameObject& object,
+    ComponentType component_type,
+    const char* label,
+    bool default_open) {
+    std::vector<ComponentType> existing;
+    for (const auto& descriptor : nexus::editor::component_descriptors())
+        if (object.has_component(descriptor.component_type))
+            existing.push_back(descriptor.component_type);
+    const auto removable = nexus::editor::can_remove_component(
+        existing, component_type);
+
+    ImGui::PushID(static_cast<int>(component_type));
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_AllowOverlap;
+    if (default_open) flags |= ImGuiTreeNodeFlags_DefaultOpen;
+    const bool expanded = ImGui::CollapsingHeader(label, flags);
+    const float button_width = ImGui::CalcTextSize("...").x +
+        ImGui::GetStyle().FramePadding.x * 2.0f;
+    ImGui::SameLine(std::max(
+        ImGui::GetCursorPosX(),
+        ImGui::GetWindowContentRegionMax().x - button_width));
+    if (ImGui::SmallButton("...")) ImGui::OpenPopup("ComponentTitleMenu");
+    if (ImGui::BeginPopup("ComponentTitleMenu")) {
+        const bool can_remove = removable.allowed();
+        if (ImGui::MenuItem("Remove Component", nullptr, false, can_remove)) {
+            inspector_remove_component_request_ = component_type;
+            ImGui::CloseCurrentPopup();
+        }
+        if (!can_remove && ImGui::IsItemHovered(
+                ImGuiHoveredFlags_AllowWhenDisabled)) {
+            const std::string reason =
+                nexus::editor::component_constraint_reason(removable);
+            ImGui::SetTooltip("%s", reason.c_str());
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return expanded &&
+        inspector_remove_component_request_ != component_type;
+}
+
+void EditorLayer::draw_add_component_popup(GameObject& object) {
+    ImGui::Spacing();
+    ImGui::Separator();
+    if (ImGui::Button("Add Component", ImVec2(-1.0f, 0.0f))) {
+        auto context = command_context();
+        finish_active_edit_session_before_begin(context);
+        inspector_component_search_.fill('\0');
+        inspector_add_component_object_id_ = object.id();
+        inspector_add_component_popup_open_ = true;
+        ImGui::OpenPopup("AddComponentPopup");
+    }
+
+    if (!ImGui::BeginPopup("AddComponentPopup")) {
+        inspector_add_component_popup_open_ = false;
+        inspector_add_component_object_id_ = {};
+        return;
+    }
+    if (inspector_add_component_object_id_ != object.id() || !scene_) {
+        ImGui::CloseCurrentPopup();
+        inspector_add_component_popup_open_ = false;
+        inspector_add_component_object_id_ = {};
+        ImGui::EndPopup();
+        return;
+    }
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(EditorTheme::px(320.0f));
+    ImGui::InputTextWithHint(
+        "##ComponentSearch", "Search components...",
+        inspector_component_search_.data(), inspector_component_search_.size());
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ImGui::CloseCurrentPopup();
+        inspector_add_component_popup_open_ = false;
+        inspector_add_component_object_id_ = {};
+        ImGui::EndPopup();
+        return;
+    }
+
+    std::vector<ComponentType> existing;
+    for (const auto& descriptor : nexus::editor::component_descriptors())
+        if (object.has_component(descriptor.component_type))
+            existing.push_back(descriptor.component_type);
+    const auto entries = nexus::editor::build_inspector_component_menu(
+        existing, inspector_component_search_.data());
+    std::string_view category;
+    for (const auto& entry : entries) {
+        if (!entry.descriptor) continue;
+        if (entry.descriptor->category != category) {
+            category = entry.descriptor->category;
+            ImGui::SeparatorText(std::string(category).c_str());
+        }
+        std::string label(entry.descriptor->display_name);
+        if (!entry.enabled())
+            label += " (" + entry.unavailable_reason + ")";
+        if (ImGui::MenuItem(label.c_str(), nullptr, false, entry.enabled())) {
+            auto context = command_context();
+            const auto result = command_stack_.execute(
+                std::make_unique<nexus::editor::AddComponentCommand>(
+                    context.project_id, context.scene_id,
+                    context.scene_generation, object.id(),
+                    entry.descriptor->component_type),
+                context);
+            if (!result.success && !result.reported)
+                NEXUS_ERROR("Add Component failed: {}", result.error);
+            ImGui::CloseCurrentPopup();
+            inspector_add_component_popup_open_ = false;
+            inspector_add_component_object_id_ = {};
+            break;
+        }
+    }
+    ImGui::EndPopup();
+}
+
+void EditorLayer::submit_inspector_component_commands(GameObject& object) {
+    if (!inspector_remove_component_request_) return;
+    const ComponentType type = *inspector_remove_component_request_;
+    inspector_remove_component_request_.reset();
+    auto context = command_context();
+    finish_active_edit_session_before_begin(context);
+    const auto result = command_stack_.execute(
+        std::make_unique<nexus::editor::RemoveComponentCommand>(
+            context.project_id, context.scene_id, context.scene_generation,
+            object.id(), type),
+        context);
+    if (!result.success && !result.reported)
+        NEXUS_ERROR("Remove Component failed: {}", result.error);
+}
+
 void EditorLayer::set_game_object_active_with_command(
     GameObject& object,
     bool active) {
@@ -2986,8 +3244,8 @@ void EditorLayer::process_inspector_name_item(
 void EditorLayer::draw_transform_component(
     GameObject& object,
     TransformComponent& component) {
-    if (!ImGui::CollapsingHeader(
-            "Transform", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!draw_component_header(
+            object, ComponentType::Transform, "Transform"))
         return;
 
     const Transform before_frame =
@@ -3220,8 +3478,8 @@ void EditorLayer::reset_selected_transform(GameObject& object) {
 void EditorLayer::draw_model_component(
     GameObject& object,
     ModelComponent& component) {
-    if (!ImGui::CollapsingHeader(
-            "ModelComponent", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!draw_component_header(
+            object, ComponentType::Model, "ModelComponent"))
         return;
     ImGui::TextDisabled(
         "ModelRef: %s",
@@ -3383,8 +3641,8 @@ void EditorLayer::draw_mesh_renderer_component(
     GameObject& object,
     MeshRendererComponent& component) {
     (void)component;
-    if (!ImGui::CollapsingHeader(
-            "MeshRendererComponent", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!draw_component_header(
+            object, ComponentType::MeshRenderer, "MeshRendererComponent"))
         return;
     ImGui::TextDisabled(
         "MeshRef: %s",
@@ -3558,8 +3816,8 @@ void EditorLayer::draw_camera_component(
     GameObject& object,
     CameraComponent& component) {
     (void)object;
-    if (!ImGui::CollapsingHeader(
-            "CameraComponent", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!draw_component_header(
+            object, ComponentType::Camera, "CameraComponent"))
         return;
     nexus::editor::CameraDrawerData data =
         nexus::editor::camera_drawer_data(component);
@@ -3595,8 +3853,9 @@ void EditorLayer::draw_directional_light_component(
     GameObject& object,
     DirectionalLightComponent& component) {
     (void)object;
-    if (!ImGui::CollapsingHeader(
-            "DirectionalLightComponent", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!draw_component_header(
+            object, ComponentType::DirectionalLight,
+            "DirectionalLightComponent"))
         return;
     nexus::editor::DirectionalLightDrawerData data =
         nexus::editor::directional_light_drawer_data(component);
@@ -3851,8 +4110,9 @@ void EditorLayer::draw_inspector() {
     if (ModelComponent* model =
             component_object->component<ModelComponent>()) {
         draw_model_component(*component_object, *model);
-    } else if (MeshRendererComponent* renderer =
-                   component_object->component<MeshRendererComponent>()) {
+    }
+    if (MeshRendererComponent* renderer =
+            component_object->component<MeshRendererComponent>()) {
         draw_mesh_renderer_component(
             *component_object, *renderer);
     }
@@ -3862,6 +4122,8 @@ void EditorLayer::draw_inspector() {
     if (DirectionalLightComponent* light =
             component_object->component<DirectionalLightComponent>())
         draw_directional_light_component(*component_object, *light);
+    draw_add_component_popup(*component_object);
+    submit_inspector_component_commands(*component_object);
     ImGui::End();
     return;
 

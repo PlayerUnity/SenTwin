@@ -50,13 +50,13 @@ Hub 本地项目管理和本地多 Editor 版本管理已经达到 MVP 水平；
 
 按以下顺序推进，完成一项后再进入下一项：
 
-1. **建立通用 Component / Add Component 工作流**
-   - 定义可添加性、依赖、互斥和类型安全创建参数。
-   - 实现 Add/Remove Component Command、快照与保存恢复。
+1. **扩展已完成的通用 Component 工作流**
+   - 增加多选批量 Add/Remove、Descriptor 创建参数 UI 和未来组件登记。
+   - 保持现有快照、命令、保存恢复与生命周期约束。
 
-2. **完成 Component 生命周期接入**
-   - 接入 Inspector、Revision、ChangeImpact、Selection 和渲染通知。
-   - 对象/Scene/Project 失效及 Missing/异步结果必须安全拒绝。
+2. **强化 Component 生命周期压力验证**
+   - 验证 Inspector、Revision、Selection、渲染通知和保存重启。
+   - 持续覆盖对象/Scene/Project 失效及 Missing/异步结果安全拒绝。
 
 3. **执行真实项目压力回归**
    - 超大层级、真实 Model、长时间 Undo/Redo 和历史预算压力。
@@ -84,7 +84,7 @@ Hub 本地项目管理和本地多 Editor 版本管理已经达到 MVP 水平；
 - 完整 Editor Version Manager 在线服务；当前仅为本地版本管理 MVP。
 - 脚本语言、脚本热重载和用户运行时代码体系。
 - Prefab、完整 Play Mode、动画系统和 GPU Skinning。
-- 任意 Add Component 与完整多选编辑。
+- 未登记的自定义 Component、批量 Add/Remove 与完整多选编辑。
 - BC 离线纹理压缩和任意数量 UV Set，除非真实数字孪生资产明确需要。
 - Mesh Shader 专用路径；必须继续保留普通 Indexed Draw 兼容路径。
 
@@ -185,18 +185,25 @@ Parent 丢失策略：Delete/Duplicate 快照恢复到 Scene Root 并报告降�
 严格拒绝，不改变当前层级。Scene/Project 切换清空历史，Save 保留历史，Save As 更换
 Scope 后清空历史。
 
-### 下一里程碑：通用 Component / Add Component
+### 已完成里程碑：通用 Component / Add Component
 
-1. 定义稳定 Component 类型、可添加性、依赖和互斥描述。
-2. 建立类型安全、无裸指针的 Component 创建参数和组件快照。
-3. 实现 `AddComponentCommand` 与 `RemoveComponentCommand`，支持 Undo/Redo。
-4. Inspector 与 Hierarchy 只提交命令，不直接修改组件容器。
-5. 接入 Scene Revision、保存迁移、Selection、Bounds、RenderProxy、Picking 与
-   ChangeImpact 通知。
-6. 处理对象/组件/Scene/Project 失效、Missing Asset 和异步结果过期。
-7. 增加 Camera、Light、Model、MeshRenderer 的添加/删除、Undo/Redo、保存重启和
-   生命周期回归。
+1. 稳定 Component 描述、可添加性、依赖、互斥和 Transform 必需约束已完成。
+2. 类型安全、无裸指针的 ComponentSnapshot 及内存估算已完成。
+3. AddComponentCommand、RemoveComponentCommand 和 Scene 原子 API 已完成。
+4. Inspector 搜索/分类 Add 菜单与标题 Remove 菜单只提交命令。
+5. Camera、Light、MeshRenderer、Model 的 Revision、RenderData、Picking、Bounds、
+   RuntimeDetach、Missing Asset 和异步生命周期已接入。
+6. Scene v5 保存真实组件集合、持久属性与 UUID；Save/Open、Save As、Scene/Project
+   切换和 Shutdown 生命周期已收敛。
+7. Debug 构建与当前全量 89 项 CTest 已通过。
 
-当前已知限制：尚无任意 Add/Remove Component、完整多选组件编辑和 Prefab；Camera
-Projection/Orthographic 以及组件级 Cast/Receive Shadow、Double Sided 尚未由当前数据
-模型完整提供；自动化测试之外仍需真实 GPU、超大模型和长时间 Editor 压力验证。
+### 下一阶段
+
+- 完整多选组件编辑与批量 Add/Remove。
+- Descriptor 创建参数 UI 和未来通用 Add Component 扩展。
+- Prefab 与实例覆盖体系。
+- Camera Projection/Orthographic，以及 Renderer 真正支持后再登记阴影、Double Sided。
+- 真实 GPU、超大模型、长时间 Undo/Redo 与 Shutdown 压力回归。
+
+当前已知限制：历史不跨 Scene/Project；Save As 更换 Scope 后清空历史；尚无 Prefab、
+完整多选和任意创建参数 UI；自动化测试不能替代真实驱动/GPU 压力验证。

@@ -1,0 +1,99 @@
+#include "ComponentDescriptorRegistry.h"
+
+#include <algorithm>
+#include <array>
+
+namespace nexus::editor {
+namespace {
+
+constexpr std::array<ComponentType, 1> kRequiresTransform{
+    ComponentType::Transform};
+constexpr std::array<ComponentType, 0> kNoComponentTypes{};
+
+constexpr std::array<ComponentDescriptor, 5> kDescriptors{{
+    {ComponentType::Transform, ComponentStableTypeId::Transform,
+     "Transform", "Core", false, false, false,
+     kNoComponentTypes, kNoComponentTypes},
+    {ComponentType::Camera, ComponentStableTypeId::Camera,
+     "Camera", "Rendering", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::DirectionalLight, ComponentStableTypeId::DirectionalLight,
+     "Directional Light", "Lighting", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::MeshRenderer, ComponentStableTypeId::MeshRenderer,
+     "Mesh Renderer", "Rendering", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::Model, ComponentStableTypeId::Model,
+     "Model", "Rendering", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+}};
+
+bool contains(std::span<const ComponentType> components,
+              ComponentType type) noexcept {
+    return std::ranges::find(components, type) != components.end();
+}
+
+} // namespace
+
+const ComponentDescriptor* find_component_descriptor(
+    ComponentType type) noexcept {
+    const auto found = std::ranges::find(
+        kDescriptors, type, &ComponentDescriptor::component_type);
+    return found == kDescriptors.end() ? nullptr : &*found;
+}
+
+std::span<const ComponentDescriptor> component_descriptors() noexcept {
+    return kDescriptors;
+}
+
+ComponentConstraintResult can_add_component(
+    std::span<const ComponentType> existing_components,
+    ComponentType type) noexcept {
+    const ComponentDescriptor* descriptor = find_component_descriptor(type);
+    if (!descriptor) return {ComponentConstraintCode::NotRegistered, type};
+    if (!descriptor->addable) return {ComponentConstraintCode::NotAddable, type};
+    if (!descriptor->allow_multiple && contains(existing_components, type))
+        return {ComponentConstraintCode::AlreadyPresent, type};
+    for (ComponentType dependency : descriptor->dependencies) {
+        if (!contains(existing_components, dependency))
+            return {ComponentConstraintCode::MissingDependency, dependency};
+    }
+    for (ComponentType conflict : descriptor->conflicts) {
+        if (contains(existing_components, conflict))
+            return {ComponentConstraintCode::Conflict, conflict};
+    }
+    return {};
+}
+
+ComponentConstraintResult can_remove_component(
+    std::span<const ComponentType> existing_components,
+    ComponentType type) noexcept {
+    const ComponentDescriptor* descriptor = find_component_descriptor(type);
+    if (!descriptor) return {ComponentConstraintCode::NotRegistered, type};
+    if (!contains(existing_components, type))
+        return {ComponentConstraintCode::ComponentMissing, type};
+    if (!descriptor->removable)
+        return {ComponentConstraintCode::NotRemovable, type};
+    for (ComponentType existing : existing_components) {
+        const ComponentDescriptor* dependent = find_component_descriptor(existing);
+        if (!dependent) continue;
+        if (std::ranges::find(dependent->dependencies, type) !=
+            dependent->dependencies.end())
+            return {ComponentConstraintCode::RequiredByOther, existing};
+    }
+    return {};
+}
+
+std::vector<const ComponentDescriptor*> enumerate_addable_components(
+    std::span<const ComponentType> existing_components) {
+    std::vector<const ComponentDescriptor*> result;
+    result.reserve(kDescriptors.size());
+    for (const ComponentDescriptor& descriptor : kDescriptors) {
+        if (can_add_component(existing_components, descriptor.component_type)
+                .allowed())
+            result.push_back(&descriptor);
+    }
+    return result;
+}
+
+} // namespace nexus::editor

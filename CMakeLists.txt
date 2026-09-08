@@ -152,6 +152,12 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/GameObjectPropertyCommands.cpp
     src/editor/ComponentPropertyCommand.h
     src/editor/ComponentPropertyCommand.cpp
+    src/editor/AddComponentCommand.h
+    src/editor/AddComponentCommand.cpp
+    src/editor/RemoveComponentCommand.h
+    src/editor/RemoveComponentCommand.cpp
+    src/editor/InspectorComponentMenu.h
+    src/editor/InspectorComponentMenu.cpp
     src/editor/SetMaterialReferenceCommand.h
     src/editor/SetMaterialReferenceCommand.cpp
     src/editor/SetMeshReferenceCommand.h
@@ -250,6 +256,11 @@ set(NEXUS_SCENE_SOURCES
     src/scene/GameObjectId.h
     src/scene/GameObjectId.cpp
     src/scene/Component.h
+    src/scene/ComponentSnapshot.h
+    src/scene/ComponentSnapshot.cpp
+    src/scene/SceneComponentMutation.h
+    src/editor/ComponentDescriptorRegistry.h
+    src/editor/ComponentDescriptorRegistry.cpp
     src/scene/ComponentProperty.h
     src/scene/ComponentProperty.cpp
     src/scene/ComponentPropertyRegistry.h
@@ -1802,4 +1813,84 @@ if(BUILD_TESTING)
         nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
     add_test(NAME NexusComponentPropertyRegistryTests
         COMMAND NexusComponentPropertyRegistryTests)
+
+    add_executable(NexusComponentDescriptorRegistryTests
+        tests/editor/ComponentDescriptorRegistryTests.cpp
+        src/editor/ComponentDescriptorRegistry.cpp)
+    add_test(NAME NexusComponentDescriptorRegistryTests
+        COMMAND NexusComponentDescriptorRegistryTests)
+
+    add_executable(NexusInspectorComponentMenuTests
+        tests/editor/InspectorComponentMenuTests.cpp
+        src/editor/InspectorComponentMenu.cpp
+        src/editor/ComponentDescriptorRegistry.cpp)
+    add_test(NAME NexusInspectorComponentMenuTests
+        COMMAND NexusInspectorComponentMenuTests)
+
+    add_executable(NexusComponentSnapshotTests
+        tests/scene/ComponentSnapshotTests.cpp
+        src/scene/ComponentSnapshot.cpp
+        src/scene/CameraComponent.cpp
+        src/scene/DirectionalLightComponent.cpp
+        src/scene/MeshRendererComponent.cpp
+        src/scene/ModelComponent.cpp
+        src/scene/TransformComponent.cpp
+        src/scene/Transform.cpp)
+    target_link_libraries(NexusComponentSnapshotTests PRIVATE glm::glm)
+    add_test(NAME NexusComponentSnapshotTests COMMAND NexusComponentSnapshotTests)
+
+    add_executable(NexusSceneComponentMutationTests
+        tests/scene/SceneComponentMutationTests.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(
+        NexusSceneComponentMutationTests PRIVATE ${STB_INCLUDE_DIR})
+    target_link_libraries(
+        NexusSceneComponentMutationTests PRIVATE
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusSceneComponentMutationTests
+        COMMAND NexusSceneComponentMutationTests)
+
+    add_executable(NexusAddComponentCommandTests
+        tests/editor/AddComponentCommandTests.cpp
+        src/editor/AddComponentCommand.cpp
+        src/editor/EditorCommandStack.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/ComponentSnapshot.cpp
+        src/scene/CameraComponent.cpp
+        src/scene/DirectionalLightComponent.cpp
+        src/scene/MeshRendererComponent.cpp
+        src/scene/ModelComponent.cpp
+        src/scene/TransformComponent.cpp
+        src/scene/Transform.cpp)
+    target_link_libraries(NexusAddComponentCommandTests PRIVATE glm::glm)
+    add_test(NAME NexusAddComponentCommandTests
+        COMMAND NexusAddComponentCommandTests)
+
+    add_executable(NexusRemoveComponentCommandTests
+        tests/editor/RemoveComponentCommandTests.cpp
+        src/editor/RemoveComponentCommand.cpp
+        src/editor/EditorCommandStack.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/ComponentSnapshot.cpp
+        src/scene/CameraComponent.cpp
+        src/scene/DirectionalLightComponent.cpp
+        src/scene/MeshRendererComponent.cpp
+        src/scene/ModelComponent.cpp
+        src/scene/TransformComponent.cpp
+        src/scene/Transform.cpp)
+    target_link_libraries(NexusRemoveComponentCommandTests PRIVATE glm::glm)
+    add_test(NAME NexusRemoveComponentCommandTests
+        COMMAND NexusRemoveComponentCommandTests)
 endif()

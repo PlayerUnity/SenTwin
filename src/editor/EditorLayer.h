@@ -10,6 +10,9 @@
 #include "TransformCommand.h"
 #include "GameObjectPropertyCommands.h"
 #include "ComponentPropertyCommand.h"
+#include "AddComponentCommand.h"
+#include "RemoveComponentCommand.h"
+#include "InspectorComponentMenu.h"
 #include "SetMaterialReferenceCommand.h"
 #include "SetMeshReferenceCommand.h"
 #include "SetModelReferenceCommand.h"
@@ -54,6 +57,8 @@ class EditorLayer :
     private nexus::editor::ITransformCommandTargetResolver,
     private nexus::editor::IGameObjectPropertyCommandTargetResolver,
     private nexus::editor::IComponentPropertyCommandTargetResolver,
+    private nexus::editor::IAddComponentCommandTargetResolver,
+    private nexus::editor::IRemoveComponentCommandTargetResolver,
     private nexus::editor::ISetMaterialReferenceCommandTargetResolver,
     private nexus::editor::ISetMeshReferenceCommandTargetResolver,
     private nexus::editor::ISetModelReferenceCommandTargetResolver,
@@ -135,6 +140,13 @@ private:
     bool hierarchy_object_visible(const GameObjectId& id) const;
     void draw_inspector();
     void draw_game_object_header(GameObject& object);
+    bool draw_component_header(
+        GameObject& object,
+        ComponentType component_type,
+        const char* label,
+        bool default_open = true);
+    void draw_add_component_popup(GameObject& object);
+    void submit_inspector_component_commands(GameObject& object);
     void draw_transform_component(
         GameObject& object,
         TransformComponent& component);
@@ -201,6 +213,13 @@ private:
     void report_editor_command_result(
         const char* operation,
         const nexus::editor::EditorCommandResult& result) const override;
+    void trace_editor_command_result_policy(
+        const char* operation,
+        const nexus::editor::EditorCommandResult& result,
+        std::size_t undo_count,
+        std::size_t redo_count,
+        std::size_t snapshot_bytes,
+        bool dangerous_operations_blocked) const override;
     void trace_editor_edit_session(const char* event) const override;
     uint64_t current_scene_revision_state_id() const override;
     uint64_t record_scene_command_mutation() override;
@@ -228,6 +247,20 @@ private:
         ComponentType component_type,
         nexus::scene::ComponentPropertyId property_id,
         const nexus::scene::ComponentPropertyValue& value) override;
+    nexus::editor::EditorCommandResult add_component_for_command(
+        const GameObjectId& object_id,
+        ComponentType component_type,
+        nexus::scene::ComponentSnapshot& created_snapshot) override;
+    nexus::editor::EditorCommandResult capture_component_for_command(
+        const GameObjectId& object_id,
+        ComponentType component_type,
+        nexus::scene::ComponentSnapshot& snapshot) const override;
+    nexus::editor::EditorCommandResult remove_component_for_command(
+        const GameObjectId& object_id,
+        ComponentType component_type) override;
+    nexus::editor::EditorCommandResult restore_component_for_command(
+        const GameObjectId& object_id,
+        const nexus::scene::ComponentSnapshot& snapshot) override;
     nexus::editor::EditorCommandResult validate_material_reference(
         const GameObjectId& object_id,
         const nexus::scene::AssetReferenceSlot& slot,
@@ -485,6 +518,10 @@ private:
     nexus::scene::ComponentPropertyValue inspector_component_property_before_ =
         false;
     bool inspector_component_property_changed_ = false;
+    std::optional<ComponentType> inspector_remove_component_request_;
+    bool inspector_add_component_popup_open_ = false;
+    GameObjectId inspector_add_component_object_id_;
+    std::array<char, 96> inspector_component_search_{};
     bool edit_session_preview_active_ = false;
     bool edit_session_modified_before_ = false;
     std::string command_scene_identity_;

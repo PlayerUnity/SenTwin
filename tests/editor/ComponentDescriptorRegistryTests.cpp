@@ -1,0 +1,94 @@
+#include "../../src/editor/ComponentDescriptorRegistry.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <type_traits>
+
+namespace {
+bool require(bool condition, const char* message) {
+    if (!condition) std::cerr << message << '\n';
+    return condition;
+}
+bool contains(
+    const std::vector<const nexus::editor::ComponentDescriptor*>& values,
+    ComponentType type) {
+    return std::ranges::any_of(values, [type](const auto* descriptor) {
+        return descriptor && descriptor->component_type == type;
+    });
+}
+} // namespace
+
+int main() {
+    using namespace nexus::editor;
+    bool passed = true;
+    static_assert(!std::is_pointer_v<ComponentDescriptor>);
+    static_assert(static_cast<std::uint32_t>(
+        ComponentStableTypeId::Camera) == 0x00040001);
+
+    passed &= require(component_descriptors().size() == 5,
+        "Registry must contain only the five real first-batch components");
+    const ComponentDescriptor* camera =
+        find_component_descriptor(ComponentType::Camera);
+    passed &= require(camera && camera->display_name == "Camera" &&
+        camera->category == "Rendering" && camera->addable &&
+        camera->removable && !camera->allow_multiple,
+        "Camera descriptor metadata is invalid");
+    passed &= require(camera && camera->dependencies.size() == 1 &&
+        camera->dependencies.front() == ComponentType::Transform,
+        "Camera Transform dependency is missing");
+    passed &= require(find_component_descriptor(ComponentType::Script) == nullptr,
+        "Unimplemented Script component was registered");
+
+    const ComponentDescriptor* mesh =
+        find_component_descriptor(ComponentType::MeshRenderer);
+    const ComponentDescriptor* model =
+        find_component_descriptor(ComponentType::Model);
+    passed &= require(mesh && model && mesh->conflicts.empty() &&
+        model->conflicts.empty(),
+        "MeshRenderer and Model were incorrectly marked as conflicting");
+
+    constexpr std::array only_transform{ComponentType::Transform};
+    constexpr std::array transform_camera{
+        ComponentType::Transform, ComponentType::Camera};
+    passed &= require(can_add_component(
+        only_transform, ComponentType::Camera).allowed(),
+        "Camera was not addable with its Transform dependency");
+    passed &= require(can_add_component(
+        std::span<const ComponentType>{}, ComponentType::Camera).code ==
+            ComponentConstraintCode::MissingDependency,
+        "Missing Transform dependency was not rejected");
+    passed &= require(can_add_component(
+        only_transform, ComponentType::Transform).code ==
+            ComponentConstraintCode::NotAddable,
+        "Mandatory Transform was addable");
+    passed &= require(can_add_component(
+        transform_camera, ComponentType::Camera).code ==
+            ComponentConstraintCode::AlreadyPresent,
+        "Duplicate component was not rejected");
+    passed &= require(can_remove_component(
+        transform_camera, ComponentType::Transform).code ==
+            ComponentConstraintCode::NotRemovable,
+        "Mandatory Transform was removable");
+    passed &= require(can_remove_component(
+        transform_camera, ComponentType::Camera).allowed(),
+        "Existing Camera was not removable");
+    passed &= require(can_remove_component(
+        only_transform, ComponentType::Camera).code ==
+            ComponentConstraintCode::ComponentMissing,
+        "Missing component was not rejected");
+
+    const auto addable = enumerate_addable_components(transform_camera);
+    passed &= require(!contains(addable, ComponentType::Transform) &&
+        !contains(addable, ComponentType::Camera) &&
+        contains(addable, ComponentType::DirectionalLight) &&
+        contains(addable, ComponentType::MeshRenderer) &&
+        contains(addable, ComponentType::Model),
+        "Addable component enumeration is incorrect");
+    passed &= require(can_add_component(
+        only_transform, ComponentType::Script).code ==
+            ComponentConstraintCode::NotRegistered,
+        "Unknown descriptor was not rejected");
+    return passed ? 0 : 1;
+}

@@ -54,6 +54,9 @@ struct SceneDirectionalLightRenderData {
 
 struct SceneRenderData {
     uint64_t generation = 0;
+    uint64_t camera_generation = 0;
+    uint64_t lighting_generation = 0;
+    uint64_t mesh_renderer_generation = 0;
     SceneCameraRenderData camera;
     SceneDirectionalLightRenderData directional_light;
     std::vector<SceneMeshRenderData> mesh_renderers;

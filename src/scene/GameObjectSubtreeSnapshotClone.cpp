@@ -32,10 +32,14 @@ SnapshotResult validate_node(
         return SnapshotResult::failed(
             "Snapshot contains an empty GameObject name");
     std::unordered_set<std::size_t> component_types;
-    for (const ComponentSnapshot& component : node.components)
+    for (const ComponentSnapshot& component : node.components) {
         if (!component_types.insert(component.index()).second)
             return SnapshotResult::failed(
                 "Snapshot contains duplicate component types");
+        auto component_validation = validate_component_snapshot(component);
+        if (!component_validation.success)
+            return SnapshotResult::failed(component_validation.error);
+    }
     for (const auto& child : node.children) {
         auto result = validate_node(child, node.id, ids);
         if (!result.success) return result;

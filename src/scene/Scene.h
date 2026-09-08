@@ -13,6 +13,7 @@
 #include "ModelComponent.h"
 #include "MeshRendererComponent.h"
 #include "SceneRenderData.h"
+#include "SceneComponentMutation.h"
 #include "TransformComponent.h"
 #include "../VulkanCommon.h"
 
@@ -107,6 +108,13 @@ public:
     void queue_restored_model_runtime(const GameObjectId& root_id);
     GameObject* game_object(const GameObjectId& id);
     const GameObject* game_object(const GameObjectId& id) const;
+    nexus::scene::SceneComponentMutationResult add_component(
+        const GameObjectId& id, ComponentType type);
+    nexus::scene::SceneComponentMutationResult remove_component(
+        const GameObjectId& id, ComponentType type);
+    nexus::scene::SceneComponentMutationResult restore_component(
+        const GameObjectId& id,
+        const nexus::scene::ComponentSnapshot& snapshot);
     GameObject* duplicate_game_object(const GameObjectId& id);
     bool remove_game_object(const GameObjectId& id);
     bool set_game_object_parent(
@@ -203,6 +211,15 @@ public:
     AssetManager& asset_manager();
     const AssetManager& asset_manager() const;
     uint64_t content_generation() const { return content_generation_; }
+    uint64_t camera_generation() const { return camera_generation_; }
+    uint64_t lighting_generation() const { return lighting_generation_; }
+    uint64_t mesh_renderer_generation() const {
+        return mesh_renderer_generation_;
+    }
+    std::uint32_t mesh_runtime_reference_count(
+        const std::string& uuid) const;
+    std::uint32_t material_runtime_reference_count(
+        const std::string& uuid) const;
     uint64_t lifetime_generation() const {
         return lifetime_generation_;
     }
@@ -227,6 +244,14 @@ private:
     void invalidate_model_runtime_request(
         const GameObjectId& game_object_id);
     bool sync_model_instances_in_subtree(const GameObjectId& root_id);
+    void notify_component_structure_changed(
+        const GameObjectId& object_id, ComponentType component_type);
+    void reconcile_camera_selection();
+    void reconcile_directional_light_selection();
+    void refresh_mesh_renderer_runtime_references(
+        const GameObjectId& object_id);
+    void detach_mesh_renderer_runtime_references(
+        const GameObjectId& object_id);
     GameObject& attach_camera_game_object();
     GameObject& attach_directional_light_game_object();
 
@@ -249,11 +274,22 @@ private:
     std::unordered_map<GameObjectId, uint64_t> mesh_reference_generations_;
     std::unordered_map<GameObjectId, uint64_t>
         material_reference_generations_;
+    std::unordered_map<GameObjectId, std::string>
+        mesh_renderer_mesh_runtime_refs_;
+    std::unordered_map<GameObjectId, std::string>
+        mesh_renderer_material_runtime_refs_;
+    std::unordered_map<std::string, std::uint32_t>
+        mesh_runtime_reference_counts_;
+    std::unordered_map<std::string, std::uint32_t>
+        material_runtime_reference_counts_;
     std::vector<PendingParentBinding> pending_parent_bindings_;
     ModelInstanceDeletionObserver model_instance_deletion_observer_;
     size_t last_model_cleanup_queued_ = 0;
     uint64_t last_model_cleanup_queued_bytes_ = 0;
     uint64_t content_generation_ = 1;
+    uint64_t camera_generation_ = 1;
+    uint64_t lighting_generation_ = 1;
+    uint64_t mesh_renderer_generation_ = 1;
     uint64_t material_binding_generation_ = 1;
     uint64_t lifetime_generation_ = 1;
     mutable SceneRenderData render_data_cache_;

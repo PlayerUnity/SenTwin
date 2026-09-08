@@ -270,7 +270,7 @@ User Project
 
 **已实现**
 
-- 当前 Scene 格式版本为 v4。
+- 当前 Scene 格式版本为 v5。
 - 保存内容包括 GameObjectId、Name、Active、父子关系、Transform、组件和资源引用。
 - `MeshRendererComponent` 保存 MeshRef / MaterialRef。
 - `ModelComponent` 保存 ModelRef 与 Instance Transform。
@@ -316,7 +316,7 @@ SceneRenderData
 **部分实现**
 
 - Play/Pause/Step 目前主要是编辑器工具栏与状态入口，不代表完整运行时 Play Mode。
-- 尚未形成通用 Add Component、Undo/Redo、Prefab、多选和脚本工作流。
+- 通用 Add/Remove Component 已接入；Prefab、多选组件编辑和脚本工作流尚未形成。
 - Project Asset 文件删除（包括 `.meta` 与 Artifact）不属于 Scene Undo/Redo；当前删除历史只覆盖 Scene GameObject。
 - 场景资源管理仍以默认场景和打开/保存操作为主，不是完整的多场景工作流。
 
@@ -647,7 +647,7 @@ PixelFormat 已为 BC1、BC3、BC5、BC7 预留枚举，但当前没有完整的
 
 **已实现**
 
-- 当前 CMake 配置注册 83 项自动化测试，实际数量以 `ctest -N` 为准。除 GameObject、Scene、Asset、Artifact、GPU Residency、LOD、Meshlet、Hi-Z 和 Texture 等引擎能力外，也覆盖 Runtime/Project Context、ProjectSettings、EditorProjectLifecycle、项目加载与事务式创建、命令行解析、最近项目、双项目隔离、项目启动、Undo/Redo 命令以及 Hub 无窗口端到端流程。Hub 端到端测试使用独立临时 RecentProjectsStore 与假 Editor 进程启动器，不读取用户真实配置，也不要求 Vulkan 窗口；同时验证 Editor Installation、Editor User Data 与两个 User Project 的 Assets、Library、Logs、Temp、ProjectSettings 和会话边界。
+- 当前 CMake 配置注册 89 项自动化测试，实际数量以 `ctest -N` 为准。除 GameObject、Scene、Asset、Artifact、GPU Residency、LOD、Meshlet、Hi-Z 和 Texture 等引擎能力外，也覆盖 Runtime/Project Context、ProjectSettings、EditorProjectLifecycle、项目加载与事务式创建、命令行解析、最近项目、双项目隔离、项目启动、Undo/Redo、Component 描述/快照/Add/Remove 以及 Hub 无窗口端到端流程。Hub 端到端测试使用独立临时 RecentProjectsStore 与假 Editor 进程启动器，不读取用户真实配置，也不要求 Vulkan 窗口；同时验证 Editor Installation、Editor User Data 与两个 User Project 的 Assets、Library、Logs、Temp、ProjectSettings 和会话边界。
 
 **仍需补足**
 
@@ -744,7 +744,7 @@ Project、Scene Identity/Generation、GameObject、Component、Property、Merge 
 编辑来源与 C++ 命令类型。结构命令默认禁止合并；Save 建立合并屏障，Scene/Project
 切换清空历史。
 
-## 19. Scene Revision State
+## 18. Scene Revision State
 
 标题栏 `*`、保存提示与关闭确认以 `SceneRevisionState` 为唯一修改状态权威。状态包含
 CurrentStateId、SavedStateId、单调递增 NextStateId 和 MutationGeneration。新加载的
@@ -757,7 +757,7 @@ Before/After StateId。Undo 恢复 Before，Redo 恢复原 After；从 Undo 状�
 Revision，EditSession Commit 只分配一次。非命令修改使用
 `SceneRevisionState::record_external_mutation()`。
 
-## 18. Editor Command Scope
+## 19. Editor Command Scope
 
 编辑命令统一使用 `EditorCommandScope { ProjectUuid, SceneIdentity,
 SceneGeneration }`。ProjectUuid 来自 `ProjectContext`；SceneIdentity 是编辑器会话内的
@@ -769,7 +769,31 @@ SceneGeneration }`。ProjectUuid 来自 `ProjectContext`；SceneIdentity 是编�
 Scope 失配返回 ProjectMismatch 或 SceneMismatch，清理/隔离旧历史，不向当前 Scene
 执行命令。历史命令仍只持有稳定身份和值快照，不保存 Scene 裸指针。
 
-## 20. Scene Modified 与历史生命周期
+## 20. Component Add/Remove 与持久化生命周期
+
+`ComponentDescriptorRegistry` 使用稳定 `ComponentType/StableTypeId` 描述组件名称、分类、
+可添加性、可删除性、重复、依赖与互斥规则。当前登记 Transform、Camera、
+DirectionalLight、MeshRenderer 和 Model；Transform 是必需组件，不能重复添加或删除。
+
+Inspector 底部 Add Component、搜索与分类菜单，以及组件标题 Remove 菜单只提交
+`AddComponentCommand` / `RemoveComponentCommand`。首次添加或删除形成类型安全
+`ComponentSnapshot`；Undo/Redo 通过 Scene 原子 API 恢复，不保存 GameObject、Component、
+Scene、Asset、ModelInstance 或 Vulkan 裸指针。弹窗、编辑事务和快捷键归属在 Scene/
+Project 切换及 Shutdown 时统一取消。
+
+Camera/DirectionalLight 添加、删除和恢复会重新选择有效运行时对象，并推进独立 Camera/
+Lighting Generation；无方向光时 Renderer 使用安全零光照回退。MeshRenderer 会更新
+SceneRenderData、Bounds、Picking、Visibility、材质绑定和运行时引用计数；Missing Mesh
+保持 UUID 且不绘制，Missing Material 保持 UUID并使用默认材质。Model Remove 复用
+RuntimeDetach，失效旧 Load/Upload/Chunk 请求；Undo 仅按 Model UUID 创建新异步请求，
+不恢复旧 ModelInstance 或 GPU 对象。
+
+Scene v5 为每个 GameObject 保存真实 `components[]`、持久属性和资源 UUID。同一对象的
+多组件集合可保存并重开；Runtime Instance、GpuMesh、Upload Ticket、Vulkan Handle、
+Residency 和缓存状态不进入 Scene 文件。Save 保留历史；Save As 成功后按当前安全策略
+更换 Scope 并清空旧历史；New/Open、Project 切换和 Shutdown 清理交互与历史后再释放系统。
+
+## 21. Scene Modified 与历史生命周期
 
 `SceneRevisionState::is_modified()` 是标题栏 `*` 和未保存确认的唯一权威来源。用户可
 撤销编辑全部通过 `EditorCommandStack`；旧格式迁移与持久化自动修复使用统一
@@ -779,7 +803,7 @@ RenderProxy、Chunk/GPU Residency 和 Runtime Reference Count 不推进 Revision
 Save 建立保存点但保留历史；Save As 成功后建立新的 Scene Identity/Generation 并
 清空历史。New/Open/Scene 切换清空当前历史，Project 间 Undo/Redo 完全隔离。
 
-## 21. Scene Undo/Redo 支持矩阵与安全边界
+## 22. Scene Undo/Redo 支持矩阵与安全边界
 
 Scene 编辑历史当前覆盖以下用户操作：
 
@@ -821,11 +845,10 @@ Transform。Create 的目标 Parent 丢失同样拒绝执行。所有快照恢�
 记录 Undo/Redo/Merged/Dropped Count 与 Snapshot Bytes。
 
 当前已知限制：历史不跨 Scene/Project 保存；Save As 更换 Scope 后清空历史；不支持
-Prefab、任意多选属性编辑和通用 Add/Remove Component；独立 `.nmesh` 绑定 UI 仍以
+Prefab、任意多选属性编辑和未登记的自定义 Component；独立 `.nmesh` 绑定 UI 仍以
 当前产品实际入口为准；自动化测试不替代真实 GPU、超大模型和长时间 Editor 压力回归。
 
-下一阶段建立通用 Component 工作流：稳定 Component 类型与创建参数、Add Component
-可用性/依赖/互斥验证、类型安全组件快照、`AddComponentCommand` 与
-`RemoveComponentCommand`、Inspector/Hierarchy 统一入口、保存迁移、Selection 与渲染
-通知，以及对象/Scene/Project/异步生命周期失效保护。该阶段继续禁止命令持有组件裸
-指针或复制 GPU Runtime 数据。
+下一阶段在现有通用 Component 工作流上增加多选批量编辑、Descriptor 创建参数 UI 和
+未来组件扩展，并继续执行真实 GPU、超大模型、长时间 Undo/Redo 与 Shutdown 压力回归。
+新增路径仍须使用 Scene 原子 API 与命令系统，禁止命令持有组件裸指针或复制 GPU
+Runtime 数据。
