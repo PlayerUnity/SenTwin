@@ -1,0 +1,70 @@
+#pragma once
+
+#include "ComponentSnapshot.h"
+#include "GameObjectId.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+class Scene;
+
+namespace nexus::scene {
+
+inline constexpr std::uint32_t kSceneAuthoringSnapshotVersion = 1;
+
+struct SceneAuthoringGameObjectSnapshot {
+    GameObjectId id;
+    GameObjectId parent_id;
+    std::size_t sibling_index = 0;
+    std::string name;
+    bool active = true;
+    std::vector<ComponentSnapshot> components;
+};
+
+struct SceneAuthoringConfiguration {
+    GameObjectId active_camera_id;
+    GameObjectId directional_light_id;
+};
+
+// Pure persistent Scene data. Editor Selection, command history, revisions,
+// runtime instances, jobs, caches, GPU objects, and Vulkan handles do not
+// belong here.
+struct SceneAuthoringSnapshot {
+    std::uint32_t version = kSceneAuthoringSnapshotVersion;
+    SceneAuthoringConfiguration configuration;
+    std::vector<SceneAuthoringGameObjectSnapshot> game_objects;
+};
+
+enum class SceneAuthoringSnapshotStatus : std::uint8_t {
+    Success,
+    InvalidVersion,
+    InvalidStableId,
+    DuplicateStableId,
+    ParentMissing,
+    InvalidHierarchy,
+    InvalidComponent,
+    UnsupportedComponent,
+    InternalError,
+};
+
+struct SceneAuthoringSnapshotResult {
+    SceneAuthoringSnapshotStatus status =
+        SceneAuthoringSnapshotStatus::Success;
+    std::string diagnostic;
+
+    bool success() const noexcept {
+        return status == SceneAuthoringSnapshotStatus::Success;
+    }
+};
+
+SceneAuthoringSnapshotResult capture_authoring_snapshot(
+    const Scene& scene,
+    SceneAuthoringSnapshot& snapshot);
+SceneAuthoringSnapshotResult validate_authoring_snapshot(
+    const SceneAuthoringSnapshot& snapshot);
+std::size_t estimate_snapshot_bytes(
+    const SceneAuthoringSnapshot& snapshot) noexcept;
+
+} // namespace nexus::scene

@@ -207,3 +207,17 @@ Scope 后清空历史。
 
 当前已知限制：历史不跨 Scene/Project；Save As 更换 Scope 后清空历史；尚无 Prefab、
 完整多选和任意创建参数 UI；自动化测试不能替代真实驱动/GPU 压力验证。
+
+## 已完成：Play Mode 核心与生命周期
+
+- 单 Scene Snapshot Play/Stop、Pause、Resume、单步固定 Tick。
+- Authoring Scope 与 RuntimeEpoch/PlaySession/RenderGeneration 分离。
+- Stop 两阶段事务恢复，恢复 Revision、命令历史和安全 Selection。
+- AssetLoadJob、Model GPU Upload、Texture Upload、Chunk Demand 和 Runtime Reference 的旧结果
+  隔离及 Fence/Timeline 安全回收。
+- Scene/Project 切换和 Shutdown 释放 Play Snapshot、取消旧请求并隔离旧 Scope。
+- 恢复后通知 Renderer 重建 SceneRenderData/RenderProxy 派生状态并失效 Hi-Z/Visibility 历史。
+
+下一阶段：脚本 Component 与运行时生命周期、物理 World、Play Runtime 调试面板，以及独立
+Runtime Application。上述阶段开始前继续进行真实 GPU、Loading 中 Stop、连续 Play/Stop、
+大型模型和 Shutdown 压力测试。

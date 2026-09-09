@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -136,7 +137,16 @@ void Scene::cleanup() {
 }
 
 void Scene::update(float time) {
-    (void)time;
+    if (runtime_updates_enabled_) {
+        if (runtime_paused_) return;
+        ++runtime_tick_count_;
+        runtime_elapsed_seconds_ += time > 0.0f ? time : 0.0f;
+    }
+    tick_scene_state(time);
+}
+
+void Scene::tick_scene_state(float delta_time) {
+    (void)delta_time;
     std::erase_if(
         pending_parent_bindings_,
         [&](const auto& binding) {
@@ -629,6 +639,7 @@ bool Scene::detach_model_runtime_for_reference_change(
 
 uint64_t Scene::queue_model_reference_runtime(
     const GameObjectId& game_object_id) {
+    if (!runtime_requests_allowed_) return 0;
     GameObject* object = game_objects_.find(game_object_id);
     ModelComponent* component = object
         ? object->component<ModelComponent>() : nullptr;
@@ -1237,6 +1248,10 @@ const SceneRenderData& Scene::extract_render_data() const {
 ModelInstance* Scene::create_model_instance(
     ModelInstanceCreateInfo create_info,
     std::string* error) {
+    if (!runtime_requests_allowed_) {
+        if (error) *error = "Scene no longer accepts Runtime requests";
+        return nullptr;
+    }
     std::unique_ptr<ModelInstance> instance =
         ModelInstance::create(std::move(create_info), error);
     if (!instance) return nullptr;
@@ -1700,6 +1715,7 @@ bool Scene::resolve_mesh_reference_binding(
     const GameObjectId& object_id, std::uint32_t slot_index,
     std::uint64_t request_generation, bool* missing) {
     if (missing) *missing = false;
+    if (!runtime_requests_allowed_) return false;
     GameObject* object = game_objects_.find(object_id);
     MeshRendererComponent* renderer = object
         ? object->component<MeshRendererComponent>() : nullptr;
@@ -2531,6 +2547,7 @@ const AssetManager& Scene::asset_manager() const {
 
 std::vector<Scene::PendingModelInstance>
 Scene::take_pending_model_instances() {
+    if (!runtime_requests_allowed_) return {};
     std::vector<PendingModelInstance> result =
         std::move(pending_model_instances_);
     pending_model_instances_.clear();
@@ -2538,6 +2555,7 @@ Scene::take_pending_model_instances() {
 }
 
 void Scene::mark_model_missing(PendingModelInstance instance) {
+    if (!runtime_requests_allowed_) return;
     // A load result belongs to one concrete incarnation of a restored model
     // object. Undo/redo can reuse the stable GameObjectId, so existence alone
     // is insufficient: an older result must not mutate the newer incarnation.
@@ -2565,6 +2583,7 @@ void Scene::mark_model_missing(PendingModelInstance instance) {
 }
 
 void Scene::retry_missing_models() {
+    if (!runtime_requests_allowed_) return;
     std::vector<MissingModelInstance> still_missing;
     for (MissingModelInstance& missing : missing_model_instances_) {
         if (asset_manager_.artifact_registry().contains_uuid(
@@ -2669,7 +2688,80 @@ void Scene::clear() {
     mesh_runtime_reference_counts_.clear();
     material_runtime_reference_counts_.clear();
     pending_parent_bindings_.clear();
+    runtime_epoch_ = 0;
+    play_session_generation_ = 0;
+    runtime_updates_enabled_ = false;
+    runtime_requests_allowed_ = true;
+    runtime_stop_requested_ = false;
+    runtime_paused_ = false;
+    runtime_tick_count_ = 0;
+    runtime_elapsed_seconds_ = 0.0;
 
+}
+
+void Scene::begin_play_runtime(
+    std::uint64_t runtime_epoch,
+    std::uint64_t play_session_generation) noexcept {
+    runtime_epoch_ = runtime_epoch;
+    play_session_generation_ = play_session_generation;
+    runtime_updates_enabled_ = runtime_epoch != 0 &&
+        play_session_generation != 0;
+    runtime_requests_allowed_ = runtime_updates_enabled_;
+    runtime_stop_requested_ = false;
+    runtime_paused_ = false;
+    runtime_tick_count_ = 0;
+    runtime_elapsed_seconds_ = 0.0;
+}
+
+void Scene::cancel_play_runtime_enter() noexcept {
+    runtime_updates_enabled_ = false;
+    play_session_generation_ = 0;
+    runtime_requests_allowed_ = true;
+    runtime_stop_requested_ = false;
+    runtime_paused_ = false;
+}
+
+void Scene::begin_stop_runtime(
+    std::uint64_t invalidated_runtime_epoch) noexcept {
+    runtime_epoch_ = invalidated_runtime_epoch;
+    runtime_updates_enabled_ = false;
+    runtime_requests_allowed_ = false;
+    runtime_stop_requested_ = true;
+    runtime_paused_ = false;
+
+    // Keep resident/cache objects alive. Advancing request identities rejects
+    // results from the Runtime epoch that just ended without synchronous GPU
+    // destruction or cache eviction.
+    ++lifetime_generation_;
+    for (auto& [object_id, generation] : model_runtime_generations_)
+        ++generation;
+    for (auto& [object_id, generation] : mesh_reference_generations_)
+        ++generation;
+    for (auto& [object_id, generation] : material_reference_generations_)
+        ++generation;
+}
+
+bool Scene::pause_runtime() noexcept {
+    if (!runtime_updates_enabled_ || runtime_paused_) return false;
+    runtime_paused_ = true;
+    return true;
+}
+
+bool Scene::resume_runtime() noexcept {
+    if (!runtime_updates_enabled_ || !runtime_paused_) return false;
+    runtime_paused_ = false;
+    return true;
+}
+
+bool Scene::step_runtime(float fixed_delta) {
+    if (!runtime_updates_enabled_ || !runtime_paused_ ||
+        !std::isfinite(fixed_delta) || fixed_delta <= 0.0f) {
+        return false;
+    }
+    ++runtime_tick_count_;
+    runtime_elapsed_seconds_ += fixed_delta;
+    tick_scene_state(fixed_delta);
+    return true;
 }
 
 GameObject& Scene::attach_model_game_object(ModelInstance& instance) {

@@ -6,6 +6,9 @@
 #include "EditorCommandStack.h"
 #include "EditorTransaction.h"
 #include "SceneRevisionState.h"
+#include "EditorPlayModeController.h"
+#include "EditorPlaySessionSnapshot.h"
+#include "PlayEnterPreflight.h"
 #include "SceneLoadRequestState.h"
 #include "TransformCommand.h"
 #include "GameObjectPropertyCommands.h"
@@ -26,6 +29,7 @@
 #include "../assets/core/AssetBounds.h"
 #include "../core/EditorRuntimeContext.h"
 #include "../core/ProjectContext.h"
+#include "../scene/SceneRestoreTransaction.h"
 
 #include <glm/glm.hpp>
 #include <imgui.h>
@@ -107,6 +111,8 @@ public:
     const GameObjectId& selected_game_object_id() const {
         return selection_.primary_id();
     }
+    std::optional<nexus::scene::SceneRestoreNotification>
+        take_scene_restore_notification();
     void set_asset_load_progress(
         bool active, float progress, std::string label);
     void set_runtime_background_tasks(
@@ -126,6 +132,15 @@ private:
     void draw_dockspace();
     void setup_default_dock_layout(unsigned int dockspace_id);
     void draw_toolbar();
+    bool enter_play_mode();
+    bool begin_stop_play_mode();
+    void process_deferred_play_restore();
+    void restore_play_selection(
+        const nexus::editor::EditorPlaySelectionSnapshot& snapshot);
+    nexus::editor::PlayEnterPreflightInput play_enter_preflight_input() const;
+    bool finish_edits_for_play_enter();
+    nexus::editor::EditorPlaySessionSnapshot capture_play_session_snapshot(
+        nexus::scene::SceneAuthoringSnapshot authoring_scene) const;
     void draw_viewport();
     void draw_scene_transform_toolbar();
     std::optional<Aabb> selected_scene_bounds() const;
@@ -413,6 +428,7 @@ private:
     bool open_scene(const std::filesystem::path& path);
     void pump_scene_load_request();
     bool scene_commands_allowed() const;
+    bool authoring_edits_allowed() const;
     void synchronize_project_lifecycle();
     GameObject* selected_game_object();
     const GameObject* selected_game_object() const;
@@ -481,6 +497,12 @@ private:
     ImVec2 scene_toolbar_max_{0.0f, 0.0f};
     bool play_mode_active_ = false;
     bool play_mode_paused_ = false;
+    nexus::editor::EditorPlayModeController play_mode_controller_;
+    nexus::editor::PlayIdentityModel play_identities_;
+    std::optional<nexus::editor::EditorPlaySessionSnapshot>
+        play_session_snapshot_;
+    std::optional<nexus::scene::SceneRestoreNotification>
+        pending_scene_restore_notification_;
     float editor_grid_base_size_ = 1.0f;
     EditorSelection selection_;
     nexus::editor::EditorCommandStack command_stack_;

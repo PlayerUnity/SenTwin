@@ -7,11 +7,18 @@ namespace nexus::editor {
 class SceneRevisionState {
 public:
     using StateId = std::uint64_t;
+    struct Snapshot {
+        StateId current_state_id = 1;
+        StateId saved_state_id = 1;
+        StateId next_state_id = 2;
+        std::uint64_t mutation_generation = 0;
+    };
     void initialize_clean() noexcept;
     StateId record_command_mutation() noexcept;
     StateId record_external_mutation() noexcept;
     void restore_state(StateId state_id) noexcept;
     void mark_saved() noexcept;
+    bool restore_snapshot(const Snapshot& snapshot) noexcept;
     bool is_modified() const noexcept { return current_state_id_ != saved_state_id_; }
     StateId current_state_id() const noexcept { return current_state_id_; }
     StateId saved_state_id() const noexcept { return saved_state_id_; }

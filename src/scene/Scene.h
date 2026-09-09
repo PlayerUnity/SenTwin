@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+namespace nexus::scene { class SceneRestoreTransaction; }
+
 class Scene {
 public:
     void set_project_context(const nexus::core::ProjectContext& context) {
@@ -223,6 +225,34 @@ public:
     uint64_t lifetime_generation() const {
         return lifetime_generation_;
     }
+    void begin_play_runtime(
+        std::uint64_t runtime_epoch,
+        std::uint64_t play_session_generation) noexcept;
+    void cancel_play_runtime_enter() noexcept;
+    void begin_stop_runtime(std::uint64_t invalidated_runtime_epoch) noexcept;
+    bool pause_runtime() noexcept;
+    bool resume_runtime() noexcept;
+    bool step_runtime(float fixed_delta);
+    bool runtime_updates_enabled() const noexcept {
+        return runtime_updates_enabled_;
+    }
+    bool runtime_requests_allowed() const noexcept {
+        return runtime_requests_allowed_;
+    }
+    bool runtime_stop_requested() const noexcept {
+        return runtime_stop_requested_;
+    }
+    std::uint64_t runtime_epoch() const noexcept { return runtime_epoch_; }
+    std::uint64_t play_session_generation() const noexcept {
+        return play_session_generation_;
+    }
+    bool runtime_paused() const noexcept { return runtime_paused_; }
+    std::uint64_t runtime_tick_count() const noexcept {
+        return runtime_tick_count_;
+    }
+    double runtime_elapsed_seconds() const noexcept {
+        return runtime_elapsed_seconds_;
+    }
     void set_model_instance_deletion_observer(
         ModelInstanceDeletionObserver observer) {
         model_instance_deletion_observer_ = std::move(observer);
@@ -230,6 +260,7 @@ public:
 
     void clear();
 private:
+    friend class nexus::scene::SceneRestoreTransaction;
     nexus::core::ProjectContext project_context_;
     CameraObject create_default_game_camera() const;
     PrimitiveMeshType primitive_type_from_string(const std::string& value) const;
@@ -248,6 +279,7 @@ private:
         const GameObjectId& object_id, ComponentType component_type);
     void reconcile_camera_selection();
     void reconcile_directional_light_selection();
+    void tick_scene_state(float delta_time);
     void refresh_mesh_renderer_runtime_references(
         const GameObjectId& object_id);
     void detach_mesh_renderer_runtime_references(
@@ -295,4 +327,12 @@ private:
     mutable SceneRenderData render_data_cache_;
     mutable bool render_data_cache_dirty_ = true;
     bool requires_save_migration_ = false;
+    std::uint64_t runtime_epoch_ = 0;
+    std::uint64_t play_session_generation_ = 0;
+    bool runtime_updates_enabled_ = false;
+    bool runtime_requests_allowed_ = true;
+    bool runtime_stop_requested_ = false;
+    bool runtime_paused_ = false;
+    std::uint64_t runtime_tick_count_ = 0;
+    double runtime_elapsed_seconds_ = 0.0;
 };

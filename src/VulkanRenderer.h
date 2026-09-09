@@ -90,7 +90,7 @@ private:
     void create_descriptor_pool();
     void cleanup_descriptor_pool();
     void create_descriptor_sets();
-    void update_uniform_buffer(uint32_t image_index);
+    void update_uniform_buffer(uint32_t image_index, float delta_time);
     void resize_offscreen_render_target_if_needed();
     void resize_game_render_target_if_needed();
     void wait_for_view_texture_users();

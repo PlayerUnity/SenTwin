@@ -290,6 +290,13 @@ void EditorLayer::set_contexts(
     const nexus::core::EditorRuntimeContext& editor_context,
     const nexus::core::ProjectContext& project_context,
     nexus::editor::EditorProjectLifecycle* project_lifecycle) {
+    if (play_identities_.play_session_active())
+        play_identities_.abandon_runtime_session();
+    play_mode_controller_.reset_for_lifecycle();
+    play_session_snapshot_.reset();
+    pending_scene_restore_notification_.reset();
+    play_mode_active_ = false;
+    play_mode_paused_ = false;
     scene_load_requests_.invalidate();
     pending_scene_load_.reset();
     if (scene_ != nullptr) {
@@ -315,6 +322,13 @@ void EditorLayer::set_contexts(
 void EditorLayer::set_scene(
     Scene* scene,
     const std::filesystem::path& current_scene_path) {
+    if (play_identities_.play_session_active())
+        play_identities_.abandon_runtime_session();
+    play_mode_controller_.reset_for_lifecycle();
+    play_session_snapshot_.reset();
+    pending_scene_restore_notification_.reset();
+    play_mode_active_ = false;
+    play_mode_paused_ = false;
     scene_load_requests_.invalidate();
     pending_scene_load_.reset();
     if (scene_ != nullptr) {
@@ -433,7 +447,7 @@ std::string EditorLayer::command_scene_id() const {
 }
 
 nexus::editor::EditorCommandScope EditorLayer::current_command_scope() const {
-    if (scene_ == nullptr) return {};
+    if (scene_ == nullptr || !authoring_edits_allowed()) return {};
     return {project_context_.project_uuid, command_scene_identity_,
         command_scene_generation_};
 }
@@ -453,6 +467,10 @@ void EditorLayer::begin_new_scene_generation(
     }
     ++command_scene_generation_;
     if (command_scene_generation_ == 0) ++command_scene_generation_;
+    if (!command_scene_identity_.empty()) {
+        (void)play_identities_.begin_authoring_scope(
+            {command_scene_identity_});
+    }
 }
 
 nexus::editor::EditorCommandContext EditorLayer::command_context() {
@@ -466,13 +484,26 @@ nexus::editor::EditorCommandContext EditorLayer::command_context() {
 }
 
 bool EditorLayer::scene_commands_allowed() const {
-    return scene_ != nullptr &&
+    return authoring_edits_allowed() && scene_ != nullptr &&
         (project_lifecycle_ == nullptr ||
          project_lifecycle_->state() ==
              nexus::editor::EditorProjectState::Loaded);
 }
 
+bool EditorLayer::authoring_edits_allowed() const {
+    return play_mode_controller_.state() ==
+        nexus::editor::EditorPlayState::Edit;
+}
+
 void EditorLayer::synchronize_project_lifecycle() {
+    if (play_mode_controller_.state() !=
+        nexus::editor::EditorPlayState::Edit) {
+        // Keep the authoring history resident and scoped, but immutable for
+        // the entire Runtime session. Do not invalidate/clear it as if the
+        // Scene or Project had changed.
+        command_stack_.set_accepting_commands(false);
+        return;
+    }
     command_stack_.set_accepting_commands(scene_commands_allowed());
     if (!scene_commands_allowed()) {
         if (project_lifecycle_ != nullptr &&
@@ -622,6 +653,10 @@ uint64_t EditorLayer::current_scene_revision_state_id() const {
 }
 
 uint64_t EditorLayer::record_scene_command_mutation() {
+    if (!authoring_edits_allowed()) {
+        NEXUS_TRACE("Runtime mutation rejected from Authoring Revision path");
+        return scene_revision_.current_state_id();
+    }
     const auto before = scene_revision_.current_state_id();
     const auto after = scene_revision_.record_command_mutation();
     NEXUS_TRACE(
@@ -1440,7 +1475,7 @@ void EditorLayer::trace_reparent_command(
 
 void EditorLayer::submit_hierarchy_reparent(
     const nexus::scene::GameObjectReparentRequest& request) {
-    if (scene_ == nullptr) return;
+    if (!authoring_edits_allowed() || scene_ == nullptr) return;
     auto context = command_context();
     const auto result = command_stack_.execute(
         std::make_unique<nexus::editor::ReparentGameObjectCommand>(
@@ -1453,7 +1488,7 @@ void EditorLayer::submit_hierarchy_reparent(
 }
 
 void EditorLayer::undo_editor_command() {
-    if (!command_stack_.can_undo() ||
+    if (!authoring_edits_allowed() || !command_stack_.can_undo() ||
         inspector_transform_transaction_.active() ||
         gizmo_transform_transaction_.active() ||
         inspector_name_transaction_.active()) return;
@@ -1464,7 +1499,7 @@ void EditorLayer::undo_editor_command() {
 }
 
 void EditorLayer::redo_editor_command() {
-    if (!command_stack_.can_redo() ||
+    if (!authoring_edits_allowed() || !command_stack_.can_redo() ||
         inspector_transform_transaction_.active() ||
         gizmo_transform_transaction_.active() ||
         inspector_name_transaction_.active()) return;
@@ -1532,6 +1567,7 @@ void EditorLayer::set_status_metrics(
 }
 
 void EditorLayer::draw() {
+    process_deferred_play_restore();
     ++command_history_trace_frame_;
     const auto history = command_stack_.statistics();
     if (history.state_generation != command_history_traced_generation_ ||
@@ -1637,6 +1673,12 @@ void EditorLayer::mark_scene_saved() {
 }
 
 void EditorLayer::record_external_scene_mutation(const char* reason) {
+    if (!authoring_edits_allowed()) {
+        NEXUS_TRACE(
+            "Runtime-derived mutation ignored by SceneRevisionState Reason='{}'",
+            reason ? reason : "Unknown");
+        return;
+    }
     if (scene_ == nullptr) return;
     const auto before = scene_revision_.current_state_id();
     const auto after = scene_revision_.record_external_mutation();
@@ -1722,6 +1764,11 @@ bool EditorLayer::take_close_confirmed() {
 }
 
 void EditorLayer::begin_project_close() {
+    if (play_mode_controller_.is_playing())
+        (void)begin_stop_play_mode();
+    if (play_mode_controller_.state() ==
+        nexus::editor::EditorPlayState::ExitingPlay)
+        process_deferred_play_restore();
     if (edit_session_.active()) {
         auto context = command_context();
         const auto result = edit_session_.cancel_edit(context);
@@ -1735,11 +1782,25 @@ void EditorLayer::begin_project_close() {
     pending_scene_load_.reset();
     command_stack_.clear();
     command_stack_.invalidate_command_scope();
+    pending_scene_restore_notification_.reset();
+    const std::size_t released_play_snapshot_bytes =
+        play_session_snapshot_
+            ? nexus::scene::estimate_snapshot_bytes(
+                  play_session_snapshot_->authoring_scene)
+            : 0;
+    play_session_snapshot_.reset();
+    NEXUS_TRACE(
+        "Editor Project close Play cleanup State='{}' "
+        "ReleasedSnapshotBytes={} SceneLoadGeneration={}",
+        nexus::editor::EditorPlayModeController::state_name(
+            play_mode_controller_.state()),
+        released_play_snapshot_bytes, scene_load_requests_.generation());
     project_panel_.begin_project_close();
 }
 
 void EditorLayer::process_scene_shortcuts() {
     const ImGuiIO& io = ImGui::GetIO();
+    if (!authoring_edits_allowed()) return;
     const bool text_session_active = edit_session_.active() &&
         edit_session_.descriptor().before_value.type() == typeid(std::string);
     if (!nexus::editor::should_route_scene_shortcuts(
@@ -1781,16 +1842,18 @@ void EditorLayer::process_scene_shortcuts() {
 void EditorLayer::draw_main_menu_bar() {
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
-            if (ImGui::MenuItem("New Scene", "Ctrl+N")) {
+            const bool authoring = authoring_edits_allowed();
+            if (ImGui::MenuItem("New Scene", "Ctrl+N", false, authoring)) {
                 request_new_scene();
             }
-            if (ImGui::MenuItem("Open Scene", "Ctrl+O")) {
+            if (ImGui::MenuItem("Open Scene", "Ctrl+O", false, authoring)) {
                 open_scene_dialog();
             }
-            if (ImGui::MenuItem("Save Scene", "Ctrl+S")) {
+            if (ImGui::MenuItem("Save Scene", "Ctrl+S", false, authoring)) {
                 save_current_scene();
             }
-            if (ImGui::MenuItem("Save Scene As...", "Ctrl+Shift+S")) {
+            if (ImGui::MenuItem(
+                    "Save Scene As...", "Ctrl+Shift+S", false, authoring)) {
                 save_scene_as();
             }
             ImGui::Separator();
@@ -1809,7 +1872,7 @@ void EditorLayer::draw_main_menu_bar() {
                 redo_label += " " + command_stack_.next_redo_name();
             if (ImGui::MenuItem(
                     undo_label.c_str(), "Ctrl+Z", false,
-                    command_stack_.can_undo() &&
+                    authoring_edits_allowed() && command_stack_.can_undo() &&
                     !inspector_transform_transaction_.active() &&
                     !gizmo_transform_transaction_.active() &&
                     !inspector_name_transaction_.active())) {
@@ -1817,7 +1880,7 @@ void EditorLayer::draw_main_menu_bar() {
             }
             if (ImGui::MenuItem(
                     redo_label.c_str(), "Ctrl+Y", false,
-                    command_stack_.can_redo() &&
+                    authoring_edits_allowed() && command_stack_.can_redo() &&
                     !inspector_transform_transaction_.active() &&
                     !gizmo_transform_transaction_.active() &&
                     !inspector_name_transaction_.active())) {
@@ -1826,7 +1889,8 @@ void EditorLayer::draw_main_menu_bar() {
             ImGui::Separator();
             if (ImGui::MenuItem(
                     "Duplicate", "Ctrl+D", false,
-                    scene_ != nullptr && !selection_.empty())) {
+                    authoring_edits_allowed() && scene_ != nullptr &&
+                    !selection_.empty())) {
                 duplicate_selected_object();
             }
             ImGui::EndMenu();
@@ -1995,21 +2059,39 @@ void EditorLayer::draw_toolbar() {
     ImGui::SameLine();
     ImGui::SetCursorPosX((ImGui::GetWindowSize().x - playback_width) * 0.5f);
     if (draw_icon_button("##Play", EditorIcon::Play, play_mode_active_ && !play_mode_paused_, "Play")) {
-        auto context = command_context();
-        finish_active_edit_session_before_begin(context);
-        play_mode_active_ = !play_mode_active_;
-        play_mode_paused_ = false;
+        if (!play_mode_active_)
+            (void)enter_play_mode();
+        else
+            (void)begin_stop_play_mode();
     }
     ImGui::SameLine();
     if (draw_icon_button("##Pause", EditorIcon::Pause, play_mode_paused_, "Pause")) {
-        if (play_mode_active_) {
-            auto context = command_context();
-            finish_active_edit_session_before_begin(context);
-            play_mode_paused_ = !play_mode_paused_;
+        if (scene_ && play_mode_controller_.state() ==
+                nexus::editor::EditorPlayState::Playing) {
+            if (scene_->pause_runtime() &&
+                play_mode_controller_.request_pause().success()) {
+                play_mode_paused_ = true;
+            }
+        } else if (scene_ && play_mode_controller_.state() ==
+                       nexus::editor::EditorPlayState::Paused) {
+            if (scene_->resume_runtime() &&
+                play_mode_controller_.request_resume().success()) {
+                play_mode_paused_ = false;
+            }
         }
     }
     ImGui::SameLine();
-    draw_icon_button("##Step", EditorIcon::Step, false, "Step");
+    if (draw_icon_button("##Step", EditorIcon::Step, false, "Step") &&
+        scene_ && play_mode_controller_.state() ==
+            nexus::editor::EditorPlayState::Paused) {
+        constexpr float kFixedStepSeconds = 1.0f / 60.0f;
+        if (play_mode_controller_.request_step().success()) {
+            if (!scene_->step_runtime(kFixedStepSeconds)) {
+                NEXUS_ERROR("Runtime Step was rejected by Scene");
+            }
+            (void)play_mode_controller_.complete_step();
+        }
+    }
 
     if (asset_load_active_) {
         const float width = 220.0f;
@@ -2025,6 +2107,320 @@ void EditorLayer::draw_toolbar() {
     }
 
     ImGui::End();
+}
+
+nexus::editor::PlayEnterPreflightInput
+EditorLayer::play_enter_preflight_input() const {
+    using namespace nexus::editor;
+    PlayEnterPreflightInput input;
+    input.play_state = play_mode_controller_.state();
+    input.scene_valid = scene_ != nullptr && current_command_scope().valid();
+    input.scene_switch_in_progress = pending_scene_load_ != nullptr;
+    input.project_closing = project_lifecycle_ != nullptr &&
+        project_lifecycle_->state() == EditorProjectState::Closing;
+    input.inspector_transaction_active = edit_session_.active() &&
+        edit_session_.descriptor().source != EditorEditSource::Gizmo;
+    input.gizmo_transaction_active = edit_session_.active() &&
+        edit_session_.descriptor().source == EditorEditSource::Gizmo;
+    input.inspector_transaction_can_finish = true;
+    input.gizmo_transaction_can_finish = true;
+    input.snapshot_capture_available = scene_ != nullptr;
+    // EditorLayer receives a Scene only after the owning renderer has been
+    // established. Device-lost/shutdown wiring can refine this state later.
+    input.renderer_state = scene_ != nullptr
+        ? PlayEnterRendererState::Ready
+        : PlayEnterRendererState::Unavailable;
+
+    for (const EditorTaskViewModel& task : background_tasks()) {
+        if (!editor_task_active(task.state)) continue;
+        PlayBackgroundTaskSnapshot item;
+        item.task_id = task.task_id;
+        item.display_name = task.display_name;
+        item.active = true;
+        switch (task.task_type) {
+        case EditorTaskType::RegistryRefresh:
+            item.type = PlayBackgroundTaskType::RegistryRebuild;
+            item.crossing_policy = PlayTaskCrossingPolicy::BlockEnter;
+            break;
+        case EditorTaskType::ModelImport:
+        case EditorTaskType::ModelReimport:
+            item.type = PlayBackgroundTaskType::AssetLoad;
+            item.crossing_policy = PlayTaskCrossingPolicy::BlockEnter;
+            break;
+        case EditorTaskType::GpuUpload:
+            item.type = PlayBackgroundTaskType::GpuUpload;
+            item.crossing_policy = PlayTaskCrossingPolicy::ContinueCacheOnly;
+            break;
+        case EditorTaskType::TextureUpload:
+            item.type = PlayBackgroundTaskType::TextureLoad;
+            item.crossing_policy = PlayTaskCrossingPolicy::ContinueCacheOnly;
+            break;
+        case EditorTaskType::ArtifactLoad:
+            item.type = PlayBackgroundTaskType::ModelLoad;
+            item.crossing_policy = PlayTaskCrossingPolicy::ContinueCacheOnly;
+            break;
+        case EditorTaskType::ChunkLoad:
+            item.type = PlayBackgroundTaskType::ChunkUpload;
+            item.crossing_policy = PlayTaskCrossingPolicy::ContinueCacheOnly;
+            break;
+        case EditorTaskType::EditorShutdown:
+            item.type = PlayBackgroundTaskType::ProjectTransition;
+            item.crossing_policy = PlayTaskCrossingPolicy::BlockEnter;
+            break;
+        case EditorTaskType::ModelDelete:
+        case EditorTaskType::RuntimeResourceCleanup:
+            item.type = PlayBackgroundTaskType::Other;
+            item.crossing_policy = PlayTaskCrossingPolicy::Continue;
+            break;
+        }
+        input.background_tasks.push_back(std::move(item));
+    }
+    return input;
+}
+
+bool EditorLayer::finish_edits_for_play_enter() {
+    if (!edit_session_.active()) return true;
+    auto context = command_context();
+    return finish_active_edit_session_before_begin(context);
+}
+
+nexus::editor::EditorPlaySessionSnapshot
+EditorLayer::capture_play_session_snapshot(
+    nexus::scene::SceneAuthoringSnapshot authoring_scene) const {
+    nexus::editor::EditorPlaySessionSnapshot snapshot;
+    snapshot.authoring_scene = std::move(authoring_scene);
+    snapshot.authoring_identity = play_identities_.authoring_identity();
+    snapshot.command_scope = command_stack_.current_command_scope();
+    snapshot.scene_path = scene_document_.path();
+    snapshot.revision = {
+        scene_revision_.current_state_id(),
+        scene_revision_.saved_state_id(),
+        scene_revision_.next_state_id(),
+        scene_revision_.mutation_generation()};
+    snapshot.selection.selected_ids = selection_.selected_ids();
+    snapshot.selection.primary_id = selection_.primary_id();
+    if (const auto& node = selection_.model_node()) {
+        snapshot.selection.model_node =
+            nexus::editor::EditorPlaySelectionSnapshot::ModelNodeSelection{
+                node->game_object_id, node->node_index};
+    }
+    return snapshot;
+}
+
+bool EditorLayer::enter_play_mode() {
+    using namespace nexus::editor;
+    const PlayEnterPreflightResult preflight =
+        evaluate_play_enter_preflight(play_enter_preflight_input());
+    if (!preflight.ready()) {
+        const std::string diagnostic = preflight.issues.empty()
+            ? "Play Enter preflight failed"
+            : preflight.issues.front().diagnostic;
+        NEXUS_ERROR("Cannot enter Play Mode: {}", diagnostic);
+        return false;
+    }
+
+    const bool command_acceptance_before = command_stack_.accepting_commands();
+    if (!finish_edits_for_play_enter()) {
+        NEXUS_ERROR(
+            "Cannot enter Play Mode: Active Editor transaction could not be finished");
+        return false;
+    }
+    renaming_game_object_id_ = {};
+    hierarchy_reparent_request_.reset();
+    inspector_remove_component_request_.reset();
+    inspector_add_component_popup_open_ = false;
+
+    nexus::scene::SceneAuthoringSnapshot authoring_scene;
+    const auto capture = nexus::scene::capture_authoring_snapshot(
+        *scene_, authoring_scene);
+    if (!capture.success()) {
+        NEXUS_ERROR("Cannot enter Play Mode: {}", capture.diagnostic);
+        return false;
+    }
+
+    EditorPlaySessionSnapshot session;
+    try {
+        session = capture_play_session_snapshot(std::move(authoring_scene));
+    } catch (const std::exception& error) {
+        NEXUS_ERROR("Cannot enter Play Mode: {}", error.what());
+        return false;
+    }
+
+    if (!play_mode_controller_.request_enter().success()) return false;
+    const auto fail_enter = [&](std::string diagnostic) {
+        if (scene_) scene_->cancel_play_runtime_enter();
+        if (play_identities_.play_session_active())
+            (void)play_identities_.cancel_enter_play();
+        command_stack_.set_accepting_commands(command_acceptance_before);
+        play_session_snapshot_.reset();
+        play_mode_active_ = false;
+        play_mode_paused_ = false;
+        (void)play_mode_controller_.fail_enter(diagnostic);
+        NEXUS_ERROR("Cannot enter Play Mode: {}", diagnostic);
+        return false;
+    };
+
+    command_stack_.set_accepting_commands(false);
+    const auto identity = play_identities_.begin_play_session();
+    if (!identity.success())
+        return fail_enter("Could not create PlaySessionGeneration");
+
+    scene_->begin_play_runtime(
+        play_identities_.runtime_epoch().value(),
+        play_identities_.play_session_generation().value());
+    play_session_snapshot_ = std::move(session);
+    if (!play_mode_controller_.complete_enter().success())
+        return fail_enter("Play state controller rejected Enter completion");
+
+    play_mode_active_ = true;
+    play_mode_paused_ = false;
+    NEXUS_TRACE(
+        "Play Enter committed Scene='{}' RuntimeEpoch={} PlaySession={} "
+        "SnapshotObjects={} Undo={} Redo={}",
+        play_identities_.scene_identity().value,
+        play_identities_.runtime_epoch().value(),
+        play_identities_.play_session_generation().value(),
+        play_session_snapshot_->authoring_scene.game_objects.size(),
+        command_stack_.undo_count(), command_stack_.redo_count());
+    return true;
+}
+
+bool EditorLayer::begin_stop_play_mode() {
+    using namespace nexus::editor;
+    if (!scene_ || !play_mode_controller_.is_playing()) return false;
+
+    const auto controller_result = play_mode_controller_.request_exit();
+    if (!controller_result.success()) return false;
+    const auto identity_result = play_identities_.begin_exit_play();
+    if (!identity_result.success()) {
+        NEXUS_ERROR("Stop failed to invalidate the current RuntimeEpoch");
+        return false;
+    }
+
+    // This is the synchronous Stop barrier. Snapshot restoration is a later
+    // phase; from this point no Runtime Tick or new Runtime request may enter.
+    scene_->begin_stop_runtime(play_identities_.runtime_epoch().value());
+    scene_load_requests_.invalidate();
+    pending_scene_load_.reset();
+    command_stack_.set_accepting_commands(false);
+    play_mode_active_ = false;
+    play_mode_paused_ = false;
+
+    NEXUS_TRACE(
+        "Play Stop immediate barrier Scene='{}' RuntimeEpoch={} "
+        "SnapshotRestore=Pending",
+        play_identities_.scene_identity().value,
+        play_identities_.runtime_epoch().value());
+    return true;
+}
+
+void EditorLayer::restore_play_selection(
+    const nexus::editor::EditorPlaySelectionSnapshot& snapshot) {
+    selection_.clear();
+    if (scene_ == nullptr) return;
+    for (const GameObjectId id : snapshot.selected_ids) {
+        if (scene_->game_object(id) != nullptr)
+            selection_.select(id, !selection_.empty());
+    }
+    if (snapshot.primary_id.valid() &&
+        scene_->game_object(snapshot.primary_id) != nullptr) {
+        selection_.select(snapshot.primary_id, selection_.size() > 1);
+    }
+    if (snapshot.model_node &&
+        scene_->game_object(snapshot.model_node->game_object_id) != nullptr) {
+        selection_.select_model_node(
+            snapshot.model_node->game_object_id,
+            snapshot.model_node->node_index);
+    }
+    validate_selection();
+    if (selection_.empty()) project_panel_.clear_selection();
+}
+
+void EditorLayer::process_deferred_play_restore() {
+    using namespace nexus::editor;
+    using namespace nexus::scene;
+    if (play_mode_controller_.state() != EditorPlayState::ExitingPlay)
+        return;
+    if (scene_ == nullptr || !play_session_snapshot_) {
+        const std::string diagnostic =
+            "Play Session Snapshot or active Scene is unavailable";
+        (void)play_mode_controller_.fail_restore(diagnostic);
+        NEXUS_ERROR("Cannot restore Authoring Scene: {}", diagnostic);
+        return;
+    }
+
+    const EditorPlaySessionSnapshot& session = *play_session_snapshot_;
+    if (session.authoring_identity != play_identities_.authoring_identity() ||
+        session.authoring_identity.scene_identity.value !=
+            command_scene_identity_ || !session.command_scope.valid() ||
+        session.command_scope.project_uuid != project_context_.project_uuid ||
+        session.command_scope.scene_identity != command_scene_identity_ ||
+        session.command_scope.scene_generation != command_scene_generation_) {
+        const std::string diagnostic =
+            "Authoring Scene identity changed during Play";
+        (void)play_mode_controller_.fail_restore(diagnostic);
+        NEXUS_ERROR("Cannot restore Authoring Scene: {}", diagnostic);
+        return;
+    }
+
+    const SceneRevisionState::Snapshot revision{
+        session.revision.current_state_id,
+        session.revision.saved_state_id,
+        session.revision.next_state_id,
+        session.revision.mutation_generation};
+    SceneRevisionState validated_revision = scene_revision_;
+    if (!validated_revision.restore_snapshot(revision)) {
+        const std::string diagnostic = "Editor Revision Snapshot is invalid";
+        (void)play_mode_controller_.fail_restore(diagnostic);
+        NEXUS_ERROR("Cannot restore Editor Play Session: {}", diagnostic);
+        return;
+    }
+
+    SceneRestoreCallbacks callbacks;
+    callbacks.scene_data_rebuilt = [this](const auto& notification) {
+        pending_scene_restore_notification_ = notification;
+    };
+    SceneRestoreTransaction transaction(*scene_, play_identities_, callbacks);
+    auto result = transaction.prepare(session.authoring_scene);
+    if (result.success()) result = transaction.commit();
+    if (result.success()) result = transaction.finalize();
+    if (!result.success()) {
+        if (transaction.phase() == SceneRestorePhase::Committed)
+            (void)transaction.rollback();
+        pending_scene_restore_notification_.reset();
+        (void)play_mode_controller_.fail_restore(result.diagnostic);
+        NEXUS_ERROR("Cannot restore Authoring Scene: {}", result.diagnostic);
+        return;
+    }
+
+    scene_revision_ = validated_revision;
+
+    restore_play_selection(session.selection);
+    scene_document_.set_path(session.scene_path);
+    if (!play_mode_controller_.complete_exit().success()) {
+        NEXUS_ERROR("Cannot complete Play exit state transition");
+        return;
+    }
+    command_stack_.set_scope(session.command_scope);
+    command_stack_.set_accepting_commands(scene_commands_allowed());
+    play_session_snapshot_.reset();
+    play_mode_active_ = false;
+    play_mode_paused_ = false;
+    NEXUS_TRACE(
+        "Play Stop deferred restore committed Scene='{}' RuntimeEpoch={} "
+        "RenderGeneration={} Revision={} Selection='{}' Undo={} Redo={}",
+        play_identities_.scene_identity().value,
+        play_identities_.runtime_epoch().value(),
+        play_identities_.render_generation().value(),
+        scene_revision_.current_state_id(), selection_.primary_id().value(),
+        command_stack_.undo_count(), command_stack_.redo_count());
+}
+
+std::optional<nexus::scene::SceneRestoreNotification>
+EditorLayer::take_scene_restore_notification() {
+    auto result = std::move(pending_scene_restore_notification_);
+    pending_scene_restore_notification_.reset();
+    return result;
 }
 
 void EditorLayer::draw_viewport() {
@@ -2474,6 +2870,7 @@ void EditorLayer::draw_model_instance_node(
 }
 
 void EditorLayer::begin_rename_game_object(const GameObject& object) {
+    if (!authoring_edits_allowed()) return;
     renaming_game_object_id_ = object.id();
     hierarchy_rename_focus_requested_ = true;
     hierarchy_rename_buffer_.fill('\0');
@@ -3133,6 +3530,7 @@ void EditorLayer::submit_inspector_component_commands(GameObject& object) {
 void EditorLayer::set_game_object_active_with_command(
     GameObject& object,
     bool active) {
+    if (!authoring_edits_allowed()) return;
     if (object.active() == active) return;
     auto context = command_context();
     const auto result = command_stack_.execute(
@@ -3146,6 +3544,7 @@ void EditorLayer::set_game_object_active_with_command(
 void EditorLayer::rename_game_object_with_command(
     GameObject& object,
     const std::string& name) {
+    if (!authoring_edits_allowed()) return;
     if (name.empty() || object.name() == name) return;
     auto context = command_context();
     const auto result = command_stack_.execute(
@@ -3991,6 +4390,18 @@ void EditorLayer::process_component_property_item(
 void EditorLayer::draw_inspector() {
     ImGui::Begin("Inspector");
 
+    if (!authoring_edits_allowed()) {
+        ImGui::TextDisabled("Play Mode: persistent Inspector editing is locked");
+        if (const GameObject* object = selected_game_object()) {
+            ImGui::Separator();
+            ImGui::Text("Selected: %s", object->name().c_str());
+            ImGui::TextDisabled(
+                "GameObjectId: %s", object->id().value().c_str());
+        }
+        ImGui::End();
+        return;
+    }
+
     if (MaterialAsset* material_asset = project_panel_.selected_material_asset()) {
         ImGui::Text("Material: %s", material_asset->name.c_str());
         ImGui::Separator();
@@ -4130,6 +4541,7 @@ void EditorLayer::draw_inspector() {
 }
 
 void EditorLayer::draw_transform_gizmo() {
+    if (!authoring_edits_allowed()) return;
     if (scene_hand_tool_active_ || scene_ == nullptr) {
         if (gizmo_transform_transaction_.active() &&
             gizmo_transform_transaction_.descriptor().source ==
@@ -4762,6 +5174,7 @@ void EditorLayer::draw_console() {
 bool EditorLayer::assign_material_to_object(
     const GameObjectId& object_id,
     const std::filesystem::path& path) {
+    if (!authoring_edits_allowed()) return false;
     if (scene_ == nullptr) {
         return false;
     }
@@ -4809,6 +5222,7 @@ bool EditorLayer::assign_material_to_object(
 bool EditorLayer::assign_model_to_object(
     const GameObjectId& object_id,
     const std::filesystem::path& path) {
+    if (!authoring_edits_allowed()) return false;
     if (!scene_) return false;
     GameObject* object = scene_->game_object(object_id);
     ModelComponent* component = object
@@ -4841,6 +5255,7 @@ bool EditorLayer::assign_model_to_object(
 
 bool EditorLayer::create_model_object_from_path(
     const std::filesystem::path& path) {
+    if (!authoring_edits_allowed()) return false;
     if (!scene_) return false;
     nexus::assets::ModelSourceMeta meta;
     std::string error;
@@ -4895,7 +5310,7 @@ void EditorLayer::sync_selected_material_to_scene() {
 }
 
 void EditorLayer::create_primitive_object(PrimitiveMeshType type) {
-    if (scene_ == nullptr) return;
+    if (!authoring_edits_allowed() || scene_ == nullptr) return;
     GameObjectSnapshot snapshot = scene_->make_game_object_snapshot(
         GameObjectSnapshotKind::Primitive,
         selection_.primary_id());
@@ -4915,7 +5330,7 @@ void EditorLayer::create_primitive_object(PrimitiveMeshType type) {
 
 void EditorLayer::create_game_object_from_snapshot(
     GameObjectSnapshot snapshot) {
-    if (scene_ == nullptr) return;
+    if (!authoring_edits_allowed() || scene_ == nullptr) return;
     if (snapshot.parent_id.valid() &&
         scene_->game_object(snapshot.parent_id) == nullptr)
         snapshot.parent_id = {};
@@ -4929,13 +5344,14 @@ void EditorLayer::create_game_object_from_snapshot(
 }
 
 void EditorLayer::duplicate_selected_object() {
-    if (selection_.empty()) return;
+    if (!authoring_edits_allowed() || selection_.empty()) return;
     duplicate_object_with_command(selection_.primary_id());
 }
 
 void EditorLayer::duplicate_object_with_command(
     const GameObjectId& source_id) {
-    if (scene_ == nullptr || !source_id.valid()) return;
+    if (!authoring_edits_allowed() || scene_ == nullptr ||
+        !source_id.valid()) return;
     auto context = command_context();
     const auto result = command_stack_.execute(
         std::make_unique<nexus::editor::DuplicateGameObjectCommand>(
@@ -4946,7 +5362,8 @@ void EditorLayer::duplicate_object_with_command(
 }
 
 void EditorLayer::delete_selected_object() {
-    if (scene_ == nullptr || selection_.empty()) return;
+    if (!authoring_edits_allowed() || scene_ == nullptr ||
+        selection_.empty()) return;
     const GameObjectId deleted_id = selection_.primary_id();
     auto context = command_context();
     const auto result = command_stack_.execute(
@@ -4983,6 +5400,10 @@ void EditorLayer::draw_new_scene_dialog() {
 }
 
 void EditorLayer::request_new_scene() {
+    if (!authoring_edits_allowed()) {
+        NEXUS_ERROR("New Scene is unavailable while Play Mode is active");
+        return;
+    }
     if (edit_session_.active()) {
         auto context = command_context();
         edit_session_.cancel_edit(context);
@@ -4998,6 +5419,10 @@ void EditorLayer::request_new_scene() {
 
 void EditorLayer::request_scene_action_open(
     const std::filesystem::path& path) {
+    if (!authoring_edits_allowed()) {
+        NEXUS_ERROR("Open Scene is unavailable while Play Mode is active");
+        return;
+    }
     if (edit_session_.active()) {
         auto context = command_context();
         edit_session_.cancel_edit(context);
@@ -5077,7 +5502,7 @@ void EditorLayer::draw_unsaved_scene_dialog() {
 }
 
 void EditorLayer::create_named_scene() {
-    if (scene_ == nullptr) return;
+    if (!authoring_edits_allowed() || scene_ == nullptr) return;
     cancel_active_component_property_transaction();
     scene_load_requests_.invalidate();
     pending_scene_load_.reset();
@@ -5092,6 +5517,10 @@ void EditorLayer::create_named_scene() {
 }
 
 bool EditorLayer::save_current_scene() {
+    if (!authoring_edits_allowed()) {
+        NEXUS_ERROR("Save Scene is unavailable while Play Mode is active");
+        return false;
+    }
     if (scene_ == nullptr) return false;
     if (scene_document_.path().empty()) {
         return save_scene_as();
@@ -5113,6 +5542,10 @@ bool EditorLayer::save_current_scene() {
 }
 
 bool EditorLayer::save_scene_as() {
+    if (!authoring_edits_allowed()) {
+        NEXUS_ERROR("Save Scene As is unavailable while Play Mode is active");
+        return false;
+    }
     if (scene_ == nullptr) return false;
     const auto path = choose_scene_file(
         true, project_context_.assets_root / "scenes");
@@ -5146,12 +5579,17 @@ bool EditorLayer::save_scene_as() {
 }
 
 void EditorLayer::open_scene_dialog() {
+    if (!authoring_edits_allowed()) return;
     const auto path = choose_scene_file(
         false, project_context_.assets_root / "scenes");
     if (path) request_scene_action_open(*path);
 }
 
 bool EditorLayer::open_scene(const std::filesystem::path& path) {
+    if (!authoring_edits_allowed()) {
+        NEXUS_ERROR("Open Scene is unavailable while Play Mode is active");
+        return false;
+    }
     if (scene_ == nullptr) return false;
     if (!nexus::editor::EditorSceneSession::is_scene_path_in_assets(
             path, project_context_.assets_root)) {

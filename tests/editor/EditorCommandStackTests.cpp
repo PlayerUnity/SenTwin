@@ -193,7 +193,7 @@ int main() {
     EditorCommandContext scene_b{"project-a", "scene-b", 1, &resolver};
 
     nexus::assets::AsyncRequestIdentity async_before{
-        "project-a", "scene-a", 1, "object-a", 4, 12,
+        "project-a", "scene-a", 1, 5, 0, "object-a", 4, 12,
         "model:a", 7, 3};
     auto async_after_undo = async_before;
     ++async_after_undo.request_generation;

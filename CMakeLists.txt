@@ -144,6 +144,15 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/SceneRevisionState.h
     src/editor/SceneRevisionState.cpp
     src/editor/SceneLoadRequestState.h
+    src/editor/PlayModeIdentity.h
+    src/editor/PlayModeIdentity.cpp
+    src/editor/EditorPlayModeController.h
+    src/editor/EditorPlayModeController.cpp
+    src/editor/PlayEnterPreflight.h
+    src/editor/PlayEnterPreflight.cpp
+    src/editor/EditorPlaySessionSnapshot.h
+    src/scene/SceneRestoreTransaction.h
+    src/scene/SceneRestoreTransaction.cpp
     src/editor/EditorShortcutRouting.h
     src/editor/TransformCommandOperation.h
     src/editor/TransformCommand.h
@@ -279,6 +288,10 @@ set(NEXUS_SCENE_SOURCES
     src/scene/GameObjectSubtreeSnapshot.h
     src/scene/GameObjectSubtreeSnapshot.cpp
     src/scene/GameObjectSubtreeSnapshotClone.cpp
+    src/scene/SceneAuthoringSnapshot.h
+    src/scene/SceneAuthoringSnapshot.cpp
+    src/scene/CandidateSceneState.h
+    src/scene/CandidateSceneState.cpp
     src/scene/ModelComponent.h
     src/scene/ModelComponent.cpp
     src/scene/MeshRendererComponent.h
@@ -1177,6 +1190,12 @@ if(BUILD_TESTING)
         src/scene/GameObjectId.cpp
         src/scene/Transform.cpp
         src/scene/GameObjectSubtreeSnapshotClone.cpp
+        src/scene/ComponentSnapshot.cpp
+        src/scene/CameraComponent.cpp
+        src/scene/DirectionalLightComponent.cpp
+        src/scene/MeshRendererComponent.cpp
+        src/scene/ModelComponent.cpp
+        src/scene/TransformComponent.cpp
     )
     target_include_directories(
         NexusGameObjectSubtreeSnapshotCloneTests PRIVATE src)
@@ -1327,6 +1346,12 @@ if(BUILD_TESTING)
         src/editor/EditorCommandStack.cpp
         src/editor/DuplicateGameObjectCommand.cpp
         src/scene/GameObjectSubtreeSnapshotClone.cpp
+        src/scene/ComponentSnapshot.cpp
+        src/scene/CameraComponent.cpp
+        src/scene/DirectionalLightComponent.cpp
+        src/scene/MeshRendererComponent.cpp
+        src/scene/ModelComponent.cpp
+        src/scene/TransformComponent.cpp
         src/scene/ModelRuntimeResourceReferences.cpp
         src/scene/GameObjectId.cpp
         src/scene/Transform.cpp
@@ -1404,6 +1429,29 @@ if(BUILD_TESTING)
     add_test(
         NAME NexusEditorSceneManagementTests
         COMMAND NexusEditorSceneManagementTests)
+
+    add_executable(NexusPlayModeIdentityTests
+        tests/editor/PlayModeIdentityTests.cpp
+        src/editor/PlayModeIdentity.cpp)
+    target_include_directories(NexusPlayModeIdentityTests PRIVATE src)
+    add_test(NAME NexusPlayModeIdentityTests COMMAND NexusPlayModeIdentityTests)
+
+    add_executable(NexusEditorPlayModeControllerTests
+        tests/editor/EditorPlayModeControllerTests.cpp
+        src/editor/EditorPlayModeController.cpp)
+    target_include_directories(NexusEditorPlayModeControllerTests PRIVATE src)
+    add_test(
+        NAME NexusEditorPlayModeControllerTests
+        COMMAND NexusEditorPlayModeControllerTests)
+
+    add_executable(NexusPlayEnterPreflightTests
+        tests/editor/PlayEnterPreflightTests.cpp
+        src/editor/PlayEnterPreflight.cpp
+        src/editor/EditorPlayModeController.cpp)
+    target_include_directories(NexusPlayEnterPreflightTests PRIVATE src)
+    add_test(
+        NAME NexusPlayEnterPreflightTests
+        COMMAND NexusPlayEnterPreflightTests)
 
     add_executable(NexusEditorHierarchyFilterTests
         tests/editor/EditorHierarchyFilterTests.cpp
@@ -1861,6 +1909,79 @@ if(BUILD_TESTING)
         nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
     add_test(NAME NexusSceneComponentMutationTests
         COMMAND NexusSceneComponentMutationTests)
+
+    add_executable(NexusSceneAuthoringSnapshotTests
+        tests/scene/SceneAuthoringSnapshotTests.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/editor/PlayModeIdentity.cpp
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(
+        NexusSceneAuthoringSnapshotTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(
+        NexusSceneAuthoringSnapshotTests PRIVATE
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusSceneAuthoringSnapshotTests
+        COMMAND NexusSceneAuthoringSnapshotTests)
+
+    add_executable(NexusCandidateSceneStateTests
+        tests/scene/CandidateSceneStateTests.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/editor/PlayModeIdentity.cpp
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(
+        NexusCandidateSceneStateTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(
+        NexusCandidateSceneStateTests PRIVATE
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusCandidateSceneStateTests
+        COMMAND NexusCandidateSceneStateTests)
+
+    add_executable(NexusSceneRestoreTransactionTests
+        tests/scene/SceneRestoreTransactionTests.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/editor/PlayModeIdentity.cpp
+        src/scene/SceneRestoreTransaction.cpp
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(
+        NexusSceneRestoreTransactionTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(
+        NexusSceneRestoreTransactionTests PRIVATE
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusSceneRestoreTransactionTests
+        COMMAND NexusSceneRestoreTransactionTests)
 
     add_executable(NexusAddComponentCommandTests
         tests/editor/AddComponentCommandTests.cpp

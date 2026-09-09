@@ -446,7 +446,7 @@ int main() {
     // Undo/Redo advances request_generation, while reimport advances
     // artifact_generation; either change must expire the old result.
     AsyncRequestIdentity completed_identity{
-        "project-a", "scene-a", 7, "object-a", 4, 12,
+        "project-a", "scene-a", 7, 11, 3, "object-a", 4, 12,
         "model:test", 21, 9};
     passed &= require(validate_async_request_identity(
             completed_identity, completed_identity).success(),
@@ -471,6 +471,16 @@ int main() {
     passed &= require(!validate_async_request_identity(
             completed_identity, another_object).success(),
         "Async result crossed GameObject identity");
+    AsyncRequestIdentity after_stop = completed_identity;
+    ++after_stop.runtime_epoch;
+    passed &= require(!validate_async_request_identity(
+            completed_identity, after_stop).success(),
+        "Stop RuntimeEpoch did not expire Runtime async work");
+    AsyncRequestIdentity another_play = completed_identity;
+    ++another_play.play_session_generation;
+    passed &= require(!validate_async_request_identity(
+            completed_identity, another_play).success(),
+        "PlaySessionGeneration did not isolate Runtime async work");
 
     std::filesystem::remove_all(root, filesystem_error);
     return passed ? 0 : 1;

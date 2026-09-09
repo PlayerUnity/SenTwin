@@ -44,6 +44,8 @@ nexus::assets::AsyncRequestIdentity model_async_request_identity(
         project_uuid,
         "scene-runtime:" + std::to_string(scene.lifetime_generation()),
         scene.lifetime_generation(),
+        scene.runtime_epoch(),
+        scene.play_session_generation(),
         object_id.value(),
         static_cast<std::uint16_t>(ComponentType::Model),
         static_cast<std::uint32_t>(
@@ -529,9 +531,17 @@ void VulkanRenderer::begin_project_close() {
         pending->cancelled = true;
         pending->error = "ProjectClosing";
     }
-    NEXUS_INFO(
+    const auto close_texture_statistics = texture_system_.statistics();
+    NEXUS_TRACE(
         "Project close started: new Import, Chunk, Texture and GPU Upload "
-        "requests are disabled; pending CPU jobs are cancelling");
+        "requests are disabled; PendingAssetLoads={} PendingModelUploads={} "
+        "PendingTextureUploads={} RuntimeOwners={} CacheWarmOwners={}",
+        pending_asset_loads_.size(), pending_model_uploads_.size(),
+        close_texture_statistics.pending_uploads,
+        model_runtime_resource_references_.owner_count(
+            ModelRuntimeReferenceClass::Instance),
+        model_runtime_resource_references_.owner_count(
+            ModelRuntimeReferenceClass::CacheWarm));
 }
 
 void VulkanRenderer::wait_for_project_close() {
@@ -794,9 +804,35 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
         editor_camera_.view_matrix(),
         editor_camera_.projection_matrix(scene_aspect_ratio));
 
-    update_uniform_buffer(image_index);
+    update_uniform_buffer(image_index, delta_time);
     publish_editor_background_tasks(delta_time);
     imgui_layer_.begin_frame();
+    if (const auto restored =
+            imgui_layer_.take_scene_restore_notification()) {
+        scene_hiz_.invalidate();
+        game_hiz_.invalidate();
+        visibility_system_.invalidate_depth_history();
+        const auto texture_statistics = texture_system_.statistics();
+        NEXUS_TRACE(
+            "Renderer accepted Scene restore Scene='{}' RuntimeEpoch={} "
+            "RenderGeneration={} TransformGeneration={} "
+            "MaterialGeneration={} ResidencyGeneration={} "
+            "PendingAssetLoads={} PendingModelUploads={} "
+            "PendingTextureUploads={} RuntimeInstanceOwners={} "
+            "RuntimePendingOwners={}",
+            restored->scene_identity.value,
+            restored->runtime_epoch.value(),
+            restored->render_generation.value(),
+            restored->transform_generation,
+            restored->material_generation,
+            restored->residency_generation,
+            pending_asset_loads_.size(), pending_model_uploads_.size(),
+            texture_statistics.pending_uploads,
+            model_runtime_resource_references_.owner_count(
+                ModelRuntimeReferenceClass::Instance),
+            model_runtime_resource_references_.owner_count(
+                ModelRuntimeReferenceClass::PendingUpload));
+    }
     if (!project_closing_) {
         if (const auto model_path = imgui_layer_.take_pending_model_drop()) {
             instantiate_project_model(*model_path);
@@ -1658,7 +1694,7 @@ void VulkanRenderer::process_asset_load_jobs() {
 
 void VulkanRenderer::process_model_uploads() {
     if (shutting_down_ || !gpu_upload_queue_) return;
-    update_chunk_streaming();
+    if (scene_.runtime_requests_allowed()) update_chunk_streaming();
     if (chunk_upload_scheduler_)
         chunk_upload_scheduler_->process_frame();
     else
@@ -1865,7 +1901,8 @@ void VulkanRenderer::process_model_uploads() {
         pending = pending_model_uploads_.erase(pending);
     }
     update_model_initial_coverage();
-    uint32_t detail_upgrade_budget = 2;
+    uint32_t detail_upgrade_budget =
+        scene_.runtime_requests_allowed() ? 2u : 0u;
     std::unordered_set<nexus::rhi::vulkan::GpuMesh*> upgraded_meshes;
     const SceneRenderData& render_data = scene_.extract_render_data();
     for (const ModelRenderProxy& proxy : render_data.models) {
@@ -1898,6 +1935,7 @@ void VulkanRenderer::process_model_uploads() {
 }
 
 void VulkanRenderer::ensure_primitive_gpu_resources() {
+    if (!scene_.runtime_requests_allowed()) return;
     const SceneRenderData& render_data = scene_.extract_render_data();
     for (const SceneMeshRenderData& mesh_data :
          render_data.mesh_renderers) {
@@ -3777,14 +3815,13 @@ void VulkanRenderer::create_camera_descriptor_sets(
     }
 }
 
-void VulkanRenderer::update_uniform_buffer(uint32_t image_index) {
-    static auto start_time = std::chrono::high_resolution_clock::now();
-    auto current_time = std::chrono::high_resolution_clock::now();
-    float time = std::chrono::duration<float>(current_time - start_time).count();
-
+void VulkanRenderer::update_uniform_buffer(
+    uint32_t image_index,
+    float delta_time) {
+    // One authoritative Runtime Tick occurs before either Scene View or Game
+    // View consumes SceneRenderData. View rendering never advances Runtime.
+    scene_.update(delta_time);
     update_camera_uniform_buffers(image_index);
-
-    scene_.update(time);
 }
 
 void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {

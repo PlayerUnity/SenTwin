@@ -34,4 +34,18 @@ void SceneRevisionState::mark_saved() noexcept {
     saved_state_id_ = current_state_id_;
 }
 
+bool SceneRevisionState::restore_snapshot(const Snapshot& snapshot) noexcept {
+    if (snapshot.current_state_id == 0 || snapshot.saved_state_id == 0 ||
+        snapshot.next_state_id == 0 ||
+        snapshot.next_state_id <= snapshot.current_state_id ||
+        snapshot.next_state_id <= snapshot.saved_state_id) {
+        return false;
+    }
+    current_state_id_ = snapshot.current_state_id;
+    saved_state_id_ = snapshot.saved_state_id;
+    next_state_id_ = snapshot.next_state_id;
+    mutation_generation_ = snapshot.mutation_generation;
+    return true;
+}
+
 } // namespace nexus::editor

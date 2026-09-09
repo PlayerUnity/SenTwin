@@ -852,3 +852,30 @@ Prefab、任意多选属性编辑和未登记的自定义 Component；独立 `.n
 未来组件扩展，并继续执行真实 GPU、超大模型、长时间 Undo/Redo 与 Shutdown 压力回归。
 新增路径仍须使用 Scene 原子 API 与命令系统，禁止命令持有组件裸指针或复制 GPU
 Runtime 数据。
+
+## 23. Editor Play Mode Snapshot 与异步生命周期
+
+Play Mode 使用单一 Scene 所有权和 Authoring Snapshot，不维护第二套 Renderer Active
+Scene。身份拆分为稳定 `SceneIdentity`、仅 New/Open/Scene 切换变化的
+`AuthoringScopeGeneration`、每次 Play 唯一的 `PlaySessionGeneration`、隔离运行时结果的
+`RuntimeEpoch`，以及标记已恢复缓存的 `RenderGeneration`。Play/Stop 不改变 Authoring
+Scope，因此进入 Play 前的 Undo/Redo 历史在 Stop 后仍然有效。
+
+Enter 通过 Preflight、结束连续编辑、捕获 `SceneAuthoringSnapshot` 与独立的 Editor Session
+Snapshot、冻结命令历史后启动 Runtime。Pause 停止 Tick；Step 只执行一次固定 Tick。Stop
+当帧进入 `ExitingPlay`、停止 Tick和新 Runtime Request、推进 RuntimeEpoch 并取消 Runtime
+Scene Load；下一安全帧先构建 Candidate SceneState，再通过 prepare/commit/finalize 原子
+恢复。成功后恢复 Revision、Command Scope、历史和有效 Selection，随后回到 Edit。失败不
+执行 `Scene::clear()`，保留当前 Scene 并进入 `RestoreFailed`。
+
+Model AssetLoadJob 与 GPU Model Upload 的值身份包含 Project、Scene、RuntimeEpoch、
+PlaySession、GameObject、Component/Property、Asset UUID、Request 和 Artifact Generation。
+Stop 后 Runtime 结果返回 `AsyncResultExpired`。Texture Upload 由 Scene lifetime 变化取消旧
+绑定，Chunk Demand 只从恢复后的 Scene/Pending Upload 重建，Runtime Reference 由当前实例
+所有者重新收敛。已提交 GPU Upload 继续走 Timeline/Fence；GpuMesh、Texture、Chunk Page
+继续进入现有 Unreferenced/Retired/Warm Cache，不同步销毁。
+
+Scene/Project 替换与 Shutdown 会使 Runtime 身份失效、取消 Scene Load、释放 Play Snapshot
+和恢复通知，并在释放 Scene/Asset/Renderer 前清空历史。Renderer 只接收包含身份与
+Generation 的 `SceneRestoreNotification`，据此失效 Hi-Z 和 Visibility 历史；Deferred 回调
+不保存 Scene 或 GPU 裸指针。

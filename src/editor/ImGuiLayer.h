@@ -70,6 +70,10 @@ public:
     const GameObjectId& selected_game_object_id() const {
         return editor_layer_.selected_game_object_id();
     }
+    std::optional<nexus::scene::SceneRestoreNotification>
+        take_scene_restore_notification() {
+        return editor_layer_.take_scene_restore_notification();
+    }
     void set_asset_load_progress(
         bool active, float progress, std::string label);
     void set_runtime_background_tasks(

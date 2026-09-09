@@ -540,5 +540,20 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
 - Save 保留历史；Save As、Scene/Project 切换与 Shutdown 按 Scope 规则清理交互和历史。
   命令析构不访问已释放的 Scene、Asset 或 Renderer。
 
-当前 CMake 注册 89 项测试，最近一次 Debug `NexusEditor` 构建及全量 CTest 为 89/89。
+当前 CMake 注册 95 项测试，最近一次 Debug `NexusEditor` 构建及全量 CTest 为 95/95。
 下一阶段保留完整多选组件编辑、Prefab、组件创建参数 UI，以及真实 GPU/超大模型压力回归。
+
+## Play Mode 生命周期阶段完成（2026-09）
+
+- 完成 Play 身份模型、状态机、Enter Preflight、Authoring/Editor Snapshot 和候选 SceneState。
+- Enter 冻结 Authoring CommandStack；Runtime 修改不进入历史或 SceneRevisionState。
+- Pause/Resume/Step 使用独立接口，双 View 每帧只产生一次 Runtime Tick。
+- Stop 分为当帧屏障和下一安全帧事务恢复，恢复 Revision、Scope、Undo/Redo 与 Selection。
+- Model CPU Load/GPU Upload 校验 RuntimeEpoch 和 PlaySessionGeneration；Texture、Chunk Demand
+  与 Runtime Reference 在 Scene 恢复或生命周期切换时通过现有 Generation/所有者路径收敛。
+- Project Close 与 Editor Shutdown 先阻止新请求、取消 CPU/Texture/Chunk 工作并安全 drain 已
+  提交 GPU Upload，再释放 Play Snapshot、历史、Scene、Asset 和 Renderer。
+- Renderer 恢复通知只包含稳定身份和 Generation，并重置 Scene/Game Hi-Z 与 Visibility 历史。
+
+当前仍不包含脚本运行时、物理世界、独立 Runtime Application，以及“退出 Play 时应用
+Runtime 修改”功能；Stop 始终恢复进入 Play 前的 Authoring 数据。

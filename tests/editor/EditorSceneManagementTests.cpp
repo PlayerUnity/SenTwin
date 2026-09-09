@@ -53,6 +53,19 @@ int main() {
     revision.restore_state(initial_state);
     passed &= require(revision.is_modified(),
         "Restoring a non-saved historical state reported clean");
+    const nexus::editor::SceneRevisionState::Snapshot play_revision{
+        revision.current_state_id(), revision.saved_state_id(),
+        revision.next_state_id(), revision.mutation_generation()};
+    revision.record_external_mutation();
+    passed &= require(revision.restore_snapshot(play_revision) &&
+            revision.current_state_id() == play_revision.current_state_id &&
+            revision.saved_state_id() == play_revision.saved_state_id &&
+            revision.next_state_id() == play_revision.next_state_id &&
+            revision.mutation_generation() ==
+                play_revision.mutation_generation,
+        "Stop did not restore the complete Authoring revision state");
+    passed &= require(!revision.restore_snapshot({0, 1, 2, 0}),
+        "Invalid Play revision snapshot was accepted");
 
     EditorSceneDocumentState document;
     const std::filesystem::path first = "assets/scenes/First.nscene";

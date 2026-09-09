@@ -11,6 +11,10 @@ struct AsyncRequestIdentity {
     std::string project_uuid;
     std::string scene_identity;
     std::uint64_t scene_generation = 0;
+    std::uint64_t runtime_epoch = 0;
+    // Zero denotes an Authoring request. Runtime requests carry the active
+    // PlaySessionGeneration so Stop can reject only Runtime-owned work.
+    std::uint64_t play_session_generation = 0;
     std::string game_object_id;
     std::uint16_t component_type = 0;
     std::uint32_t property_id = 0;
@@ -20,7 +24,8 @@ struct AsyncRequestIdentity {
 
     bool valid() const noexcept {
         return !project_uuid.empty() && !scene_identity.empty() &&
-            scene_generation != 0 && !game_object_id.empty() &&
+            scene_generation != 0 && runtime_epoch != 0 &&
+            !game_object_id.empty() &&
             !asset_uuid.empty() && request_generation != 0 &&
             artifact_generation != 0;
     }
@@ -55,6 +60,13 @@ inline AsyncRequestValidationResult validate_async_request_identity(
         completed.scene_generation != current.scene_generation)
         return {AsyncRequestValidationStatus::AsyncResultExpired,
             "AsyncResultExpired: Scene identity/generation changed"};
+    if (completed.runtime_epoch != current.runtime_epoch)
+        return {AsyncRequestValidationStatus::AsyncResultExpired,
+            "AsyncResultExpired: Runtime epoch changed"};
+    if (completed.play_session_generation !=
+        current.play_session_generation)
+        return {AsyncRequestValidationStatus::AsyncResultExpired,
+            "AsyncResultExpired: Play session changed"};
     if (completed.game_object_id != current.game_object_id)
         return {AsyncRequestValidationStatus::AsyncResultExpired,
             "AsyncResultExpired: GameObjectId changed"};
