@@ -23,7 +23,7 @@ int main() {
 
     core::ProjectContext project;
     project.project_root = (root / L"Project With \u4e2d\u6587").lexically_normal();
-    project.project_file = project.project_root / L"\u9879\u76ee.nproject";
+    project.project_file = project.project_root / L"\u9879\u76ee.project";
     project.assets_root = project.project_root / "Assets";
     project.library_root = project.project_root / "Library";
     project.logs_root = project.project_root / "Logs";
@@ -99,7 +99,7 @@ int main() {
         "Exited Editor processes were not detected");
 
     auto invalid_project = project;
-    invalid_project.project_file = "relative.nproject";
+    invalid_project.project_file = "relative.project";
     require(service.launch(invalid_project, runtime).error ==
             EditorLaunchError::InvalidProjectContext,
         "Relative Project path was not rejected");

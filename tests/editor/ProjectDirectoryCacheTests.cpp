@@ -63,14 +63,14 @@ int main() {
         !contains(cache, models, model),
         "Model delete was not reflected in the Project cache immediately");
 
-    const std::filesystem::path material = materials / "Red.nmat";
+    const std::filesystem::path material = materials / "Red.mat";
     std::ofstream(material).put('x');
     cache.insert(material);
     passed &= require(
         contains(cache, materials, material),
         "Created asset was not inserted incrementally");
 
-    const std::filesystem::path moved = models / "Red.nmat";
+    const std::filesystem::path moved = models / "Red.mat";
     std::filesystem::rename(material, moved);
     cache.move(material, moved);
     passed &= require(

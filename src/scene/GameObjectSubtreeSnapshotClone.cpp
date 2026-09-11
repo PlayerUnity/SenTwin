@@ -62,6 +62,20 @@ SnapshotResult remap_node(
                 "Clone mapping is missing an internal parent GameObjectId");
         node.parent_id = parent->second;
     }
+    for (ComponentSnapshot& component : node.components) {
+        auto* behavior = std::get_if<BehaviorSnapshot>(&component);
+        if (!behavior) continue;
+        for (SerializedBehaviorProperty& property :
+             behavior->serialized_properties) {
+            auto* reference = std::get_if<GameObjectId>(&property.value);
+            if (!reference || !internal_ids.contains(*reference)) continue;
+            const auto mapped = remap.find(*reference);
+            if (mapped == remap.end() || !mapped->second.valid())
+                return SnapshotResult::failed(
+                    "Clone mapping is missing an internal Behavior GameObjectId");
+            *reference = mapped->second;
+        }
+    }
     for (auto& child : node.children) {
         auto result = remap_node(child, remap, internal_ids);
         if (!result.success) return result;
@@ -76,7 +90,8 @@ bool same_transform(const Transform& left, const Transform& right) {
 }
 
 bool same_component(
-    const ComponentSnapshot& left, const ComponentSnapshot& right) {
+    const ComponentSnapshot& left, const ComponentSnapshot& right,
+    const GameObjectIdRemap& remap) {
     if (left.index() != right.index()) return false;
     return std::visit([&](const auto& left_value) {
         using T = std::decay_t<decltype(left_value)>;
@@ -98,9 +113,57 @@ bool same_component(
             return left_value.field_of_view_degrees == right_value->field_of_view_degrees &&
                 left_value.near_plane == right_value->near_plane &&
                 left_value.far_plane == right_value->far_plane;
-        } else {
+        } else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>) {
             return glm::all(glm::equal(left_value.color, right_value->color)) &&
                 left_value.intensity == right_value->intensity;
+        } else if constexpr (std::is_same_v<T, BehaviorSnapshot>) {
+            if (left_value.behavior_type_id != right_value->behavior_type_id ||
+                left_value.enabled != right_value->enabled ||
+                left_value.execution_order != right_value->execution_order ||
+                left_value.serialized_properties.size() !=
+                    right_value->serialized_properties.size())
+                return false;
+            for (std::size_t index = 0;
+                 index < left_value.serialized_properties.size(); ++index) {
+                const auto& l = left_value.serialized_properties[index];
+                const auto& r = right_value->serialized_properties[index];
+                if (l.property_id != r.property_id)
+                    return false;
+                if (const auto* source_id = std::get_if<GameObjectId>(&l.value)) {
+                    GameObjectId expected = *source_id;
+                    if (const auto mapped = remap.find(*source_id);
+                        mapped != remap.end()) expected = mapped->second;
+                    const auto* cloned_id = std::get_if<GameObjectId>(&r.value);
+                    if (!cloned_id || *cloned_id != expected) return false;
+                } else if (!behavior_property_value_equal(l.value, r.value)) {
+                    return false;
+                }
+            }
+            return true;
+        } else {
+            if (left_value.script_asset_uuid != right_value->script_asset_uuid ||
+                left_value.script_type_id != right_value->script_type_id ||
+                left_value.enabled != right_value->enabled ||
+                left_value.serialized_properties.size() !=
+                    right_value->serialized_properties.size())
+                return false;
+            for (std::size_t index = 0;
+                 index < left_value.serialized_properties.size(); ++index) {
+                const auto& l = left_value.serialized_properties[index];
+                const auto& r = right_value->serialized_properties[index];
+                if (l.property_id != r.property_id)
+                    return false;
+                if (const auto* source_id = std::get_if<GameObjectId>(&l.value)) {
+                    GameObjectId expected = *source_id;
+                    if (const auto mapped = remap.find(*source_id);
+                        mapped != remap.end()) expected = mapped->second;
+                    const auto* cloned_id = std::get_if<GameObjectId>(&r.value);
+                    if (!cloned_id || *cloned_id != expected) return false;
+                } else if (!behavior_property_value_equal(l.value, r.value)) {
+                    return false;
+                }
+            }
+            return true;
         }
     }, left);
 }
@@ -127,7 +190,7 @@ SnapshotResult validate_clone_node(
         return SnapshotResult::failed(
             "Cloned snapshot did not preserve node data");
     for (std::size_t index = 0; index < source.components.size(); ++index)
-        if (!same_component(source.components[index], cloned.components[index]))
+        if (!same_component(source.components[index], cloned.components[index], remap))
             return SnapshotResult::failed(
                 "Cloned snapshot did not preserve component data");
     for (std::size_t index = 0; index < source.children.size(); ++index) {

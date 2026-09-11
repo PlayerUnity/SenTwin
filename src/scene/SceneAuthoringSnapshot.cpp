@@ -12,12 +12,14 @@ namespace nexus::scene {
 
 namespace {
 
-constexpr std::array<ComponentType, 5> persistent_component_types{
+constexpr std::array<ComponentType, 7> persistent_component_types{
     ComponentType::Transform,
     ComponentType::MeshRenderer,
     ComponentType::Model,
     ComponentType::Camera,
     ComponentType::DirectionalLight,
+    ComponentType::Behavior,
+    ComponentType::Script,
 };
 
 SceneAuthoringSnapshotResult failed(

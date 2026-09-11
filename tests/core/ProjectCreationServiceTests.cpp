@@ -36,14 +36,14 @@ int main() {
     require(normal_preview.success &&
                 normal_preview.context.project_root == root / "Factory" &&
                 normal_preview.context.project_file ==
-                    root / "Factory/Factory.nproject",
+                    root / "Factory/Factory.project",
             "Project creation preview did not calculate final paths");
     const auto normal =
         nexus::core::ProjectCreationService::create(
             normal_request, editor_context);
     require(normal.success, normal.message.c_str());
     require(std::filesystem::is_regular_file(
-                root / "Factory/Factory.nproject"),
+                root / "Factory/Factory.project"),
             "Standard Project file was not created");
     require(std::filesystem::is_regular_file(
                 root / "Factory/ProjectSettings/Defaults.json"),
@@ -88,7 +88,7 @@ int main() {
                 nexus::core::ProjectCreationError::DestinationNotEmpty,
             "Non-empty Project destination must not be overwritten");
     require(std::filesystem::is_regular_file(
-                root / "Factory/Factory.nproject"),
+                root / "Factory/Factory.project"),
             "Existing user Project was modified after duplicate creation");
 
     nexus::core::ProjectCreationRequest invalid_request;
@@ -154,7 +154,7 @@ int main() {
 
     const auto blocking_template = root / "BlockingTemplates/Empty";
     std::filesystem::create_directories(
-        blocking_template / "WriteFailure.nproject");
+        blocking_template / "WriteFailure.project");
     nexus::core::ProjectCreationRequest write_failure_request;
     write_failure_request.parent_directory = root;
     write_failure_request.project_name = "WriteFailure";

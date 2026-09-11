@@ -40,7 +40,7 @@ int main() {
     for (int index = 0; index < 20; ++index)
         queue.submit(event(
             ProjectAssetEventType::Modified,
-            "assets/materials/live.nmat"));
+            "assets/materials/live.mat"));
     passed &= require(
         queue.pending_count() == 1 &&
         queue.drain_ready(32, std::chrono::milliseconds(2), true)
@@ -49,10 +49,10 @@ int main() {
 
     queue.submit(event(
         ProjectAssetEventType::Created,
-        "assets/materials/transient.nmat"));
+        "assets/materials/transient.mat"));
     queue.submit(event(
         ProjectAssetEventType::Deleted,
-        "assets/materials/transient.nmat"));
+        "assets/materials/transient.mat"));
     passed &= require(
         queue.pending_count() == 0,
         "Created then Deleted temporary asset did not cancel out");
@@ -99,18 +99,18 @@ int main() {
     passed &= require(
         !queue.submit(event(
             ProjectAssetEventType::Created,
-            "assets/materials/save.nmat.tmp.123.4")) &&
+            "assets/materials/save.mat.tmp.123.4")) &&
         queue.submit(event(
             ProjectAssetEventType::Moved,
-            "assets/materials/save.nmat.tmp.123.4",
-            "assets/materials/save.nmat")),
+            "assets/materials/save.mat.tmp.123.4",
+            "assets/materials/save.mat")),
         "Temporary file filtering rejected an atomic publish");
     const auto atomic =
         queue.drain_ready(32, std::chrono::milliseconds(2), true);
     passed &= require(
         atomic.size() == 1 &&
         atomic[0].type == ProjectAssetEventType::Modified &&
-        atomic[0].path.filename() == "save.nmat",
+        atomic[0].path.filename() == "save.mat",
         "Atomic temporary move was not normalized to Modified");
 
     for (int index = 0; index < 5; ++index) {
@@ -131,7 +131,7 @@ int main() {
             for (int index = 0; index < 100; ++index) {
                 queue.submit(event(
                     ProjectAssetEventType::Modified,
-                    "assets/materials/concurrent.nmat"));
+                    "assets/materials/concurrent.mat"));
             }
         });
     }

@@ -174,7 +174,7 @@ void PersistentArtifactRegistry::update_model_import(
         model_dependencies.push_back(ref.uuid);
     add(result.model->handle, AssetType::Model,
         std::filesystem::path("models") /
-            (result.model->handle.uuid + ".nmodel"),
+            (result.model->handle.uuid + ".model"),
         std::move(model_dependencies), meta.model_artifact_version);
     if (meta.model_artifact_version <
         kModelContainerArtifactFormatVersion)
@@ -185,18 +185,18 @@ void PersistentArtifactRegistry::update_model_import(
                 dependencies.push_back(submesh.material_ref.uuid);
         add(mesh->handle, AssetType::Mesh,
             std::filesystem::path("meshes") /
-                (mesh->handle.uuid + ".nmesh"),
+                (mesh->handle.uuid + ".mesh"),
             std::move(dependencies), kMeshArtifactFormatVersion);
       }
     for (const auto& material : result.materials)
         add(material->handle, AssetType::Material,
             std::filesystem::path("materials") /
-                (material->handle.uuid + ".nmaterial"),
+                (material->handle.uuid + ".material"),
             material_dependencies(*material));
     for (const auto& texture : result.textures)
         add(texture->handle, AssetType::Texture,
             std::filesystem::path("textures") /
-                (texture->handle.uuid + ".ntexture"), {},
+                (texture->handle.uuid + ".texture"), {},
             kTextureArtifactFormatVersion);
     rebuild_reverse_dependencies();
 }

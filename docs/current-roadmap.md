@@ -15,7 +15,7 @@ Hub 本地项目管理和本地多 Editor 版本管理已经达到 MVP 水平；
 ### Hub 与项目环境
 
 - Hub 与 Editor 独立可执行程序和安装目录。
-- `.nproject` 创建、加载、最近项目及项目目录隔离。
+- `.project` 创建、加载、最近项目及项目目录隔离。
 - 本地 Editor Manifest、Registry、版本解析、ZIP 安装和安全卸载 MVP。
 - zh-CN / en-US Hub 本地化基础。
 - Editor、Hub 用户数据与不同 User Project 隔离。
@@ -83,7 +83,7 @@ Hub 本地项目管理和本地多 Editor 版本管理已经达到 MVP 水平；
 - Hub 网络下载、在线更新、账号、云服务和插件市场。
 - 完整 Editor Version Manager 在线服务；当前仅为本地版本管理 MVP。
 - 脚本语言、脚本热重载和用户运行时代码体系。
-- Prefab、完整 Play Mode、动画系统和 GPU Skinning。
+- Prefab、用户脚本后端、物理、动画系统和 GPU Skinning。
 - 未登记的自定义 Component、批量 Add/Remove 与完整多选编辑。
 - BC 离线纹理压缩和任意数量 UV Set，除非真实数字孪生资产明确需要。
 - Mesh Shader 专用路径；必须继续保留普通 Indexed Draw 兼容路径。
@@ -217,7 +217,25 @@ Scope 后清空历史。
   隔离及 Fence/Timeline 安全回收。
 - Scene/Project 切换和 Shutdown 释放 Play Snapshot、取消旧请求并隔离旧 Scope。
 - 恢复后通知 Renderer 重建 SceneRenderData/RenderProxy 派生状态并失效 Hi-Z/Visibility 历史。
+- RuntimeBehaviorWorld 稳定调度 Awake/Enable/Start/FixedUpdate/Update/LateUpdate/Disable/Destroy，
+  并隔离 Missing Behavior、单实例回调错误和过期 Play Session。
+- 内置 C++ Rotator、Mover、Spawner 已接入；Mover/Spawner 明确是验证行为，不是用户脚本系统。
+- Runtime Mutation Queue 支持运行态创建/删除对象、Active 和 Transform，所有 RuntimeOnly 对象
+  在 Stop 后消失，且不进入 Undo/Redo、Scene Dirty/Revision 或磁盘 Scene。
+- Pause 仅停止 Runtime Tick；Step 每次推进一个固定 Tick；UI、GPU Timeline、异步收尾和缓存
+  生命周期继续运行。
 
-下一阶段：脚本 Component 与运行时生命周期、物理 World、Play Runtime 调试面板，以及独立
+下一阶段：选择用户脚本语言与后端、物理 World、Play Runtime 调试面板，以及独立
 Runtime Application。上述阶段开始前继续进行真实 GPU、Loading 中 Stop、连续 Play/Stop、
 大型模型和 Shutdown 压力测试。
+## Future user scripting
+
+The backend-neutral contract is established, but user scripting remains future
+work. A later phase must select and integrate a language backend, asset importer,
+compiler/load pipeline, diagnostics UI, serialization migration, and hot reload
+policy. The present interface and Fake Runtime must not be presented as a
+complete Script system.
+The persistence and diagnostics boundary is complete: Script Asset UUID,
+stable type identity and typed properties survive Scene save/restore, while VM
+instances, runtime handles and diagnostics remain transient. Script creation,
+compilation, backend selection and hot reload remain future work.

@@ -57,7 +57,7 @@ ProjectContext ProjectContext::legacy_development(
     std::string uuid) {
     ProjectContext result;
     result.project_root = normalized_absolute(root);
-    result.project_file = result.project_root / "NexusProject.nproject";
+    result.project_file = result.project_root / "NexusProject.project";
     result.assets_root = result.project_root / "assets";
     result.library_root = result.project_root / "Library";
     result.logs_root = result.project_root / "logs";

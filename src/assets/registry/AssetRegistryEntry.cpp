@@ -79,13 +79,14 @@ const char* asset_type_name(AssetType type) {
 
 AssetType asset_type_from_extension(std::string_view extension) {
     const std::string value = normalized_extension(extension);
-    if (value == ".nmat" || value == ".nmaterial") return AssetType::Material;
-    if (value == ".nmodel") return AssetType::Model;
-    if (value == ".nmesh") return AssetType::Mesh;
-    if (value == ".ntexture") return AssetType::Texture;
-    if (value == ".nskeleton") return AssetType::Skeleton;
-    if (value == ".nanimation") return AssetType::Animation;
-    if (value == ".nscene") return AssetType::Scene;
+    if (value == ".mat" || value == ".material" || value == ".nmat" ||
+        value == ".nmaterial") return AssetType::Material;
+    if (value == ".model" || value == ".nmodel") return AssetType::Model;
+    if (value == ".mesh" || value == ".nmesh") return AssetType::Mesh;
+    if (value == ".texture" || value == ".ntexture") return AssetType::Texture;
+    if (value == ".skeleton" || value == ".nskeleton") return AssetType::Skeleton;
+    if (value == ".animation" || value == ".nanimation") return AssetType::Animation;
+    if (value == ".scene" || value == ".nscene") return AssetType::Scene;
     return AssetType::Unknown;
 }
 

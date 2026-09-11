@@ -3,6 +3,8 @@
 #include "Material.h"
 #include "Transform.h"
 #include "Component.h"
+#include "BehaviorComponent.h"
+#include "ScriptComponent.h"
 #include "../assets/AssetHandle.h"
 
 #include <cstddef>
@@ -41,13 +43,29 @@ struct DirectionalLightSnapshot {
     float intensity = 1.0f;
     std::uint32_t version = kComponentSnapshotVersion;
 };
+struct BehaviorSnapshot {
+    BehaviorTypeId behavior_type_id;
+    bool enabled = true;
+    std::vector<SerializedBehaviorProperty> serialized_properties;
+    std::int32_t execution_order = 0;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct ScriptSnapshot {
+    std::string script_asset_uuid;
+    std::string script_type_id;
+    bool enabled = true;
+    std::vector<SerializedBehaviorProperty> serialized_properties;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
 
 using ComponentSnapshot = std::variant<
     TransformSnapshot,
     MeshRendererSnapshot,
     ModelSnapshot,
     CameraSnapshot,
-    DirectionalLightSnapshot>;
+    DirectionalLightSnapshot,
+    BehaviorSnapshot,
+    ScriptSnapshot>;
 
 ComponentType component_type(const ComponentSnapshot& snapshot) noexcept;
 

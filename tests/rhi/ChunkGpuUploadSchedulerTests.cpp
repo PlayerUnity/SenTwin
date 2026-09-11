@@ -44,7 +44,7 @@ bool ready(
     std::string error;
     return manager.register_chunk(
                key,
-               {"test.nmesh",
+               {"test.mesh",
                 static_cast<uint64_t>(key.chunk_index) * 4096,
                 4096, 16, 1},
                &error) &&

@@ -78,9 +78,9 @@ int main() {
         std::filesystem::temp_directory_path() /
         ("nexus-reparent-scene-" + std::to_string(hierarchy_nonce));
     const std::filesystem::path hierarchy_scene_path =
-        hierarchy_root / "Hierarchy.nscene";
+        hierarchy_root / "Hierarchy.scene";
     const std::filesystem::path migrated_scene_path =
-        hierarchy_root / "HierarchyMigrated.nscene";
+        hierarchy_root / "HierarchyMigrated.scene";
     Scene saved_hierarchy;
     saved_hierarchy.create_empty_scene();
     GameObject& saved_root_a = saved_hierarchy.create_game_object("Root A");
@@ -444,7 +444,7 @@ int main() {
     nexus::assets::AssetRegistryEntry source_entry;
     source_entry.handle.uuid = "source:lifecycle";
     source_entry.type = nexus::assets::AssetType::Model;
-    source_entry.relative_path = "models/factory.nmodel";
+    source_entry.relative_path = "models/factory.model";
     passed &= require(
         asset_registry.apply_created(source_entry) ==
             nexus::assets::AssetRegistrationResult::Added &&
@@ -457,7 +457,7 @@ int main() {
     nexus::assets::PersistentArtifactEntry model_artifact;
     model_artifact.uuid = "model:lifecycle";
     model_artifact.type = nexus::assets::AssetType::Model;
-    model_artifact.relative_path = "models/model-lifecycle.nmodel";
+    model_artifact.relative_path = "models/model-lifecycle.model";
     model_artifact.source_uuid = source_entry.handle.uuid;
     model_artifact.source_path = source_entry.relative_path;
     artifacts.upsert(model_artifact);

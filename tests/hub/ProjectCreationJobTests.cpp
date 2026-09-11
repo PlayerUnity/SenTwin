@@ -43,7 +43,7 @@ int main() {
             result->creation.success,
         "Creation Job did not return a successful result");
     require(std::filesystem::is_regular_file(
-            root / "AsyncFactory/AsyncFactory.nproject"),
+            root / "AsyncFactory/AsyncFactory.project"),
         "Creation Job did not publish the Project");
     for (const auto& entry : std::filesystem::directory_iterator(root))
         require(entry.path().filename().string().find(".nexus-create-") ==

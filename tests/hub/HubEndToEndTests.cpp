@@ -196,7 +196,7 @@ int main() {
             mismatch.candidate.context.project_uuid == other.context.project_uuid,
         "Locate Project did not distinguish a different project UUID");
 
-    const auto damaged_file = root / "Damaged/Damaged.nproject";
+    const auto damaged_file = root / "Damaged/Damaged.project";
     std::filesystem::create_directories(damaged_file.parent_path());
     std::ofstream(damaged_file, std::ios::binary) << "{ damaged";
     hub::OpenExistingProjectJob damaged_job;
@@ -204,14 +204,14 @@ int main() {
     const auto damaged = wait_for_open(damaged_job);
     require(!damaged.load_result.success && damaged.load_result.error ==
             core::ProjectLoadError::ProjectFileInvalid,
-        "Damaged .nproject was not rejected");
+        "Damaged .project was not rejected");
 
     auto incompatible_descriptor = other.descriptor;
     incompatible_descriptor.project_name = "Incompatible";
     incompatible_descriptor.project_uuid =
         "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     incompatible_descriptor.engine_version = "9.0.0";
-    const auto incompatible_file = root / "Incompatible/Incompatible.nproject";
+    const auto incompatible_file = root / "Incompatible/Incompatible.project";
     std::filesystem::create_directories(incompatible_file.parent_path());
     require(core::ProjectDescriptorSerializer::save(
             incompatible_file, incompatible_descriptor, &error),

@@ -1,6 +1,7 @@
 #include "ComponentPropertyRegistry.h"
 
 #include "CameraComponent.h"
+#include "BehaviorComponent.h"
 #include "DirectionalLightComponent.h"
 #include "GameObject.h"
 #include "MeshRendererComponent.h"
@@ -13,7 +14,7 @@
 namespace nexus::scene {
 namespace {
 
-const std::array<ComponentPropertyDescriptor, 8> kProperties{{
+const std::array<ComponentPropertyDescriptor, 18> kProperties{{
     {ComponentPropertyId::CameraFieldOfViewDegrees, ComponentType::Camera,
      ComponentPropertyValueType::Float, "Field of View", true, true,
      ComponentPropertyValueRange{ComponentPropertyValue{1.0f},
@@ -62,7 +63,61 @@ const std::array<ComponentPropertyDescriptor, 8> kProperties{{
      ComponentType::MeshRenderer, ComponentPropertyValueType::AssetUuid,
      "Material", true, false, std::nullopt, {},
      ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorEnabled, ComponentType::Behavior,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorAngularVelocity, ComponentType::Behavior,
+     ComponentPropertyValueType::Vec3, "Angular Velocity", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorUseLocalSpace, ComponentType::Behavior,
+     ComponentPropertyValueType::Bool, "Use Local Space", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorMoveSpeed, ComponentType::Behavior,
+     ComponentPropertyValueType::Float, "Move Speed", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f}, std::nullopt},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorDirection, ComponentType::Behavior,
+     ComponentPropertyValueType::Vec3, "Direction", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorMoverLocalSpace, ComponentType::Behavior,
+     ComponentPropertyValueType::Bool, "Local Space", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorUseInputAxis, ComponentType::Behavior,
+     ComponentPropertyValueType::Bool, "Use Input Axis", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorSpawnOnStart, ComponentType::Behavior,
+     ComponentPropertyValueType::Bool, "Spawn On Start", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorSpawnInterval, ComponentType::Behavior,
+     ComponentPropertyValueType::Float, "Spawn Interval", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.001f}, std::nullopt},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BehaviorMaxCount, ComponentType::Behavior,
+     ComponentPropertyValueType::Int32, "Max Count", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{std::int32_t{0}},
+                                 std::nullopt},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
 }};
+
+const nexus::scene::SerializedBehaviorProperty* behavior_property(
+    const BehaviorComponent& component, std::string_view id) {
+    for (const auto& property : component.serialized_properties())
+        if (property.property_id == id) return &property;
+    return nullptr;
+}
+
+void set_behavior_property(
+    BehaviorComponent& component, std::string id,
+    BehaviorPropertyValue value) {
+    for (auto& property : component.serialized_properties()) {
+        if (property.property_id == id) {
+            property.value = std::move(value);
+            return;
+        }
+    }
+    component.serialized_properties().push_back(
+        {std::move(id), std::move(value)});
+}
 
 ComponentPropertyAccessResult locate(
     const Scene& scene,
@@ -188,6 +243,66 @@ ComponentPropertyAccessResult read_property(
             ComponentAssetReferenceKind::Material,
             object->component<MeshRendererComponent>()
                 ->material_ref().handle.uuid});
+    case ComponentPropertyId::BehaviorEnabled:
+        return ComponentPropertyAccessResult::ok(
+            object->component<BehaviorComponent>()->enabled());
+    case ComponentPropertyId::BehaviorAngularVelocity: {
+        const auto* value = behavior_property(
+            *object->component<BehaviorComponent>(), "angular_velocity");
+        const auto* velocity = value
+            ? std::get_if<glm::vec3>(&value->value) : nullptr;
+        return ComponentPropertyAccessResult::ok(velocity
+            ? ComponentPropertyValue{*velocity}
+            : ComponentPropertyValue{glm::vec3(0.0f, 45.0f, 0.0f)});
+    }
+    case ComponentPropertyId::BehaviorUseLocalSpace: {
+        const auto* value = behavior_property(
+            *object->component<BehaviorComponent>(), "use_local_space");
+        const auto* local = value ? std::get_if<bool>(&value->value) : nullptr;
+        return ComponentPropertyAccessResult::ok(local
+            ? ComponentPropertyValue{*local}
+            : ComponentPropertyValue{true});
+    }
+    case ComponentPropertyId::BehaviorMoveSpeed: {
+        const auto* property = behavior_property(
+            *object->component<BehaviorComponent>(), "move_speed");
+        const auto* value = property ? std::get_if<float>(&property->value) : nullptr;
+        return ComponentPropertyAccessResult::ok(value ? ComponentPropertyValue{*value}
+                                                       : ComponentPropertyValue{1.0f});
+    }
+    case ComponentPropertyId::BehaviorDirection: {
+        const auto* property = behavior_property(
+            *object->component<BehaviorComponent>(), "direction");
+        const auto* value = property ? std::get_if<glm::vec3>(&property->value) : nullptr;
+        return ComponentPropertyAccessResult::ok(value ? ComponentPropertyValue{*value}
+            : ComponentPropertyValue{glm::vec3(0.0f, 0.0f, 1.0f)});
+    }
+    case ComponentPropertyId::BehaviorMoverLocalSpace:
+    case ComponentPropertyId::BehaviorUseInputAxis:
+    case ComponentPropertyId::BehaviorSpawnOnStart: {
+        const char* id = property_id == ComponentPropertyId::BehaviorMoverLocalSpace
+            ? "local_space" : property_id == ComponentPropertyId::BehaviorUseInputAxis
+            ? "use_input_axis" : "spawn_on_start";
+        const auto* property = behavior_property(
+            *object->component<BehaviorComponent>(), id);
+        const auto* value = property ? std::get_if<bool>(&property->value) : nullptr;
+        return ComponentPropertyAccessResult::ok(value ? ComponentPropertyValue{*value}
+                                                       : ComponentPropertyValue{property_id != ComponentPropertyId::BehaviorUseInputAxis});
+    }
+    case ComponentPropertyId::BehaviorSpawnInterval: {
+        const auto* property = behavior_property(
+            *object->component<BehaviorComponent>(), "spawn_interval");
+        const auto* value = property ? std::get_if<float>(&property->value) : nullptr;
+        return ComponentPropertyAccessResult::ok(value ? ComponentPropertyValue{*value}
+                                                       : ComponentPropertyValue{1.0f});
+    }
+    case ComponentPropertyId::BehaviorMaxCount: {
+        const auto* property = behavior_property(
+            *object->component<BehaviorComponent>(), "max_count");
+        const auto* value = property ? std::get_if<std::int32_t>(&property->value) : nullptr;
+        return ComponentPropertyAccessResult::ok(value ? ComponentPropertyValue{*value}
+            : ComponentPropertyValue{std::int32_t{10}});
+    }
     }
     return ComponentPropertyAccessResult::failed(
         ComponentPropertyAccessError::PropertyMissing,
@@ -272,6 +387,46 @@ ComponentPropertyAccessResult write_property(
     case ComponentPropertyId::DirectionalLightIntensity:
         object->component<DirectionalLightComponent>()->set_intensity(
             std::get<float>(value));
+        break;
+    case ComponentPropertyId::BehaviorEnabled:
+        object->component<BehaviorComponent>()->set_enabled(
+            std::get<bool>(value));
+        break;
+    case ComponentPropertyId::BehaviorAngularVelocity:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "angular_velocity", std::get<glm::vec3>(value));
+        break;
+    case ComponentPropertyId::BehaviorUseLocalSpace:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "use_local_space", std::get<bool>(value));
+        break;
+    case ComponentPropertyId::BehaviorMoveSpeed:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "move_speed", std::get<float>(value));
+        break;
+    case ComponentPropertyId::BehaviorDirection:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "direction", std::get<glm::vec3>(value));
+        break;
+    case ComponentPropertyId::BehaviorMoverLocalSpace:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "local_space", std::get<bool>(value));
+        break;
+    case ComponentPropertyId::BehaviorUseInputAxis:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "use_input_axis", std::get<bool>(value));
+        break;
+    case ComponentPropertyId::BehaviorSpawnOnStart:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "spawn_on_start", std::get<bool>(value));
+        break;
+    case ComponentPropertyId::BehaviorSpawnInterval:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "spawn_interval", std::get<float>(value));
+        break;
+    case ComponentPropertyId::BehaviorMaxCount:
+        set_behavior_property(*object->component<BehaviorComponent>(),
+            "max_count", std::get<std::int32_t>(value));
         break;
     default:
         return ComponentPropertyAccessResult::failed(

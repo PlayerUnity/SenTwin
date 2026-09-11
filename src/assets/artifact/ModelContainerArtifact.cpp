@@ -672,8 +672,8 @@ bool ModelContainerIndexWriter::write(
     const ModelContainerIndex& source,
     const std::filesystem::path& path,
     std::string* error) {
-    if (path.extension() != ".nmodel") {
-        fail(error, "Model Container must use the .nmodel extension");
+    if (path.extension() != ".model") {
+        fail(error, "Model Container must use the .model extension");
         return false;
     }
     ModelContainerIndex index = source;
@@ -736,8 +736,8 @@ bool ModelContainerIndexWriter::write(
     const ModelContainerPackage& source,
     const std::filesystem::path& path,
     std::string* error) {
-    if (path.extension() != ".nmodel") {
-        fail(error, "Model Container must use the .nmodel extension");
+    if (path.extension() != ".model") {
+        fail(error, "Model Container must use the .model extension");
         return false;
     }
     ModelContainerPackage package = source;

@@ -18,6 +18,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #ifdef _WIN32
@@ -68,6 +69,60 @@ glm::vec3 json_to_vec3(const nlohmann::json& value, const glm::vec3& fallback) {
         value[0].get<float>(),
         value[1].get<float>(),
         value[2].get<float>());
+}
+
+nlohmann::json behavior_property_to_json(
+    const nexus::scene::SerializedBehaviorProperty& property) {
+    nlohmann::json result{{"id", property.property_id}};
+    std::visit([&](const auto& value) {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, bool>) {
+            result["value_type"] = "bool"; result["value"] = value;
+        } else if constexpr (std::is_same_v<T, std::int32_t>) {
+            result["value_type"] = "int"; result["value"] = value;
+        } else if constexpr (std::is_same_v<T, float>) {
+            result["value_type"] = "float"; result["value"] = value;
+        } else if constexpr (std::is_same_v<T, glm::vec2>) {
+            result["value_type"] = "vec2";
+            result["value"] = nlohmann::json::array({value.x, value.y});
+        } else if constexpr (std::is_same_v<T, glm::vec3>) {
+            result["value_type"] = "vec3"; result["value"] = vec3_to_json(value);
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            result["value_type"] = "string"; result["value"] = value;
+        } else if constexpr (std::is_same_v<T, GameObjectId>) {
+            result["value_type"] = "game_object_id";
+            result["value"] = value.value();
+        } else {
+            result["value_type"] = "asset_uuid"; result["value"] = value.value;
+        }
+    }, property.value);
+    return result;
+}
+
+std::optional<nexus::scene::SerializedBehaviorProperty>
+behavior_property_from_json(const nlohmann::json& source) {
+    if (!source.is_object()) return std::nullopt;
+    nexus::scene::SerializedBehaviorProperty result;
+    result.property_id = source.value("id", "");
+    const std::string type = source.value("value_type", "");
+    if (result.property_id.empty() || !source.contains("value"))
+        return std::nullopt;
+    const auto& value = source["value"];
+    if (type == "bool" && value.is_boolean()) result.value = value.get<bool>();
+    else if (type == "int" && value.is_number_integer())
+        result.value = value.get<std::int32_t>();
+    else if (type == "float" && value.is_number()) result.value = value.get<float>();
+    else if (type == "vec2" && value.is_array() && value.size() == 2)
+        result.value = glm::vec2(value[0].get<float>(), value[1].get<float>());
+    else if (type == "vec3" && value.is_array() && value.size() == 3)
+        result.value = json_to_vec3(value, {});
+    else if (type == "string" && value.is_string()) result.value = value.get<std::string>();
+    else if (type == "game_object_id" && value.is_string())
+        result.value = GameObjectId::from_string(value.get<std::string>());
+    else if (type == "asset_uuid" && value.is_string())
+        result.value = nexus::scene::BehaviorAssetUuid{value.get<std::string>()};
+    else return std::nullopt;
+    return result;
 }
 
 } // namespace
@@ -562,6 +617,76 @@ bool Scene::remove_game_object_for_command(const GameObjectId& id) {
     return removed;
 }
 
+bool Scene::create_runtime_game_object(
+    const GameObjectId& id, const std::string& name,
+    const GameObjectId& parent_id, const Transform& local_transform,
+    bool active) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_ ||
+        !id.valid() || game_objects_.find(id) != nullptr ||
+        (parent_id.valid() && game_objects_.find(parent_id) == nullptr))
+        return false;
+    GameObject& object = create_game_object_for_snapshot(
+        make_unique_name(name.empty() ? "GameObject" : name), id,
+        static_cast<std::size_t>(-1));
+    object.set_runtime_only(true);
+    if (!object.add_component<TransformComponent>(local_transform)) {
+        game_objects_.remove(id);
+        return false;
+    }
+    object.set_active(active);
+    if (parent_id.valid() && !set_game_object_parent_at(
+            id, parent_id, static_cast<std::size_t>(-1))) {
+        game_objects_.remove(id);
+        return false;
+    }
+    notify_game_object_changed(id);
+    return true;
+}
+
+bool Scene::destroy_runtime_game_object(const GameObjectId& id) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_)
+        return false;
+    if (game_objects_.find(id) == nullptr) return true;
+    return remove_game_object_for_command(id);
+}
+
+bool Scene::set_runtime_game_object_active(
+    const GameObjectId& id, bool active) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_)
+        return false;
+    GameObject* object = game_objects_.find(id);
+    if (!object) return false;
+    if (object->active() == active) return true;
+    object->set_active(active);
+    notify_game_object_changed(id);
+    return true;
+}
+
+bool Scene::set_runtime_game_object_transform(
+    const GameObjectId& id, const Transform& local_transform) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_)
+        return false;
+    GameObject* object = game_objects_.find(id);
+    TransformComponent* transform = object
+        ? object->component<TransformComponent>() : nullptr;
+    if (!transform) return false;
+    transform->local_transform() = local_transform;
+    notify_game_object_changed(id);
+    return true;
+}
+
+bool Scene::set_runtime_behavior_enabled(
+    const GameObjectId& id, bool enabled) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_)
+        return false;
+    GameObject* object = game_objects_.find(id);
+    auto* behavior = object
+        ? object->component<nexus::scene::BehaviorComponent>() : nullptr;
+    if (!behavior) return false;
+    behavior->set_enabled(enabled);
+    return true;
+}
+
 void Scene::queue_restored_model_runtime(const GameObjectId& root_id) {
     GameObject* object = game_objects_.find(root_id);
     if (object == nullptr) return;
@@ -754,6 +879,14 @@ std::unique_ptr<Component> make_default_component(ComponentType type) {
         return std::make_unique<MeshRendererComponent>();
     case ComponentType::Model:
         return std::make_unique<ModelComponent>();
+    case ComponentType::Behavior:
+        return std::make_unique<nexus::scene::BehaviorComponent>(
+            nexus::scene::BehaviorTypeId{"nexus.builtin.rotator"}, true,
+            std::vector<nexus::scene::SerializedBehaviorProperty>{
+                {"angular_velocity", glm::vec3(0.0f, 45.0f, 0.0f)},
+                {"use_local_space", true}});
+    case ComponentType::Script:
+        return std::make_unique<nexus::scene::ScriptComponent>();
     default:
         return nullptr;
     }
@@ -1898,6 +2031,32 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"intensity", light->intensity()}
                 });
             }
+            if (const nexus::scene::BehaviorComponent* behavior =
+                    object->component<nexus::scene::BehaviorComponent>()) {
+                nlohmann::json properties = nlohmann::json::array();
+                for (const auto& property : behavior->serialized_properties())
+                    properties.push_back(behavior_property_to_json(property));
+                object_json["components"].push_back({
+                    {"type", "Behavior"},
+                    {"behavior_type_id", behavior->behavior_type_id().value},
+                    {"enabled", behavior->enabled()},
+                    {"execution_order", behavior->execution_order()},
+                    {"serialized_properties", std::move(properties)}
+                });
+            }
+            if (const nexus::scene::ScriptComponent* script =
+                    object->component<nexus::scene::ScriptComponent>()) {
+                nlohmann::json properties = nlohmann::json::array();
+                for (const auto& property : script->serialized_properties())
+                    properties.push_back(behavior_property_to_json(property));
+                object_json["components"].push_back({
+                    {"type", "Script"},
+                    {"script_asset_uuid", script->script_asset_uuid()},
+                    {"script_type_id", script->script_type_id()},
+                    {"enabled", script->enabled()},
+                    {"serialized_properties", std::move(properties)}
+                });
+            }
             root["game_objects"].push_back(std::move(object_json));
         }
         const auto nonce = std::chrono::steady_clock::now().
@@ -2435,6 +2594,52 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                                 "color", nlohmann::json::array()),
                                 glm::vec3(1.0f, 0.96f, 0.84f)),
                             component.value("intensity", 1.0f)};
+                    } else if (type == "Behavior") {
+                        nexus::scene::BehaviorSnapshot value;
+                        value.behavior_type_id.value =
+                            component.value("behavior_type_id", "");
+                        value.enabled = component.value("enabled", true);
+                        value.execution_order =
+                            component.value("execution_order", 0);
+                        if (component.contains("serialized_properties") &&
+                            component["serialized_properties"].is_array()) {
+                            for (const auto& property :
+                                 component["serialized_properties"]) {
+                                auto parsed = behavior_property_from_json(property);
+                                if (!parsed) {
+                                    NEXUS_ERROR(
+                                        "Invalid Behavior property on '{}'",
+                                        id.value());
+                                    return false;
+                                }
+                                value.serialized_properties.push_back(
+                                    std::move(*parsed));
+                            }
+                        }
+                        snapshot = std::move(value);
+                    } else if (type == "Script") {
+                        nexus::scene::ScriptSnapshot value;
+                        value.script_asset_uuid =
+                            component.value("script_asset_uuid", "");
+                        value.script_type_id =
+                            component.value("script_type_id", "");
+                        value.enabled = component.value("enabled", true);
+                        if (component.contains("serialized_properties") &&
+                            component["serialized_properties"].is_array()) {
+                            for (const auto& property :
+                                 component["serialized_properties"]) {
+                                auto parsed = behavior_property_from_json(property);
+                                if (!parsed) {
+                                    NEXUS_ERROR(
+                                        "Invalid Script property on '{}'",
+                                        id.value());
+                                    return false;
+                                }
+                                value.serialized_properties.push_back(
+                                    std::move(*parsed));
+                            }
+                        }
+                        snapshot = std::move(value);
                     }
                     if (!snapshot) continue;
                     const auto restored = restore_component(id, *snapshot);

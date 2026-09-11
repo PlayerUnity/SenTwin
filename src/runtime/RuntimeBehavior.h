@@ -1,0 +1,235 @@
+#pragma once
+
+#include "../editor/PlayModeIdentity.h"
+#include "../scene/ComponentProperty.h"
+#include "../scene/GameObjectId.h"
+#include "../scene/Transform.h"
+
+#include <cstdint>
+#include <string>
+#include <optional>
+#include <utility>
+#include <variant>
+
+namespace nexus::runtime {
+
+enum class RuntimeBehaviorStatus : std::uint8_t {
+    Success,
+    NoChange,
+    InvalidContext,
+    CallbackFailed,
+    Destroyed,
+    AsyncResultExpired,
+};
+
+struct RuntimeBehaviorResult {
+    RuntimeBehaviorStatus status = RuntimeBehaviorStatus::Success;
+    std::string diagnostic;
+
+    bool success() const noexcept {
+        return status == RuntimeBehaviorStatus::Success ||
+            status == RuntimeBehaviorStatus::NoChange;
+    }
+    static RuntimeBehaviorResult ok() { return {}; }
+    static RuntimeBehaviorResult no_change(std::string text = {}) {
+        return {RuntimeBehaviorStatus::NoChange, std::move(text)};
+    }
+    static RuntimeBehaviorResult failed(
+        std::string text,
+        RuntimeBehaviorStatus status = RuntimeBehaviorStatus::CallbackFailed) {
+        return {status, std::move(text)};
+    }
+};
+
+using RuntimeMutationValue = std::variant<
+    Transform, bool, std::string, nexus::scene::ComponentPropertyValue>;
+
+struct RuntimeMutationRequest {
+    enum class Kind : std::uint8_t {
+        SetValue,
+        CreateGameObject,
+        RemoveGameObject,
+        RemoveBehavior,
+        SetActive,
+        SetTransform,
+        SetBehaviorEnabled,
+    };
+
+    Kind kind = Kind::SetValue;
+    std::uint64_t sequence = 0;
+    nexus::editor::PlaySessionGeneration play_session_generation;
+    nexus::editor::RuntimeEpoch runtime_epoch;
+    GameObjectId target_id;
+    GameObjectId parent_id;
+    std::string name;
+    bool active = true;
+    ComponentType component_type = ComponentType::Unknown;
+    std::uint32_t property_id = 0;
+    RuntimeMutationValue value = false;
+};
+
+struct RuntimeGameObjectCreateRequest {
+    std::string name = "GameObject";
+    GameObjectId parent_id;
+    Transform local_transform;
+    bool active = true;
+};
+
+struct RuntimeGameObjectCreateResult {
+    RuntimeBehaviorResult result;
+    GameObjectId game_object_id;
+};
+
+// One frame-stable, backend-neutral sample. This deliberately remains much
+// smaller than a general Input Action System.
+struct RuntimeInputSnapshot {
+    bool game_view_focused = false;
+    glm::vec2 move_axis{0.0f};
+    std::uint64_t sequence = 0;
+};
+
+class IRuntimeInputProvider {
+public:
+    virtual ~IRuntimeInputProvider() = default;
+    virtual RuntimeInputSnapshot capture_runtime_input() = 0;
+};
+
+class IRuntimeMutation {
+public:
+    virtual ~IRuntimeMutation() = default;
+    virtual RuntimeBehaviorResult apply(
+        const RuntimeMutationRequest& request) = 0;
+    virtual RuntimeGameObjectCreateResult create_runtime_game_object(
+        const RuntimeGameObjectCreateRequest&) {
+        return {RuntimeBehaviorResult::failed(
+            "Runtime GameObject creation is unavailable",
+            RuntimeBehaviorStatus::InvalidContext), {}};
+    }
+    virtual std::optional<Transform> read_local_transform(
+        const GameObjectId&) const { return std::nullopt; }
+};
+
+// Callback-scoped, value-identity context. The mutation gateway is non-owning
+// and must not be retained by a Behavior beyond the callback.
+struct RuntimeBehaviorContext {
+    std::string project_uuid;
+    nexus::editor::SceneIdentity scene_identity;
+    nexus::editor::PlaySessionGeneration play_session_generation;
+    nexus::editor::RuntimeEpoch runtime_epoch;
+    GameObjectId game_object_id;
+    float delta_time = 0.0f;
+    float fixed_delta_time = 0.0f;
+    RuntimeInputSnapshot input;
+    IRuntimeMutation* runtime_mutation = nullptr;
+
+    bool valid() const noexcept {
+        return !project_uuid.empty() && scene_identity.valid() &&
+            play_session_generation.valid() && runtime_epoch.valid() &&
+            game_object_id.valid() && runtime_mutation != nullptr;
+    }
+
+    RuntimeBehaviorResult submit_runtime_mutation(
+        RuntimeMutationRequest request) {
+        if (!valid())
+            return RuntimeBehaviorResult::failed(
+                "RuntimeBehaviorContext is invalid",
+                RuntimeBehaviorStatus::InvalidContext);
+        request.play_session_generation = play_session_generation;
+        request.runtime_epoch = runtime_epoch;
+        return runtime_mutation->apply(request);
+    }
+    std::optional<Transform> local_transform() const {
+        return valid() ? runtime_mutation->read_local_transform(game_object_id)
+                       : std::nullopt;
+    }
+    RuntimeGameObjectCreateResult create_runtime_game_object(
+        RuntimeGameObjectCreateRequest request) {
+        if (!valid()) return {RuntimeBehaviorResult::failed(
+            "RuntimeBehaviorContext is invalid",
+            RuntimeBehaviorStatus::InvalidContext), {}};
+        return runtime_mutation->create_runtime_game_object(request);
+    }
+    RuntimeBehaviorResult destroy_runtime_game_object(GameObjectId id = {}) {
+        RuntimeMutationRequest request;
+        request.kind = RuntimeMutationRequest::Kind::RemoveGameObject;
+        request.target_id = id.valid() ? std::move(id) : game_object_id;
+        return submit_runtime_mutation(std::move(request));
+    }
+    RuntimeBehaviorResult set_runtime_active(
+        GameObjectId id, bool active) {
+        RuntimeMutationRequest request;
+        request.kind = RuntimeMutationRequest::Kind::SetActive;
+        request.target_id = id.valid() ? std::move(id) : game_object_id;
+        request.value = active;
+        return submit_runtime_mutation(std::move(request));
+    }
+    RuntimeBehaviorResult set_runtime_transform(
+        GameObjectId id, Transform transform) {
+        RuntimeMutationRequest request;
+        request.kind = RuntimeMutationRequest::Kind::SetTransform;
+        request.target_id = id.valid() ? std::move(id) : game_object_id;
+        request.component_type = ComponentType::Transform;
+        request.value = std::move(transform);
+        return submit_runtime_mutation(std::move(request));
+    }
+    RuntimeBehaviorResult set_runtime_behavior_enabled(bool enabled) {
+        RuntimeMutationRequest request;
+        request.kind = RuntimeMutationRequest::Kind::SetBehaviorEnabled;
+        request.target_id = game_object_id;
+        request.component_type = ComponentType::Behavior;
+        request.value = enabled;
+        return submit_runtime_mutation(std::move(request));
+    }
+};
+
+class IRuntimeBehavior {
+public:
+    virtual ~IRuntimeBehavior() = default;
+    virtual RuntimeBehaviorResult on_awake(RuntimeBehaviorContext&) { return {}; }
+    virtual RuntimeBehaviorResult on_enable(RuntimeBehaviorContext&) { return {}; }
+    virtual RuntimeBehaviorResult on_start(RuntimeBehaviorContext&) { return {}; }
+    virtual RuntimeBehaviorResult on_fixed_update(RuntimeBehaviorContext&) { return {}; }
+    virtual RuntimeBehaviorResult on_update(RuntimeBehaviorContext&) { return {}; }
+    virtual RuntimeBehaviorResult on_late_update(RuntimeBehaviorContext&) { return {}; }
+    virtual RuntimeBehaviorResult on_disable(RuntimeBehaviorContext&) { return {}; }
+    virtual RuntimeBehaviorResult on_destroy(RuntimeBehaviorContext&) { return {}; }
+};
+
+struct RuntimeBehaviorLifecycleState {
+    bool awake_called = false;
+    bool enabled = false;
+    bool start_called = false;
+    bool destroy_called = false;
+};
+
+// Protects exactly-once callbacks for one Runtime Behavior instance. It owns
+// neither the Behavior nor Scene data and can therefore be discarded safely
+// when a PlaySessionGeneration expires.
+class RuntimeBehaviorLifecycle {
+public:
+    explicit RuntimeBehaviorLifecycle(IRuntimeBehavior& behavior) noexcept
+        : behavior_(behavior) {}
+
+    RuntimeBehaviorResult synchronize_enabled(
+        RuntimeBehaviorContext& context,
+        bool game_object_active,
+        bool behavior_enabled) noexcept;
+    RuntimeBehaviorResult fixed_update(RuntimeBehaviorContext& context) noexcept;
+    RuntimeBehaviorResult update(RuntimeBehaviorContext& context) noexcept;
+    RuntimeBehaviorResult late_update(RuntimeBehaviorContext& context) noexcept;
+    RuntimeBehaviorResult destroy(RuntimeBehaviorContext& context) noexcept;
+
+    const RuntimeBehaviorLifecycleState& state() const noexcept { return state_; }
+
+private:
+    using Callback = RuntimeBehaviorResult (IRuntimeBehavior::*)(RuntimeBehaviorContext&);
+    RuntimeBehaviorResult invoke(
+        Callback callback, RuntimeBehaviorContext& context,
+        const char* callback_name) noexcept;
+    RuntimeBehaviorResult ensure_started(RuntimeBehaviorContext& context) noexcept;
+
+    IRuntimeBehavior& behavior_;
+    RuntimeBehaviorLifecycleState state_;
+};
+
+} // namespace nexus::runtime

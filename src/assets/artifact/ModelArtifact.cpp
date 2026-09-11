@@ -1168,7 +1168,7 @@ bool write_binary_mesh(
     return write_binary_sections(
         asset.handle.uuid, asset.name, AssetType::Mesh,
         kMeshArtifactFormatVersion,
-        ".nmesh", path, sections, error);
+        ".mesh", path, sections, error);
 }
 
 bool write_binary_texture(
@@ -1192,7 +1192,7 @@ bool write_binary_texture(
     return write_binary_sections(
         asset.handle.uuid, asset.name, AssetType::Texture,
         kTextureArtifactFormatVersion,
-        ".ntexture", path, sections, error);
+        ".texture", path, sections, error);
 }
 
 bool read_binary_descriptor(
@@ -1789,9 +1789,9 @@ bool verify_binary_artifact(
 } // namespace
 
 namespace nexus::assets {
-bool ModelArtifactWriter::write(const ModelAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Model,".nmodel",p,e);}
+bool ModelArtifactWriter::write(const ModelAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Model,".model",p,e);}
 bool ModelArtifactWriter::write(const MeshAsset&a,const std::filesystem::path&p,std::string*e){return write_binary_mesh(a,p,e);}
-bool ModelArtifactWriter::write(const MaterialAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Material,".nmaterial",p,e);}
+bool ModelArtifactWriter::write(const MaterialAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Material,".material",p,e);}
 bool ModelArtifactWriter::write(const TextureAsset&a,const std::filesystem::path&p,std::string*e){return write_binary_texture(a,p,e);}
 bool ModelArtifactReader::read(
     const std::filesystem::path& p,

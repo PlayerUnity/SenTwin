@@ -492,7 +492,7 @@ bool evaluate_model_reimport(
             type, version);
     };
     if (!artifact_exists(
-            meta.model_artifact_uuid, "models", ".nmodel",
+            meta.model_artifact_uuid, "models", ".model",
             AssetType::Model, meta.model_artifact_version)) {
         check.reason = "Model Artifact is missing or stale";
         return true;
@@ -501,7 +501,7 @@ bool evaluate_model_reimport(
         kModelContainerArtifactFormatVersion)
       for (const std::string& uuid : meta.mesh_artifact_uuids) {
           if (!artifact_exists(
-                  uuid, "meshes", ".nmesh", AssetType::Mesh,
+                  uuid, "meshes", ".mesh", AssetType::Mesh,
                   meta.mesh_artifact_version)) {
               check.reason = "Mesh Artifact is missing or stale";
               return true;
@@ -509,7 +509,7 @@ bool evaluate_model_reimport(
       }
     for (const std::string& uuid : meta.material_artifact_uuids) {
         if (!artifact_exists(
-                uuid, "materials", ".nmaterial",
+                uuid, "materials", ".material",
                 AssetType::Material, meta.material_artifact_version)) {
             check.reason = "Material Artifact is missing or stale";
             return true;
@@ -517,7 +517,7 @@ bool evaluate_model_reimport(
     }
     for (const std::string& uuid : meta.texture_artifact_uuids) {
         if (!artifact_exists(
-                uuid, "textures", ".ntexture", AssetType::Texture,
+                uuid, "textures", ".texture", AssetType::Texture,
                 meta.texture_artifact_version)) {
             check.reason = "Texture Artifact is missing or stale";
             return true;

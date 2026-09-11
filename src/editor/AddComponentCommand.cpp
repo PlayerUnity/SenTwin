@@ -10,11 +10,13 @@ AddComponentCommand::AddComponentCommand(
     std::uint64_t scene_generation,
     GameObjectId object_id,
     ComponentType component_type,
+    std::optional<nexus::scene::ComponentSnapshot> initial_snapshot,
     EditorCommandClock::time_point timestamp)
     : project_uuid_(std::move(project_uuid)),
       scene_generation_(scene_generation),
       object_id_(std::move(object_id)),
-      component_type_(component_type) {
+      component_type_(component_type),
+      initial_snapshot_(std::move(initial_snapshot)) {
     metadata_.name = "Add Component";
     metadata_.target_scene_id = std::move(scene_identity);
     metadata_.timestamp = timestamp;
@@ -32,6 +34,21 @@ EditorCommandResult AddComponentCommand::execute(
         return EditorCommandResult::failed(
             "Add Component resolver is unavailable",
             EditorCommandStatus::InternalError);
+    if (initial_snapshot_) {
+        const auto validation =
+            nexus::scene::validate_component_snapshot(*initial_snapshot_);
+        if (!validation.success ||
+            nexus::scene::component_type(*initial_snapshot_) != component_type_)
+            return EditorCommandResult::failed(
+                validation.success ? "Initial component snapshot type mismatched"
+                                   : validation.error,
+                EditorCommandStatus::InvalidSnapshot);
+        auto result = target->restore_component_for_command(
+            object_id_, *initial_snapshot_);
+        if (result.success && !result.no_change_result())
+            snapshot_ = *initial_snapshot_;
+        return result;
+    }
     nexus::scene::ComponentSnapshot created = nexus::scene::CameraSnapshot{};
     auto result = target->add_component_for_command(
         object_id_, component_type_, created);

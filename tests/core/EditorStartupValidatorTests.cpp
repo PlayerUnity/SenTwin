@@ -40,7 +40,7 @@ int main() {
     ProjectLoadResult project;
     project.success = true;
     project.descriptor.engine_version = "99.0.0";
-    project.context.project_file = root / "Project.nproject";
+    project.context.project_file = root / "Project.project";
     assert(EditorStartupValidator::validate_project(
         project, current_editor_version()).error ==
         EditorStartupValidationError::ProjectVersionIncompatible);

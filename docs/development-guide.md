@@ -83,16 +83,16 @@ Hub 需要单独选择 `NexusHub.exe` 作为启动目标，或从 PowerShell 运
 使用明确项目运行 Editor：
 
 ```powershell
-.\build\Debug\NexusEditor.exe --project "D:\NexusProjects\Factory\Factory.nproject"
+.\build\Debug\NexusEditor.exe --project "D:\NexusProjects\Factory\Factory.project"
 ```
 
 Release：
 
 ```powershell
-.\build\Release\NexusEditor.exe --project "D:\NexusProjects\Factory\Factory.nproject"
+.\build\Release\NexusEditor.exe --project "D:\NexusProjects\Factory\Factory.project"
 ```
 
-正式项目启动不依赖进程 Current Working Directory。开发构建仍保留有限兼容入口，但新测试和正式使用应优先传入 `.nproject`。
+正式项目启动不依赖进程 Current Working Directory。开发构建仍保留有限兼容入口，但新测试和正式使用应优先传入 `.project`。
 
 ## 6. 自动化测试
 

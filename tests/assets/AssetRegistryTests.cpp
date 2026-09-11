@@ -91,24 +91,24 @@ int main() {
     bool passed = true;
 
     passed &= require(
-        registry.register_asset(material_entry("uuid-red", "materials/Red.nmat"), &error) ==
+        registry.register_asset(material_entry("uuid-red", "materials/Red.mat"), &error) ==
             AssetRegistrationResult::Added,
         "Valid material was not added");
     passed &= require(registry.size() == 1, "Registry size is incorrect after add");
     passed &= require(registry.find_by_uuid("uuid-red") != nullptr,
         "UUID lookup failed");
-    passed &= require(registry.find_by_path("materials/Red.nmat") != nullptr,
+    passed &= require(registry.find_by_path("materials/Red.mat") != nullptr,
         "Path lookup failed");
     const auto red_path = registry.relative_path_for_uuid("uuid-red");
     passed &= require(red_path.has_value() &&
-        red_path->generic_string() == "materials/Red.nmat",
+        red_path->generic_string() == "materials/Red.mat",
         "UUID to relative path index failed");
-    const auto red_uuid = registry.uuid_for_relative_path("materials/./Red.nmat");
+    const auto red_uuid = registry.uuid_for_relative_path("materials/./Red.mat");
     passed &= require(red_uuid.has_value() && *red_uuid == "uuid-red",
         "Normalized relative path to UUID index failed");
     passed &= require(!registry.relative_path_for_uuid("missing-uuid").has_value(),
         "Missing UUID must not resolve to a path");
-    passed &= require(!registry.uuid_for_relative_path("materials/Missing.nmat").has_value(),
+    passed &= require(!registry.uuid_for_relative_path("materials/Missing.mat").has_value(),
         "Missing path must not resolve to a UUID");
 #ifdef _WIN32
     passed &= require(registry.find_by_path("MATERIALS/red.NMAT") != nullptr,
@@ -116,95 +116,95 @@ int main() {
 #endif
 
     passed &= require(
-        registry.register_asset(material_entry("uuid-red", "materials/Red.nmat"), &error) ==
+        registry.register_asset(material_entry("uuid-red", "materials/Red.mat"), &error) ==
             AssetRegistrationResult::Unchanged,
         "Identical registration must be unchanged");
     passed &= require(
-        registry.register_asset(material_entry("uuid-red", "materials/Red.nmat", 200), &error) ==
+        registry.register_asset(material_entry("uuid-red", "materials/Red.mat", 200), &error) ==
             AssetRegistrationResult::Updated,
         "Metadata change must update an existing entry");
 
     passed &= require(
-        registry.register_asset(material_entry("uuid-red", "materials/Moved.nmat"), &error) ==
+        registry.register_asset(material_entry("uuid-red", "materials/Moved.mat"), &error) ==
             AssetRegistrationResult::DuplicateUuid,
         "Duplicate UUID at another path was not rejected");
     passed &= require(
-        registry.register_asset(material_entry("uuid-blue", "materials/Red.nmat"), &error) ==
+        registry.register_asset(material_entry("uuid-blue", "materials/Red.mat"), &error) ==
             AssetRegistrationResult::DuplicatePath,
         "Duplicate path with another UUID was not rejected");
     passed &= require(
-        registry.register_asset(material_entry("uuid-escape", "../Outside.nmat"), &error) ==
+        registry.register_asset(material_entry("uuid-escape", "../Outside.mat"), &error) ==
             AssetRegistrationResult::InvalidEntry,
         "Escaping relative path was not rejected");
     passed &= require(
-        registry.register_asset(material_entry("uuid-wrong", "materials/Wrong.nmesh"), &error) ==
+        registry.register_asset(material_entry("uuid-wrong", "materials/Wrong.mesh"), &error) ==
             AssetRegistrationResult::InvalidEntry,
         "Type/extension mismatch was not rejected");
     passed &= require(
-        registry.register_asset(material_entry("", "materials/Empty.nmat"), &error) ==
+        registry.register_asset(material_entry("", "materials/Empty.mat"), &error) ==
             AssetRegistrationResult::InvalidEntry,
         "Empty UUID was not rejected");
     passed &= require(
-        registry.register_asset(material_entry("material:default", "materials/Default.nmat"), &error) ==
+        registry.register_asset(material_entry("material:default", "materials/Default.mat"), &error) ==
             AssetRegistrationResult::ReservedUuid,
         "Built-in default Material UUID was not rejected");
     passed &= require(
-        registry.register_asset(material_entry("mesh:primitive:cube", "materials/Cube.nmat"), &error) ==
+        registry.register_asset(material_entry("mesh:primitive:cube", "materials/Cube.mat"), &error) ==
             AssetRegistrationResult::ReservedUuid,
         "Built-in Primitive Mesh UUID namespace was not rejected");
 
-    passed &= require(registry.remove_by_path("materials/Red.nmat"),
+    passed &= require(registry.remove_by_path("materials/Red.mat"),
         "Remove by path failed");
     passed &= require(registry.empty(), "Registry is not empty after remove");
     passed &= require(!registry.relative_path_for_uuid("uuid-red").has_value() &&
-        !registry.uuid_for_relative_path("materials/Red.nmat").has_value(),
+        !registry.uuid_for_relative_path("materials/Red.mat").has_value(),
         "Removing an asset did not clear both indexes");
 
     AssetRegistry mutation_registry;
     const auto movable =
-        material_entry("uuid-move", "materials/Before.nmat");
+        material_entry("uuid-move", "materials/Before.mat");
     passed &= require(
         mutation_registry.apply_created(movable, &error) ==
             AssetRegistrationResult::Added,
         "apply_created did not add an Asset");
     auto moved_entry = movable;
-    moved_entry.relative_path = "archive/After.nmat";
+    moved_entry.relative_path = "archive/After.mat";
     passed &= require(
         mutation_registry.apply_moved(moved_entry, &error) ==
             AssetRegistrationResult::Updated &&
-        mutation_registry.find_by_path("materials/Before.nmat") == nullptr &&
-        mutation_registry.find_by_path("archive/After.nmat") != nullptr &&
+        mutation_registry.find_by_path("materials/Before.mat") == nullptr &&
+        mutation_registry.find_by_path("archive/After.mat") != nullptr &&
         mutation_registry.validate_indices(&error),
         "apply_moved did not atomically update both indexes");
     mutation_registry.apply_created(
-        material_entry("uuid-owner", "materials/Occupied.nmat"));
+        material_entry("uuid-owner", "materials/Occupied.mat"));
     auto conflicting_move = moved_entry;
-    conflicting_move.relative_path = "materials/Occupied.nmat";
+    conflicting_move.relative_path = "materials/Occupied.mat";
     passed &= require(
         mutation_registry.apply_moved(conflicting_move, &error) ==
             AssetRegistrationResult::DuplicatePath &&
-        mutation_registry.find_by_path("archive/After.nmat") != nullptr &&
+        mutation_registry.find_by_path("archive/After.mat") != nullptr &&
         mutation_registry.validate_indices(&error),
         "Rejected move corrupted the UUID/path indexes");
     passed &= require(
         mutation_registry.mark_missing("uuid-move") &&
         mutation_registry.find_by_uuid("uuid-move")->missing &&
-        mutation_registry.find_by_path("archive/After.nmat")->missing,
+        mutation_registry.find_by_path("archive/After.mat")->missing,
         "mark_missing did not preserve one shared indexed entry");
     passed &= require(
         mutation_registry.remove_uuid("uuid-move") &&
-        !mutation_registry.contains_path("archive/After.nmat") &&
-        mutation_registry.remove_path("materials/Occupied.nmat") &&
+        !mutation_registry.contains_path("archive/After.mat") &&
+        mutation_registry.remove_path("materials/Occupied.mat") &&
         mutation_registry.empty() &&
         mutation_registry.validate_indices(&error),
         "Incremental removal left a UUID or path index dangling");
 
     AssetRegistry previous_registry;
     AssetRegistry current_registry;
-    AssetRegistryEntry unchanged = material_entry("uuid-unchanged", "materials/Unchanged.nmat");
-    AssetRegistryEntry modified = material_entry("uuid-modified", "materials/Modified.nmat", 100);
-    AssetRegistryEntry moved = material_entry("uuid-moved", "materials/Old.nmat", 100);
-    AssetRegistryEntry removed = material_entry("uuid-removed", "materials/Removed.nmat");
+    AssetRegistryEntry unchanged = material_entry("uuid-unchanged", "materials/Unchanged.mat");
+    AssetRegistryEntry modified = material_entry("uuid-modified", "materials/Modified.mat", 100);
+    AssetRegistryEntry moved = material_entry("uuid-moved", "materials/Old.mat", 100);
+    AssetRegistryEntry removed = material_entry("uuid-removed", "materials/Removed.mat");
     previous_registry.register_asset(unchanged);
     previous_registry.register_asset(modified);
     previous_registry.register_asset(moved);
@@ -213,10 +213,10 @@ int main() {
     current_registry.register_asset(unchanged);
     modified.file_size = 200;
     current_registry.register_asset(modified);
-    moved.relative_path = "materials/New.nmat";
+    moved.relative_path = "materials/New.mat";
     moved.file_size = 150;
     current_registry.register_asset(moved);
-    current_registry.register_asset(material_entry("uuid-added", "materials/Added.nmat"));
+    current_registry.register_asset(material_entry("uuid-added", "materials/Added.mat"));
 
     const std::vector<AssetRegistryChange> changes =
         diff_asset_registries(previous_registry, current_registry);
@@ -234,8 +234,8 @@ int main() {
         found_moved |= change.type == AssetRegistryChangeType::Moved &&
             change.uuid() == "uuid-moved" && change.content_modified &&
             change.previous && change.current &&
-            change.previous->relative_path == "materials/Old.nmat" &&
-            change.current->relative_path == "materials/New.nmat";
+            change.previous->relative_path == "materials/Old.mat" &&
+            change.current->relative_path == "materials/New.mat";
         found_removed |= change.type == AssetRegistryChangeType::Removed &&
             change.uuid() == "uuid-removed";
     }
@@ -256,31 +256,31 @@ int main() {
     first_material.name = "Red";
     std::string save_error;
     passed &= require(MaterialAssetSerializer::save(
-        first_material, scan_root / "Red.nmat", &save_error),
+        first_material, scan_root / "Red.mat", &save_error),
         "Cannot save root Material test asset");
 
     MaterialAsset nested_material;
     nested_material.handle.uuid = "scan-uuid-blue";
     nested_material.name = "Blue";
     passed &= require(MaterialAssetSerializer::save(
-        nested_material, scan_root / "nested/materials/Blue.nmat", &save_error),
+        nested_material, scan_root / "nested/materials/Blue.mat", &save_error),
         "Cannot save nested Material test asset");
 
     MaterialAsset duplicate_material;
     duplicate_material.handle.uuid = first_material.handle.uuid;
     duplicate_material.name = "Duplicate Red";
     passed &= require(MaterialAssetSerializer::save(
-        duplicate_material, scan_root / "nested/Duplicate.nmat", &save_error),
+        duplicate_material, scan_root / "nested/Duplicate.mat", &save_error),
         "Cannot save duplicate UUID test asset");
 
     MaterialAsset reserved_material;
     reserved_material.handle.uuid = "material:default";
     reserved_material.name = "Invalid Default";
     passed &= require(MaterialAssetSerializer::save(
-        reserved_material, scan_root / "nested/Reserved.nmat", &save_error),
+        reserved_material, scan_root / "nested/Reserved.mat", &save_error),
         "Cannot save reserved UUID test asset");
     {
-        std::ofstream empty_uuid_file(scan_root / "nested/EmptyUuid.nmat");
+        std::ofstream empty_uuid_file(scan_root / "nested/EmptyUuid.mat");
         empty_uuid_file << R"({
             "asset_type": "Nexus.Material",
             "format_version": 1,
@@ -318,28 +318,28 @@ int main() {
     passed &= require(nested != nullptr, "Nested Material UUID is absent after scan");
     if (nested) {
         passed &= require(
-            nested->relative_path.generic_string() == "nested/materials/Blue.nmat",
+            nested->relative_path.generic_string() == "nested/materials/Blue.mat",
             "Nested Material path is not relative to asset root");
     }
     const auto scanned_path = scan.registry.relative_path_for_uuid("scan-uuid-blue");
     passed &= require(scanned_path.has_value() &&
-        scanned_path->generic_string() == "nested/materials/Blue.nmat",
+        scanned_path->generic_string() == "nested/materials/Blue.mat",
         "Scanned UUID did not resolve through the path index");
     const auto scanned_uuid =
-        scan.registry.uuid_for_relative_path("nested/materials/Blue.nmat");
+        scan.registry.uuid_for_relative_path("nested/materials/Blue.mat");
     passed &= require(scanned_uuid.has_value() && *scanned_uuid == "scan-uuid-blue",
         "Scanned path did not resolve through the UUID index");
 
     const std::filesystem::path moved_material_path =
-        scan_root / "nested/materials/RenamedBlue.nmat";
+        scan_root / "nested/materials/RenamedBlue.mat";
     std::filesystem::rename(
-        scan_root / "nested/materials/Blue.nmat",
+        scan_root / "nested/materials/Blue.mat",
         moved_material_path,
         filesystem_error);
     passed &= require(!filesystem_error, "Cannot rename Material test asset");
     const AssetRegistryScanResult renamed_scan = scan_asset_registry(scan_root);
     const auto uuid_after_rename =
-        renamed_scan.registry.uuid_for_relative_path("nested/materials/RenamedBlue.nmat");
+        renamed_scan.registry.uuid_for_relative_path("nested/materials/RenamedBlue.mat");
     passed &= require(uuid_after_rename.has_value() && *uuid_after_rename == "scan-uuid-blue",
         "Material UUID changed after its file was renamed");
     const std::vector<AssetRegistryChange> rename_changes =
@@ -351,9 +351,9 @@ int main() {
             change.uuid() == "scan-uuid-blue" &&
             change.previous && change.current &&
             change.previous->relative_path.generic_string() ==
-                "nested/materials/Blue.nmat" &&
+                "nested/materials/Blue.mat" &&
             change.current->relative_path.generic_string() ==
-                "nested/materials/RenamedBlue.nmat";
+                "nested/materials/RenamedBlue.mat";
     }
     passed &= require(rename_reported_as_move,
         "Material rename was not reported as a Moved Registry entry");
@@ -363,17 +363,17 @@ int main() {
         std::filesystem::temp_directory_path() / "nexus_artifact_registry_scan_test";
     std::filesystem::remove_all(artifact_root, filesystem_error);
     passed &= require(write_test_artifact(
-        artifact_root / "models/Test.nmodel", AssetType::Model,
-        "artifact-model", "Test Model"), "Cannot write .nmodel test Artifact");
+        artifact_root / "models/Test.model", AssetType::Model,
+        "artifact-model", "Test Model"), "Cannot write .model test Artifact");
     passed &= require(write_test_artifact(
-        artifact_root / "meshes/Test.nmesh", AssetType::Mesh,
-        "artifact-mesh", "Test Mesh"), "Cannot write .nmesh test Artifact");
+        artifact_root / "meshes/Test.mesh", AssetType::Mesh,
+        "artifact-mesh", "Test Mesh"), "Cannot write .mesh test Artifact");
     passed &= require(write_test_artifact(
-        artifact_root / "materials/Test.nmaterial", AssetType::Material,
-        "artifact-material", "Test Material"), "Cannot write .nmaterial test Artifact");
+        artifact_root / "materials/Test.material", AssetType::Material,
+        "artifact-material", "Test Material"), "Cannot write .material test Artifact");
     passed &= require(write_test_artifact(
-        artifact_root / "textures/Test.ntexture", AssetType::Texture,
-        "artifact-texture", "Test Texture"), "Cannot write .ntexture test Artifact");
+        artifact_root / "textures/Test.texture", AssetType::Texture,
+        "artifact-texture", "Test Texture"), "Cannot write .texture test Artifact");
 
     const AssetRegistryScanResult artifact_scan =
         scan_artifact_registry(artifact_root);
@@ -385,13 +385,13 @@ int main() {
     passed &= require(artifact_scan.registered_asset_count == 4,
         "Artifact Registry did not scan all runtime Artifact types");
     passed &= require(
-        artifact_scan.registry.uuid_for_relative_path("models/Test.nmodel") ==
+        artifact_scan.registry.uuid_for_relative_path("models/Test.model") ==
             std::optional<std::string>{"artifact-model"},
-        ".nmodel Artifact path index failed");
+        ".model Artifact path index failed");
     passed &= require(
         artifact_scan.registry.relative_path_for_uuid("artifact-mesh") ==
-            std::optional<std::filesystem::path>{"meshes/Test.nmesh"},
-        ".nmesh Artifact UUID index failed");
+            std::optional<std::filesystem::path>{"meshes/Test.mesh"},
+        ".mesh Artifact UUID index failed");
     passed &= require(
         artifact_scan.registry.contains_uuid("artifact-material") &&
         artifact_scan.registry.contains_uuid("artifact-texture"),

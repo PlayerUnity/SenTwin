@@ -28,9 +28,9 @@ int main() {
         L"Nexus Hub Controller \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
     const auto recent_file = root / "User/RecentProjects.json";
-    const auto newest_file = root / L"\u6570\u5b57\u5b6a\u751f/Factory.nproject";
-    const auto older_file = root / "Older/Plant.nproject";
-    const auto missing_file = root / "Missing/Gone.nproject";
+    const auto newest_file = root / L"\u6570\u5b57\u5b6a\u751f/Factory.project";
+    const auto older_file = root / "Older/Plant.project";
+    const auto missing_file = root / "Missing/Gone.project";
     touch(newest_file);
     touch(older_file);
     std::filesystem::create_directories(recent_file.parent_path());
@@ -48,7 +48,7 @@ int main() {
          {"project_file", path_to_utf8(newest_file)}, {"last_opened_time", 30},
          {"engine_version", "0.1.0"}, {"path_available", false}},
         {{"project_name", "Duplicate UUID"}, {"project_uuid", uuid_new},
-         {"project_file", path_to_utf8(root / "Duplicate.nproject")},
+         {"project_file", path_to_utf8(root / "Duplicate.project")},
          {"last_opened_time", 10}, {"engine_version", "0.1.0"},
          {"path_available", false}},
         {{"project_name", "Duplicate Path"},
@@ -96,7 +96,7 @@ int main() {
     added.success = true;
     added.context.project_name = "Added";
     added.context.project_uuid = "55555555-5555-5555-5555-555555555555";
-    added.context.project_file = root / "Added/Added.nproject";
+    added.context.project_file = root / "Added/Added.project";
     added.descriptor.engine_version = "0.1.0";
     touch(added.context.project_file);
     assert(controller.add_project(added, &error));
@@ -115,7 +115,7 @@ int main() {
     relocated_descriptor.project_name = "Missing";
     relocated_descriptor.project_uuid = uuid_missing;
     relocated_descriptor.engine_version = "0.1.0";
-    const auto relocated_file = root / "Relocated/Missing.nproject";
+    const auto relocated_file = root / "Relocated/Missing.project";
     std::filesystem::create_directories(relocated_file.parent_path());
     assert(nexus::core::ProjectDescriptorSerializer::save(
         relocated_file, relocated_descriptor, &error));
@@ -160,7 +160,7 @@ int main() {
     other_descriptor.project_uuid =
         "99999999-9999-4999-8999-999999999999";
     other_descriptor.engine_version = "0.1.0";
-    const auto other_file = root / "Another/Another.nproject";
+    const auto other_file = root / "Another/Another.project";
     std::filesystem::create_directories(other_file.parent_path());
     assert(nexus::core::ProjectDescriptorSerializer::save(
         other_file, other_descriptor, &error));

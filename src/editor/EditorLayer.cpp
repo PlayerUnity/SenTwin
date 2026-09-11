@@ -1,4 +1,4 @@
-﻿#define IMGUI_DEFINE_MATH_OPERATORS
+#define IMGUI_DEFINE_MATH_OPERATORS
 #include "EditorLayer.h"
 #include "EditorProjectLifecycle.h"
 #include "EditorShortcutRouting.h"
@@ -12,8 +12,11 @@
 #include "../core/Log.h"
 #include "../scene/Scene.h"
 #include "../scene/ComponentPropertyRegistry.h"
+#include "../scene/ScriptComponent.h"
 #include "../assets/texture/DefaultTextureAssets.h"
 #include "../assets/import/ModelSourceMeta.h"
+#include "../runtime/RotatorBehavior.h"
+#include "../runtime/ValidationBehaviors.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -100,7 +103,7 @@ std::optional<std::filesystem::path> choose_scene_file(
 #ifdef _WIN32
     std::array<wchar_t, 32768> buffer{};
     if (save) {
-        const std::wstring initial = L"New Scene.nscene";
+        const std::wstring initial = L"New Scene.scene";
         std::copy(initial.begin(), initial.end(), buffer.begin());
     }
     OPENFILENAMEW dialog{};
@@ -108,8 +111,8 @@ std::optional<std::filesystem::path> choose_scene_file(
     dialog.lpstrFile = buffer.data();
     dialog.nMaxFile = static_cast<DWORD>(buffer.size());
     dialog.lpstrFilter =
-        L"Nexus Scene (*.nscene)\0*.nscene\0All Files (*.*)\0*.*\0";
-    dialog.lpstrDefExt = L"nscene";
+        L"Nexus Scene (*.scene)\0*.scene\0All Files (*.*)\0*.*\0";
+    dialog.lpstrDefExt = L"scene";
     dialog.nFilterIndex = 1;
     const std::wstring initial_directory_wide = initial_directory.wstring();
     dialog.lpstrInitialDir = initial_directory_wide.c_str();
@@ -285,6 +288,14 @@ bool intersect_ray_aabb(
 }
 
 } // namespace
+
+EditorLayer::EditorLayer() {
+    const auto result = nexus::runtime::register_builtin_runtime_behaviors(
+        runtime_behavior_registry_);
+    if (!result.success())
+        NEXUS_ERROR("Cannot register built-in Runtime Behaviors: {}",
+            result.diagnostic);
+}
 
 void EditorLayer::set_contexts(
     const nexus::core::EditorRuntimeContext& editor_context,
@@ -734,6 +745,78 @@ nexus::editor::EditorCommandResult EditorLayer::apply_transform(
     component->local_transform() = transform;
     scene_->notify_game_object_changed(game_object_id);
     return nexus::editor::EditorCommandResult::ok();
+}
+
+nexus::runtime::RuntimeBehaviorResult EditorLayer::apply(
+    const nexus::runtime::RuntimeMutationRequest& request) {
+    using namespace nexus::runtime;
+    if (!scene_ || request.play_session_generation !=
+            play_identities_.play_session_generation() ||
+        request.runtime_epoch != play_identities_.runtime_epoch()) {
+        return RuntimeBehaviorResult::failed(
+            "Runtime mutation belongs to an expired Play Session",
+            RuntimeBehaviorStatus::AsyncResultExpired);
+    }
+    if (request.kind == RuntimeMutationRequest::Kind::RemoveGameObject) {
+        return scene_->destroy_runtime_game_object(request.target_id)
+            ? RuntimeBehaviorResult::ok()
+            : RuntimeBehaviorResult::failed("Runtime GameObject removal failed");
+    }
+    if (request.kind == RuntimeMutationRequest::Kind::CreateGameObject) {
+        const auto* transform = std::get_if<Transform>(&request.value);
+        return transform && scene_->create_runtime_game_object(
+                request.target_id, request.name, request.parent_id,
+                *transform, request.active)
+            ? RuntimeBehaviorResult::ok()
+            : RuntimeBehaviorResult::failed("Runtime GameObject creation failed");
+    }
+    if (request.kind == RuntimeMutationRequest::Kind::RemoveBehavior) {
+        return scene_->remove_component(
+                   request.target_id, ComponentType::Behavior).success()
+            ? RuntimeBehaviorResult::ok()
+            : RuntimeBehaviorResult::failed("Runtime Behavior removal failed");
+    }
+    if (request.kind == RuntimeMutationRequest::Kind::SetActive) {
+        const auto* active = std::get_if<bool>(&request.value);
+        return active && scene_->set_runtime_game_object_active(
+                request.target_id, *active)
+            ? RuntimeBehaviorResult::ok()
+            : RuntimeBehaviorResult::failed("Runtime Active mutation failed");
+    }
+    if (request.kind == RuntimeMutationRequest::Kind::SetBehaviorEnabled) {
+        const auto* enabled = std::get_if<bool>(&request.value);
+        return enabled && scene_->set_runtime_behavior_enabled(
+                request.target_id, *enabled)
+            ? RuntimeBehaviorResult::ok()
+            : RuntimeBehaviorResult::failed(
+                "Runtime Behavior Enabled mutation failed");
+    }
+    if (request.kind == RuntimeMutationRequest::Kind::SetTransform ||
+        request.component_type == ComponentType::Transform) {
+        const auto* transform = std::get_if<Transform>(&request.value);
+        if (!transform)
+            return RuntimeBehaviorResult::failed(
+                "Runtime Transform mutation has an invalid value",
+                RuntimeBehaviorStatus::InvalidContext);
+        return scene_->set_runtime_game_object_transform(
+                request.target_id, *transform)
+            ? RuntimeBehaviorResult::ok()
+            : RuntimeBehaviorResult::failed("Runtime Transform mutation failed");
+    }
+    return RuntimeBehaviorResult::failed(
+        "Runtime SetValue does not support this Component yet",
+        RuntimeBehaviorStatus::InvalidContext);
+}
+
+std::optional<Transform> EditorLayer::read_local_transform(
+    const GameObjectId& object_id) const {
+    if (!scene_ || !play_mode_controller_.is_playing()) return std::nullopt;
+    const GameObject* object = scene_->game_object(object_id);
+    const auto* transform = object
+        ? object->component<TransformComponent>()
+        : nullptr;
+    return transform ? std::optional<Transform>(transform->local_transform())
+                     : std::nullopt;
 }
 
 nexus::editor::EditorCommandResult EditorLayer::rename_game_object(
@@ -1611,6 +1694,71 @@ void EditorLayer::draw() {
         &background_tasks_open_);
 }
 
+bool EditorLayer::update_play_runtime(float delta_time) {
+    using namespace nexus::editor;
+    if (!scene_ || !runtime_behavior_world_ ||
+        !runtime_behavior_world_->initialized()) return false;
+
+    const EditorPlayState state = play_mode_controller_.state();
+    if (state == EditorPlayState::Paused ||
+        state == EditorPlayState::ExitingPlay ||
+        state == EditorPlayState::RestoreFailed ||
+        state == EditorPlayState::Edit) return false;
+    if (state != EditorPlayState::Playing &&
+        state != EditorPlayState::Stepping) return false;
+    if (state == EditorPlayState::Stepping && !runtime_step_requested_)
+        return false;
+
+    const float fixed_delta = runtime_fixed_clock_.fixed_delta();
+    const auto play = play_identities_.play_session_generation();
+    const auto epoch = play_identities_.runtime_epoch();
+    auto check = [](const nexus::runtime::RuntimeBehaviorWorldResult& result,
+                    const char* phase) {
+        if (!result.success())
+            NEXUS_ERROR("Runtime Behavior {} failed: {}", phase,
+                result.diagnostic);
+        return result.success();
+    };
+    if (!check(runtime_behavior_world_->begin_frame(
+            *scene_, runtime_behavior_registry_, play, epoch), "BeginFrame"))
+        return false;
+
+    const bool stepping = state == EditorPlayState::Stepping;
+    const float frame_delta = stepping
+        ? fixed_delta
+        : std::clamp(delta_time, 0.0f, 0.25f);
+    const std::uint32_t fixed_updates = stepping
+        ? runtime_fixed_clock_.consume_step()
+        : runtime_fixed_clock_.consume_frame(frame_delta);
+    for (std::uint32_t index = 0; index < fixed_updates; ++index)
+        check(runtime_behavior_world_->fixed_update(
+            play, epoch, fixed_delta), "FixedUpdate");
+    check(runtime_behavior_world_->update(
+        play, epoch, frame_delta), "Update");
+
+    if (stepping)
+        scene_->step_runtime(fixed_delta);
+    else
+        scene_->update(frame_delta);
+
+    check(runtime_behavior_world_->late_update(
+        play, epoch, frame_delta), "LateUpdate");
+    check(runtime_behavior_world_->end_frame(
+        *scene_, runtime_behavior_registry_), "EndFrame");
+    if (runtime_behavior_world_->consume_error_pause_request() &&
+        play_mode_controller_.state() == EditorPlayState::Playing &&
+        scene_->pause_runtime() &&
+        play_mode_controller_.request_pause().success()) {
+        play_mode_paused_ = true;
+        NEXUS_TRACE("Runtime Error Pause entered after safe frame boundary");
+    }
+    if (stepping) {
+        runtime_step_requested_ = false;
+        (void)play_mode_controller_.complete_step();
+    }
+    return true;
+}
+
 uint64_t EditorLayer::scene_state_fingerprint() const {
     if (scene_ == nullptr) return 0;
     uint64_t result = 1469598103934665603ull;
@@ -2086,10 +2234,8 @@ void EditorLayer::draw_toolbar() {
             nexus::editor::EditorPlayState::Paused) {
         constexpr float kFixedStepSeconds = 1.0f / 60.0f;
         if (play_mode_controller_.request_step().success()) {
-            if (!scene_->step_runtime(kFixedStepSeconds)) {
-                NEXUS_ERROR("Runtime Step was rejected by Scene");
-            }
-            (void)play_mode_controller_.complete_step();
+            (void)kFixedStepSeconds;
+            runtime_step_requested_ = true;
         }
     }
 
@@ -2248,6 +2394,11 @@ bool EditorLayer::enter_play_mode() {
 
     if (!play_mode_controller_.request_enter().success()) return false;
     const auto fail_enter = [&](std::string diagnostic) {
+        if (runtime_behavior_world_ && scene_)
+            (void)runtime_behavior_world_->stop(*scene_);
+        runtime_behavior_world_.reset();
+        runtime_fixed_clock_.reset();
+        runtime_step_requested_ = false;
         if (scene_) scene_->cancel_play_runtime_enter();
         if (play_identities_.play_session_active())
             (void)play_identities_.cancel_enter_play();
@@ -2268,6 +2419,27 @@ bool EditorLayer::enter_play_mode() {
     scene_->begin_play_runtime(
         play_identities_.runtime_epoch().value(),
         play_identities_.play_session_generation().value());
+    runtime_behavior_world_ =
+        std::make_unique<nexus::runtime::RuntimeBehaviorWorld>();
+    runtime_behavior_world_->set_error_sink(
+        [](const nexus::runtime::RuntimeBehaviorError& error) {
+            NEXUS_ERROR(
+                "Runtime Behavior disabled after {} failed: object={} type={} ({})",
+                error.callback, error.game_object_id.value(),
+                error.behavior_type_id.value, error.message);
+        });
+    const auto behavior_result = runtime_behavior_world_->initialize(
+        *scene_, runtime_behavior_registry_,
+        {project_context_.project_uuid, play_identities_.scene_identity(),
+         play_identities_.play_session_generation(),
+         play_identities_.runtime_epoch()},
+        *this, [](std::string_view message) { NEXUS_TRACE("{}", message); });
+    if (!behavior_result.success())
+        return fail_enter("Runtime Behavior World initialization failed: " +
+            behavior_result.diagnostic);
+    runtime_behavior_world_->set_input_provider(this);
+    runtime_fixed_clock_.reset();
+    runtime_step_requested_ = false;
     play_session_snapshot_ = std::move(session);
     if (!play_mode_controller_.complete_enter().success())
         return fail_enter("Play state controller rejected Enter completion");
@@ -2348,6 +2520,13 @@ void EditorLayer::process_deferred_play_restore() {
         NEXUS_ERROR("Cannot restore Authoring Scene: {}", diagnostic);
         return;
     }
+
+    if (runtime_behavior_world_) {
+        (void)runtime_behavior_world_->stop(*scene_);
+        runtime_behavior_world_.reset();
+    }
+    runtime_fixed_clock_.reset();
+    runtime_step_requested_ = false;
 
     const EditorPlaySessionSnapshot& session = *play_session_snapshot_;
     if (session.authoring_identity != play_identities_.authoring_identity() ||
@@ -2761,6 +2940,18 @@ void EditorLayer::draw_game_view() {
         return;
     }
     game_view_visible_ = true;
+    game_view_input_.game_view_focused =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    game_view_input_.move_axis = glm::vec2(0.0f);
+    if (game_view_input_.game_view_focused && !ImGui::GetIO().WantTextInput) {
+        game_view_input_.move_axis.x =
+            (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) -
+            (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
+        game_view_input_.move_axis.y =
+            (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) -
+            (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
+    }
+    ++game_view_input_.sequence;
     ImGui::TextUnformatted("Game");
     ImGui::Separator();
 
@@ -2780,6 +2971,15 @@ void EditorLayer::draw_game_view() {
 
     ImGui::Image(game_texture_id_, available, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
     ImGui::End();
+}
+
+nexus::runtime::RuntimeInputSnapshot EditorLayer::capture_runtime_input() {
+    nexus::runtime::RuntimeInputSnapshot result = game_view_input_;
+    if (!game_view_visible_) {
+        result.game_view_focused = false;
+        result.move_axis = glm::vec2(0.0f);
+    }
+    return result;
 }
 
 void EditorLayer::draw_model_instance_node(
@@ -3483,9 +3683,62 @@ void EditorLayer::draw_add_component_popup(GameObject& object) {
             existing.push_back(descriptor.component_type);
     const auto entries = nexus::editor::build_inspector_component_menu(
         existing, inspector_component_search_.data());
+    const auto lower = [](std::string value) {
+        std::ranges::transform(value, value.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return value;
+    };
+    const std::string behavior_search = lower(inspector_component_search_.data());
+    const auto behavior_constraint = nexus::editor::can_add_component(
+        existing, ComponentType::Behavior);
+    bool behavior_heading = false;
+    for (const auto* descriptor : runtime_behavior_registry_.descriptors()) {
+        if (!descriptor) continue;
+        const std::string searchable = lower(
+            descriptor->display_name + " " + descriptor->category);
+        if (!behavior_search.empty() &&
+            searchable.find(behavior_search) == std::string::npos)
+            continue;
+        if (!behavior_heading) {
+            ImGui::SeparatorText("Runtime Behaviors");
+            behavior_heading = true;
+        }
+        std::string label = descriptor->display_name;
+        if (!behavior_constraint.allowed())
+            label += " (" + nexus::editor::component_constraint_reason(
+                behavior_constraint) + ")";
+        if (ImGui::MenuItem(label.c_str(), nullptr, false,
+                behavior_constraint.allowed())) {
+            nexus::scene::BehaviorSnapshot behavior_snapshot;
+            behavior_snapshot.behavior_type_id =
+                descriptor->stable_behavior_type_id;
+            behavior_snapshot.execution_order = descriptor->execution_order;
+            for (const auto& property : descriptor->property_descriptors)
+                behavior_snapshot.serialized_properties.push_back(
+                    {property.property_id, property.default_value});
+            auto context = command_context();
+            const auto result = command_stack_.execute(
+                std::make_unique<nexus::editor::AddComponentCommand>(
+                    context.project_id, context.scene_id,
+                    context.scene_generation, object.id(),
+                    ComponentType::Behavior,
+                    nexus::scene::ComponentSnapshot{
+                        std::move(behavior_snapshot)}),
+                context);
+            if (!result.success && !result.reported)
+                NEXUS_ERROR("Add Behavior failed: {}", result.error);
+            ImGui::CloseCurrentPopup();
+            inspector_add_component_popup_open_ = false;
+            inspector_add_component_object_id_ = {};
+            break;
+        }
+    }
     std::string_view category;
     for (const auto& entry : entries) {
         if (!entry.descriptor) continue;
+        if (entry.descriptor->component_type == ComponentType::Behavior)
+            continue;
         if (entry.descriptor->category != category) {
             category = entry.descriptor->category;
             ImGui::SeparatorText(std::string(category).c_str());
@@ -4533,6 +4786,177 @@ void EditorLayer::draw_inspector() {
     if (DirectionalLightComponent* light =
             component_object->component<DirectionalLightComponent>())
         draw_directional_light_component(*component_object, *light);
+    if (nexus::scene::BehaviorComponent* behavior =
+            component_object->component<nexus::scene::BehaviorComponent>()) {
+        if (draw_component_header(
+                *component_object, ComponentType::Behavior,
+                "Behavior", true)) {
+            const auto* behavior_descriptor = runtime_behavior_registry_.find(
+                behavior->behavior_type_id());
+            if (!behavior_descriptor)
+                ImGui::TextDisabled("Missing Behavior: %s",
+                    behavior->behavior_type_id().value.empty()
+                        ? "Unassigned"
+                        : behavior->behavior_type_id().value.c_str());
+            else
+                ImGui::Text("Type: %s",
+                    behavior_descriptor->display_name.c_str());
+            const bool rotator = behavior->behavior_type_id().value ==
+                nexus::runtime::kRotatorBehaviorTypeId;
+            const bool mover = behavior->behavior_type_id().value ==
+                nexus::runtime::kMoverBehaviorTypeId;
+            const bool spawner = behavior->behavior_type_id().value ==
+                nexus::runtime::kSpawnerBehaviorTypeId;
+            const auto property_value = [&](std::string_view id, auto fallback) {
+                using Value = decltype(fallback);
+                for (const auto& property : behavior->serialized_properties())
+                    if (property.property_id == id)
+                        if (const auto* value = std::get_if<Value>(&property.value))
+                            return *value;
+                return fallback;
+            };
+            if (play_mode_controller_.is_playing()) ImGui::BeginDisabled();
+            const auto enabled_before = nexus::scene::ComponentPropertyValue{
+                behavior->enabled()};
+            bool enabled = behavior->enabled();
+            const bool enabled_edited = ImGui::Checkbox("Enabled", &enabled);
+            process_component_property_item(
+                *component_object, ComponentType::Behavior,
+                nexus::scene::ComponentPropertyId::BehaviorEnabled,
+                enabled_before, nexus::scene::ComponentPropertyValue{enabled},
+                enabled_edited);
+            if (rotator) {
+                glm::vec3 angular_velocity(0.0f, 45.0f, 0.0f);
+                bool use_local_space = true;
+                for (const auto& property : behavior->serialized_properties()) {
+                    if (property.property_id ==
+                            nexus::runtime::kRotatorAngularVelocityProperty) {
+                        if (const auto* value =
+                                std::get_if<glm::vec3>(&property.value))
+                            angular_velocity = *value;
+                    } else if (property.property_id ==
+                                   nexus::runtime::kRotatorUseLocalSpaceProperty) {
+                        if (const auto* value = std::get_if<bool>(&property.value))
+                            use_local_space = *value;
+                    }
+                }
+                const auto velocity_before =
+                    nexus::scene::ComponentPropertyValue{angular_velocity};
+                const bool velocity_edited = ImGui::DragFloat3(
+                    "Angular Velocity (deg/s)", &angular_velocity.x, 1.0f);
+                process_component_property_item(
+                    *component_object, ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorAngularVelocity,
+                    velocity_before,
+                    nexus::scene::ComponentPropertyValue{angular_velocity},
+                    velocity_edited);
+                const auto local_before = nexus::scene::ComponentPropertyValue{
+                    use_local_space};
+                const bool local_edited = ImGui::Checkbox(
+                    "Use Local Space", &use_local_space);
+                process_component_property_item(
+                    *component_object, ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorUseLocalSpace,
+                    local_before,
+                    nexus::scene::ComponentPropertyValue{use_local_space},
+                    local_edited);
+            } else if (mover) {
+                float speed = property_value(
+                    nexus::runtime::kMoverMoveSpeedProperty, 1.0f);
+                glm::vec3 direction = property_value(
+                    nexus::runtime::kMoverDirectionProperty,
+                    glm::vec3(0.0f, 0.0f, 1.0f));
+                bool local = property_value(
+                    nexus::runtime::kMoverLocalSpaceProperty, true);
+                bool use_input = property_value(
+                    nexus::runtime::kMoverUseInputAxisProperty, false);
+                const auto speed_before = nexus::scene::ComponentPropertyValue{speed};
+                const bool speed_edited = ImGui::DragFloat(
+                    "Move Speed", &speed, 0.05f, 0.0f);
+                process_component_property_item(*component_object,
+                    ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorMoveSpeed,
+                    speed_before, nexus::scene::ComponentPropertyValue{speed},
+                    speed_edited);
+                const auto direction_before =
+                    nexus::scene::ComponentPropertyValue{direction};
+                const bool direction_edited = ImGui::DragFloat3(
+                    "Direction", &direction.x, 0.05f);
+                process_component_property_item(*component_object,
+                    ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorDirection,
+                    direction_before,
+                    nexus::scene::ComponentPropertyValue{direction},
+                    direction_edited);
+                const auto local_before = nexus::scene::ComponentPropertyValue{local};
+                const bool local_edited = ImGui::Checkbox("Local Space", &local);
+                process_component_property_item(*component_object,
+                    ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorMoverLocalSpace,
+                    local_before, nexus::scene::ComponentPropertyValue{local},
+                    local_edited);
+                const auto input_before = nexus::scene::ComponentPropertyValue{use_input};
+                const bool input_edited = ImGui::Checkbox(
+                    "Use Input Axis (WASD)", &use_input);
+                process_component_property_item(*component_object,
+                    ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorUseInputAxis,
+                    input_before, nexus::scene::ComponentPropertyValue{use_input},
+                    input_edited);
+            } else if (spawner) {
+                bool on_start = property_value(
+                    nexus::runtime::kSpawnerSpawnOnStartProperty, true);
+                float interval = property_value(
+                    nexus::runtime::kSpawnerSpawnIntervalProperty, 1.0f);
+                std::int32_t maximum = property_value(
+                    nexus::runtime::kSpawnerMaxCountProperty, std::int32_t{10});
+                const auto start_before = nexus::scene::ComponentPropertyValue{on_start};
+                const bool start_edited = ImGui::Checkbox("Spawn On Start", &on_start);
+                process_component_property_item(*component_object,
+                    ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorSpawnOnStart,
+                    start_before, nexus::scene::ComponentPropertyValue{on_start},
+                    start_edited);
+                const auto interval_before = nexus::scene::ComponentPropertyValue{interval};
+                const bool interval_edited = ImGui::DragFloat(
+                    "Spawn Interval", &interval, 0.05f, 0.001f);
+                process_component_property_item(*component_object,
+                    ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorSpawnInterval,
+                    interval_before, nexus::scene::ComponentPropertyValue{interval},
+                    interval_edited);
+                const auto max_before = nexus::scene::ComponentPropertyValue{maximum};
+                const bool max_edited = ImGui::DragInt(
+                    "Max Count", &maximum, 1.0f, 0);
+                process_component_property_item(*component_object,
+                    ComponentType::Behavior,
+                    nexus::scene::ComponentPropertyId::BehaviorMaxCount,
+                    max_before, nexus::scene::ComponentPropertyValue{maximum},
+                    max_edited);
+            } else {
+                ImGui::TextDisabled(
+                    "Behavior properties are unavailable for this type.");
+            }
+            if (play_mode_controller_.is_playing()) ImGui::EndDisabled();
+        }
+    }
+    if (const nexus::scene::ScriptComponent* script =
+            component_object->component<nexus::scene::ScriptComponent>()) {
+        if (ImGui::CollapsingHeader("Script", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::TextDisabled("Asset UUID: %s",
+                script->script_asset_uuid().empty()
+                    ? "Unassigned" : script->script_asset_uuid().c_str());
+            ImGui::TextDisabled("Type ID: %s",
+                script->script_type_id().empty()
+                    ? "Unassigned" : script->script_type_id().c_str());
+            ImGui::Text("Status: %s",
+                nexus::scene::script_runtime_state_name(script->runtime_state()));
+            if (!script->runtime_diagnostic().empty())
+                ImGui::TextWrapped("%s", script->runtime_diagnostic().c_str());
+            ImGui::TextDisabled(
+                "Script runtime backend is not installed; built-in C++ Behaviors only.");
+        }
+    }
     draw_add_component_popup(*component_object);
     submit_inspector_component_commands(*component_object);
     ImGui::End();
@@ -5551,8 +5975,8 @@ bool EditorLayer::save_scene_as() {
         true, project_context_.assets_root / "scenes");
     if (!path) return false;
     std::filesystem::path destination = *path;
-    if (destination.extension() != ".nscene") {
-        destination.replace_extension(".nscene");
+    if (destination.extension() != ".scene") {
+        destination.replace_extension(".scene");
     }
     if (!nexus::editor::EditorSceneSession::is_scene_path_in_assets(
             destination, project_context_.assets_root)) {

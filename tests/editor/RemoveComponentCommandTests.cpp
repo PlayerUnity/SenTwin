@@ -125,6 +125,21 @@ int main() {
         !resolver.components.contains(object) && resolver.revision == 2,
         "Redo Remove did not remove the component again");
 
+    const GameObjectId behavior_object =
+        GameObjectId::from_string("behavior-owner");
+    resolver.objects.insert(behavior_object);
+    resolver.components.emplace(behavior_object,
+        BehaviorSnapshot{{"missing.behavior.command"}, false,
+            {{"asset", BehaviorAssetUuid{"asset-missing"}}}, 30});
+    passed &= require(stack.execute(command(
+            behavior_object, ComponentType::Behavior), context).success &&
+            stack.undo(context).success &&
+            std::get<BehaviorSnapshot>(resolver.components.at(behavior_object))
+                .behavior_type_id.value == "missing.behavior.command" &&
+            stack.redo(context).success &&
+            !resolver.components.contains(behavior_object),
+        "Behavior Remove/Undo/Redo did not preserve its snapshot");
+
     const GameObjectId missing_component =
         GameObjectId::from_string("missing-component-owner");
     resolver.objects.insert(missing_component);

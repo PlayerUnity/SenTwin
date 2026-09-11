@@ -1,4 +1,4 @@
-﻿# Nexus Engine 架构说明
+# Nexus Engine 架构说明
 
 更新时间：2026-08-12
 
@@ -56,7 +56,7 @@ FBX / OBJ / glTF / GLB
         ↓ Assimp（仅导入阶段）
 Nexus CPU Assets
         ↓ Import Transaction
-.nmodel / .nmesh / .nmaterial / .ntexture
+.model / .mesh / .material / .texture
         ↓ Runtime Loader / Cache
 GameObject + Components / ModelInstance
         ↓
@@ -80,7 +80,7 @@ Nexus 将运行环境明确分为四类。各类目录具有不同的所有者�
 | Hub Installation | `HubRuntimeContext` | `NexusHub`、Hub Resources 和 Hub 运行依赖 | 正式安装环境按只读资源处理，不保存 Editor 或项目数据 |
 | Editor Installation | `EditorRuntimeContext` / `EditorInstallation` | 按版本隔离的编辑器、`assets/editor`、Shader、Template 和运行依赖 | 由 Manifest 标识；正式安装环境按只读资源处理 |
 | Hub / Editor User Data | `HubUserDataContext` / `EditorUserDataContext` | Hub 设置、Editor 安装注册表、最近项目、日志、Editor 设置和会话 | 位于用户配置目录；Hub 与 Editor 相互隔离 |
-| User Project | `ProjectContext` | `.nproject`、Assets、Library、Logs、Temp、ProjectSettings | 只保存该项目的数据，不得回写 Editor Installation |
+| User Project | `ProjectContext` | `.project`、Assets、Library、Logs、Temp、ProjectSettings | 只保存该项目的数据，不得回写 Editor Installation |
 
 Windows 上 Hub User Data 默认位于 `%LOCALAPPDATA%\NexusEngine\Hub\`，Editor User Data 默认位于 `%LOCALAPPDATA%\NexusEngine\Editor\`；麒麟 Linux 为两者预留对应 XDG 配置目录。User Project 可以位于用户选择的任意安全、可访问目录，正式打包版本不得把 Hub 或 Editor Installation 当作项目根目录。
 
@@ -109,7 +109,7 @@ NexusEngine Installation
     └── Logs
 
 User Project
-├── <ProjectName>.nproject
+├── <ProjectName>.project
 ├── Assets
 ├── Library
 ├── Logs
@@ -122,21 +122,21 @@ User Project
 **已实现**
 
 - `EditorRuntimeContext` 从可执行文件位置发现 `InstallationRoot`，并提供 EditorResources、Shader、Font、Icon、Theme、Built-in Resource 和 Template 根目录。正式路径不依赖进程 Current Working Directory；Debug 开发构建可以使用 CMake 注入的开发根目录作为兼容来源。
-- `ProjectDescriptor` 是 `.nproject` 的 UTF-8 描述数据，保存格式版本、引擎版本、项目名称、项目 UUID 和各项目目录名称。
+- `ProjectDescriptor` 是 `.project` 的 UTF-8 描述数据，保存格式版本、引擎版本、项目名称、项目 UUID 和各项目目录名称。
 - `ProjectContext` 保存规范化绝对路径，包括 ProjectFile、ProjectRoot、AssetsRoot、LibraryRoot、LogsRoot、TempRoot 和 ProjectSettingsRoot。Asset、Registry、Artifact、Scene、Import、项目日志和项目会话从该上下文取路径。
 - `ProjectSettingsService` 读写 `ProjectSettings/ProjectSettings.json`，第一版保存默认 Scene、VSync/MSAA/LOD/Meshlet/Hi-Z 渲染选项、Linear/Gamma 颜色空间、模型导入默认值和项目单位。文件采用 UTF-8、临时文件和原子替换；缺失或损坏时返回默认设置，损坏只产生项目日志警告，不阻止项目启动。
-- `EditorSession` v2 位于项目 `Library/EditorSession.json`，只保存可丢弃的用户工作状态：当前/最近 Scene、ImGui 面板布局、Scene Camera、稳定 GameObjectId 选择和 Project 面板目录。它不写入 `.nscene` 或 `ProjectSettings`，并通过 `ProjectUuid` 拒绝跨项目恢复。
+- `EditorSession` v2 位于项目 `Library/EditorSession.json`，只保存可丢弃的用户工作状态：当前/最近 Scene、ImGui 面板布局、Scene Camera、稳定 GameObjectId 选择和 Project 面板目录。它不写入 `.scene` 或 `ProjectSettings`，并通过 `ProjectUuid` 拒绝跨项目恢复。
 - Session 中 Scene 和 Project 目录使用当前 Assets 相对路径，选择使用稳定 GameObjectId；不存在、越界或属于其他项目的数据会按字段安全丢弃。Scene 尚未具备独立 Asset UUID，因此当前/最近 Scene 属于文档路径状态，而不是通用资源引用；其他资源引用仍由 Scene/Component 的 Asset UUID 管理。
 - 有效 Session 优先于项目默认 Scene；Session 无效时使用 ProjectSettings 中的 Assets 相对默认 Scene，再回退到项目已有 Scene或内存 Untitled。模型导入入口已应用项目级导入默认值；渲染选项、颜色空间和项目单位目前为持久化数据模型，尚未全部动态接入 Vulkan 重建流程。
-- `ProjectLoader` 读取并验证 `.nproject`，阻止目录越出 ProjectRoot，准备必要目录并检查权限。结构化错误覆盖文件缺失/损坏、格式版本、UUID、安全路径、目录创建、权限和引擎版本不匹配。
+- `ProjectLoader` 读取并验证 `.project`，阻止目录越出 ProjectRoot，准备必要目录并检查权限。结构化错误覆盖文件缺失/损坏、格式版本、UUID、安全路径、目录创建、权限和引擎版本不匹配。
 - `EditorProjectLifecycle` 是 NexusEditor 当前项目的唯一生命周期状态机，维护 `Unloaded → Loading → Loaded → Closing → Closed`，任一加载或初始化错误进入 `Failed`。它接收 ProjectLoader 成功结果，并强制实际模块按 Project Log、AssetManager、Asset Registry、Artifact Registry、Scene Session、Renderer 顺序上报；取消或乱序会拒绝继续初始化。关闭时由现有 Renderer 反向收尾 GPU 上传、后台任务、Scene 和 Asset 资源，最后关闭项目日志并释放生命周期持有的 ProjectContext。
 - 关闭窗口并通过未保存 Scene 确认后，Lifecycle 在最终收尾 UI 帧之前进入 `Closing`。Editor 随即禁止新的 Import/Reimport、Asset Event、Model/Chunk/Texture/GPU Upload，取消未提交的 Import 与 Artifact Job，通过 Upload Queue Timeline/Fence drain 已提交任务，保存允许保存的 Scene 和 EditorSession，再依次释放可见性/CPU-GPU Cache、Scene、AssetManager、Registry、Vulkan 资源，项目日志最后关闭。`ProjectContext` 在 `complete_close()` 前始终保留。
-- `Project Diagnostics` 面板只读显示项目身份、`.nproject`、项目目录、当前 Scene，以及 Asset/Artifact/Persistent Registry 的条目与健康状态。面板可打开项目和日志目录、请求全量 Registry 重建，并在确认后清理项目 Temp 与未引用 Artifact；Project UUID 不提供编辑入口。
+- `Project Diagnostics` 面板只读显示项目身份、`.project`、项目目录、当前 Scene，以及 Asset/Artifact/Persistent Registry 的条目与健康状态。面板可打开项目和日志目录、请求全量 Registry 重建，并在确认后清理项目 Temp 与未引用 Artifact；Project UUID 不提供编辑入口。
 - `ProjectCreationService` 提供不依赖 UI 的事务式项目创建：在临时目录生成标准结构，从 `EditorRuntimeContext::TemplateRoot` 应用 Empty 模板，通过 `ProjectLoader` 验证后再发布最终目录；失败不会留下半成品项目。
 - `ProjectTemplateCatalog` 扫描 `TemplateRoot/*/Template.json`，向 Hub 提供模板身份、名称、说明、图标、格式版本、可用状态和诊断；当前仅启用 Empty，损坏、版本不兼容或携带生成缓存/固定 ProjectUuid 的模板不可创建。
-- `OpenExistingProjectJob` 在 Hub 后台对用户明确选择的 `.nproject` 执行完整 `ProjectLoader` 加载；只有成功结果才提交到 `RecentProjectsStore` 并启动 Editor，失败结果不会进入最近项目或调用项目创建服务。
-- Hub 的 `Locate Project` 通过后台加载候选 `.nproject` 并比较稳定 `ProjectUuid`：一致时仅更新原记录规范化路径且保留 LastOpenedTime；不一致时要求用户明确选择作为新项目添加，禁止按文件名猜测身份。
-- `HubPlatformShell` 集中处理已校验绝对 `.nproject` 的文件管理器定位与路径复制；Windows 使用 Shell/Clipboard 宽字符 API，不经过命令解释器，麒麟 Linux 保留结构化平台扩展入口。
+- `OpenExistingProjectJob` 在 Hub 后台对用户明确选择的 `.project` 执行完整 `ProjectLoader` 加载；只有成功结果才提交到 `RecentProjectsStore` 并启动 Editor，失败结果不会进入最近项目或调用项目创建服务。
+- Hub 的 `Locate Project` 通过后台加载候选 `.project` 并比较稳定 `ProjectUuid`：一致时仅更新原记录规范化路径且保留 LastOpenedTime；不一致时要求用户明确选择作为新项目添加，禁止按文件名猜测身份。
+- `HubPlatformShell` 集中处理已校验绝对 `.project` 的文件管理器定位与路径复制；Windows 使用 Shell/Clipboard 宽字符 API，不经过命令解释器，麒麟 Linux 保留结构化平台扩展入口。
 - `EditorLaunchService` 只接受已验证的 `ProjectContext` 和具体 `EditorInstallation`，使用该安装的可执行文件传递绝对 `--project` 路径；它不自行搜索版本，不会切换工作目录。
 - `EditorLaunchService` 同时跟踪由当前 Hub 启动的 Editor 进程（ProjectUuid、PID、StartTime、Executable、运行状态）；同项目重复启动必须经用户选择聚焦或新实例，Hub 不拥有或终止 Editor 进程。
 - `EngineVersionCompatibility` 在 Hub 启动 Editor 前比较项目与本地 Editor 的 `major.minor.patch` 版本：完全一致为 Compatible；仅 patch 不同或项目未声明版本为 Warning，必须由用户确认；major/minor 不同或版本格式非法为 Incompatible，并阻止启动。ProjectLoader 允许 Warning 结果继续进入 Hub，但拒绝 Incompatible。
@@ -177,7 +177,7 @@ User Project
 - `EditorManifest` 标识每个 Editor 安装的版本、平台、架构、可执行文件、BuildType/Commit、MinimumHubVersion 与必需资源，并检查格式、路径越界和平台/架构。
 - `EditorInstallationRegistry` 持久化多个本地 Editor，支持 ID/版本/路径查询、去重、校验、默认版本和失效记录；`EditorInstallationScanner` 只扫描受管 EditorsRoot 中带 Manifest 的直接子目录。
 - `EditorVersionResolver` 按项目 EngineVersion 返回 ExactMatch、CompatibleMatch、VersionMissing、InstallationMissing、InstallationDamaged 或 Incompatible；既有项目不会静默改用默认 Editor。
-- Hub 安装页由 Registry 驱动，支持导入本地 Manifest、设置默认 Editor、重新校验和移除记录。Create Project 使用明确 EditorVersion 并写入 `.nproject`。
+- Hub 安装页由 Registry 驱动，支持导入本地 Manifest、设置默认 Editor、重新校验和移除记录。Create Project 使用明确 EditorVersion 并写入 `.project`。
 - Distribution Package 使用本地 ZIP、PackageManifest、文件大小/SHA-256 和路径安全校验；`EditorInstallationService` 按验证、临时解压、完整性检查、原子发布、Registry 登记的事务流程安装。
 - `EditorUninstallService` 区分 Remove Record 和 Uninstall Managed Editor。只有位于 EditorsRoot、带安全 Marker 且未被运行进程使用的受管安装才允许删除；外部导入版本只能移除记录。
 - Hub 已支持 zh-CN/en-US 的 `HubLocalizationCatalog`，页面、状态、任务和错误文本通过 TextId 集中管理；技术日志、路径和版本号不翻译。
@@ -277,7 +277,7 @@ User Project
 - 加载时通过 AssetManager 和 Artifact Registry 恢复资源。
 - Missing Material 使用默认材质；Missing Model 保留缺失状态并输出日志。
 - 旧版 `objects` / `model_instances` 场景可以迁移读取，重新保存后写入 v4。
-- 项目首次打开按“有效 EditorSession → Assets 中已有 Scene → 内存 Untitled”选择初始 Scene。Untitled 包含基础 Camera 和 Directional Light，但启动阶段不写入 `.nscene`。
+- 项目首次打开按“有效 EditorSession → Assets 中已有 Scene → 内存 Untitled”选择初始 Scene。Untitled 包含基础 Camera 和 Directional Light，但启动阶段不写入 `.scene`。
 - Untitled 第一次保存进入 Save As，目标必须位于当前项目 `Assets` 内；已有 Scene 只会被打开，不会在首次启动流程中被覆盖。
 
 ### 4.5 SceneRenderData
@@ -315,7 +315,7 @@ SceneRenderData
 
 **部分实现**
 
-- Play/Pause/Step 目前主要是编辑器工具栏与状态入口，不代表完整运行时 Play Mode。
+- Play/Pause/Step/Stop 与内置 Runtime Behavior 已形成可运行闭环；用户脚本后端、物理和独立 Runtime Player 尚未实现。
 - 通用 Add/Remove Component 已接入；Prefab、多选组件编辑和脚本工作流尚未形成。
 - Project Asset 文件删除（包括 `.meta` 与 Artifact）不属于 Scene Undo/Redo；当前删除历史只覆盖 Scene GameObject。
 - 场景资源管理仍以默认场景和打开/保存操作为主，不是完整的多场景工作流。
@@ -333,7 +333,7 @@ SceneRenderData
 - Material 文件移动或重命名时 UUID 保持不变。
 - 删除资源后使运行期缓存失效，并触发 Missing Asset 回退。
 
-项目 Material 使用 `assets/**/*.nmat`；`AssetManager` 负责加载和缓存 MaterialAsset。
+项目 Material 使用 `assets/**/*.mat`；`AssetManager` 负责加载和缓存 MaterialAsset。
 
 ### 6.2 Persistent Artifact Registry
 
@@ -406,13 +406,13 @@ SceneRenderData
 
 **已实现**
 
-- `.nmodel`：模型节点和资源引用。
-- `.nmesh`：顶点、索引、Chunk、LOD、Meshlet 与 GPU Layout 元数据。
-- `.nmaterial`：导入材质数据。
-- `.ntexture`：纹理描述、Mip 表和 Payload。
+- `.model`：模型节点和资源引用。
+- `.mesh`：顶点、索引、Chunk、LOD、Meshlet 与 GPU Layout 元数据。
+- `.material`：导入材质数据。
+- `.texture`：纹理描述、Mip 表和 Payload。
 - Artifact Header 包含类型、格式版本、文件范围和内容哈希。
 - 旧 Mesh Artifact 会明确要求 Reimport，不静默按新格式读取。
-- `.nmesh` 支持 Chunk Payload Range 和按 Range 读取。
+- `.mesh` 支持 Chunk Payload Range 和按 Range 读取。
 
 Artifact 是当前内部格式，不承诺跨引擎版本长期稳定；格式升级必须通过版本号和 Reimport 处理。
 
@@ -524,13 +524,13 @@ Unloaded
 
 **已实现**
 
-- 独立 `.nmat` Material 资源、UUID、Project 创建、选择和 Inspector 编辑。
+- 独立 `.mat` Material 资源、UUID、Project 创建、选择和 Inspector 编辑。
 - Scene 通过 MaterialRef 引用资源。
 - 多个对象共享同一 Material 时可以同步更新。
-- 独立 `.nmat` 当前保存 Base Color、Metallic、Roughness 和基础 Texture Slot。
+- 独立 `.mat` 当前保存 Base Color、Metallic、Roughness 和基础 Texture Slot。
 - 导入模型使用的 CPU Material 另外支持 Double Sided、Alpha Mode，以及 Base Color、Normal、Metallic、Roughness、Metallic/Roughness、Occlusion 和 Emissive 纹理语义。
 
-独立 `.nmat` 与导入模型的 `.nmaterial` 当前仍是两条相关但尚未完全统一的数据路径，不能把导入材质的全部能力视为 `.nmat` Inspector 已经具备。
+独立 `.mat` 与导入模型的 `.material` 当前仍是两条相关但尚未完全统一的数据路径，不能把导入材质的全部能力视为 `.mat` Inspector 已经具备。
 
 ### 10.2 TextureAsset 与颜色空间
 
@@ -559,7 +559,7 @@ Unloaded
 
 - `TextureResidencyManager` 定义 Unloaded、LoadingArtifact、Decoding、ReadyForUpload、Uploading、Resident、Evicting 和 Failed。
 - `VulkanTextureSystem` 统一管理默认纹理、GPU Texture Cache、异步上传、Descriptor、Missing Texture 回退和生命周期。
-- `.ntexture` 读取与必要处理不阻塞模型完整轮廓显示。
+- `.texture` 读取与必要处理不阻塞模型完整轮廓显示。
 - GPU 上传复用 `StagingBufferPool`、`GpuUploadQueue` 和 Timeline/Fence。
 - 上传未完成时继续绑定默认纹理。
 
@@ -580,7 +580,7 @@ PixelFormat 已为 BC1、BC3、BC5、BC7 预留枚举，但当前没有完整的
 - Normal 使用 BC5 Linear。
 - Metallic、Roughness、Occlusion 使用 Linear 数据格式。
 - 压缩只发生在资源导入阶段。
-- `.ntexture` 保存完整压缩 Mip Payload。
+- `.texture` 保存完整压缩 Mip Payload。
 - 运行时直接上传 Vulkan 压缩格式，不进行纹理压缩。
 - 导入或发布前检测设备格式支持；不支持时生成或使用 RGBA8 Artifact。
 
@@ -845,7 +845,7 @@ Transform。Create 的目标 Parent 丢失同样拒绝执行。所有快照恢�
 记录 Undo/Redo/Merged/Dropped Count 与 Snapshot Bytes。
 
 当前已知限制：历史不跨 Scene/Project 保存；Save As 更换 Scope 后清空历史；不支持
-Prefab、任意多选属性编辑和未登记的自定义 Component；独立 `.nmesh` 绑定 UI 仍以
+Prefab、任意多选属性编辑和未登记的自定义 Component；独立 `.mesh` 绑定 UI 仍以
 当前产品实际入口为准；自动化测试不替代真实 GPU、超大模型和长时间 Editor 压力回归。
 
 下一阶段在现有通用 Component 工作流上增加多选批量编辑、Descriptor 创建参数 UI 和
@@ -879,3 +879,37 @@ Scene/Project 替换与 Shutdown 会使 Runtime 身份失效、取消 Scene Load
 和恢复通知，并在释放 Scene/Asset/Renderer 前清空历史。Renderer 只接收包含身份与
 Generation 的 `SceneRestoreNotification`，据此失效 Hi-Z 和 Visibility 历史；Deferred 回调
 不保存 Scene 或 GPU 裸指针。
+### 23.1 Runtime Behavior 生命周期与 Mutation
+
+`RuntimeBehaviorWorld` 由单次 Play Session 所有，以稳定 GameObjectId、Behavior TypeId、
+组件槽位和 Runtime Instance Generation 管理实例，不长期保存 GameObject、Component 或
+Scene 裸指针。生命周期顺序为 Awake、OnEnable、Start、FixedUpdate、Update、LateUpdate、
+OnDisable、OnDestroy；状态保护确保 Awake/Start/Disable/Destroy 不重复调用。单个回调失败
+只禁用对应运行时实例，错误折叠后汇总到 Console，完整信息和计数进入 Trace。
+
+内置 `RotatorBehavior` 按 DeltaTime 更新旋转；`MoverBehavior` 和 `SpawnerBehavior` 是用于
+验证输入边界与 Runtime Mutation 的内置 C++ 行为。Mover 通过运行时输入快照移动，Spawner
+通过 Mutation Queue 创建 RuntimeOnly 对象。创建、删除、Active、Transform 和 Behavior
+Enabled 修改在安全边界按稳定序列提交；运行时对象和修改不进入 Authoring Undo/Redo、
+SceneRevisionState 或磁盘 Scene，Stop 后由 Authoring Snapshot 全部恢复。
+
+Runtime Tick 只有编辑器主循环的一个入口，双 View 不重复执行。Pause 仅停止 Behavior Tick，
+不会冻结 UI、渲染、异步任务、GPU Timeline 或资源退休；Step 在 Paused 状态完整执行一个
+固定 Runtime Tick。单纯 Behavior/Transform Mutation 不改变 Model、Chunk、LOD、Meshlet、
+Hi-Z 或 GPU Cache 策略，GPU 使用中的资源继续走既有 Timeline/Fence 生命周期。
+
+## Language-neutral Script runtime boundary
+
+Nexus currently executes only registered built-in C++ Runtime Behaviors. The
+`IScriptRuntime`, `IScriptModule`, and `IScriptBehaviorFactory` contracts reserve
+a language-neutral adapter boundary for a future user Script Component. Runtime
+instances cross that boundary only as `ScriptInstanceHandle` values qualified by
+a module generation; VM objects and language-specific ownership never enter the
+Scene or RuntimeBehaviorWorld. Script assets are identified by UUID, not path.
+This is an interface contract and Fake Runtime test seam, not a compiler, hot
+reload implementation, VM integration, or complete user scripting system.
+`ScriptComponent` persists only Script Asset UUID, stable Script Type ID,
+Enabled and typed serialized properties. Component/Authoring snapshots,
+subtree cloning and `.nscene` save/load include those values; runtime handles,
+diagnostics and module state are excluded. Load results map to Ready, Missing,
+Failed or Expired by request generation, and Inspector can report that state.

@@ -4,7 +4,7 @@
 
 - Project Asset、Registry、Scene、Material、Model、Texture、Import、Artifact、EditorSession 和项目日志只从当前 `ProjectContext` 获取根目录。
 - Editor Font、Icon、Shader、Theme、Built-in Resource 和 Project Template 只从 `EditorRuntimeContext` 获取根目录。
-- NexusEditor 的正式 `.nproject` 启动流程不依赖修改进程 Current Working Directory。
+- NexusEditor 的正式 `.project` 启动流程不依赖修改进程 Current Working Directory。
 - Scene 打开、保存、Session 恢复和项目性能场景均限制在当前项目 `AssetsRoot` 内。
 - 外部 FBX、OBJ、glTF、GLB 和纹理路径只作为 Import Source；正式项目资源复制或生成到当前 ProjectRoot。
 
@@ -23,7 +23,7 @@ Editor User Data
 └── Sessions/<ProjectUuid>
 
 User Project
-├── Project.nproject
+├── Project.project
 ├── Assets
 ├── Library
 ├── Logs

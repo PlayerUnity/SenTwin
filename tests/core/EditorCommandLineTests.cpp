@@ -17,24 +17,24 @@ int main() {
     using nexus::core::EditorCommandLineError;
 
     const std::vector<std::string> separated_args{
-        "--project", "D:\\Nexus Projects\\Factory\\Factory.nproject"};
+        "--project", "D:\\Nexus Projects\\Factory\\Factory.project"};
     const auto separated = EditorCommandLine::parse_arguments(separated_args);
     require(separated.success() && separated.project_specified,
             "Separated --project argument was not parsed");
     require(separated.project_file == std::filesystem::path(
-                "D:\\Nexus Projects\\Factory\\Factory.nproject"),
+                "D:\\Nexus Projects\\Factory\\Factory.project"),
             "Project path containing spaces was changed");
 
     const std::vector<std::string> equals_args{
-        "--project=Projects/Factory/Factory.nproject"};
+        "--project=Projects/Factory/Factory.project"};
     const auto equals = EditorCommandLine::parse_arguments(equals_args);
     require(equals.success() && equals.project_file ==
-                std::filesystem::path("Projects/Factory/Factory.nproject") &&
+                std::filesystem::path("Projects/Factory/Factory.project") &&
                 equals.project_file.is_relative(),
             "--project=<path> or relative path was not preserved");
 
     const std::string unicode_path = utf8_string(
-        u8"D:\\Nexus项目\\数字孪生\\数字孪生.nproject");
+        u8"D:\\Nexus项目\\数字孪生\\数字孪生.project");
     const std::vector<std::string> unicode_args{"--project", unicode_path};
     const auto unicode = EditorCommandLine::parse_arguments(unicode_args);
     require(unicode.success() &&
@@ -64,12 +64,12 @@ int main() {
             "Unknown argument classification is invalid");
 
     const std::vector<std::string> duplicate_args{
-        "--project", "A.nproject", "--project=B.nproject"};
+        "--project", "A.project", "--project=B.project"};
     require(EditorCommandLine::parse_arguments(duplicate_args).error ==
                 EditorCommandLineError::DuplicateProjectArgument,
             "Duplicate Project argument classification is invalid");
 
-    const char* argv[]{"NexusEditor.exe", "--project", "Relative.nproject"};
+    const char* argv[]{"NexusEditor.exe", "--project", "Relative.project"};
     const auto argc_result = EditorCommandLine::parse(3, argv);
     require(argc_result.success() && argc_result.project_specified,
             "argc/argv parser did not skip the executable name");

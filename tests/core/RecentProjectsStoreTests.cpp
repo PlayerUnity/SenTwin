@@ -39,8 +39,8 @@ int main() {
         std::filesystem::path(u8"NexusRecentProjects测试");
     std::filesystem::remove_all(root);
 
-    const auto first_file = root / u8"中文项目/工厂.nproject";
-    const auto second_file = root / "Second/Second.nproject";
+    const auto first_file = root / u8"中文项目/工厂.project";
+    const auto second_file = root / "Second/Second.project";
     write_project(first_file, "Factory", "11111111-2222-4333-8444-555555555555");
     write_project(second_file, "Second", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
     const auto first = ProjectLoader::load(first_file);
@@ -58,7 +58,7 @@ int main() {
         "Recent Projects did not retain successful entries");
 
     // Same UUID at a new normalized path replaces the previous record.
-    const auto moved_file = root / "Moved/Factory.nproject";
+    const auto moved_file = root / "Moved/Factory.project";
     write_project(moved_file, "Factory Moved",
         "11111111-2222-4333-8444-555555555555");
     const auto moved = ProjectLoader::load(moved_file);
@@ -81,7 +81,7 @@ int main() {
                 "99999999-8888-4777-8666-555555555555",
         "Normalized path deduplication failed");
 
-    const auto third_file = root / "Third/Third.nproject";
+    const auto third_file = root / "Third/Third.project";
     write_project(third_file, "Third",
         "12345678-1234-4234-8234-123456789abc");
     require(store.record_successful_load(ProjectLoader::load(third_file)) &&

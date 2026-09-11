@@ -1021,10 +1021,10 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
         std::string error;
         const auto selected_file = platform_.choose_project_file(&error);
         if (selected_file) {
-            if (selected_file->extension() != ".nproject") {
+            if (selected_file->extension() != ".project") {
                 add_notice(HubNoticeSeverity::Error,
                     "Invalid Project selection",
-                    "Open Existing Project requires an explicit .nproject file.");
+                    "Open Existing Project requires an explicit .project file.");
             } else if (open_existing_project_job_.start(*selected_file)) {
                 open_project_task_id_ = task_queue_.begin_external(
                     HubTaskType::ProjectValidation,
@@ -1288,7 +1288,7 @@ void HubApplication::refresh_create_project_preview() {
     create_project_.project_file = final_name.empty()
         ? std::filesystem::path{}
         : create_project_.project_root /
-            std::filesystem::u8path(final_name + ".nproject");
+            std::filesystem::u8path(final_name + ".project");
 }
 
 void HubApplication::add_notice(

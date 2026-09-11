@@ -84,7 +84,15 @@ int main() {
             identities.begin_exit_play().success(),
         "Could not establish Play exit identity");
 
+    scene.begin_play_runtime(7, 9);
     scene.game_object(authored_id)->set_name("Runtime mutation");
+    scene.game_object(authored_id)->component<TransformComponent>()->
+        local_transform().set_euler_degrees(glm::vec3(0.0f, 90.0f, 0.0f));
+    const GameObjectId runtime_created_id =
+        GameObjectId::from_string("runtime:9:1");
+    passed &= require(scene.create_runtime_game_object(
+            runtime_created_id, "Runtime Created", {}, Transform{}, true),
+        "Could not create a Runtime-only GameObject");
     const std::uint64_t runtime_lifetime = scene.lifetime_generation();
     const std::uint64_t runtime_model_generation =
         scene.model_runtime_generation(authored_id);
@@ -109,12 +117,19 @@ int main() {
         "Prepare modified the active Scene");
     passed &= require(rollback_transaction.commit().success() &&
             scene.game_object(authored_id)->name() == "Authored" &&
+            glm::abs(scene.game_object(authored_id)->
+                component<TransformComponent>()->local_transform().rotation.y) <
+                0.001f &&
+            scene.game_object(runtime_created_id) == nullptr &&
             scene.lifetime_generation() > runtime_lifetime &&
             scene.model_runtime_generation(authored_id) == 0 &&
             scene.extract_render_data().generation == scene.content_generation(),
         "Commit did not publish candidate data without early Runtime requests");
     passed &= require(rollback_transaction.rollback().success() &&
             scene.game_object(authored_id)->name() == "Runtime mutation" &&
+            scene.game_object(authored_id)->component<TransformComponent>()->
+                local_transform().rotation.y > 0.70f &&
+            scene.game_object(runtime_created_id) != nullptr &&
             scene.lifetime_generation() == runtime_lifetime &&
             scene.model_runtime_generation(authored_id) ==
                 runtime_model_generation,
@@ -128,6 +143,10 @@ int main() {
         "Prepare/commit/finalize sequence failed");
     passed &= require(transaction.phase() == SceneRestorePhase::Finalized &&
             scene.game_object(authored_id)->name() == "Authored" &&
+            glm::abs(scene.game_object(authored_id)->
+                component<TransformComponent>()->local_transform().rotation.y) <
+                0.001f &&
+            scene.game_object(runtime_created_id) == nullptr &&
             scene.model_runtime_generation(authored_id) > 0,
         "Finalize did not retain data and request restored Runtime resources");
     passed &= require(rebuilt == 1 && requested == 1 && retired == 1 &&

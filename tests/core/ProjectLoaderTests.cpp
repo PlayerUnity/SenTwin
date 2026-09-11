@@ -42,7 +42,7 @@ int main() {
         std::filesystem::path(u8"NexusProjectLoader测试");
     std::filesystem::remove_all(test_root);
 
-    const auto normal_file = test_root / "Factory/Factory.nproject";
+    const auto normal_file = test_root / "Factory/Factory.project";
     write_project(normal_file);
     const auto loaded = nexus::core::ProjectLoader::load(normal_file);
     require(loaded.success, loaded.message.c_str());
@@ -64,7 +64,7 @@ int main() {
             "Missing Project runtime directories were not created");
 
     const auto unicode_file = test_root /
-        std::filesystem::path(u8"中文项目/数字孪生.nproject");
+        std::filesystem::path(u8"中文项目/数字孪生.project");
     write_project(unicode_file);
     const auto unicode = nexus::core::ProjectLoader::load(unicode_file);
     require(unicode.success, "Unicode Project path must load");
@@ -73,13 +73,13 @@ int main() {
             "Unicode ProjectRoot was not preserved");
 
     const auto missing = nexus::core::ProjectLoader::load(
-        test_root / "Missing.nproject");
+        test_root / "Missing.project");
     require(!missing.success, "Missing Project file must fail");
     require(missing.error ==
                 nexus::core::ProjectLoadError::ProjectFileMissing,
             "Missing Project file classification is invalid");
 
-    const auto damaged_file = test_root / "Damaged/Damaged.nproject";
+    const auto damaged_file = test_root / "Damaged/Damaged.project";
     std::filesystem::create_directories(damaged_file.parent_path());
     std::ofstream(damaged_file) << "{ invalid json";
     const auto damaged = nexus::core::ProjectLoader::load(damaged_file);
@@ -89,7 +89,7 @@ int main() {
                 !damaged.underlying_error.empty(),
             "Damaged Project classification or diagnostic is invalid");
 
-    const auto escaping_file = test_root / "Escaping/Escaping.nproject";
+    const auto escaping_file = test_root / "Escaping/Escaping.project";
     write_project(escaping_file, "../Outside");
     const auto escaping = nexus::core::ProjectLoader::load(escaping_file);
     require(!escaping.success, "Escaping Project directory must fail");
@@ -97,7 +97,7 @@ int main() {
                 nexus::core::ProjectLoadError::UnsafeProjectPath,
             "Unsafe Project path classification is invalid");
 
-    const auto occupied_file = test_root / "Occupied/Occupied.nproject";
+    const auto occupied_file = test_root / "Occupied/Occupied.project";
     write_project(occupied_file);
     std::ofstream(occupied_file.parent_path() / "Library") << "occupied";
     const auto occupied = nexus::core::ProjectLoader::load(occupied_file);
@@ -107,7 +107,7 @@ int main() {
                 occupied.related_path == occupied_file.parent_path() / "Library",
             "Occupied directory error must contain the affected path");
 
-    const auto readonly_file = test_root / "ReadOnly/ReadOnly.nproject";
+    const auto readonly_file = test_root / "ReadOnly/ReadOnly.project";
     write_project(readonly_file);
     const auto readonly_logs = readonly_file.parent_path() / "Logs";
     std::filesystem::create_directories(readonly_logs);
@@ -130,7 +130,7 @@ int main() {
         std::filesystem::perm_options::add);
 
     const auto unicode_directories_file = test_root /
-        std::filesystem::path(u8"中文目录/项目.nproject");
+        std::filesystem::path(u8"中文目录/项目.project");
     write_project(unicode_directories_file, u8"资源");
     const auto unicode_directories =
         nexus::core::ProjectLoader::load(unicode_directories_file);
@@ -140,7 +140,7 @@ int main() {
                 unicode_directories.context.assets_root),
             "Unicode Assets directory was not created");
 
-    const auto version_file = test_root / "Version/Version.nproject";
+    const auto version_file = test_root / "Version/Version.project";
     write_project(version_file, "Assets",
         "11111111-2222-4333-8444-555555555555", "0.1.0", 99);
     const auto version = nexus::core::ProjectLoader::load(version_file);
@@ -148,13 +148,13 @@ int main() {
                 nexus::core::ProjectLoadError::UnsupportedFormatVersion,
             "Unsupported format version classification is invalid");
 
-    const auto uuid_file = test_root / "Uuid/Uuid.nproject";
+    const auto uuid_file = test_root / "Uuid/Uuid.project";
     write_project(uuid_file, "Assets", "not-a-uuid");
     const auto uuid = nexus::core::ProjectLoader::load(uuid_file);
     require(uuid.error == nexus::core::ProjectLoadError::InvalidProjectUuid,
             "Invalid UUID classification is invalid");
 
-    const auto engine_file = test_root / "Engine/Engine.nproject";
+    const auto engine_file = test_root / "Engine/Engine.project";
     write_project(engine_file, "Assets",
         "11111111-2222-4333-8444-555555555555", "9.0.0");
     const auto engine = nexus::core::ProjectLoader::load(engine_file);
@@ -163,7 +163,7 @@ int main() {
             "Engine version mismatch classification is invalid");
 
     const auto warning_engine_file = test_root /
-        "EngineWarning/EngineWarning.nproject";
+        "EngineWarning/EngineWarning.project";
     write_project(warning_engine_file, "Assets",
         "11111111-2222-4333-8444-555555555555", "0.1.1");
     const auto warning_engine = nexus::core::ProjectLoader::load(

@@ -49,7 +49,7 @@ bool validate_contents(const std::filesystem::path& root,
         if (!iterator->is_regular_file(error)) continue;
         const std::string extension = lowercase_ascii(
             core::path_to_utf8(iterator->path().extension()));
-        if (extension == ".nproject" || compiled_extensions.contains(extension)) {
+        if (extension == ".project" || compiled_extensions.contains(extension)) {
             message = "Template contains forbidden generated file: " +
                 core::path_to_utf8(iterator->path().filename());
             return false;

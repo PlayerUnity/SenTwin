@@ -135,11 +135,13 @@ ImVec2 EditorTheme::size(float width, float height) { return {px(width), px(heig
 const char* EditorTheme::asset_icon(const char* extension, bool directory) {
     if (directory) return "[D]";
     if (!extension) return "[F]";
-    if (std::strcmp(extension, ".nscene") == 0) return "[S]";
-    if (std::strcmp(extension, ".nmat") == 0) return "[MAT]";
+    if (std::strcmp(extension, ".scene") == 0 ||
+        std::strcmp(extension, ".nscene") == 0) return "[S]";
+    if (std::strcmp(extension, ".mat") == 0 ||
+        std::strcmp(extension, ".nmat") == 0) return "[MAT]";
     if (std::strcmp(extension, ".fbx") == 0 || std::strcmp(extension, ".obj") == 0 ||
         std::strcmp(extension, ".gltf") == 0 || std::strcmp(extension, ".glb") == 0) return "[M]";
-    if (std::strcmp(extension, ".ntexture") == 0 || std::strcmp(extension, ".png") == 0 ||
+    if (std::strcmp(extension, ".texture") == 0 || std::strcmp(extension, ".png") == 0 ||
         std::strcmp(extension, ".jpg") == 0 || std::strcmp(extension, ".jpeg") == 0 ||
         std::strcmp(extension, ".tga") == 0) return "[T]";
     return "[F]";

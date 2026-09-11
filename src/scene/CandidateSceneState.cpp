@@ -1,10 +1,12 @@
 #include "CandidateSceneState.h"
 
 #include "CameraComponent.h"
+#include "BehaviorComponent.h"
 #include "DirectionalLightComponent.h"
 #include "MeshRendererComponent.h"
 #include "ModelComponent.h"
 #include "TransformComponent.h"
+#include "ScriptComponent.h"
 
 #include <algorithm>
 #include <cctype>
@@ -67,8 +69,11 @@ Component* add_component_for_snapshot(
         return object.add_component<CameraComponent>();
     case ComponentType::DirectionalLight:
         return object.add_component<DirectionalLightComponent>();
-    case ComponentType::Unknown:
+    case ComponentType::Behavior:
+        return object.add_component<BehaviorComponent>();
     case ComponentType::Script:
+        return object.add_component<ScriptComponent>();
+    case ComponentType::Unknown:
     case ComponentType::Custom:
         return nullptr;
     }

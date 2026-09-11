@@ -73,7 +73,7 @@ bool stage_model_container(
         return false;
     StagedArtifact item;
     const auto relative_path = std::filesystem::path("models") /
-        (import_result.model->handle.uuid + ".nmodel");
+        (import_result.model->handle.uuid + ".model");
     item.staged_path = staging_root / "new" / relative_path;
     item.final_path = artifact_root / relative_path;
     item.backup_path = staging_root / "backup" / relative_path;
@@ -170,7 +170,7 @@ bool ModelImportTransaction::commit(
     } else if (!options.write_model && !options.write_meshes) {
         ArtifactIdentity existing_model;
         const auto existing_path = artifact_root / "models" /
-            (import_result.model->handle.uuid + ".nmodel");
+            (import_result.model->handle.uuid + ".model");
         if (read_artifact_identity(
                 existing_path, existing_model, nullptr) &&
             existing_model.header.format_version ==
@@ -201,7 +201,7 @@ bool ModelImportTransaction::commit(
     }
     if (options.write_model && !write_container &&
         !stage_asset(import_result.model, transaction_root, artifact_root,
-            relative("models", import_result.model->handle, ".nmodel"),
+            relative("models", import_result.model->handle, ".model"),
             AssetType::Model, staged, result, error)) {
         std::error_code cleanup_error;
         std::filesystem::remove_all(transaction_root, cleanup_error);
@@ -210,19 +210,19 @@ bool ModelImportTransaction::commit(
     if (options.write_meshes && !write_container)
       for (const auto& asset : import_result.meshes)
         if (!stage_asset(asset, transaction_root, artifact_root,
-                relative("meshes", asset->handle, ".nmesh"),
+                relative("meshes", asset->handle, ".mesh"),
                 AssetType::Mesh, staged, result, error))
             goto stage_failed;
     if (options.write_materials)
       for (const auto& asset : import_result.materials)
         if (!stage_asset(asset, transaction_root, artifact_root,
-                relative("materials", asset->handle, ".nmaterial"),
+                relative("materials", asset->handle, ".material"),
                 AssetType::Material, staged, result, error))
             goto stage_failed;
     if (options.write_textures)
       for (const auto& asset : import_result.textures)
         if (!stage_asset(asset, transaction_root, artifact_root,
-                relative("textures", asset->handle, ".ntexture"),
+                relative("textures", asset->handle, ".texture"),
                 AssetType::Texture, staged, result, error))
             goto stage_failed;
 

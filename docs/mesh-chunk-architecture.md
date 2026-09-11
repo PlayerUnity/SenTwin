@@ -28,7 +28,7 @@ Assimp 将 `aiMesh` 转换为 Nexus 自有 `MeshAsset` 后，才进入 Mesh 优�
 - LOD 与 Meshlet Range；
 - Artifact Payload Range 和校验信息。
 
-当前 `.nmesh` 使用二进制 Section 和 Chunk Payload Range Table 保存 Vertex、Index、LOD 与 Meshlet 数据。旧 Artifact 版本不得静默按新布局读取，应明确要求 Reimport。
+当前 `.mesh` 使用二进制 Section 和 Chunk Payload Range Table 保存 Vertex、Index、LOD 与 Meshlet 数据。旧 Artifact 版本不得静默按新布局读取，应明确要求 Reimport。
 
 ## LOD 与运行时边界
 

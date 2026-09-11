@@ -20,11 +20,16 @@ public:
         if (components.contains(id))
             return nexus::editor::EditorCommandResult::no_change(
                 "component already exists");
-        if (type != ComponentType::Camera)
+        if (type != ComponentType::Camera && type != ComponentType::Behavior)
             return nexus::editor::EditorCommandResult::failed(
                 "unsupported test component",
                 nexus::editor::EditorCommandStatus::InvalidProperty);
-        created = nexus::scene::CameraSnapshot{61.0f, 0.25f, 2048.0f};
+        if (type == ComponentType::Camera)
+            created = nexus::scene::CameraSnapshot{61.0f, 0.25f, 2048.0f};
+        else
+            created = nexus::scene::BehaviorSnapshot{
+                {"missing.behavior.command"}, true,
+                {{"speed", 3.0f}}, 10};
         components.emplace(id, created);
         return nexus::editor::EditorCommandResult::ok();
     }
@@ -86,10 +91,11 @@ std::unique_ptr<nexus::editor::AddComponentCommand> command(
     const GameObjectId& id,
     std::string project = "project",
     std::string scene = "scene",
-    uint64_t generation = 1) {
+    uint64_t generation = 1,
+    ComponentType type = ComponentType::Camera) {
     return std::make_unique<nexus::editor::AddComponentCommand>(
         std::move(project), std::move(scene), generation,
-        id, ComponentType::Camera);
+        id, type);
 }
 
 } // namespace
@@ -129,6 +135,17 @@ int main() {
     passed &= require(restored.field_of_view_degrees == 61.0f &&
         restored.near_plane == 0.25f && restored.far_plane == 2048.0f,
         "Redo did not use the original full component snapshot");
+
+    const GameObjectId behavior_object =
+        GameObjectId::from_string("behavior-owner");
+    resolver.objects.insert(behavior_object);
+    passed &= require(stack.execute(command(behavior_object, "project", "scene", 1,
+            ComponentType::Behavior), context).success &&
+            stack.undo(context).success && stack.redo(context).success &&
+            std::get<nexus::scene::BehaviorSnapshot>(
+                resolver.components.at(behavior_object)).behavior_type_id.value ==
+                "missing.behavior.command",
+        "Behavior Add/Undo/Redo did not preserve its snapshot");
 
     const auto history_before_duplicate = stack.statistics().undo_count;
     auto duplicate = stack.execute(command(object), context);

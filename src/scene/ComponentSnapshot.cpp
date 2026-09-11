@@ -1,6 +1,8 @@
 #include "ComponentSnapshot.h"
 
 #include "CameraComponent.h"
+#include "BehaviorComponent.h"
+#include "ScriptComponent.h"
 #include "DirectionalLightComponent.h"
 #include "MeshRendererComponent.h"
 #include "ModelComponent.h"
@@ -8,6 +10,7 @@
 
 #include <cmath>
 #include <type_traits>
+#include <unordered_set>
 
 namespace nexus::scene {
 namespace {
@@ -36,8 +39,12 @@ ComponentType component_type(const ComponentSnapshot& snapshot) noexcept {
             return ComponentType::Model;
         else if constexpr (std::is_same_v<T, CameraSnapshot>)
             return ComponentType::Camera;
-        else
+        else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>)
             return ComponentType::DirectionalLight;
+        else if constexpr (std::is_same_v<T, BehaviorSnapshot>)
+            return ComponentType::Behavior;
+        else
+            return ComponentType::Script;
     }, snapshot);
 }
 
@@ -69,6 +76,18 @@ std::optional<ComponentSnapshot> capture_component_snapshot(
         if (const auto* value =
                 dynamic_cast<const DirectionalLightComponent*>(&component))
             return DirectionalLightSnapshot{value->color(), value->intensity()};
+        break;
+    case ComponentType::Behavior:
+        if (const auto* value = dynamic_cast<const BehaviorComponent*>(&component))
+            return BehaviorSnapshot{
+                value->behavior_type_id(), value->enabled(),
+                value->serialized_properties(), value->execution_order()};
+        break;
+    case ComponentType::Script:
+        if (const auto* value = dynamic_cast<const ScriptComponent*>(&component))
+            return ScriptSnapshot{value->script_asset_uuid(),
+                value->script_type_id(), value->enabled(),
+                value->serialized_properties()};
         break;
     default:
         break;
@@ -112,6 +131,28 @@ ComponentSnapshotResult validate_component_snapshot(
                 !std::isfinite(value.material.metallic))
                 return ComponentSnapshotResult::failed(
                     "Mesh renderer snapshot contains invalid material values");
+        } else if constexpr (std::is_same_v<T, BehaviorSnapshot> ||
+                             std::is_same_v<T, ScriptSnapshot>) {
+            std::unordered_set<std::string> ids;
+            for (const SerializedBehaviorProperty& property :
+                 value.serialized_properties) {
+                if (property.property_id.empty() ||
+                    !ids.insert(property.property_id).second)
+                    return ComponentSnapshotResult::failed(
+                        "Behavior snapshot contains an empty or duplicate PropertyId");
+                const bool finite = std::visit([](const auto& item) {
+                    using V = std::decay_t<decltype(item)>;
+                    if constexpr (std::is_same_v<V, float>)
+                        return std::isfinite(item);
+                    else if constexpr (std::is_same_v<V, glm::vec2> ||
+                                       std::is_same_v<V, glm::vec3>)
+                        return finite_vector(item);
+                    return true;
+                }, property.value);
+                if (!finite)
+                    return ComponentSnapshotResult::failed(
+                        "Behavior snapshot contains a non-finite property value");
+            }
         }
         return ComponentSnapshotResult::ok();
     }, snapshot);
@@ -154,12 +195,29 @@ ComponentSnapshotResult restore_component_snapshot(
             target->set_field_of_view_degrees(value.field_of_view_degrees);
             target->set_near_plane(value.near_plane);
             target->set_far_plane(value.far_plane);
-        } else {
+        } else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>) {
             auto* target = dynamic_cast<DirectionalLightComponent*>(&component);
             if (!target) return ComponentSnapshotResult::failed(
                 "Component type does not match DirectionalLight snapshot");
             target->set_color(value.color);
             target->set_intensity(value.intensity);
+        } else if constexpr (std::is_same_v<T, BehaviorSnapshot>) {
+            auto* target = dynamic_cast<BehaviorComponent*>(&component);
+            if (!target) return ComponentSnapshotResult::failed(
+                "Component type does not match Behavior snapshot");
+            target->set_behavior_type_id(value.behavior_type_id);
+            target->set_enabled(value.enabled);
+            target->serialized_properties() = value.serialized_properties;
+            target->set_execution_order(value.execution_order);
+            target->reset_runtime_state();
+        } else {
+            auto* target = dynamic_cast<ScriptComponent*>(&component);
+            if (!target) return ComponentSnapshotResult::failed(
+                "Component type does not match Script snapshot");
+            target->set_identity(value.script_asset_uuid, value.script_type_id);
+            target->set_enabled(value.enabled);
+            target->serialized_properties() = value.serialized_properties;
+            target->set_runtime_state(ScriptRuntimeState::Unloaded);
         }
         return ComponentSnapshotResult::ok();
     }, snapshot);
@@ -176,6 +234,29 @@ std::size_t estimate_memory_bytes(
             bytes += value.material.texture_slot.capacity();
         } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
             bytes += value.model_ref.uuid.capacity();
+        } else if constexpr (std::is_same_v<T, BehaviorSnapshot> ||
+                             std::is_same_v<T, ScriptSnapshot>) {
+            if constexpr (std::is_same_v<T, BehaviorSnapshot>)
+                bytes += value.behavior_type_id.value.capacity();
+            else {
+                bytes += value.script_asset_uuid.capacity();
+                bytes += value.script_type_id.capacity();
+            }
+            bytes += value.serialized_properties.capacity() *
+                sizeof(SerializedBehaviorProperty);
+            for (const SerializedBehaviorProperty& property :
+                 value.serialized_properties) {
+                bytes += property.property_id.capacity();
+                std::visit([&](const auto& item) {
+                    using V = std::decay_t<decltype(item)>;
+                    if constexpr (std::is_same_v<V, std::string>)
+                        bytes += item.capacity();
+                    else if constexpr (std::is_same_v<V, GameObjectId>)
+                        bytes += item.value().capacity();
+                    else if constexpr (std::is_same_v<V, BehaviorAssetUuid>)
+                        bytes += item.value.capacity();
+                }, property.value);
+            }
         }
     }, snapshot);
     return bytes;

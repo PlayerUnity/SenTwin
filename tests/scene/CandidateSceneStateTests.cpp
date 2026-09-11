@@ -118,7 +118,7 @@ int main() {
     SceneAuthoringSnapshot invalid_uuid = snapshot;
     auto& invalid_mesh = std::get<MeshRendererSnapshot>(
         invalid_uuid.game_objects[1].components[1]);
-    invalid_mesh.mesh_ref.uuid = "C:\\Project\\mesh.nmesh";
+    invalid_mesh.mesh_ref.uuid = "C:\\Project\\mesh.mesh";
     passed &= require(
         build_candidate_scene_state(invalid_uuid, unchanged).status ==
             CandidateSceneStateStatus::InvalidResourceUuid,

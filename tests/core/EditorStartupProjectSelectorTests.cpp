@@ -30,7 +30,7 @@ std::filesystem::path make_project(
     descriptor.engine_version = "0.1.0";
     descriptor.project_name = name;
     descriptor.project_uuid = uuid;
-    const auto file = directory / (std::string(name) + ".nproject");
+    const auto file = directory / (std::string(name) + ".project");
     std::string error;
     require(nexus::core::ProjectDescriptorSerializer::save(
                 file, descriptor, &error),
@@ -63,7 +63,7 @@ int main() {
                     std::filesystem::absolute(explicit_project).lexically_normal(),
             "Command-line Project did not have highest priority");
 
-    // A formal absolute .nproject launch must resolve identically regardless
+    // A formal absolute .project launch must resolve identically regardless
     // of the process Current Working Directory.
     const auto arbitrary_a = root / "WorkingDirectoryA";
     const auto arbitrary_b = root / "WorkingDirectoryB/Nested";
@@ -90,7 +90,7 @@ int main() {
             working_directory_unchanged,
         "Formal Project startup depends on Current Working Directory");
 
-    explicit_request.command_line_project = root / "Missing.nproject";
+    explicit_request.command_line_project = root / "Missing.project";
     const auto explicit_failure = EditorStartupProjectSelector::select(
         explicit_request);
     require(!explicit_failure.success &&
@@ -106,7 +106,7 @@ int main() {
                 EditorProjectSource::RecentProject,
             "Recent Project did not have second priority");
 
-    recent_request.recent_project = root / "Gone.nproject";
+    recent_request.recent_project = root / "Gone.project";
     const auto development_result =
         EditorStartupProjectSelector::select(recent_request);
     require(development_result.success && development_result.source ==

@@ -37,7 +37,7 @@ int main() {
 
     ProjectSettings settings = ProjectSettingsService::defaults();
     settings.default_scene =
-        std::filesystem::u8path("场景/工厂.nscene");
+        std::filesystem::u8path("场景/工厂.scene");
     settings.rendering.vsync = false;
     settings.rendering.msaa_samples = 4;
     settings.color_space = ProjectColorSpace::Gamma;
@@ -78,7 +78,7 @@ int main() {
         "damaged settings must return defaults and a warning");
 
     settings = ProjectSettingsService::defaults();
-    settings.default_scene = "../Outside.nscene";
+    settings.default_scene = "../Outside.scene";
     passed &= require(
         !ProjectSettingsService::save(context, settings, &error),
         "default Scene must not escape Project Assets");

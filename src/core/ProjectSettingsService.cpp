@@ -22,8 +22,9 @@ bool set_error(std::string* error, std::string message) {
 
 bool safe_relative_scene(const std::filesystem::path& path) {
     if (path.empty()) return true;
+    const auto extension = path.extension();
     if (path.is_absolute() || path.has_root_path() ||
-        path.extension() != ".nscene")
+        (extension != ".scene" && extension != ".nscene"))
         return false;
     for (const auto& part : path.lexically_normal())
         if (part == "..") return false;
@@ -175,7 +176,7 @@ bool ProjectSettingsService::validate(
         return set_error(error, "unsupported ProjectSettings format_version");
     if (!safe_relative_scene(settings.default_scene))
         return set_error(error,
-            "default_scene must be an Assets-relative .nscene path");
+            "default_scene must be an Assets-relative .scene path");
     const uint32_t samples = settings.rendering.msaa_samples;
     if (samples != 1 && samples != 2 && samples != 4 && samples != 8)
         return set_error(error, "msaa_samples must be 1, 2, 4, or 8");

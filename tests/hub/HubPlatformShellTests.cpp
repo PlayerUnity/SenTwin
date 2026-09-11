@@ -16,7 +16,7 @@ int main() {
         L"Nexus Hub Shell 中文 Tests").lexically_normal();
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
-    const auto project_file = (root / L"数字 孪生.nproject").lexically_normal();
+    const auto project_file = (root / L"数字 孪生.project").lexically_normal();
     std::ofstream(project_file).put('\0');
 
     std::filesystem::path revealed;
@@ -37,11 +37,11 @@ int main() {
             copied == project_file,
         "Normalized Project path was not passed safely to copy operation");
 
-    const auto relative = std::filesystem::path("Project.nproject");
+    const auto relative = std::filesystem::path("Project.project");
     require(shell.reveal_project_file(relative).error ==
             HubShellError::PathNotAbsolute,
         "Relative path was not rejected");
-    require(shell.copy_project_path(root / "Missing.nproject").error ==
+    require(shell.copy_project_path(root / "Missing.project").error ==
             HubShellError::PathMissing,
         "Missing Project path was not rejected");
     require(shell.copy_project_path(root / "NotProject.txt").error ==

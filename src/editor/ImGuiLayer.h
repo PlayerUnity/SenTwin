@@ -49,6 +49,9 @@ public:
     void on_swapchain_recreated();
 
     void begin_frame();
+    bool update_play_runtime(float delta_time) {
+        return editor_layer_.update_play_runtime(delta_time);
+    }
     void end_frame();
     void render(VkCommandBuffer command_buffer);
 

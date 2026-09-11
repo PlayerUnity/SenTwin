@@ -11,7 +11,8 @@ enum class ComponentType : uint16_t {
     Camera,
     DirectionalLight,
     Script,
-    Custom
+    Custom,
+    Behavior
 };
 
 class Component {

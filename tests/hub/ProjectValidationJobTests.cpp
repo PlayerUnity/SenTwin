@@ -18,7 +18,7 @@ std::filesystem::path create_project(
     descriptor.project_uuid = std::move(uuid);
     descriptor.engine_version = "0.1.0";
     std::filesystem::create_directories(root);
-    const auto project_file = root / "Project.nproject";
+    const auto project_file = root / "Project.project";
     std::string error;
     assert(nexus::core::ProjectDescriptorSerializer::save(
         project_file, descriptor, &error));
@@ -85,7 +85,7 @@ int main() {
     }
 
     auto delayed_validator = [](const std::filesystem::path& path) {
-        if (path.filename() == "Slow.nproject")
+        if (path.filename() == "Slow.project")
             std::this_thread::sleep_for(std::chrono::milliseconds(80));
         nexus::core::ProjectLoadResult result;
         result.success = true;
@@ -95,7 +95,7 @@ int main() {
 
     {
         ProjectValidationJob job(delayed_validator);
-        const auto ticket = job.start({"cancel", "Slow.nproject", 3});
+        const auto ticket = job.start({"cancel", "Slow.project", 3});
         ticket->cancel();
         const auto results = wait_for_results(job, 1);
         assert(results.size() == 1);
@@ -104,8 +104,8 @@ int main() {
 
     {
         ProjectValidationJob job(delayed_validator);
-        job.start({"old", "Slow.nproject", 10});
-        job.start({"new", "Fast.nproject", 11});
+        job.start({"old", "Slow.project", 10});
+        job.start({"new", "Fast.project", 11});
         const auto results = wait_for_results(job, 2);
         assert(results.size() == 2);
         bool current_accepted = false;

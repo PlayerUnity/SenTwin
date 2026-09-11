@@ -1,5 +1,6 @@
 #include "../../src/core/Log.h"
 #include "../../src/scene/CameraComponent.h"
+#include "../../src/scene/BehaviorComponent.h"
 #include "../../src/scene/MeshRendererComponent.h"
 #include "../../src/scene/ModelComponent.h"
 #include "../../src/scene/Scene.h"
@@ -255,6 +256,34 @@ int main() {
         scene.missing_model_instances().empty(),
         "Model Redo did not detach the restored component idempotently");
 
+    GameObject& behavior_owner = scene.create_game_object("Behavior Owner");
+    behavior_owner.add_component<TransformComponent>();
+    const GameObjectId behavior_owner_id = behavior_owner.id();
+    auto behavior_added = scene.add_component(
+        behavior_owner_id, ComponentType::Behavior);
+    auto* behavior = behavior_owner.component<BehaviorComponent>();
+    passed &= require(behavior_added.success() && behavior && behavior->missing_type(),
+        "Behavior Add did not create a safe unassigned component");
+    behavior->set_behavior_type_id({"missing.behavior.type"});
+    behavior->serialized_properties().push_back(
+        {"asset", BehaviorAssetUuid{"missing-asset-uuid"}});
+    auto behavior_removed = scene.remove_component(
+        behavior_owner_id, ComponentType::Behavior);
+    passed &= require(behavior_removed.success() &&
+            behavior_owner.component<BehaviorComponent>() == nullptr &&
+            behavior_removed.removed_snapshot.has_value(),
+        "Behavior Remove did not capture an Undo snapshot");
+    passed &= require(scene.restore_component(
+            behavior_owner_id, *behavior_removed.removed_snapshot).success(),
+        "Behavior Undo restore failed");
+    behavior = behavior_owner.component<BehaviorComponent>();
+    passed &= require(behavior && behavior->missing_type() &&
+            behavior->behavior_type_id().value == "missing.behavior.type" &&
+            std::get<BehaviorAssetUuid>(
+                behavior->serialized_properties().front().value).value ==
+                "missing-asset-uuid",
+        "Behavior Undo did not preserve Missing Type/property identity");
+
     GameObject& missing_dependency = scene.create_game_object("No Transform");
     auto dependency_result = scene.add_component(
         missing_dependency.id(), ComponentType::Camera);
@@ -281,7 +310,16 @@ int main() {
                 AssetHandle{"missing-material:persist"}, Material{}})
                 .success() &&
         persistence_scene.restore_component(composite_id,
-            ModelSnapshot{AssetHandle{"missing-model:persist"}}).success(),
+            ModelSnapshot{AssetHandle{"missing-model:persist"}}).success() &&
+        persistence_scene.restore_component(composite_id,
+            BehaviorSnapshot{BehaviorTypeId{"missing.behavior.persist"}, true,
+                {{"enabled_flag", true}, {"count", std::int32_t{7}},
+                 {"speed", 1.25f}, {"offset", glm::vec2(2.0f, 3.0f)},
+                 {"axis", glm::vec3(0.0f, 1.0f, 0.0f)},
+                 {"label", std::string("persisted")},
+                 {"target", composite_id},
+                 {"asset", BehaviorAssetUuid{"missing-asset:persist"}}}, 50})
+                .success(),
         "Composite component setup failed");
     const std::filesystem::path scene_path =
         std::filesystem::temp_directory_path() /
@@ -293,6 +331,8 @@ int main() {
     saved_stream << saved_file.rdbuf();
     const std::string saved_json = saved_stream.str();
     passed &= require(saved_json.find("runtime_instance") == std::string::npos &&
+        saved_json.find("runtime_state") == std::string::npos &&
+        saved_json.find("runtime_instance_generation") == std::string::npos &&
         saved_json.find("GpuMesh") == std::string::npos &&
         saved_json.find("Vulkan") == std::string::npos &&
         saved_json.find("UploadTicket") == std::string::npos,
@@ -310,7 +350,9 @@ int main() {
         ? reopened->component<MeshRendererComponent>() : nullptr;
     const auto* reopened_model = reopened
         ? reopened->component<ModelComponent>() : nullptr;
-    passed &= require(reopened && reopened->component_count() == 5 &&
+    const auto* reopened_behavior = reopened
+        ? reopened->component<BehaviorComponent>() : nullptr;
+    passed &= require(reopened && reopened->component_count() == 6 &&
         reopened_camera && reopened_camera->field_of_view_degrees() == 63.0f &&
         reopened_light && reopened_light->intensity() == 2.5f &&
         reopened_mesh && reopened_mesh->mesh().handle.uuid ==
@@ -319,7 +361,12 @@ int main() {
             "missing-material:persist" &&
         reopened_model && reopened_model->model_ref().uuid ==
             "missing-model:persist" &&
-        reopened_model->runtime_instance() == nullptr,
+        reopened_model->runtime_instance() == nullptr &&
+        reopened_behavior && reopened_behavior->missing_type() &&
+        reopened_behavior->behavior_type_id().value ==
+            "missing.behavior.persist" &&
+        reopened_behavior->serialized_properties().size() == 8 &&
+        reopened_behavior->runtime_instance_generation() == 0,
         "Scene reopen did not restore the real component set and UUID state");
     std::error_code remove_error;
     std::filesystem::remove(scene_path, remove_error);

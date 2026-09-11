@@ -278,7 +278,7 @@ void VulkanRenderer::init(
     editor_runtime_context_ = editor_context;
     project_context_ = project_context;
     performance_baseline_scene_ =
-        project_context_.assets_root / "scenes/performance-baseline.nscene";
+        project_context_.assets_root / "scenes/performance-baseline.scene";
 
     create_command_pool();
     gpu_upload_queue_ =
@@ -3820,7 +3820,8 @@ void VulkanRenderer::update_uniform_buffer(
     float delta_time) {
     // One authoritative Runtime Tick occurs before either Scene View or Game
     // View consumes SceneRenderData. View rendering never advances Runtime.
-    scene_.update(delta_time);
+    if (!imgui_layer_.update_play_runtime(delta_time))
+        scene_.update(delta_time);
     update_camera_uniform_buffers(image_index);
 }
 

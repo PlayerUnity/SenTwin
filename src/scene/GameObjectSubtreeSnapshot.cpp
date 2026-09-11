@@ -1,6 +1,7 @@
 #include "GameObjectSubtreeSnapshot.h"
 
 #include "CameraComponent.h"
+#include "BehaviorComponent.h"
 #include "DirectionalLightComponent.h"
 #include "GameObject.h"
 #include "MeshRendererComponent.h"
@@ -39,6 +40,10 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
     if (const auto* value = object.component<DirectionalLightComponent>())
         node.components.emplace_back(DirectionalLightSnapshot{
             value->color(), value->intensity()});
+    if (const auto* value = object.component<BehaviorComponent>())
+        node.components.emplace_back(BehaviorSnapshot{
+            value->behavior_type_id(), value->enabled(),
+            value->serialized_properties(), value->execution_order()});
     if (node.components.size() != object.component_count()) {
         if (error) *error = "GameObject contains an unsupported component type";
         return std::nullopt;
@@ -86,6 +91,10 @@ SnapshotResult restore_node(
             else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>)
                 object.add_component<DirectionalLightComponent>(
                     value.color, value.intensity);
+            else if constexpr (std::is_same_v<T, BehaviorSnapshot>)
+                object.add_component<BehaviorComponent>(
+                    value.behavior_type_id, value.enabled,
+                    value.serialized_properties, value.execution_order);
         }, component);
     }
     if (parent_id.valid() &&

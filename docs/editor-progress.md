@@ -1,4 +1,4 @@
-﻿# Nexus Engine 当前进度与交接说明
+# Nexus Engine 当前进度与交接说明
 
 更新时间：2026-08-12
 
@@ -55,12 +55,12 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - 兼容读取旧版 Scene，重新保存时写入 v4。
 - Material 缺失时回退默认材质并记录 Missing Asset。
 - Model 缺失时保留缺失状态并记录 Missing Model。
-- Empty 项目无有效 Session 且没有 `.nscene` 时打开不落盘的 `Untitled`，保留基础 Camera 和 Directional Light；首次保存要求用户选择当前项目 `Assets` 下的路径。
+- Empty 项目无有效 Session 且没有 `.scene` 时打开不落盘的 `Untitled`，保留基础 Camera 和 Directional Light；首次保存要求用户选择当前项目 `Assets` 下的路径。
 - Session 失效时会回退到 `Assets` 中已有 Scene；只有项目确实没有 Scene 时才创建内存 Untitled，启动不会覆盖已有文件。
 
 ### 3.3 Material 资源闭环
 
-- `.nmat` 独立资源格式。
+- `.mat` 独立资源格式。
 - Project 右键创建 Material。
 - 自动生成 UUID并保存到 `assets/materials/`。
 - Project Refresh 后显示 Material。
@@ -107,11 +107,11 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 ### 3.7 Artifact Registry
 
-- `.nmodel`、`.nmesh`、`.nmaterial`、`.ntexture`。
+- `.model`、`.mesh`、`.material`、`.texture`。
 - `Library/ArtifactRegistry.nregistry` 持久化 Registry。
 - Source 到 Artifact 的依赖图和反向依赖。
 - Artifact Header、Content Hash、Format Version 和范围校验。
-- `.nmesh` 二进制 Section 与 Chunk Payload Range。
+- `.mesh` 二进制 Section 与 Chunk Payload Range。
 - 旧 Mesh Artifact 明确要求 Reimport。
 - Registry 扫描、生命周期状态、修复和无用 Artifact 清理。
 
@@ -157,7 +157,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 ### 3.11 Texture 与 PBR 基础语义
 
-- `TextureAsset` CPU 数据结构和 `.ntexture` Artifact。
+- `TextureAsset` CPU 数据结构和 `.texture` Artifact。
 - Base Color、Normal、Metallic、Roughness、Metallic/Roughness、Occlusion、Emissive 语义。
 - Assimp 对 FBX、OBJ/MTL、glTF/GLB 的基础材质映射。
 - 外部纹理依赖复制，覆盖普通目录和 `.fbm` 目录。
@@ -183,10 +183,10 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 **已实现**
 
 - `EditorRuntimeContext`：从编辑器安装位置解析 Editor Resources、Shader、Font、Icon、Theme、Built-in Resource 和 Template 路径；正式路径不依赖 Current Working Directory。
-- `ProjectDescriptor`：定义 UTF-8 `.nproject`，包含项目身份、版本和 Assets/Library/Logs/Temp/ProjectSettings 目录配置。
+- `ProjectDescriptor`：定义 UTF-8 `.project`，包含项目身份、版本和 Assets/Library/Logs/Temp/ProjectSettings 目录配置。
 - `ProjectContext`：为项目文件及全部项目目录提供规范化绝对路径，并已作为 Asset、Registry、Artifact、Scene、Import、项目日志与会话的路径来源。
 - `ProjectSettingsService`：已提供 UTF-8、原子读写和损坏回退，保存默认 Scene、基础渲染选项、颜色空间、模型导入默认值与项目单位；文件只位于当前项目 `ProjectSettings/ProjectSettings.json`。默认 Scene 和模型导入默认值已接入现有流程，其余设置先作为持久化模型保留。
-- `EditorSession` 已升级为 ProjectUuid 隔离的 v2 用户会话，记录当前/最近 Scene、Dock 面板布局、Scene Camera、GameObjectId 选择和 Project 面板目录。无效路径、对象已删除、目录越界或 ProjectUuid 不匹配时安全回退，临时 UI 状态不会进入 `.nscene`。
+- `EditorSession` 已升级为 ProjectUuid 隔离的 v2 用户会话，记录当前/最近 Scene、Dock 面板布局、Scene Camera、GameObjectId 选择和 Project 面板目录。无效路径、对象已删除、目录越界或 ProjectUuid 不匹配时安全回退，临时 UI 状态不会进入 `.scene`。
 - NexusEditor 已移除运行期 Current Working Directory 切换；Scene 打开/保存/Session/性能基线路径限制在当前 `AssetsRoot`，Shader、Hi-Z 和模型绘制 ShaderRoot 由 `EditorRuntimeContext` 显式传递，不再依赖全局 RuntimePaths。
 - 开发构建只在启动边界保留 `NEXUS_DEVELOPMENT_ROOT`、开发 ShaderRoot 和 legacy project fallback；剩余边界及正式安装行为记录在 `runtime-path-compatibility.md`。
 - `ProjectLoader`：验证项目文件、格式版本、UUID、引擎版本、目录安全性和权限，并返回结构化 `ProjectLoadResult` / `ProjectLoadError`。
@@ -198,15 +198,15 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - `EditorInstallationRegistry` 已支持多 Editor 安装记录、ID/版本/路径去重查询、默认 Editor、原子保存和损坏配置回退；`EditorInstallationScanner` 可增量发现 EditorsRoot 中带 Manifest 的本地版本。
 - Hub 安装页已由 Registry 数据驱动，可显示版本、平台、架构、路径、校验状态和默认版本，并支持 Locate Editor、重新校验、设置默认版本和 Remove Record。
 - `EditorVersionResolver` 已按项目 EngineVersion 区分精确匹配、兼容匹配、版本缺失、安装缺失/损坏和不兼容；多个兼容候选时按确定性规则选择，不静默用默认 Editor 打开旧项目。
-- 项目创建窗口已从有效本地 Editor 中选择 EngineVersion，并将其写入 `.nproject`；没有可用 Editor 时不允许创建。
+- 项目创建窗口已从有效本地 Editor 中选择 EngineVersion，并将其写入 `.project`；没有可用 Editor 时不允许创建。
 - Distribution Package 已支持本地 `NexusEditor-<version>-windows-x64.zip`，校验 PackageManifest、EditorManifest、文件大小、SHA-256、Zip Slip 和符号链接逃逸。
 - `EditorInstallationService` 已实现验证、临时解压、完整性检查、原子发布和 Registry 登记的事务式本地安装；失败或取消不留半安装版本。
 - `EditorUninstallService` 已区分只移除记录与安全卸载文件；只能删除 EditorsRoot 内带 Marker 的受管安装，外部 Locate 版本不允许由 Hub 删除。
 - Hub 与 Editor 已分别生成发布包，正式目录为 `Hub/` 和 `Editors/<version>/`；包布局验证排除源码、测试项目、Library、Logs、Temp 和构建缓存。
 - `HubLocalizationCatalog` 已将 Hub 主页、项目页、安装页、设置页、创建项目、版本错误和任务状态收敛为 zh-CN/en-US TextId，语言切换写入 HubSettings。
 - `ProjectTemplateCatalog`：Hub 已通过模板描述文件展示 Empty 模板并预检格式与内容安全；接口为后续数字孪生、基础三维和空白 Vulkan 模板预留，目前这些扩展模板尚未启用。
-- `Open Existing Project`：Hub 支持选择明确的 `.nproject`，后台完成路径规范化和完整加载，成功后写入最近项目并启动 Editor；加载失败显示分类、路径和原因。
-- `Locate Project`：失效卡片可重新定位 `.nproject`；UUID 一致才修复原路径，UUID 不一致会显示对比确认窗口，并允许作为独立新项目添加或取消。
+- `Open Existing Project`：Hub 支持选择明确的 `.project`，后台完成路径规范化和完整加载，成功后写入最近项目并启动 Editor；加载失败显示分类、路径和原因。
+- `Locate Project`：失效卡片可重新定位 `.project`；UUID 一致才修复原路径，UUID 不一致会显示对比确认窗口，并允许作为独立新项目添加或取消。
 - Hub 路径操作：项目卡片支持在资源管理器定位和复制规范化路径；操作前校验绝对路径、扩展名与文件存在性，失败显示结构化错误。
 - Editor 启动：创建后打开、Open Existing 和最近项目双击统一通过 `EditorLaunchService` 启动 `NexusEditor --project <absolute path>`，支持中文与空格路径并返回结构化系统错误。
 - Editor 进程状态：Hub 跟踪本次会话启动的 Editor PID 和运行状态；重复打开同一 Project 时显示 Focus Existing、Launch New、Cancel，关闭 Hub 不会终止 Editor。
@@ -234,7 +234,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 | Editor Installation | 按版本隔离的 Editor、Manifest、资源、Shader 和 Template | 正式环境不保存项目数据 |
 | Hub User Data | HubSettings、InstalledEditors、RecentProjects 和 Hub Logs | 不进入 Editor 用户目录或项目目录 |
 | Editor User Data | Editor 设置、日志和按 ProjectUuid 隔离的 Session | 不进入 Hub 用户目录或项目目录 |
-| User Project | `.nproject`、Assets、Library、Logs、Temp、ProjectSettings | 项目间完全隔离 |
+| User Project | `.project`、Assets、Library、Logs、Temp、ProjectSettings | 项目间完全隔离 |
 
 **开发兼容边界**
 
@@ -291,7 +291,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 ## 5. 规划功能
 
-- 完整 Play Mode 和运行时状态隔离。
+- 用户脚本后端、物理 World、独立 Runtime Player 和 Play Runtime 调试器。
 - 未登记的自定义 Component、Descriptor 创建参数 UI 和批量 Add/Remove。
 - Undo/Redo 已支持 Transform、Name、Active、创建 GameObject 和删除完整 GameObject 子树。删除命令恢复稳定 ID、原父级/兄弟顺序与安全选择，并覆盖 Missing Asset、Model RuntimeDetached、异步恢复和历史内存预算。剩余命令为复制、Reparent、组件属性和资源引用。
 - Scene GameObject 删除不会删除磁盘 Model、`.meta` 或 Artifact；Project Asset 删除仍不进入 Scene Undo History。
@@ -315,7 +315,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - Normal：BC5 Linear。
 - Metallic、Roughness、Occlusion：Linear 数据格式。
 - 只在导入阶段压缩。
-- `.ntexture` 保存完整压缩 Mip Payload。
+- `.texture` 保存完整压缩 Mip Payload。
 - 运行时只上传压缩数据，不执行压缩。
 - 检测设备支持；不支持时使用 RGBA8 Artifact。
 
@@ -390,7 +390,7 @@ ctest --test-dir build -C Debug --output-on-failure
 
 - Material 绑定、替换、清除及 Missing 默认材质回退已进入命令历史。
 - MeshRef 切换、清除和 Missing 安全状态已进入命令历史；当前产品仍只公开已有的
-  Primitive/正式 Mesh 入口，不虚构 `.nmesh` UI。
+  Primitive/正式 Mesh 入口，不虚构 `.mesh` UI。
 - ModelRef 切换、清除、Loading/Uploading 取消、RuntimeDetach、Warm Cache 重建及
   Missing Model 已进入命令历史。
 - Scene 保存只写 UUID；Missing 和空引用可以关闭、重启后恢复。
@@ -540,7 +540,7 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
 - Save 保留历史；Save As、Scene/Project 切换与 Shutdown 按 Scope 规则清理交互和历史。
   命令析构不访问已释放的 Scene、Asset 或 Renderer。
 
-当前 CMake 注册 95 项测试，最近一次 Debug `NexusEditor` 构建及全量 CTest 为 95/95。
+当前 CMake 注册 99 项测试，最近一次 Debug `NexusEditor` 构建及全量 CTest 为 99/99。
 下一阶段保留完整多选组件编辑、Prefab、组件创建参数 UI，以及真实 GPU/超大模型压力回归。
 
 ## Play Mode 生命周期阶段完成（2026-09）
@@ -555,5 +555,26 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
   提交 GPU Upload，再释放 Play Snapshot、历史、Scene、Asset 和 Renderer。
 - Renderer 恢复通知只包含稳定身份和 Generation，并重置 Scene/Game Hi-Z 与 Visibility 历史。
 
-当前仍不包含脚本运行时、物理世界、独立 Runtime Application，以及“退出 Play 时应用
-Runtime 修改”功能；Stop 始终恢复进入 Play 前的 Authoring 数据。
+### Runtime Behavior 最终回归
+
+- `RuntimeBehaviorWorld` 已接入单一 Runtime Tick，覆盖稳定生命周期、父级 Active/Enabled、
+  Pause、Resume、固定 Step、错误隔离、性能统计和 Stop 逆序清理。
+- 已实现内置 C++ `Rotator`、`Mover (Built-in Validation)` 与
+  `Spawner (Built-in Validation)`。Mover 使用 Game View 输入快照；Spawner 只通过稳定顺序的
+  Runtime Mutation Queue 创建 RuntimeOnly 对象。
+- Runtime 创建/删除、Active 和 Transform 修改不进入 Undo/Redo，不推进 Authoring Revision，
+  不标记 Scene Dirty；Stop 事务式恢复进入 Play 前的 Scene、Selection、Scope 与历史。
+- Pause 不冻结编辑器 UI、渲染、异步资源收尾、GPU Timeline 或 Retired/Warm Cache 流程；
+  双 Scene/Game View 不会重复 Tick。
+- Missing Behavior 被保留但不实例化；单个 Behavior 回调错误不会阻止其他实例或导致崩溃。
+
+当前仍不包含用户脚本语言/编译器/热重载/调试器、物理世界、独立 Runtime Player，以及
+“退出 Play 时应用 Runtime 修改”功能；Stop 始终恢复进入 Play 前的 Authoring 数据。
+## Script runtime boundary
+
+- Added language-neutral Script runtime/module/factory contracts and safe instance handles.
+- Added persistent `ScriptComponent` identity data with non-serialized runtime state.
+- Added lifecycle adapter and generation-expiry validation using a Fake Runtime.
+- Script identity/properties participate in Component/Authoring snapshots,
+  subtree clone and `.nscene` save/load; Inspector reports Missing/Failed state.
+- Current executable behaviors remain built-in C++ behaviors; no user script compiler or VM is integrated.

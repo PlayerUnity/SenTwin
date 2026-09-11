@@ -151,6 +151,20 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/PlayEnterPreflight.h
     src/editor/PlayEnterPreflight.cpp
     src/editor/EditorPlaySessionSnapshot.h
+    src/runtime/RuntimeBehavior.h
+    src/runtime/RuntimeBehavior.cpp
+    src/runtime/RuntimeBehaviorRegistry.h
+    src/runtime/RuntimeBehaviorRegistry.cpp
+    src/runtime/RuntimeBehaviorWorld.h
+    src/runtime/RuntimeBehaviorWorld.cpp
+    src/runtime/RotatorBehavior.h
+    src/runtime/RotatorBehavior.cpp
+    src/runtime/ValidationBehaviors.h
+    src/runtime/ValidationBehaviors.cpp
+    src/runtime/ScriptRuntime.h
+    src/runtime/ScriptRuntime.cpp
+    src/scene/ScriptComponent.h
+    src/scene/ScriptComponent.cpp
     src/scene/SceneRestoreTransaction.h
     src/scene/SceneRestoreTransaction.cpp
     src/editor/EditorShortcutRouting.h
@@ -265,6 +279,10 @@ set(NEXUS_SCENE_SOURCES
     src/scene/GameObjectId.h
     src/scene/GameObjectId.cpp
     src/scene/Component.h
+    src/scene/BehaviorComponent.h
+    src/scene/BehaviorComponent.cpp
+    src/scene/ScriptComponent.h
+    src/scene/ScriptComponent.cpp
     src/scene/ComponentSnapshot.h
     src/scene/ComponentSnapshot.cpp
     src/scene/SceneComponentMutation.h
@@ -1191,6 +1209,8 @@ if(BUILD_TESTING)
         src/scene/Transform.cpp
         src/scene/GameObjectSubtreeSnapshotClone.cpp
         src/scene/ComponentSnapshot.cpp
+        src/scene/BehaviorComponent.cpp
+        src/scene/ScriptComponent.cpp
         src/scene/CameraComponent.cpp
         src/scene/DirectionalLightComponent.cpp
         src/scene/MeshRendererComponent.cpp
@@ -1347,6 +1367,7 @@ if(BUILD_TESTING)
         src/editor/DuplicateGameObjectCommand.cpp
         src/scene/GameObjectSubtreeSnapshotClone.cpp
         src/scene/ComponentSnapshot.cpp
+        src/scene/BehaviorComponent.cpp
         src/scene/CameraComponent.cpp
         src/scene/DirectionalLightComponent.cpp
         src/scene/MeshRendererComponent.cpp
@@ -1877,7 +1898,10 @@ if(BUILD_TESTING)
 
     add_executable(NexusComponentSnapshotTests
         tests/scene/ComponentSnapshotTests.cpp
+        src/scene/GameObjectId.cpp
         src/scene/ComponentSnapshot.cpp
+        src/scene/BehaviorComponent.cpp
+        src/scene/ScriptComponent.cpp
         src/scene/CameraComponent.cpp
         src/scene/DirectionalLightComponent.cpp
         src/scene/MeshRendererComponent.cpp
@@ -1983,12 +2007,82 @@ if(BUILD_TESTING)
     add_test(NAME NexusSceneRestoreTransactionTests
         COMMAND NexusSceneRestoreTransactionTests)
 
+    add_executable(NexusRuntimeBehaviorTests
+        tests/runtime/RuntimeBehaviorTests.cpp
+        src/runtime/RuntimeBehavior.cpp
+        src/editor/PlayModeIdentity.cpp
+        src/scene/ComponentProperty.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp)
+    target_include_directories(NexusRuntimeBehaviorTests PRIVATE src)
+    target_link_libraries(NexusRuntimeBehaviorTests PRIVATE glm::glm)
+    add_test(NAME NexusRuntimeBehaviorTests COMMAND NexusRuntimeBehaviorTests)
+
+    add_executable(NexusScriptRuntimeContractTests
+        tests/runtime/ScriptRuntimeContractTests.cpp
+        src/runtime/ScriptRuntime.cpp
+        src/runtime/RuntimeBehavior.cpp
+        src/scene/ScriptComponent.cpp
+        src/scene/BehaviorComponent.cpp
+        src/scene/ComponentProperty.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+        src/editor/PlayModeIdentity.cpp)
+    target_include_directories(NexusScriptRuntimeContractTests PRIVATE src)
+    target_link_libraries(NexusScriptRuntimeContractTests PRIVATE glm::glm)
+    add_test(NAME NexusScriptRuntimeContractTests
+        COMMAND NexusScriptRuntimeContractTests)
+
+    add_executable(NexusRuntimeBehaviorRegistryTests
+        tests/runtime/RuntimeBehaviorRegistryTests.cpp
+        src/runtime/RuntimeBehaviorRegistry.cpp
+        src/runtime/RuntimeBehavior.cpp
+        src/scene/BehaviorComponent.cpp
+        src/scene/ComponentProperty.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+        src/editor/PlayModeIdentity.cpp)
+    target_include_directories(NexusRuntimeBehaviorRegistryTests PRIVATE src)
+    target_link_libraries(NexusRuntimeBehaviorRegistryTests PRIVATE glm::glm)
+    add_test(NAME NexusRuntimeBehaviorRegistryTests
+        COMMAND NexusRuntimeBehaviorRegistryTests)
+
+    add_executable(NexusRuntimeBehaviorWorldTests
+        tests/runtime/RuntimeBehaviorWorldTests.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/runtime/RuntimeBehavior.cpp
+        src/runtime/RuntimeBehaviorRegistry.cpp
+        src/runtime/RuntimeBehaviorWorld.cpp
+        src/runtime/RotatorBehavior.cpp
+        src/runtime/ValidationBehaviors.cpp
+        src/editor/PlayModeIdentity.cpp
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(
+        NexusRuntimeBehaviorWorldTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(
+        NexusRuntimeBehaviorWorldTests PRIVATE
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusRuntimeBehaviorWorldTests
+        COMMAND NexusRuntimeBehaviorWorldTests)
+
     add_executable(NexusAddComponentCommandTests
         tests/editor/AddComponentCommandTests.cpp
         src/editor/AddComponentCommand.cpp
         src/editor/EditorCommandStack.cpp
         src/scene/GameObjectId.cpp
         src/scene/ComponentSnapshot.cpp
+        src/scene/BehaviorComponent.cpp
         src/scene/CameraComponent.cpp
         src/scene/DirectionalLightComponent.cpp
         src/scene/MeshRendererComponent.cpp
@@ -2005,6 +2099,7 @@ if(BUILD_TESTING)
         src/editor/EditorCommandStack.cpp
         src/scene/GameObjectId.cpp
         src/scene/ComponentSnapshot.cpp
+        src/scene/BehaviorComponent.cpp
         src/scene/CameraComponent.cpp
         src/scene/DirectionalLightComponent.cpp
         src/scene/MeshRendererComponent.cpp

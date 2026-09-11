@@ -380,7 +380,7 @@ int main() {
     nexus::assets::AssetRegistryEntry material_entry;
     material_entry.handle.uuid = "uuid-material";
     material_entry.type = nexus::assets::AssetType::Material;
-    material_entry.relative_path = "materials/registered.nmat";
+    material_entry.relative_path = "materials/registered.mat";
     passed &= require(
         source_registry.apply_created(material_entry) ==
             nexus::assets::AssetRegistrationResult::Added &&
@@ -421,7 +421,7 @@ int main() {
         "Persistent Model UUID write or typed runtime dispatch failed");
 
     const auto scene_path = std::filesystem::temp_directory_path() /
-        "NexusComponentPropertyRegistryScene.nscene";
+        "NexusComponentPropertyRegistryScene.scene";
     passed &= require(scene.save_to_file(scene_path),
                       "Property coverage Scene could not be saved");
     nlohmann::json saved_scene;
@@ -941,7 +941,7 @@ int main() {
     const GameObjectId cleared_model_id = cleared_model.id();
 
     const auto reference_scene_path = std::filesystem::temp_directory_path() /
-        "NexusAssetReferenceRoundTrip.nscene";
+        "NexusAssetReferenceRoundTrip.scene";
     passed &= require(scene.save_to_file(reference_scene_path),
         "Asset reference Scene could not be saved");
     nlohmann::json reference_json;

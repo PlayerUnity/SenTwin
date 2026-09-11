@@ -118,9 +118,9 @@ HubShellResult HubPlatformShell::validate_project_path(
     if (project_file != project_file.lexically_normal())
         return fail(HubShellError::PathNotNormalized,
             "Project path must be normalized", project_file);
-    if (project_file.extension() != ".nproject")
+    if (project_file.extension() != ".project")
         return fail(HubShellError::NotProjectFile,
-            "Path must identify a .nproject file", project_file);
+            "Path must identify a .project file", project_file);
     std::error_code error;
     if (!std::filesystem::is_regular_file(project_file, error))
         return fail(HubShellError::PathMissing,

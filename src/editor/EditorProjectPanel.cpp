@@ -881,9 +881,9 @@ void EditorProjectPanel::create_material_asset() {
         return;
     }
 
-    std::filesystem::path asset_path = materials_path / "Material.nmat";
+    std::filesystem::path asset_path = materials_path / "Material.mat";
     for (int suffix = 1; std::filesystem::exists(asset_path); ++suffix) {
-        asset_path = materials_path / ("Material " + std::to_string(suffix) + ".nmat");
+        asset_path = materials_path / ("Material " + std::to_string(suffix) + ".mat");
     }
 
     MaterialAsset asset{};
@@ -1715,7 +1715,8 @@ void EditorProjectPanel::draw_entry(
     const bool selected = path == selected_asset_path_;
     const bool is_material = path.extension() == MaterialAssetSerializer::kFileExtension;
     const bool is_model = is_model_source(path);
-    const bool is_scene = path.extension() == ".nscene";
+    const bool is_scene = path.extension() == ".scene" ||
+        path.extension() == ".nscene";
     const std::string display_label =
         std::string(EditorTheme::asset_icon(
             path.extension().string().c_str(), false)) + "  " + name;

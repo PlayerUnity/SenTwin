@@ -16,6 +16,7 @@ enum class ComponentStableTypeId : std::uint32_t {
     Model = 0x00030001,
     Camera = 0x00040001,
     DirectionalLight = 0x00050001,
+    Behavior = 0x00060001,
 };
 
 struct ComponentDescriptor {

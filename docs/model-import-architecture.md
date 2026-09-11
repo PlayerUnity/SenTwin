@@ -37,8 +37,8 @@ Nexus CPU Asset
         |
         v
 Nexus Artifact
-  .nmodel / .nmesh / .nmaterial / .ntexture
-  .nskeleton / .nanimation
+  .model / .mesh / .material / .texture
+  .skeleton / .animation
         |
         v
 Runtime Asset Loader
@@ -478,14 +478,14 @@ dependencies[]
 
 | 扩展名 | 内容 |
 |---|---|
-| `.nmodel` | 节点层级、局部变换、资源引用、整体 Bounds |
-| `.nmesh` | 顶点流、索引、SubMesh、材质引用、Bounds |
-| `.nmaterial` | PBR 参数和 TextureAsset 引用 |
-| `.ntexture` | 处理后纹理、Mip、格式、色彩空间 |
-| `.nskeleton` | 骨骼层级和逆绑定矩阵 |
-| `.nanimation` | 动画 Clip 和关键帧通道 |
+| `.model` | 节点层级、局部变换、资源引用、整体 Bounds |
+| `.mesh` | 顶点流、索引、SubMesh、材质引用、Bounds |
+| `.material` | PBR 参数和 TextureAsset 引用 |
+| `.texture` | 处理后纹理、Mip、格式、色彩空间 |
+| `.skeleton` | 骨骼层级和逆绑定矩阵 |
+| `.animation` | 动画 Clip 和关键帧通道 |
 
-当前 `.nmat` 保留为编辑器可修改的材质源资源，由 AssetCompiler 生成运行时 `.nmaterial`，避免破坏
+当前 `.mat` 保留为编辑器可修改的材质源资源，由 AssetCompiler 生成运行时 `.material`，避免破坏
 现有 Material 工作流。Scene 和其他 Artifact 仅保存 Material UUID。
 
 ## 9. 大模型预留
@@ -525,7 +525,7 @@ Windows 与麒麟 Linux 均通过 vcpkg/CMake `find_package(assimp CONFIG REQUIR
 3. 安装 Assimp 并新建独立 `NexusAssimpImporter` 目标。
 4. 实现静态几何与节点树导入：FBX 优先，随后验证 OBJ、glTF、GLB。
 5. 实现材质与 TextureAsset 映射。
-6. 实现 `.nmodel / .nmesh` Artifact Writer/Reader。
+6. 实现 `.model / .mesh` Artifact Writer/Reader。
 7. 建立 Runtime Asset Loader，并让 Scene 只引用 Model/Mesh/Material UUID。
 8. 将 VulkanMesh 迁移为 GpuMesh，建立统一上传路径。
 9. 实现骨骼、蒙皮和动画 Artifact。

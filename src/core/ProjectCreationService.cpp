@@ -113,7 +113,8 @@ bool validate_template_contents(
         }
         if (iterator->is_symlink(error) ||
             (iterator->is_regular_file(error) &&
-             iterator->path().extension() == ".nproject")) {
+             (iterator->path().extension() == ".project" ||
+              iterator->path().extension() == ".nproject"))) {
             error_path = iterator->path();
             error_message = "Template contains a forbidden file type";
             return false;
@@ -275,7 +276,7 @@ ProjectCreationResult ProjectCreationService::create(
     report(ProjectCreationStage::WriteDescriptor);
     ProjectDescriptor descriptor = validation.descriptor;
     const auto temporary_project_file =
-        temporary_root / std::filesystem::u8path(name + ".nproject");
+        temporary_root / std::filesystem::u8path(name + ".project");
     std::string write_error;
     if (!ProjectDescriptorSerializer::save(
             temporary_project_file, descriptor, &write_error))
@@ -390,7 +391,7 @@ ProjectCreationResult ProjectCreationService::validate_request(
     result.context.project_uuid = uuid;
     result.context.project_root = project_root;
     result.context.project_file =
-        project_root / std::filesystem::u8path(name + ".nproject");
+        project_root / std::filesystem::u8path(name + ".project");
     return result;
 }
 

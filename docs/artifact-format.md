@@ -3,7 +3,7 @@
 ## 1. 目标与边界
 
 Nexus Artifact 是资源导入或预处理后的运行时格式。源 FBX、OBJ、glTF、GLB、图片和编辑器
-`.nmat` 都不是 Artifact；它们由 Editor/AssetCompiler 转换后，Runtime Asset Loader 只读取
+`.mat` 都不是 Artifact；它们由 Editor/AssetCompiler 转换后，Runtime Asset Loader 只读取
 Artifact，不依赖 Assimp，也不解析源资源。
 
 v1 设计目标：
@@ -21,29 +21,29 @@ v1 设计目标：
 
 | 资源 | 扩展名 | 主要内容 |
 |---|---|---|
-| Model | `.nmodel` | 节点树、局部变换、资源引用、Bounds |
-| Mesh | `.nmesh` | 顶点流、索引、SubMesh、Bounds |
-| Material | `.nmaterial` | PBR 参数、纹理 Binding |
-| Texture | `.ntexture` | GPU 就绪纹理、Mip、Sampler、色彩空间 |
-| Skeleton | `.nskeleton` | 骨骼层级、逆绑定矩阵、节点映射 |
-| Animation | `.nanimation` | Clip、通道、关键帧 |
+| Model | `.model` | 节点树、局部变换、资源引用、Bounds |
+| Mesh | `.mesh` | 顶点流、索引、SubMesh、Bounds |
+| Material | `.material` | PBR 参数、纹理 Binding |
+| Texture | `.texture` | GPU 就绪纹理、Mip、Sampler、色彩空间 |
+| Skeleton | `.skeleton` | 骨骼层级、逆绑定矩阵、节点映射 |
+| Animation | `.animation` | Clip、通道、关键帧 |
 
 建议缓存布局：
 
 ```text
 Library/Artifacts/
   ab/
-    abcdef...uuid.nmesh
+    abcdef...uuid.mesh
   cd/
-    cdef01...uuid.ntexture
+    cdef01...uuid.texture
 Library/ArtifactRegistry.nregistry
 ```
 
 前两位目录仅用于分散文件数量。Registry 保存 `UUID -> 相对路径、类型、版本、依赖、状态`，不是
 唯一真相；Registry 丢失时可以扫描 Artifact Header 重建。Artifact 内不得保存开发机绝对路径。
 
-`.nmat` 保持为可编辑的 Material 源资源，导入后生成 `.nmaterial`。Scene 和其他 Artifact 只引用
-资源 UUID，不引用 `.nmat` 路径。
+`.mat` 保持为可编辑的 Material 源资源，导入后生成 `.material`。Scene 和其他 Artifact 只引用
+资源 UUID，不引用 `.mat` 路径。
 
 ## 3. 通用二进制规则
 
@@ -151,7 +151,7 @@ Reader 必须跳过未知的 Optional Section；未知 Required Section、Sectio
 
 ## 5. 各资源 Payload v1
 
-### 5.1 `.nmodel`
+### 5.1 `.model`
 
 | Section | 内容 |
 |---|---|
@@ -166,7 +166,7 @@ Reader 必须跳过未知的 Optional Section；未知 Required Section、Sectio
 节点数组顺序稳定，重新导入时优先使用规范化 `source_node_path` 匹配；数组索引只在同一 Artifact 内有效，
 业务绑定不得持久化节点数组下标。
 
-### 5.2 `.nmesh`
+### 5.2 `.mesh`
 
 | Section | 内容 |
 |---|---|
@@ -177,9 +177,9 @@ Reader 必须跳过未知的 Optional Section；未知 Required Section、Sectio
 | SubMeshes | index range、base vertex、Material UUID、Bounds |
 
 Position 是必需 Section；其余顶点流可选。Writer 只有在所有有效索引均可表示时才输出 `uint16`。
-大 Mesh 可以拆为多个 `.nmesh`，不得让单个 Section 的局部索引范围溢出。
+大 Mesh 可以拆为多个 `.mesh`，不得让单个 Section 的局部索引范围溢出。
 
-### 5.3 `.nmaterial`
+### 5.3 `.material`
 
 | Section | 内容 |
 |---|---|
@@ -189,7 +189,7 @@ Position 是必需 Section；其余顶点流可选。Writer 只有在所有有�
 具体语义和各源格式映射遵循 `docs/model-import-architecture.md` 的材质映射表。同一语义最多一个最终
 Binding；独立 Metallic/Roughness 与打包 MetallicRoughness 不得同时存在。
 
-### 5.4 `.ntexture`
+### 5.4 `.texture`
 
 | Section | 内容 |
 |---|---|
@@ -200,7 +200,7 @@ Binding；独立 Metallic/Roughness 与打包 MetallicRoughness 不得同时存�
 Mip 以 layer-major、mip-minor 排列，与当前 `TextureAsset` 校验规则一致。初期允许 RGBA8；BC 等压缩格式
 由平台构建配置决定，不能把 Windows 专用格式无条件发布到麒麟目标。
 
-### 5.5 `.nskeleton` 与 `.nanimation`
+### 5.5 `.skeleton` 与 `.animation`
 
 - SkeletonInfo + Bones：名称、parent、inverse bind matrix、ModelNode 稳定路径。
 - AnimationInfo + Channels + Keyframes：Clip 时长、ticks per second、目标路径、T/R/S 关键帧。
@@ -272,7 +272,7 @@ arithmetic。
 第一阶段只实现：
 
 1. 通用 Header、Metadata、Dependency、Section Table 和校验工具。
-2. `.nmodel`、`.nmesh`、`.nmaterial`、`.ntexture` 的无压缩 Writer/Reader。
+2. `.model`、`.mesh`、`.material`、`.texture` 的无压缩 Writer/Reader。
 3. SHA-256 内容 Hash、Section CRC32、临时文件原子提交。
 4. 基于 UUID 的简单 Registry 和同步加载；接口预留异步加载。
 5. Round-trip、截断文件、越界 Section、错误版本、缺失依赖和确定性输出测试。

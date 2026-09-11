@@ -186,9 +186,10 @@ ProjectLoadResult load_project(
     const std::filesystem::path& requested_project_file,
     bool prepare_directories) {
     ProjectLoadResult result;
-    if (requested_project_file.extension() != ".nproject") {
+    const auto project_extension = requested_project_file.extension();
+    if (project_extension != ".project" && project_extension != ".nproject") {
         fail(result, ProjectLoadError::ProjectFileInvalid,
-            "Project file must use the .nproject extension",
+            "Project file must use the .project extension",
             requested_project_file);
         return result;
     }

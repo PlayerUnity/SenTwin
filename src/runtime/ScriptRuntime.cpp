@@ -1,0 +1,112 @@
+#include "ScriptRuntime.h"
+
+namespace nexus::runtime {
+
+void apply_script_load_result(
+    nexus::scene::ScriptComponent& component,
+    const ScriptLoadResult& result,
+    std::uint64_t expected_request_generation) {
+    using State = nexus::scene::ScriptRuntimeState;
+    if (result.request_generation != expected_request_generation ||
+        result.status == ScriptResultStatus::GenerationExpired) {
+        component.set_runtime_status(State::Expired, result.diagnostic);
+        return;
+    }
+    if (result.success()) {
+        component.set_runtime_status(State::Ready);
+        return;
+    }
+    if (result.status == ScriptResultStatus::AssetMissing ||
+        result.status == ScriptResultStatus::TypeMissing) {
+        component.set_runtime_status(State::Missing, result.diagnostic);
+        return;
+    }
+    component.set_runtime_status(State::Failed, result.diagnostic);
+}
+namespace {
+
+class ScriptBehaviorAdapter final : public IRuntimeBehavior {
+public:
+    ScriptBehaviorAdapter(std::shared_ptr<IScriptModule> module,
+        nexus::scene::ScriptComponent component,
+        std::shared_ptr<IScriptBehaviorFactory> factory,
+        std::uint64_t expected_generation)
+        : module_(std::move(module)), component_(std::move(component)),
+          factory_(std::move(factory)), expected_generation_(expected_generation) {}
+
+    ~ScriptBehaviorAdapter() override {
+        if (handle_.valid()) factory_->release_instance(handle_);
+    }
+
+    RuntimeBehaviorResult on_awake(RuntimeBehaviorContext& context) override {
+        if (module_->generation() != expected_generation_)
+            return expired();
+        auto created = factory_->create_instance(component_, expected_generation_);
+        if (!created.success() || !created.handle.valid())
+            return RuntimeBehaviorResult::failed(
+                created.diagnostic.empty() ? "Script instance creation failed"
+                                           : created.diagnostic);
+        handle_ = created.handle;
+        return invoke(ScriptLifecycleCallback::Awake, context);
+    }
+    RuntimeBehaviorResult on_enable(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Enable, c); }
+    RuntimeBehaviorResult on_start(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Start, c); }
+    RuntimeBehaviorResult on_fixed_update(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::FixedUpdate, c); }
+    RuntimeBehaviorResult on_update(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Update, c); }
+    RuntimeBehaviorResult on_late_update(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::LateUpdate, c); }
+    RuntimeBehaviorResult on_disable(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Disable, c); }
+    RuntimeBehaviorResult on_destroy(RuntimeBehaviorContext& c) override {
+        auto result = invoke(ScriptLifecycleCallback::Destroy, c);
+        if (handle_.valid()) {
+            factory_->release_instance(handle_);
+            handle_ = {};
+        }
+        return result;
+    }
+
+private:
+    RuntimeBehaviorResult expired() const {
+        return RuntimeBehaviorResult::failed(
+            "Script module generation expired",
+            RuntimeBehaviorStatus::AsyncResultExpired);
+    }
+    RuntimeBehaviorResult invoke(
+        ScriptLifecycleCallback callback, RuntimeBehaviorContext& context) {
+        if (!handle_.valid())
+            return RuntimeBehaviorResult::failed("Script instance handle is invalid");
+        if (module_->generation() != expected_generation_ ||
+            handle_.generation != expected_generation_) return expired();
+        return factory_->invoke(handle_, callback, context);
+    }
+
+    std::shared_ptr<IScriptModule> module_;
+    nexus::scene::ScriptComponent component_;
+    std::shared_ptr<IScriptBehaviorFactory> factory_;
+    std::uint64_t expected_generation_ = 0;
+    ScriptInstanceHandle handle_;
+};
+
+} // namespace
+
+std::unique_ptr<IRuntimeBehavior> create_script_behavior_adapter(
+    std::shared_ptr<IScriptModule> module,
+    nexus::scene::ScriptComponent component,
+    std::uint64_t expected_generation,
+    std::string* diagnostic) {
+    if (!module || expected_generation == 0 ||
+        module->asset_uuid() != component.script_asset_uuid() ||
+        module->type_id() != component.script_type_id()) {
+        if (diagnostic) *diagnostic = "Script module identity does not match ScriptComponent";
+        return nullptr;
+    }
+    auto factory = module->behavior_factory();
+    if (!factory) {
+        if (diagnostic) *diagnostic = "Script module has no Behavior factory";
+        return nullptr;
+    }
+    return std::make_unique<ScriptBehaviorAdapter>(
+        std::move(module), std::move(component), std::move(factory),
+        expected_generation);
+}
+
+} // namespace nexus::runtime

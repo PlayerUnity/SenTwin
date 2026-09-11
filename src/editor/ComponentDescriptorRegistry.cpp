@@ -10,7 +10,7 @@ constexpr std::array<ComponentType, 1> kRequiresTransform{
     ComponentType::Transform};
 constexpr std::array<ComponentType, 0> kNoComponentTypes{};
 
-constexpr std::array<ComponentDescriptor, 5> kDescriptors{{
+constexpr std::array<ComponentDescriptor, 6> kDescriptors{{
     {ComponentType::Transform, ComponentStableTypeId::Transform,
      "Transform", "Core", false, false, false,
      kNoComponentTypes, kNoComponentTypes},
@@ -25,6 +25,9 @@ constexpr std::array<ComponentDescriptor, 5> kDescriptors{{
      kRequiresTransform, kNoComponentTypes},
     {ComponentType::Model, ComponentStableTypeId::Model,
      "Model", "Rendering", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::Behavior, ComponentStableTypeId::Behavior,
+     "Behavior", "Scripting", true, true, false,
      kRequiresTransform, kNoComponentTypes},
 }};
 

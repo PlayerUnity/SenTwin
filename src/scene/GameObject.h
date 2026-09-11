@@ -30,6 +30,8 @@ public:
     // gameplay Active state and must never affect saved runtime behavior.
     bool editor_hidden() const { return editor_hidden_; }
     void set_editor_hidden(bool hidden) { editor_hidden_ = hidden; }
+    bool runtime_only() const noexcept { return runtime_only_; }
+    void set_runtime_only(bool value) noexcept { runtime_only_ = value; }
 
     const GameObjectId& parent_id() const { return parent_id_; }
     bool set_parent_id(GameObjectId parent_id);
@@ -86,6 +88,7 @@ private:
     std::string name_;
     bool active_ = true;
     bool editor_hidden_ = false;
+    bool runtime_only_ = false;
     GameObjectId parent_id_;
     std::vector<GameObjectId> children_;
     std::vector<std::unique_ptr<Component>> components_;

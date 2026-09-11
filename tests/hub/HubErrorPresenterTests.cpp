@@ -17,7 +17,7 @@ int main() {
     nexus::core::ProjectLoadResult load;
     load.error = nexus::core::ProjectLoadError::ProjectFileMissing;
     load.message = "Project file is missing";
-    load.related_path = "C:/Projects/Missing.nproject";
+    load.related_path = "C:/Projects/Missing.project";
     presenter.present(load);
     presenter.present(load);
     require(presenter.errors().size() == 1 &&

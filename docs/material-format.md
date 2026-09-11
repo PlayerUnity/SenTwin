@@ -1,6 +1,6 @@
 # Nexus Material 资源格式
 
-Material 以独立 JSON 文件保存，扩展名为 `.nmat`。
+Material 以独立 JSON 文件保存，扩展名为 `.mat`。
 
 格式版本 1 对应当前运行时使用的 `MaterialAsset` 数据结构：
 

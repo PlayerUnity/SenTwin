@@ -323,7 +323,8 @@ bool EditorSceneSession::is_scene_path_in_assets(
     for (const auto& part : relative) {
         if (part == "..") return false;
     }
-    return path.extension() == ".nscene";
+    const auto extension = path.extension();
+    return extension == ".scene" || extension == ".nscene";
 }
 
 EditorInitialSceneResult EditorSceneSession::resolve_initial_scene(
@@ -376,8 +377,9 @@ EditorInitialSceneResult EditorSceneSession::resolve_initial_scene(
             error);
         const std::filesystem::recursive_directory_iterator end;
         while (!error && iterator != end) {
+            const auto extension = iterator->path().extension();
             if (iterator->is_regular_file(error) && !error &&
-                iterator->path().extension() == ".nscene") {
+                (extension == ".scene" || extension == ".nscene")) {
                 scenes.push_back(normalized_absolute(iterator->path()));
             }
             iterator.increment(error);

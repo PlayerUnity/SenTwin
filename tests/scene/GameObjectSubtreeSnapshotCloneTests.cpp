@@ -24,6 +24,11 @@ GameObjectSubtreeSnapshot make_snapshot() {
     snapshot.root.components.emplace_back(TransformSnapshot{local});
     snapshot.root.components.emplace_back(
         ModelSnapshot{AssetHandle{"model-uuid"}});
+    snapshot.root.components.emplace_back(BehaviorSnapshot{
+        BehaviorTypeId{"behavior.follow"}, true,
+        {{"internal_target", GameObjectId::from_string("source-child")},
+         {"external_target", GameObjectId::from_string("external-target")},
+         {"asset", BehaviorAssetUuid{"asset-uuid"}}}, 5});
 
     GameObjectSubtreeNodeSnapshot child;
     child.id = GameObjectId::from_string("source-child");
@@ -66,6 +71,16 @@ int main() {
             renderer.material_ref.uuid == "material-uuid" &&
             renderer.material.texture_slot == "texture-uuid",
         "Clone changed resource UUIDs");
+    const auto& behavior =
+        std::get<BehaviorSnapshot>(first->snapshot.root.components[2]);
+    passed &= require(
+        std::get<GameObjectId>(behavior.serialized_properties[0].value) ==
+            first->snapshot.root.children[0].id &&
+        std::get<GameObjectId>(behavior.serialized_properties[1].value) ==
+            GameObjectId::from_string("external-target") &&
+        std::get<BehaviorAssetUuid>(behavior.serialized_properties[2].value).value ==
+            "asset-uuid",
+        "Behavior internal GameObjectId or resource identity was remapped incorrectly");
 
     const GameObjectSubtreeSnapshot reusable = first->snapshot;
     passed &= require(reusable.root_id == first->snapshot.root_id,

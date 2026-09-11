@@ -37,7 +37,7 @@ std::filesystem::path create_project(
     descriptor.engine_version = "0.1.0";
     descriptor.project_name = name;
     descriptor.project_uuid = uuid;
-    const auto file = directory / (name + ".nproject");
+    const auto file = directory / (name + ".project");
     std::string error;
     require(nexus::core::ProjectDescriptorSerializer::save(
         file, descriptor, &error), error.c_str());
@@ -97,7 +97,7 @@ int main() {
         CurrentPathGuard restore;
         std::filesystem::current_path(valid_project.parent_path());
         const auto relative = run_startup(
-            {"--project=Valid.nproject"}, recent_file);
+            {"--project=Valid.project"}, recent_file);
         require(relative.selection.success &&
                 relative.selection.context.project_file ==
                     std::filesystem::weakly_canonical(valid_project),
@@ -114,14 +114,14 @@ int main() {
         "Unicode Project path did not open");
 
     const auto missing = run_startup(
-        {"--project", nexus::core::path_to_utf8(root / "Missing.nproject")},
+        {"--project", nexus::core::path_to_utf8(root / "Missing.project")},
         recent_file, root / "Development", true);
     require(!missing.selection.success &&
             missing.selection.load_failure.error ==
                 ProjectLoadError::ProjectFileMissing,
         "Missing explicit Project did not fail without fallback");
 
-    const auto damaged_file = root / "Damaged/Damaged.nproject";
+    const auto damaged_file = root / "Damaged/Damaged.project";
     std::filesystem::create_directories(damaged_file.parent_path());
     std::ofstream(damaged_file, std::ios::binary) << "{ damaged json";
     const auto damaged = run_startup(
@@ -129,7 +129,7 @@ int main() {
     require(!damaged.selection.success &&
             damaged.selection.load_failure.error ==
                 ProjectLoadError::ProjectFileInvalid,
-        "Damaged .nproject classification is incorrect");
+        "Damaged .project classification is incorrect");
 
     const auto incompatible_file = create_project(
         root / "Incompatible", "Incompatible",

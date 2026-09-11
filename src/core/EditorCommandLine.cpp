@@ -63,7 +63,7 @@ EditorCommandLineResult EditorCommandLine::parse_arguments(
             if (index + 1 >= arguments.size() ||
                 arguments[index + 1].starts_with("--"))
                 return failure(EditorCommandLineError::MissingProjectPath,
-                    "The --project argument requires a .nproject path",
+                    "The --project argument requires a .project path",
                     argument);
             if (!assign_project(result, arguments[++index])) return result;
             continue;
@@ -96,7 +96,7 @@ const char* EditorCommandLine::error_name(EditorCommandLineError error) {
 std::string EditorCommandLine::help_text() {
     return
         "Usage: NexusEditor.exe [--project <path>] [--help]\n"
-        "  --project <path>  Open a Nexus .nproject file\n"
+        "  --project <path>  Open a Nexus .project file\n"
         "  --help            Show this help text\n";
 }
 

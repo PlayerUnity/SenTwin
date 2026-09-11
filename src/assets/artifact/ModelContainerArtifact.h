@@ -108,7 +108,7 @@ struct ModelContainerReadStatistics {
 };
 
 // Builds the stable identity and hierarchy tables. Payload ranges are filled
-// by the container packer when individual .nmesh payloads are appended.
+// by the container packer when individual .mesh payloads are appended.
 bool build_model_container_index(
     const ModelAsset& model,
     std::span<const std::shared_ptr<MeshAsset>> meshes,

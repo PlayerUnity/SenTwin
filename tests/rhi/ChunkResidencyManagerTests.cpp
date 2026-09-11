@@ -13,7 +13,7 @@ bool require(bool value, const char* message) {
 
 ChunkArtifactRange artifact_range(uint64_t offset = 0) {
     return {
-        "Library/Artifacts/meshes/test.nmesh",
+        "Library/Artifacts/meshes/test.mesh",
         offset,
         4096,
         16,

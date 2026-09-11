@@ -67,9 +67,9 @@ int main() {
     model.nodes = {node};
     model.bounds = mesh.bounds;
 
-    const auto model_path = root / "Model.nmodel";
-    const auto legacy_model_path = root / "LegacyModel.nmodel";
-    const auto mesh_path = root / "Mesh.nmesh";
+    const auto model_path = root / "Model.model";
+    const auto legacy_model_path = root / "LegacyModel.model";
+    const auto mesh_path = root / "Mesh.mesh";
     passed &= require(
         ModelArtifactWriter::write(model, legacy_model_path, &error),
         "Could not write legacy Model test Artifact");
@@ -138,7 +138,7 @@ int main() {
         "Ready Asset result was not committed");
 
     ModelAssetLoadRequest invalid_request = request;
-    invalid_request.model_artifact_path = root / "Missing.nmodel";
+    invalid_request.model_artifact_path = root / "Missing.model";
     AssetLoadJob failed_job;
     auto failed_ticket =
         failed_job.start_model(cache, invalid_request, &error);
@@ -189,7 +189,7 @@ int main() {
             &error),
         "Changed Artifact content was accepted");
 
-    const auto corrupt_model_path = root / "CorruptModel.nmodel";
+    const auto corrupt_model_path = root / "CorruptModel.model";
     std::filesystem::copy_file(model_path, corrupt_model_path,
         std::filesystem::copy_options::overwrite_existing);
     {
@@ -275,7 +275,7 @@ int main() {
 
     MeshChunkLoadRequest missing_chunk_request = chunk_request;
     missing_chunk_request.mesh_artifact_path =
-        root / "Missing.nmesh";
+        root / "Missing.mesh";
     MeshChunkLoadJob missing_chunk_job;
     auto missing_chunk_ticket =
         missing_chunk_job.start(missing_chunk_request, &error);
@@ -357,7 +357,7 @@ int main() {
         read_artifact_identity(
             mesh_path, mesh_identity, &error),
         "Could not inspect Chunk test Artifact");
-    const auto damaged_range_path = root / "DamagedRange.nmesh";
+    const auto damaged_range_path = root / "DamagedRange.mesh";
     std::filesystem::copy_file(
         mesh_path, damaged_range_path,
         std::filesystem::copy_options::overwrite_existing,
@@ -395,7 +395,7 @@ int main() {
         "Damaged Chunk payload Range was accepted");
 
     const auto damaged_payload_path =
-        root / "DamagedPayload.nmesh";
+        root / "DamagedPayload.mesh";
     std::filesystem::copy_file(
         mesh_path, damaged_payload_path,
         std::filesystem::copy_options::overwrite_existing,

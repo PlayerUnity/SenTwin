@@ -3,6 +3,7 @@
 #include "../assets/AssetManager.h"
 #include "CameraObject.h"
 #include "CameraComponent.h"
+#include "BehaviorComponent.h"
 #include "ComponentProperty.h"
 #include "DirectionalLightComponent.h"
 #include "GameObjectContainer.h"
@@ -107,6 +108,16 @@ public:
     std::optional<GameObjectSnapshot> capture_game_object_subtree(
         const GameObjectId& id) const;
     bool remove_game_object_for_command(const GameObjectId& id);
+    bool create_runtime_game_object(
+        const GameObjectId& id, const std::string& name,
+        const GameObjectId& parent_id, const Transform& local_transform,
+        bool active);
+    bool destroy_runtime_game_object(const GameObjectId& id);
+    bool set_runtime_game_object_active(const GameObjectId& id, bool active);
+    bool set_runtime_game_object_transform(
+        const GameObjectId& id, const Transform& local_transform);
+    bool set_runtime_behavior_enabled(
+        const GameObjectId& id, bool enabled);
     void queue_restored_model_runtime(const GameObjectId& root_id);
     GameObject* game_object(const GameObjectId& id);
     const GameObject* game_object(const GameObjectId& id) const;

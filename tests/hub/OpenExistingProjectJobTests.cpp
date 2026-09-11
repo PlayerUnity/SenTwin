@@ -29,7 +29,7 @@ std::filesystem::path create_project(const std::filesystem::path& root) {
     descriptor.project_uuid = "79d0fb3d-c5cb-4a34-8e43-df5a62748bf4";
     descriptor.engine_version = "0.1.0";
     std::filesystem::create_directories(root);
-    const auto file = root / "数字 孪生.nproject";
+    const auto file = root / "数字 孪生.project";
     std::string error;
     require(nexus::core::ProjectDescriptorSerializer::save(
         file, descriptor, &error), "Could not create Project descriptor");
@@ -65,7 +65,7 @@ int main() {
 
     const auto damaged_root = root / "Damaged";
     std::filesystem::create_directories(damaged_root);
-    const auto damaged_file = damaged_root / "Damaged.nproject";
+    const auto damaged_file = damaged_root / "Damaged.project";
     std::ofstream(damaged_file) << "{broken";
     nexus::hub::OpenExistingProjectJob damaged_job;
     require(damaged_job.start(damaged_file),
@@ -87,7 +87,7 @@ int main() {
         "44071db4-dddd-49e3-b6fb-249394213809";
     incomplete_descriptor.engine_version = "0.1.0";
     std::string save_error;
-    const auto incomplete_file = incomplete_root / "Incomplete.nproject";
+    const auto incomplete_file = incomplete_root / "Incomplete.project";
     require(nexus::core::ProjectDescriptorSerializer::save(
         incomplete_file, incomplete_descriptor, &save_error),
         "Could not create incomplete Project descriptor");

@@ -2,9 +2,9 @@
 
 ## 目标
 
-Model Container 将一个 `.nmodel` 与大量独立 `.nmesh` 收敛为一个或少量可顺序读取的容器。容器继续使用 `.nmodel` 扩展名，并通过 `format_version=2` 与旧引用型 `.nmodel v1` 区分。
+Model Container 将一个 `.model` 与大量独立 `.mesh` 收敛为一个或少量可顺序读取的容器。容器继续使用 `.model` 扩展名，并通过 `format_version=2` 与旧引用型 `.model v1` 区分。
 
-该格式用于保存容器索引、Node/Mesh/Chunk Table 和连续 Payload。旧 `.nmodel v1` 交给 Container Reader 时必须明确返回 `Reimport required`，不得静默解释为新格式。
+该格式用于保存容器索引、Node/Mesh/Chunk Table 和连续 Payload。旧 `.model v1` 交给 Container Reader 时必须明确返回 `Reimport required`，不得静默解释为新格式。
 
 ## 逻辑布局
 
@@ -41,8 +41,8 @@ Offset + Size + Count + Alignment + Checksum
 
 ## 版本规则
 
-- `.nmodel v1`：旧引用型 Model Artifact。
-- `.nmodel v2`：Model Container。
+- `.model v1`：旧引用型 Model Artifact。
+- `.model v2`：Model Container。
 - Container Reader 不接受 v1；旧资源需要 Reimport。
 - 新导入事务成功发布 Container 后，才允许清理旧的独立 Mesh Artifact。
 - Registry 依赖从“Model → 多个 Mesh 文件”升级为“Model Container → 内部 Mesh UUID”。

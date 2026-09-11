@@ -1040,7 +1040,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
     if (ImGui::BeginPopupModal("发现不同的项目", nullptr,
             ImGuiWindowFlags_NoResize)) {
         ImGui::TextWrapped(
-            "所选 .nproject 属于另一个项目，原有的失效项目记录不会被修改。");
+            "所选 .project 属于另一个项目，原有的失效项目记录不会被修改。");
         ImGui::Separator();
         ImGui::TextDisabled("原项目");
         ImGui::Text("%s", frame.locate_mismatch.original_project_name.c_str());
@@ -1336,7 +1336,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
             : "项目路径不可用");
         ImGui::TextDisabled("%s",
             selected_project->error_message.empty()
-                ? "请重新定位 .nproject 文件以恢复此记录。"
+                ? "请重新定位 .project 文件以恢复此记录。"
                 : selected_project->error_message.c_str());
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -1541,7 +1541,7 @@ void GlfwHubPlatform::show_error(
 
 HubShellResult GlfwHubPlatform::show_in_file_manager(
     const std::filesystem::path& path) {
-    if (path.extension() == ".nproject")
+    if (path.extension() == ".project")
         return platform_shell_.reveal_project_file(path);
     return platform_shell_.reveal_file(path);
 }
@@ -1564,7 +1564,7 @@ GlfwHubPlatform::choose_project_file(std::string* error) {
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = impl_ != nullptr
         ? glfwGetWin32Window(impl_->window.native_handle()) : nullptr;
-    dialog.lpstrFilter = L"Nexus 项目 (*.nproject)\0*.nproject\0所有文件 (*.*)\0*.*\0\0";
+    dialog.lpstrFilter = L"Nexus 项目 (*.project)\0*.project\0所有文件 (*.*)\0*.*\0\0";
     dialog.lpstrFile = buffer.data();
     dialog.nMaxFile = static_cast<DWORD>(buffer.size());
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |

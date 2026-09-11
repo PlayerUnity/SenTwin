@@ -27,8 +27,8 @@ int main() {
     static_assert(static_cast<std::uint32_t>(
         ComponentStableTypeId::Camera) == 0x00040001);
 
-    passed &= require(component_descriptors().size() == 5,
-        "Registry must contain only the five real first-batch components");
+    passed &= require(component_descriptors().size() == 6,
+        "Registry must contain the registered component set including Behavior");
     const ComponentDescriptor* camera =
         find_component_descriptor(ComponentType::Camera);
     passed &= require(camera && camera->display_name == "Camera" &&
@@ -40,6 +40,14 @@ int main() {
         "Camera Transform dependency is missing");
     passed &= require(find_component_descriptor(ComponentType::Script) == nullptr,
         "Unimplemented Script component was registered");
+    const ComponentDescriptor* behavior =
+        find_component_descriptor(ComponentType::Behavior);
+    passed &= require(behavior && behavior->stable_type_id ==
+            ComponentStableTypeId::Behavior &&
+            behavior->display_name == "Behavior" &&
+            behavior->category == "Scripting" && behavior->addable &&
+            behavior->removable && !behavior->allow_multiple,
+        "Behavior descriptor metadata is invalid");
 
     const ComponentDescriptor* mesh =
         find_component_descriptor(ComponentType::MeshRenderer);
@@ -84,7 +92,8 @@ int main() {
         !contains(addable, ComponentType::Camera) &&
         contains(addable, ComponentType::DirectionalLight) &&
         contains(addable, ComponentType::MeshRenderer) &&
-        contains(addable, ComponentType::Model),
+        contains(addable, ComponentType::Model) &&
+        contains(addable, ComponentType::Behavior),
         "Addable component enumeration is incorrect");
     passed &= require(can_add_component(
         only_transform, ComponentType::Script).code ==

@@ -91,7 +91,7 @@ int main() {
     std::error_code filesystem_error;
     std::filesystem::remove_all(root, filesystem_error);
     std::filesystem::create_directories(root, filesystem_error);
-    const auto artifact = root / "texture.ntexture";
+    const auto artifact = root / "texture.texture";
     auto source = texture("texture:test");
     passed &= require(
         ModelArtifactWriter::write(*source, artifact, &error), error);
@@ -168,7 +168,7 @@ int main() {
     TextureResidencyManager missing;
     const TextureResidencyKey missing_key{
         "texture:missing", 3, "missing", 1};
-    missing.request(missing_key, root / "missing.ntexture");
+    missing.request(missing_key, root / "missing.texture");
     for (int attempt = 0; attempt < 100; ++attempt) {
         missing.update();
         snapshot = missing.find(missing_key.uuid);

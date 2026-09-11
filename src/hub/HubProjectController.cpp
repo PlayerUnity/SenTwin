@@ -83,8 +83,8 @@ bool HubProjectController::request_relocation(
         if (error) *error = "Project is not in Recent Projects";
         return false;
     }
-    if (candidate_project_file.extension() != ".nproject") {
-        if (error) *error = "Locate Project requires a .nproject file";
+    if (candidate_project_file.extension() != ".project") {
+        if (error) *error = "Locate Project requires a .project file";
         return false;
     }
     validation_job_.cancel_all();

@@ -22,8 +22,8 @@ int main() {
     const auto root = std::filesystem::temp_directory_path() /
         L"Nexus Hub Project Card \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
-    const auto valid_file = root / L"\u6709\u6548\u9879\u76ee/Factory.nproject";
-    const auto missing_file = root / "Missing/Missing.nproject";
+    const auto valid_file = root / L"\u6709\u6548\u9879\u76ee/Factory.project";
+    const auto missing_file = root / "Missing/Missing.project";
     touch(valid_file);
 
     const std::string chinese_name =
@@ -31,7 +31,7 @@ int main() {
     std::vector<RecentProjectEntry> entries{
         {chinese_name, "uuid-valid", valid_file, 300, "0.1.0", false},
         {"Missing", "uuid-missing", missing_file, 200, "0.1.0", true},
-        {"Duplicate UUID", "uuid-valid", root / "Other.nproject",
+        {"Duplicate UUID", "uuid-valid", root / "Other.project",
             100, "0.1.0", false},
         {"Duplicate Path", "uuid-other", valid_file,
             50, "0.1.0", false},

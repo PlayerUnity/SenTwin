@@ -30,6 +30,8 @@
 #include "../core/EditorRuntimeContext.h"
 #include "../core/ProjectContext.h"
 #include "../scene/SceneRestoreTransaction.h"
+#include "../runtime/RuntimeBehaviorRegistry.h"
+#include "../runtime/RuntimeBehaviorWorld.h"
 
 #include <glm/glm.hpp>
 #include <imgui.h>
@@ -69,8 +71,11 @@ class EditorLayer :
     private nexus::editor::ICreateGameObjectCommandTargetResolver,
     private nexus::editor::IDeleteGameObjectCommandTargetResolver,
     private nexus::editor::IDuplicateGameObjectCommandTargetResolver,
-    private nexus::editor::IReparentGameObjectCommandTargetResolver {
+    private nexus::editor::IReparentGameObjectCommandTargetResolver,
+    private nexus::runtime::IRuntimeMutation,
+    private nexus::runtime::IRuntimeInputProvider {
 public:
+    EditorLayer();
     void set_contexts(
         const nexus::core::EditorRuntimeContext& editor_context,
         const nexus::core::ProjectContext& project_context,
@@ -82,6 +87,7 @@ public:
     void set_game_texture(ImTextureID texture_id);
     void set_scene_camera_matrices(const glm::mat4& view, const glm::mat4& projection);
     void draw();
+    bool update_play_runtime(float delta_time);
 
     ImVec2 scene_viewport_size() const { return scene_viewport_size_; }
     ImVec2 game_viewport_size() const { return game_viewport_size_; }
@@ -127,6 +133,7 @@ public:
         nexus::editor::EditorSessionState& state) const;
 
 private:
+    nexus::runtime::RuntimeInputSnapshot capture_runtime_input() override;
     void draw_main_menu_bar();
     void process_scene_shortcuts();
     void draw_dockspace();
@@ -246,6 +253,10 @@ private:
     nexus::editor::EditorCommandResult apply_transform(
         const GameObjectId& game_object_id,
         const Transform& transform) override;
+    nexus::runtime::RuntimeBehaviorResult apply(
+        const nexus::runtime::RuntimeMutationRequest& request) override;
+    std::optional<Transform> read_local_transform(
+        const GameObjectId& object_id) const override;
     nexus::editor::EditorCommandResult rename_game_object(
         const GameObjectId& game_object_id,
         const std::string& name) override;
@@ -480,6 +491,7 @@ private:
     ImVec2 game_viewport_size_{0.0f, 0.0f};
     bool scene_view_visible_ = false;
     bool game_view_visible_ = false;
+    nexus::runtime::RuntimeInputSnapshot game_view_input_;
     bool scene_viewport_hovered_ = false;
     bool scene_camera_input_blocked_ = false;
     bool scene_hand_tool_active_ = false;
@@ -498,6 +510,11 @@ private:
     bool play_mode_active_ = false;
     bool play_mode_paused_ = false;
     nexus::editor::EditorPlayModeController play_mode_controller_;
+    nexus::runtime::RuntimeBehaviorRegistry runtime_behavior_registry_;
+    std::unique_ptr<nexus::runtime::RuntimeBehaviorWorld>
+        runtime_behavior_world_;
+    nexus::runtime::RuntimeFixedStepClock runtime_fixed_clock_;
+    bool runtime_step_requested_ = false;
     nexus::editor::PlayIdentityModel play_identities_;
     std::optional<nexus::editor::EditorPlaySessionSnapshot>
         play_session_snapshot_;

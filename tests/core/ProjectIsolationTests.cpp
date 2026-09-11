@@ -25,7 +25,7 @@ std::filesystem::path create_project(
     descriptor.engine_version = "0.1.0";
     descriptor.project_name = name;
     descriptor.project_uuid = uuid;
-    const auto file = root / (name + ".nproject");
+    const auto file = root / (name + ".project");
     std::string error;
     require(nexus::core::ProjectDescriptorSerializer::save(
         file, descriptor, &error), error.c_str());
@@ -43,7 +43,7 @@ void write_artifact_registry(
     std::string_view source_uuid) {
     const auto artifact_relative =
         std::filesystem::path("models") /
-        (std::string(artifact_uuid) + ".nmodel");
+        (std::string(artifact_uuid) + ".model");
     write_text(context.artifact_root() / artifact_relative,
         std::string("artifact:") + std::string(artifact_uuid));
     nlohmann::json registry{
@@ -115,9 +115,9 @@ int main() {
     material_b.name = "Material B";
     std::string error;
     require(MaterialAssetSerializer::save(
-        material_a, a.assets_root / "materials/A.nmat", &error), error.c_str());
+        material_a, a.assets_root / "materials/A.mat", &error), error.c_str());
     require(MaterialAssetSerializer::save(
-        material_b, b.assets_root / "materials/B.nmat", &error), error.c_str());
+        material_b, b.assets_root / "materials/B.mat", &error), error.c_str());
 
     const auto registry_a = nexus::assets::scan_asset_registry(a.assets_root);
     const auto registry_b = nexus::assets::scan_asset_registry(b.assets_root);
@@ -134,13 +134,13 @@ int main() {
     require(artifact_a["artifacts"][0]["uuid"] == "artifact-project-a" &&
             artifact_b["artifacts"][0]["uuid"] == "artifact-project-b" &&
             !std::filesystem::exists(
-                a.artifact_root() / "models/artifact-project-b.nmodel") &&
+                a.artifact_root() / "models/artifact-project-b.model") &&
             !std::filesystem::exists(
-                b.artifact_root() / "models/artifact-project-a.nmodel"),
+                b.artifact_root() / "models/artifact-project-a.model"),
         "Artifact or Artifact Registry leaked between Projects");
 
-    const auto scene_a = a.assets_root / "scenes/SceneA.nscene";
-    const auto scene_b = b.assets_root / "scenes/SceneB.nscene";
+    const auto scene_a = a.assets_root / "scenes/SceneA.scene";
+    const auto scene_b = b.assets_root / "scenes/SceneB.scene";
     write_text(scene_a, R"({"project":"A"})");
     write_text(scene_b, R"({"project":"B"})");
     require(nexus::editor::EditorSceneSession::save_to(
@@ -152,8 +152,8 @@ int main() {
     const auto session_b = nexus::editor::EditorSceneSession::load_from(
         b.editor_session_path());
     require(session_a.scene_path == scene_a && session_b.scene_path == scene_b &&
-            !std::filesystem::exists(a.assets_root / "scenes/SceneB.nscene") &&
-            !std::filesystem::exists(b.assets_root / "scenes/SceneA.nscene"),
+            !std::filesystem::exists(a.assets_root / "scenes/SceneB.scene") &&
+            !std::filesystem::exists(b.assets_root / "scenes/SceneA.scene"),
         "Scene or Editor session leaked between Projects");
 
     write_text(a.temp_root / "A.tmp", "A");

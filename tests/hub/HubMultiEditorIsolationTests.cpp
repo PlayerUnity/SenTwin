@@ -44,7 +44,7 @@ core::ProjectLoadResult make_project(const std::filesystem::path& root,
     descriptor.project_name = std::string(name);
     descriptor.project_uuid = std::string(uuid);
     descriptor.engine_version = std::string(version);
-    const auto file = root / (std::string(name) + ".nproject");
+    const auto file = root / (std::string(name) + ".project");
     std::string error;
     assert(core::ProjectDescriptorSerializer::save(file, descriptor, &error));
     auto result = core::ProjectLoader::load(file);

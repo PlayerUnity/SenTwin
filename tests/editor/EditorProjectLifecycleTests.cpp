@@ -18,7 +18,7 @@ std::filesystem::path create_project(
     descriptor.engine_version = "0.1.0";
     descriptor.project_name = "Lifecycle";
     descriptor.project_uuid = "12345678-1234-4234-8234-123456789abc";
-    const auto file = root / "Lifecycle.nproject";
+    const auto file = root / "Lifecycle.project";
     std::string error;
     require(nexus::core::ProjectDescriptorSerializer::save(
         file, descriptor, &error), error.c_str());
@@ -77,7 +77,7 @@ int main() {
         "Replacement Project did not close safely");
 
     EditorProjectLifecycle missing;
-    const auto missing_result = missing.load(root / "Missing.nproject");
+    const auto missing_result = missing.load(root / "Missing.project");
     require(!missing_result.success &&
             missing_result.error ==
                 EditorProjectLifecycleError::ProjectLoadFailed &&

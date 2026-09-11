@@ -1,8 +1,10 @@
 #include "../../src/scene/ComponentSnapshot.h"
+#include "../../src/scene/BehaviorComponent.h"
 #include "../../src/scene/CameraComponent.h"
 #include "../../src/scene/DirectionalLightComponent.h"
 #include "../../src/scene/MeshRendererComponent.h"
 #include "../../src/scene/ModelComponent.h"
+#include "../../src/scene/ScriptComponent.h"
 
 #include <cmath>
 #include <iostream>
@@ -27,6 +29,8 @@ int main() {
     static_assert(!std::is_pointer_v<MeshRendererSnapshot>);
     static_assert(!std::is_pointer_v<ModelSnapshot>);
     static_assert(!std::is_pointer_v<ComponentSnapshot>);
+    static_assert(!std::is_pointer_v<BehaviorSnapshot>);
+    static_assert(!std::is_pointer_v<ScriptSnapshot>);
     static_assert(std::is_same_v<decltype(ModelSnapshot::model_ref), AssetHandle>);
     static_assert(std::is_same_v<decltype(MeshRendererSnapshot::mesh_ref), AssetHandle>);
     static_assert(std::is_same_v<decltype(MeshRendererSnapshot::material_ref), AssetHandle>);
@@ -80,6 +84,47 @@ int main() {
         model.model_ref().uuid == "missing-model-uuid" &&
         model.runtime_instance() == nullptr,
         "Missing Model UUID identity was not preserved safely");
+
+    BehaviorComponent behavior(
+        BehaviorTypeId{"game.behavior.spinner"}, false,
+        {{"clockwise", true}, {"speed", 2.5f},
+         {"axis", glm::vec3(0.0f, 1.0f, 0.0f)},
+         {"target", GameObjectId::from_string("behavior-target")},
+         {"material", BehaviorAssetUuid{"missing-material-uuid"}}}, 25);
+    behavior.resolve_runtime_type(true);
+    auto behavior_snapshot = capture_component_snapshot(behavior);
+    auto behavior_clone = behavior.clone();
+    auto* cloned_behavior = dynamic_cast<BehaviorComponent*>(behavior_clone.get());
+    passed &= require(behavior_snapshot && cloned_behavior &&
+            cloned_behavior->behavior_type_id() == behavior.behavior_type_id() &&
+            cloned_behavior->serialized_properties().size() == 5 &&
+            cloned_behavior->runtime_instance_generation() == 0 &&
+            cloned_behavior->missing_type(),
+        "Behavior clone did not preserve configuration or reset Runtime state");
+    BehaviorComponent restored;
+    passed &= require(restore_component_snapshot(restored, *behavior_snapshot).success &&
+            restored.behavior_type_id().value == "game.behavior.spinner" &&
+            !restored.enabled() && restored.execution_order() == 25 &&
+            restored.serialized_properties().size() == 5 &&
+            restored.missing_type(),
+        "Behavior snapshot did not restore persistent Missing Type data");
+
+    ScriptComponent script(
+        "missing-script-asset-uuid", "game.Player", false,
+        {{"speed", 3.0f}, {"target", GameObjectId::from_string("player")}});
+    script.set_runtime_status(ScriptRuntimeState::Failed, "compile failed");
+    auto script_snapshot = capture_component_snapshot(script);
+    ScriptComponent restored_script;
+    passed &= require(script_snapshot &&
+            validate_component_snapshot(*script_snapshot).success &&
+            restore_component_snapshot(restored_script, *script_snapshot).success &&
+            restored_script.script_asset_uuid() == "missing-script-asset-uuid" &&
+            restored_script.script_type_id() == "game.Player" &&
+            !restored_script.enabled() &&
+            restored_script.serialized_properties().size() == 2 &&
+            restored_script.runtime_state() == ScriptRuntimeState::Unloaded &&
+            restored_script.runtime_diagnostic().empty(),
+        "Script snapshot did not preserve identity/properties or leaked Runtime state");
 
     ComponentSnapshot invalid_version = CameraSnapshot{};
     std::get<CameraSnapshot>(invalid_version).version =

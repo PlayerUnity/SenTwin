@@ -68,9 +68,9 @@ int main() {
         "Invalid Play revision snapshot was accepted");
 
     EditorSceneDocumentState document;
-    const std::filesystem::path first = "assets/scenes/First.nscene";
-    const std::filesystem::path second = "assets/scenes/Second.nscene";
-    const std::filesystem::path saved_as = "assets/scenes/SavedAs.nscene";
+    const std::filesystem::path first = "assets/scenes/First.scene";
+    const std::filesystem::path second = "assets/scenes/Second.scene";
+    const std::filesystem::path saved_as = "assets/scenes/SavedAs.scene";
 
     // Create and open establish a clean document without changing Scene data.
     document.reset(first, 100);
@@ -105,7 +105,7 @@ int main() {
         "Undo to the saved Scene revision must clear the dirty marker");
 
     const std::filesystem::path moved =
-        "assets/archive/SavedAs.nscene";
+        "assets/archive/SavedAs.scene";
     passed &= require(document.apply_move(saved_as, moved) &&
         document.path() == moved && !document.modified(201),
         "moving the current Scene must preserve clean state and update path");
@@ -172,7 +172,7 @@ int main() {
     // selected, never overwritten by startup resolution.
     const auto existing_directory = project.assets_root / "Scenes";
     std::filesystem::create_directories(existing_directory, error_code);
-    const auto existing_scene = existing_directory / "Existing.nscene";
+    const auto existing_scene = existing_directory / "Existing.scene";
     {
         std::ofstream stream(existing_scene, std::ios::binary);
         stream << "existing-scene-sentinel";
@@ -192,7 +192,7 @@ int main() {
     }
 
     const auto configured_scene =
-        existing_directory / std::filesystem::u8path("默认场景.nscene");
+        existing_directory / std::filesystem::u8path("默认场景.scene");
     {
         std::ofstream stream(configured_scene, std::ios::binary);
         stream << "configured-scene-sentinel";
@@ -200,7 +200,7 @@ int main() {
     auto settings = nexus::core::ProjectSettingsService::defaults();
     settings.default_scene =
         std::filesystem::path("Scenes") /
-        std::filesystem::u8path("默认场景.nscene");
+        std::filesystem::u8path("默认场景.scene");
     error.clear();
     passed &= require(nexus::core::ProjectSettingsService::save(
         project, settings, &error),
@@ -221,7 +221,7 @@ int main() {
     editor_state.current_scene = existing_scene;
     editor_state.recent_scenes = {
         existing_scene,
-        project.assets_root / "Scenes/Missing.nscene"};
+        project.assets_root / "Scenes/Missing.scene"};
     editor_state.panel_layout = "[Docking][Data]\nDockSpace=42\n";
     editor_state.scene_camera.position = {1.0f, 2.0f, 3.0f};
     editor_state.scene_camera.yaw_radians = 0.25f;
@@ -262,7 +262,7 @@ int main() {
     error.clear();
     passed &= require(EditorSceneSession::save_to(
         project.editor_session_path(),
-        project.assets_root / "Scenes" / "Missing.nscene", error),
+        project.assets_root / "Scenes" / "Missing.scene", error),
         "invalid-session fixture must save");
     initial = EditorSceneSession::resolve_initial_scene(project);
     passed &= require(
@@ -273,10 +273,10 @@ int main() {
         "a stale session must fall back to an existing project Scene");
     passed &= require(
         EditorSceneSession::is_scene_path_in_assets(
-            project.assets_root / "Scenes" / "FirstSave.nscene",
+            project.assets_root / "Scenes" / "FirstSave.scene",
             project.assets_root) &&
         !EditorSceneSession::is_scene_path_in_assets(
-            project.project_root / "Outside.nscene", project.assets_root),
+            project.project_root / "Outside.scene", project.assets_root),
         "first Save As must be constrained to project Assets");
 
     std::filesystem::remove(existing_scene, error_code);

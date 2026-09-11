@@ -61,7 +61,7 @@ int main() {
         "UnicodeProject", "project-a");
     std::string error;
     require(project.valid(&error), error.c_str());
-    require(project.project_file == project.project_root / "NexusProject.nproject",
+    require(project.project_file == project.project_root / "NexusProject.project",
             "legacy project file must remain project-relative");
     require(project.ensure_writable_directories(&error), error.c_str());
     require(std::filesystem::is_directory(project.artifact_root()),

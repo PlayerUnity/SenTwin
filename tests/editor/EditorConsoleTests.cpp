@@ -51,7 +51,7 @@ int main() {
         EditorTheme::sanitize_dpi_scale(1.25f) == 1.25f &&
         EditorTheme::sanitize_dpi_scale(1.5f) == 1.5f &&
         EditorTheme::sanitize_dpi_scale(2.0f) == 2.0f &&
-        std::string(EditorTheme::asset_icon(".nscene", false)) == "[S]" &&
+        std::string(EditorTheme::asset_icon(".scene", false)) == "[S]" &&
         std::string(EditorTheme::asset_icon(".fbx", false)) == "[M]",
         "Editor Theme DPI or Asset icon mapping failed");
 

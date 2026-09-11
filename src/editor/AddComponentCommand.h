@@ -31,6 +31,7 @@ public:
         std::uint64_t scene_generation,
         GameObjectId object_id,
         ComponentType component_type,
+        std::optional<nexus::scene::ComponentSnapshot> initial_snapshot = {},
         EditorCommandClock::time_point timestamp = EditorCommandClock::now());
 
     const EditorCommandMetadata& metadata() const noexcept override {
@@ -62,6 +63,7 @@ private:
     std::uint64_t scene_generation_ = 0;
     GameObjectId object_id_;
     ComponentType component_type_ = ComponentType::Unknown;
+    std::optional<nexus::scene::ComponentSnapshot> initial_snapshot_;
     std::optional<nexus::scene::ComponentSnapshot> snapshot_;
 };
 
