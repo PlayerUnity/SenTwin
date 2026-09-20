@@ -1,6 +1,7 @@
 #pragma once
 
 #include <imgui.h>
+#include "AssetGridLayout.h"
 
 #include <algorithm>
 
@@ -23,13 +24,27 @@ struct Metrics {
     float scene_overlay_rounding = 4.0f;
     float warning_height = 72.0f;
     float search_width = 220.0f;
+    float asset_grid_padding = 5.0f;
+    float asset_grid_column_spacing = 10.0f;
+    float asset_grid_row_spacing = 10.0f;
+    float asset_grid_name_height = 28.0f;
 };
 
 float sanitize_dpi_scale(float scale);
+struct ProjectStyle {
+    float tree_width, tree_indent, thumbnail_size, cell_gap, row_gap;
+    float outline_width, outline_inset, rounding;
+    ImVec2 grid_padding, tree_frame_padding, tree_item_spacing;
+    ImVec4 background, hover, hover_tint, selection, accent, text, placeholder;
+};
+ProjectStyle project_style();
+AssetGridLayout project_grid_layout(float available_width, std::size_t item_count, float text_height);
 void apply(float dpi_scale = 1.0f);
 void apply_infernux_style(); // Compatibility entry point for older call sites.
 const Metrics& metrics();
 float px(float logical_pixels);
+AssetGridLayoutInput asset_grid_layout_input(float available_width, std::size_t item_count,
+    float logical_thumbnail_size = 64.0f);
 ImVec2 size(float width, float height);
 ImVec4 color(ColorToken token);
 const char* asset_icon(const char* extension, bool directory);

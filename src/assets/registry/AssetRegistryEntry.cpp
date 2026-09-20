@@ -84,6 +84,8 @@ AssetType asset_type_from_extension(std::string_view extension) {
     if (value == ".model" || value == ".nmodel") return AssetType::Model;
     if (value == ".mesh" || value == ".nmesh") return AssetType::Mesh;
     if (value == ".texture" || value == ".ntexture") return AssetType::Texture;
+    if (value == ".png" || value == ".jpg" || value == ".jpeg" ||
+        value == ".tga" || value == ".bmp" || value == ".hdr") return AssetType::Texture;
     if (value == ".skeleton" || value == ".nskeleton") return AssetType::Skeleton;
     if (value == ".animation" || value == ".nanimation") return AssetType::Animation;
     if (value == ".scene" || value == ".nscene") return AssetType::Scene;

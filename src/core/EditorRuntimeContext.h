@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include "EditorAssetIcons.h"
 
 namespace nexus::core {
 
@@ -21,6 +22,11 @@ struct EditorRuntimeContext {
         const std::filesystem::path& development_shader_root = {});
 
     bool valid(std::string* error = nullptr) const;
+    // Candidate only: unapproved/missing PNGs remain text placeholders. No UI file I/O.
+    std::filesystem::path asset_icon_path(EditorAssetIcon icon) const {
+        return icon_root / "asset-preview" /
+            (std::string(editor_asset_icon(icon).name) + ".png");
+    }
     bool required_resources_available(std::string* error = nullptr) const;
 };
 

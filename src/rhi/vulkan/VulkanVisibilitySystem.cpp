@@ -996,11 +996,11 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
                     size_t lod_level = 0;
                     if (!chunk.lods.empty()) {
                         LodSelectionInput lod_input;
-                        lod_input.consumer_key =
-                            "LOD:" +
-                            model.game_object_id.value() + ":" +
-                            binding.gpu_mesh->source_handle().uuid + ":" +
-                            std::to_string(chunk_index);
+                        lod_input.consumer_key = make_lod_consumer_key(
+                            input.view == VisibilityViewKind::Scene,
+                            model.game_object_id.value(),
+                            binding.gpu_mesh->source_handle().uuid,
+                            static_cast<uint32_t>(chunk_index));
                         lod_input.frame = frame_;
                         lod_input.distance = distance;
                         lod_input.world_scale =

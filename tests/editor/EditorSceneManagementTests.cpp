@@ -223,6 +223,7 @@ int main() {
         existing_scene,
         project.assets_root / "Scenes/Missing.scene"};
     editor_state.panel_layout = "[Docking][Data]\nDockSpace=42\n";
+    editor_state.ui_locale = "en";
     editor_state.scene_camera.position = {1.0f, 2.0f, 3.0f};
     editor_state.scene_camera.yaw_radians = 0.25f;
     editor_state.scene_camera.pitch_radians = -0.5f;
@@ -241,6 +242,7 @@ int main() {
             std::filesystem::absolute(existing_scene) &&
         editor_restored.state.recent_scenes.size() == 1 &&
         editor_restored.state.panel_layout == editor_state.panel_layout &&
+        editor_restored.state.ui_locale == "en" &&
         editor_restored.state.scene_camera.valid &&
         editor_restored.state.scene_camera.position[1] == 2.0f &&
         editor_restored.state.selected_game_object_uuid ==

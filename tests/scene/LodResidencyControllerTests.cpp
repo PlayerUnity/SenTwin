@@ -92,6 +92,29 @@ int main() {
         exact_result.draw_lod == 0 && exact_result.switched,
         "Large on-screen geometry remained stuck on a simplified LOD");
 
+    // Scene and Game can view the same Chunk at different distances. Their
+    // hysteresis histories must not overwrite each other between draws.
+    LodResidencyController two_views(policy);
+    auto scene_near = input(
+        make_lod_consumer_key(true, "shared", "mesh", 0), 0, 50.0f);
+    auto game_far = input(
+        make_lod_consumer_key(false, "shared", "mesh", 0), 0, 1500.0f);
+    passed &= require(
+        scene_near.consumer_key != game_far.consumer_key,
+        "Scene and Game generated the same Chunk LOD history key");
+    passed &= require(
+        two_views.select(scene_near).draw_lod == 0 &&
+        two_views.select(game_far).draw_lod == 2,
+        "Scene and Game did not initialize independent Chunk LODs");
+    for (uint64_t frame = 1; frame <= 20; ++frame) {
+        scene_near.frame = frame;
+        game_far.frame = frame;
+        passed &= require(
+            two_views.select(scene_near).draw_lod == 0 &&
+            two_views.select(game_far).draw_lod == 2,
+            "Scene and Game views changed each other's Chunk LOD");
+    }
+
     auto stable_low =
         controller.select(input("failure", 0, 1500.0f));
     auto failed_high_input = input("failure", 5, 50.0f);

@@ -210,6 +210,9 @@ EditorSessionLoadResult EditorSceneSession::load(
         }
         result.state.panel_layout =
             document.value("panel_layout", std::string{});
+        result.state.ui_locale = document.value("ui_locale", std::string{"zh"});
+        if (result.state.ui_locale != "en" && result.state.ui_locale != "zh")
+            result.state.ui_locale = "zh";
         if (document.contains("scene_camera")) {
             const auto& camera = document["scene_camera"];
             const auto position = camera.value(
@@ -259,6 +262,7 @@ bool EditorSceneSession::save(
         {"current_scene", to_assets_relative(context, state.current_scene)},
         {"recent_scenes", recent},
         {"panel_layout", state.panel_layout},
+        {"ui_locale", state.ui_locale == "en" ? "en" : "zh"},
         {"scene_camera", {
             {"position", state.scene_camera.position},
             {"yaw_radians", state.scene_camera.yaw_radians},

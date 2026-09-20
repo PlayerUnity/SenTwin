@@ -19,6 +19,7 @@ enum class ModelRuntimeReferenceClass : uint8_t {
     PendingUpload,
     RendererInFlight,
     CacheWarm,
+    Preview,
 };
 
 enum class ModelRuntimeResourceState : uint8_t {
@@ -40,6 +41,7 @@ struct ModelRuntimeResourceReferenceSnapshot {
     uint32_t pending_upload_references = 0;
     uint32_t renderer_in_flight_references = 0;
     uint32_t cache_warm_references = 0;
+    uint32_t preview_references = 0;
     ModelRuntimeResourceState state =
         ModelRuntimeResourceState::Unreferenced;
 

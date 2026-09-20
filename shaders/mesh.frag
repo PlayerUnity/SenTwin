@@ -9,6 +9,8 @@ layout(location = 5) in vec2 v_texcoord1;
 layout(location = 6) in vec3 v_world_position;
 layout(location = 0) out vec4 out_color;
 layout(set = 1, binding = 0) uniform sampler2D base_color_texture;
+layout(set = 0, binding = 1) uniform sampler2DShadow directional_shadow_map;
+layout(set = 0, binding = 2) uniform sampler2D directional_shadow_depth;
 layout(set = 1, binding = 1) uniform sampler2D normal_texture;
 layout(set = 1, binding = 2) uniform sampler2D metallic_texture;
 layout(set = 1, binding = 3) uniform sampler2D roughness_texture;
@@ -25,6 +27,10 @@ layout(binding = 0) uniform UniformBufferObject {
     mat4 projection;
     vec4 light_direction;
     vec4 light_color;
+    mat4 world_to_shadow;
+    vec4 shadow_light_direction;
+    vec4 shadow_parameters;
+    vec4 shadow_state;
 } ubo;
 
 layout(push_constant) uniform PushConstantObject {
@@ -42,6 +48,49 @@ vec2 texture_uv(int semantic) {
         ? v_texcoord1 : v_texcoord0;
     return (mat3(material_uv.transforms[semantic]) *
         vec3(source, 1.0)).xy;
+}
+
+float directional_shadow(vec3 world_position, vec3 world_normal,
+                         float n_dot_l) {
+    if (ubo.shadow_state.y < 0.5 || ubo.shadow_state.w < 0.5 ||
+        n_dot_l <= 0.0)
+        return 1.0;
+    // NormalBias is measured in world units. Grazing receivers receive more
+    // offset, while the clamp avoids extreme Peter Panning at parallel angles.
+    float normal_offset = ubo.shadow_parameters.z *
+        clamp(1.0 - n_dot_l, 0.0, 1.0);
+    vec4 coordinate = ubo.world_to_shadow *
+        vec4(world_position + world_normal * normal_offset, 1.0);
+    if (abs(coordinate.w) < 1e-7) return 1.0;
+    vec3 projected = coordinate.xyz / coordinate.w;
+    if (projected.x < 0.0 || projected.x > 1.0 ||
+        projected.y < 0.0 || projected.y > 1.0 ||
+        projected.z < 0.0 || projected.z > 1.0)
+        return 1.0;
+    // ShadowBias is normalized [0,1] shadow-depth, not a world-space offset.
+    float receiver_depth = projected.z - ubo.shadow_parameters.y;
+    float visibility = 0.0;
+    float texel = max(ubo.shadow_parameters.w, 0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 uv = projected.xy + vec2(x, y) * texel;
+            // Border samples are explicitly fully lit. This avoids depending
+            // on sampler border behavior in either comparison path.
+            if (uv.x < 0.0 || uv.x > 1.0 ||
+                uv.y < 0.0 || uv.y > 1.0) {
+                visibility += 1.0;
+            } else if (ubo.shadow_state.z >= 0.5) {
+                visibility += texture(directional_shadow_map,
+                    vec3(uv, receiver_depth));
+            } else {
+                float stored_depth = texture(directional_shadow_depth, uv).r;
+                visibility += receiver_depth <= stored_depth ? 1.0 : 0.0;
+            }
+        }
+    }
+    visibility /= 9.0;
+    return mix(1.0, visibility,
+        clamp(ubo.shadow_parameters.x, 0.0, 1.0));
 }
 
 void main() {
@@ -113,6 +162,7 @@ void main() {
     vec3 base_color = v_color * v_base_color.rgb * texture_color.rgb;
     vec3 light_dir = normalize(-ubo.light_direction.xyz);
     float n_dot_l = max(dot(normal, light_dir), 0.0);
+    float shadow = directional_shadow(v_world_position, normal, n_dot_l);
     float specular_power = mix(96.0, 2.0, roughness);
     float specular_term = pow(n_dot_l, specular_power);
     vec3 f0 = mix(vec3(0.04), base_color, metallic);
@@ -120,6 +170,6 @@ void main() {
     vec3 specular = f0 * specular_term * (1.0 - roughness * 0.5);
     vec3 ambient = base_color * 0.18 * occlusion;
     vec3 lit_color =
-        ambient + ubo.light_color.rgb * (diffuse + specular) + emissive;
+        ambient + shadow * ubo.light_color.rgb * (diffuse + specular) + emissive;
     out_color = vec4(lit_color, alpha_mode == 2 ? alpha : 1.0);
 }

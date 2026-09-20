@@ -80,6 +80,8 @@ public:
     uint64_t artifact_registry_generation() const;
     std::optional<std::filesystem::path> reference_source_path(
         const std::string& asset_uuid) const;
+    std::optional<std::string> model_artifact_uuid_for_source(
+        const std::filesystem::path& source_path) const;
     nexus::assets::CpuAssetCache& cpu_asset_cache();
     const nexus::core::ProjectContext& project_context() const {
         return project_context_;

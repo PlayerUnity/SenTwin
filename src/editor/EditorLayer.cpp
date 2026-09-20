@@ -1,5 +1,6 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "EditorLayer.h"
+#include "../core/Utf8Path.h"
 #include "EditorProjectLifecycle.h"
 #include "EditorShortcutRouting.h"
 #include "EditorSceneSession.h"
@@ -8,6 +9,9 @@
 #include "EditorInspectorModel.h"
 #include "ScenePickingPolicy.h"
 #include "EditorTheme.h"
+#include "EditorI18n.h"
+#include "preview/ProjectAssetPreviewProviders.h"
+#include "preview/TexturePreviewProvider.h"
 
 #include "../core/Log.h"
 #include "../scene/Scene.h"
@@ -301,6 +305,10 @@ void EditorLayer::set_contexts(
     const nexus::core::EditorRuntimeContext& editor_context,
     const nexus::core::ProjectContext& project_context,
     nexus::editor::EditorProjectLifecycle* project_lifecycle) {
+    asset_preview_session_.close();
+    asset_preview_gpu_consumer_ = {};
+    asset_preview_texture_resolver_ = {};
+    asset_preview_project_closing_ = false;
     if (play_identities_.play_session_active())
         play_identities_.abandon_runtime_session();
     play_mode_controller_.reset_for_lifecycle();
@@ -384,6 +392,10 @@ void EditorLayer::set_scene(
     reset_command_scope();
     if (requires_save_migration)
         record_external_scene_mutation("LegacySceneMigration");
+    const auto bound_scope=current_command_scope();
+    NEXUS_TRACE("Editor Scene bound PlayState={} ProjectUuid='{}' SceneIdentity='{}' SceneGeneration={} ScopeValid={}",
+        nexus::editor::EditorPlayModeController::state_name(play_mode_controller_.state()),
+        bound_scope.project_uuid,bound_scope.scene_identity,bound_scope.scene_generation,bound_scope.valid());
 }
 
 void EditorLayer::restore_editor_session(
@@ -450,7 +462,7 @@ const ModelInstance* EditorLayer::selected_model_instance() const {
 
 void EditorLayer::select_game_object(const GameObjectId& id) {
     selection_.select(id);
-    project_panel_.clear_selection();
+    project_panel_.show_game_object_inspector();
 }
 
 std::string EditorLayer::command_scene_id() const {
@@ -1253,7 +1265,7 @@ void EditorLayer::select_game_object_after_command(
         select_game_object(game_object_id);
     else {
         selection_.clear();
-        project_panel_.clear_selection();
+        project_panel_.show_game_object_inspector();
     }
 }
 
@@ -1334,7 +1346,7 @@ void EditorLayer::apply_delete_selection(
         }
     }
     validate_selection();
-    if (selection_.empty()) project_panel_.clear_selection();
+    if (selection_.empty()) project_panel_.show_game_object_inspector();
 }
 
 void EditorLayer::mark_delete_scene_modified() {
@@ -1440,7 +1452,7 @@ void EditorLayer::apply_duplicate_selection(
         selection_.select_model_node(
             *previous.model_node_object_id, previous.model_node_index);
     validate_selection();
-    if (selection_.empty()) project_panel_.clear_selection();
+    if (selection_.empty()) project_panel_.show_game_object_inspector();
 }
 
 void EditorLayer::mark_duplicate_scene_modified() {
@@ -1649,7 +1661,71 @@ void EditorLayer::set_status_metrics(
     status_metrics_ = metrics;
 }
 
+void EditorLayer::set_asset_preview_bridge(
+    EditorProjectPanel::AssetPreviewQuery query,
+    EditorProjectPanel::AssetPreviewTextureResolver texture_resolver,
+    std::uint64_t project_lifecycle_operation_token) {
+    // The query route is now application-owned; external integration may only
+    // provide renderer-owned Handle resolution, not bypass the service.
+    (void)query;
+    (void)project_lifecycle_operation_token;
+    asset_preview_texture_resolver_ = std::move(texture_resolver);
+    bind_asset_preview_session();
+}
+
+void EditorLayer::bind_asset_preview_session() {
+    project_panel_.set_asset_preview_bridge(
+        [this](nexus::editor::preview::AssetPreviewRequest request) {
+            if (asset_preview_project_closing_ || (project_lifecycle_ &&
+                project_lifecycle_->state() != nexus::editor::EditorProjectState::Loaded)) {
+                nexus::editor::preview::AssetPreviewQueryResult result;
+                result.state = nexus::editor::preview::AssetPreviewState::Cancelled;
+                return result;
+            }
+            return asset_preview_session_.query(std::move(request));
+        }, asset_preview_texture_resolver_, asset_preview_session_.token(),
+        [this](nexus::editor::preview::AssetPreviewRequest request) {
+            if (asset_preview_project_closing_ || !asset_preview_session_.service())
+                return nexus::editor::preview::AssetPreviewQueryResult{};
+            return asset_preview_session_.service()->peek_cached(request.key);
+        });
+}
+
+void EditorLayer::synchronize_asset_preview_session() {
+    const bool loaded = !asset_preview_project_closing_ && scene_ &&
+        !project_context_.project_uuid.empty() && (!project_lifecycle_ ||
+        project_lifecycle_->state() == nexus::editor::EditorProjectState::Loaded);
+    if (!loaded) {
+        if (asset_preview_session_.service()) {
+            asset_preview_session_.close();
+            bind_asset_preview_session();
+            NEXUS_TRACE("AssetPreview application session closed before project systems release");
+        }
+        return;
+    }
+    const auto token = project_lifecycle_ ? project_lifecycle_->operation_token() : 1;
+    if (!asset_preview_session_.service() ||
+        asset_preview_session_.project_uuid() != project_context_.project_uuid ||
+        asset_preview_session_.token() != token) {
+        asset_preview_session_.open(project_context_.project_uuid, token,
+            nexus::editor::preview::create_project_preview_registry(scene_->asset_manager()));
+        bind_asset_preview_session();
+        NEXUS_TRACE("AssetPreview application session opened Project='{}' Token={} Providers=Texture,Material,Model TextureGPU=Connected",
+            project_context_.project_uuid, token);
+    }
+    // Consume CPU results now, but submit GPU work after this frame's UI camera input.
+    asset_preview_session_.begin_frame();
+    if (asset_preview_session_.frame_count() % 120 == 0) {
+        const auto stats = asset_preview_session_.service()->stats();
+        NEXUS_TRACE("AssetPreview CacheHit={} CacheMiss={} CpuBytes={} GpuBytes={} Queued={} InFlight={} Evicted={} ReadyForGpu={}",
+            stats.preview_cache_hit, stats.preview_cache_miss, stats.preview_cpu_bytes,
+            stats.preview_gpu_bytes, stats.queued, stats.preview_in_flight,
+            stats.evicted_entries, stats.ready_for_gpu);
+    }
+}
+
 void EditorLayer::draw() {
+    synchronize_asset_preview_session();
     process_deferred_play_restore();
     ++command_history_trace_frame_;
     const auto history = command_stack_.statistics();
@@ -1676,6 +1752,8 @@ void EditorLayer::draw() {
     draw_hierarchy();
     draw_inspector();
     draw_project();
+    if(auto* service=asset_preview_session_.service();service && asset_preview_gpu_consumer_)
+        for(auto& result:service->take_ready_for_gpu(64))asset_preview_gpu_consumer_(std::move(result));
     draw_console();
     draw_project_diagnostics();
     task_history_.update(background_tasks());
@@ -1808,6 +1886,12 @@ uint64_t EditorLayer::scene_state_fingerprint() const {
                 object->component<DirectionalLightComponent>()) {
             combine_vec3(light->color());
             combine(light->intensity());
+            combine(light->cast_shadows());
+            combine(light->shadow_strength());
+            combine(light->shadow_bias());
+            combine(light->shadow_normal_bias());
+            combine(light->shadow_distance());
+            combine(light->shadow_resolution());
         }
     }
     return result;
@@ -1912,6 +1996,10 @@ bool EditorLayer::take_close_confirmed() {
 }
 
 void EditorLayer::begin_project_close() {
+    hide_inspector_asset_preview();
+    asset_preview_project_closing_ = true;
+    asset_preview_session_.close();
+    bind_asset_preview_session();
     if (play_mode_controller_.is_playing())
         (void)begin_stop_play_mode();
     if (play_mode_controller_.state() ==
@@ -1988,34 +2076,35 @@ void EditorLayer::process_scene_shortcuts() {
 }
 
 void EditorLayer::draw_main_menu_bar() {
+    namespace ui = nexus::editor::i18n;
     if (ImGui::BeginMainMenuBar()) {
-        if (ImGui::BeginMenu("File")) {
+        if (ImGui::BeginMenu(ui::text("File"))) {
             const bool authoring = authoring_edits_allowed();
-            if (ImGui::MenuItem("New Scene", "Ctrl+N", false, authoring)) {
+            if (ImGui::MenuItem(ui::text("New Scene"), "Ctrl+N", false, authoring)) {
                 request_new_scene();
             }
-            if (ImGui::MenuItem("Open Scene", "Ctrl+O", false, authoring)) {
+            if (ImGui::MenuItem(ui::text("Open Scene"), "Ctrl+O", false, authoring)) {
                 open_scene_dialog();
             }
-            if (ImGui::MenuItem("Save Scene", "Ctrl+S", false, authoring)) {
+            if (ImGui::MenuItem(ui::text("Save Scene"), "Ctrl+S", false, authoring)) {
                 save_current_scene();
             }
             if (ImGui::MenuItem(
-                    "Save Scene As...", "Ctrl+Shift+S", false, authoring)) {
+                    ui::text("Save Scene As..."), "Ctrl+Shift+S", false, authoring)) {
                 save_scene_as();
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("Exit")) {
+            if (ImGui::MenuItem(ui::text("Exit"))) {
                 if (request_close()) close_confirmed_ = true;
             }
             ImGui::EndMenu();
         }
 
-        if (ImGui::BeginMenu("Edit")) {
-            std::string undo_label = "Undo";
+        if (ImGui::BeginMenu(ui::text("Edit"))) {
+            std::string undo_label = ui::text("Undo");
             if (command_stack_.can_undo())
                 undo_label += " " + command_stack_.next_undo_name();
-            std::string redo_label = "Redo";
+            std::string redo_label = ui::text("Redo");
             if (command_stack_.can_redo())
                 redo_label += " " + command_stack_.next_redo_name();
             if (ImGui::MenuItem(
@@ -2036,7 +2125,7 @@ void EditorLayer::draw_main_menu_bar() {
             }
             ImGui::Separator();
             if (ImGui::MenuItem(
-                    "Duplicate", "Ctrl+D", false,
+                    ui::text("Duplicate"), "Ctrl+D", false,
                     authoring_edits_allowed() && scene_ != nullptr &&
                     !selection_.empty())) {
                 duplicate_selected_object();
@@ -2044,21 +2133,31 @@ void EditorLayer::draw_main_menu_bar() {
             ImGui::EndMenu();
         }
 
-        if (ImGui::BeginMenu("View")) {
-            ImGui::MenuItem("Viewport");
-            ImGui::MenuItem("Hierarchy");
-            ImGui::MenuItem("Inspector");
-            ImGui::MenuItem("Console");
+        if (ImGui::BeginMenu(ui::text("View"))) {
+            ImGui::MenuItem(ui::text("Viewport"));
+            ImGui::MenuItem(ui::text("Hierarchy"));
+            ImGui::MenuItem(ui::text("Inspector"));
+            ImGui::MenuItem(ui::text("Console"));
             ImGui::MenuItem(
-                "Background Tasks", nullptr, &background_tasks_open_);
+                ui::text("Background Tasks"), nullptr, &background_tasks_open_);
             ImGui::MenuItem(
-                "Project Diagnostics", nullptr,
+                ui::text("Project Diagnostics"), nullptr,
                 &project_diagnostics_open_);
             ImGui::Separator();
             ImGui::MenuItem(
-                "Hi-Z Occlusion",
+                ui::text("Hi-Z Occlusion"),
                 nullptr,
                 &hi_z_occlusion_enabled_);
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu(ui::text("Language"))) {
+            if (ImGui::MenuItem("简体中文", nullptr,
+                    ui::locale() == ui::Locale::ChineseSimplified))
+                ui::set_locale(ui::Locale::ChineseSimplified);
+            if (ImGui::MenuItem("English", nullptr,
+                    ui::locale() == ui::Locale::English))
+                ui::set_locale(ui::Locale::English);
             ImGui::EndMenu();
         }
 
@@ -2070,6 +2169,9 @@ std::vector<nexus::editor::EditorTaskViewModel>
 EditorLayer::background_tasks() const {
     std::vector<nexus::editor::EditorTaskViewModel> result =
         project_panel_.background_tasks();
+    if (asset_preview_session_.service())
+        if (auto task = asset_preview_session_.service()->task_view_model())
+            result.push_back(std::move(*task));
     result.insert(
         result.end(),
         runtime_background_tasks_.begin(),
@@ -2129,12 +2231,12 @@ void EditorLayer::setup_default_dock_layout(unsigned int dockspace_id) {
     ImGuiID right_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Right, 0.24f, nullptr, &center_id);
     ImGuiID bottom_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Down, 0.26f, nullptr, &center_id);
 
-    ImGui::DockBuilderDockWindow("Hierarchy", left_id);
-    ImGui::DockBuilderDockWindow("Inspector", right_id);
-    ImGui::DockBuilderDockWindow("Scene", center_id);
-    ImGui::DockBuilderDockWindow("Game", center_id);
-    ImGui::DockBuilderDockWindow("Project", bottom_id);
-    ImGui::DockBuilderDockWindow("Console", bottom_id);
+    ImGui::DockBuilderDockWindow(nexus::editor::i18n::window("Hierarchy"), left_id);
+    ImGui::DockBuilderDockWindow(nexus::editor::i18n::window("Inspector"), right_id);
+    ImGui::DockBuilderDockWindow(nexus::editor::i18n::window("Scene"), center_id);
+    ImGui::DockBuilderDockWindow(nexus::editor::i18n::window("Game"), center_id);
+    ImGui::DockBuilderDockWindow(nexus::editor::i18n::window("Project"), bottom_id);
+    ImGui::DockBuilderDockWindow(nexus::editor::i18n::window("Console"), bottom_id);
     ImGui::DockBuilderFinish(dockspace_id);
 }
 
@@ -2193,7 +2295,7 @@ void EditorLayer::draw_toolbar() {
     ImGui::PopStyleVar(4);
 
     std::string scene_label = scene_document_.path().empty()
-        ? "Untitled"
+        ? nexus::editor::i18n::text("Untitled")
         : scene_document_.path().stem().string();
     if (scene_modified()) scene_label += " *";
     ImGui::AlignTextToFramePadding();
@@ -2206,14 +2308,14 @@ void EditorLayer::draw_toolbar() {
         ImGui::GetStyle().ItemSpacing.x * 2.0f;
     ImGui::SameLine();
     ImGui::SetCursorPosX((ImGui::GetWindowSize().x - playback_width) * 0.5f);
-    if (draw_icon_button("##Play", EditorIcon::Play, play_mode_active_ && !play_mode_paused_, "Play")) {
+    if (draw_icon_button("##Play", EditorIcon::Play, play_mode_active_ && !play_mode_paused_, nexus::editor::i18n::text("Play"))) {
         if (!play_mode_active_)
             (void)enter_play_mode();
         else
             (void)begin_stop_play_mode();
     }
     ImGui::SameLine();
-    if (draw_icon_button("##Pause", EditorIcon::Pause, play_mode_paused_, "Pause")) {
+    if (draw_icon_button("##Pause", EditorIcon::Pause, play_mode_paused_, nexus::editor::i18n::text("Pause"))) {
         if (scene_ && play_mode_controller_.state() ==
                 nexus::editor::EditorPlayState::Playing) {
             if (scene_->pause_runtime() &&
@@ -2229,7 +2331,7 @@ void EditorLayer::draw_toolbar() {
         }
     }
     ImGui::SameLine();
-    if (draw_icon_button("##Step", EditorIcon::Step, false, "Step") &&
+    if (draw_icon_button("##Step", EditorIcon::Step, false, nexus::editor::i18n::text("Step")) &&
         scene_ && play_mode_controller_.state() ==
             nexus::editor::EditorPlayState::Paused) {
         constexpr float kFixedStepSeconds = 1.0f / 60.0f;
@@ -2505,7 +2607,7 @@ void EditorLayer::restore_play_selection(
             snapshot.model_node->node_index);
     }
     validate_selection();
-    if (selection_.empty()) project_panel_.clear_selection();
+    if (selection_.empty()) project_panel_.show_game_object_inspector();
 }
 
 void EditorLayer::process_deferred_play_restore() {
@@ -2612,7 +2714,7 @@ void EditorLayer::draw_viewport() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     scene_view_visible_ = false;
     scene_viewport_size_ = ImVec2(0.0f, 0.0f);
-    const bool scene_contents_visible = ImGui::Begin("Scene");
+    const bool scene_contents_visible = ImGui::Begin(nexus::editor::i18n::window("Scene"));
     ImGui::PopStyleVar();
     if (!scene_contents_visible) {
         ImGui::End();
@@ -2934,7 +3036,7 @@ EditorLayer::take_pending_model_drop() {
 void EditorLayer::draw_game_view() {
     game_view_visible_ = false;
     game_viewport_size_ = ImVec2(0.0f, 0.0f);
-    const bool game_contents_visible = ImGui::Begin("Game");
+    const bool game_contents_visible = ImGui::Begin(nexus::editor::i18n::window("Game"));
     if (!game_contents_visible) {
         ImGui::End();
         return;
@@ -3021,8 +3123,8 @@ void EditorLayer::draw_model_instance_node(
         flags);
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
         if (model_object != nullptr)
-            selection_.select_model_node(model_object->id(), node_index);
-        project_panel_.clear_selection();
+        selection_.select_model_node(model_object->id(), node_index);
+        project_panel_.show_game_object_inspector();
     }
     if (ImGui::IsItemHovered() && !node.meshes.empty()) {
         ImGui::SetTooltip(
@@ -3406,16 +3508,20 @@ void EditorLayer::draw_hierarchy() {
         inspector_name_before_.clear();
         inspector_name_changed_ = false;
     }
-    ImGui::Begin("Hierarchy");
+    ImGui::Begin(nexus::editor::i18n::window("Hierarchy"));
     ImGui::SetNextItemWidth(-150.0f);
     ImGui::InputTextWithHint(
-        "##HierarchySearch", "Search by name...",
+        "##HierarchySearch", nexus::editor::i18n::text("Search by name..."),
         hierarchy_search_buffer_.data(),
         hierarchy_search_buffer_.size());
     ImGui::SameLine();
     const char* component_filters[] = {
-        "All Components", "Transform", "Mesh Renderer", "Model",
-        "Camera", "Directional Light"};
+        nexus::editor::i18n::text("All Components"),
+        nexus::editor::i18n::text("Transform"),
+        nexus::editor::i18n::text("Mesh Renderer"),
+        nexus::editor::i18n::text("Model"),
+        nexus::editor::i18n::text("Camera"),
+        nexus::editor::i18n::text("Directional Light")};
     int component_filter =
         static_cast<int>(hierarchy_component_filter_);
     ImGui::SetNextItemWidth(142.0f);
@@ -3428,7 +3534,7 @@ void EditorLayer::draw_hierarchy() {
     ImGui::Separator();
 
     if (scene_ == nullptr) {
-        ImGui::TextDisabled("No scene loaded");
+        ImGui::TextDisabled("%s", nexus::editor::i18n::text("No scene loaded"));
         ImGui::End();
         return;
     }
@@ -3451,35 +3557,36 @@ void EditorLayer::draw_hierarchy() {
     }
     if (root_count == 0) {
         ImGui::TextDisabled(
-            hierarchy_filter_active_ ? "No matching GameObjects" :
-            "Scene is empty");
+            "%s", hierarchy_filter_active_
+                ? nexus::editor::i18n::text("No matching GameObjects")
+                : nexus::editor::i18n::text("Scene is empty"));
     }
     if (ImGui::BeginPopupContextWindow(
         "HierarchyContextMenu",
         ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-        if (ImGui::BeginMenu("Create")) {
-            if (ImGui::MenuItem("Empty GameObject")) {
+        if (ImGui::BeginMenu(nexus::editor::i18n::text("Create"))) {
+            if (ImGui::MenuItem(nexus::editor::i18n::text("Empty GameObject"))) {
                 create_game_object_from_snapshot(
                     scene_->make_game_object_snapshot(
                         GameObjectSnapshotKind::Empty,
                         selection_.primary_id()));
             }
-            if (ImGui::MenuItem("Cube")) {
+            if (ImGui::MenuItem(nexus::editor::i18n::text("Cube"))) {
                 create_primitive_object(PrimitiveMeshType::Cube);
             }
 
-            if (ImGui::MenuItem("Quad")) {
+            if (ImGui::MenuItem(nexus::editor::i18n::text("Quad"))) {
                 create_primitive_object(PrimitiveMeshType::Quad);
             }
 
-            if (ImGui::MenuItem("Camera")) {
+            if (ImGui::MenuItem(nexus::editor::i18n::text("Camera"))) {
                 create_game_object_from_snapshot(
                     scene_->make_game_object_snapshot(
                         GameObjectSnapshotKind::Camera,
                         selection_.primary_id()));
             }
 
-            if (ImGui::MenuItem("Directional Light")) {
+            if (ImGui::MenuItem(nexus::editor::i18n::text("Directional Light"))) {
                 create_game_object_from_snapshot(
                     scene_->make_game_object_snapshot(
                         GameObjectSnapshotKind::DirectionalLight,
@@ -3496,11 +3603,11 @@ void EditorLayer::draw_hierarchy() {
             selected->component<CameraComponent>() == nullptr &&
             selected->component<DirectionalLightComponent>() == nullptr;
 
-        if (ImGui::MenuItem("Duplicate", nullptr, false, has_selection)) {
+        if (ImGui::MenuItem(nexus::editor::i18n::text("Duplicate"), nullptr, false, has_selection)) {
             duplicate_selected_object();
         }
 
-        if (ImGui::MenuItem("Delete", nullptr, false, has_selection)) {
+        if (ImGui::MenuItem(nexus::editor::i18n::text("Delete"), nullptr, false, has_selection)) {
             delete_selected_object();
         }
 
@@ -3614,7 +3721,9 @@ bool EditorLayer::draw_component_header(
     ImGui::PushID(static_cast<int>(component_type));
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_AllowOverlap;
     if (default_open) flags |= ImGuiTreeNodeFlags_DefaultOpen;
-    const bool expanded = ImGui::CollapsingHeader(label, flags);
+    const std::string header_label =
+        std::string(nexus::editor::i18n::text(label)) + "###" + label;
+    const bool expanded = ImGui::CollapsingHeader(header_label.c_str(), flags);
     const float button_width = ImGui::CalcTextSize("...").x +
         ImGui::GetStyle().FramePadding.x * 2.0f;
     ImGui::SameLine(std::max(
@@ -3623,7 +3732,7 @@ bool EditorLayer::draw_component_header(
     if (ImGui::SmallButton("...")) ImGui::OpenPopup("ComponentTitleMenu");
     if (ImGui::BeginPopup("ComponentTitleMenu")) {
         const bool can_remove = removable.allowed();
-        if (ImGui::MenuItem("Remove Component", nullptr, false, can_remove)) {
+        if (ImGui::MenuItem(nexus::editor::i18n::text("Remove Component"), nullptr, false, can_remove)) {
             inspector_remove_component_request_ = component_type;
             ImGui::CloseCurrentPopup();
         }
@@ -3643,7 +3752,7 @@ bool EditorLayer::draw_component_header(
 void EditorLayer::draw_add_component_popup(GameObject& object) {
     ImGui::Spacing();
     ImGui::Separator();
-    if (ImGui::Button("Add Component", ImVec2(-1.0f, 0.0f))) {
+    if (ImGui::Button(nexus::editor::i18n::text("Add Component"), ImVec2(-1.0f, 0.0f))) {
         auto context = command_context();
         finish_active_edit_session_before_begin(context);
         inspector_component_search_.fill('\0');
@@ -3667,7 +3776,7 @@ void EditorLayer::draw_add_component_popup(GameObject& object) {
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     ImGui::SetNextItemWidth(EditorTheme::px(320.0f));
     ImGui::InputTextWithHint(
-        "##ComponentSearch", "Search components...",
+        "##ComponentSearch", nexus::editor::i18n::text("Search components..."),
         inspector_component_search_.data(), inspector_component_search_.size());
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         ImGui::CloseCurrentPopup();
@@ -3935,7 +4044,7 @@ void EditorLayer::draw_transform_component(
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Position");
+        ImGui::TextUnformatted(nexus::editor::i18n::text("Position"));
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::PushID("TransformPosition");
@@ -3960,7 +4069,7 @@ void EditorLayer::draw_transform_component(
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Rotation");
+        ImGui::TextUnformatted(nexus::editor::i18n::text("Rotation"));
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::PushID("TransformRotation");
@@ -3985,7 +4094,7 @@ void EditorLayer::draw_transform_component(
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Scale");
+        ImGui::TextUnformatted(nexus::editor::i18n::text("Scale"));
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::PushID("TransformScale");
@@ -4150,13 +4259,13 @@ void EditorLayer::draw_model_component(
         }
         ImGui::EndDragDropTarget();
     }
-    if (ImGui::Button("Select Model...")) {
+    if (ImGui::Button(nexus::editor::i18n::text("Select Model..."))) {
         auto context = command_context();
         finish_active_edit_session_before_begin(context);
         ImGui::OpenPopup("ModelAssetPicker");
     }
     ImGui::SameLine();
-    if (ImGui::Button("Clear Model")) {
+    if (ImGui::Button(nexus::editor::i18n::text("Clear Model"))) {
         const auto* slot = nexus::scene::find_asset_reference_slot(
             ComponentType::Model,
             nexus::scene::ComponentPropertyId::ModelReference, 0);
@@ -4328,13 +4437,13 @@ void EditorLayer::draw_mesh_renderer_component(
         ImGui::EndDragDropTarget();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Select Material...")) {
+    if (ImGui::Button(nexus::editor::i18n::text("Select Material..."))) {
         auto context = command_context();
         finish_active_edit_session_before_begin(context);
         ImGui::OpenPopup("MaterialAssetPicker");
     }
     ImGui::SameLine();
-    if (ImGui::Button("Clear Material")) {
+    if (ImGui::Button(nexus::editor::i18n::text("Clear Material"))) {
         const auto* slot = nexus::scene::find_asset_reference_slot(
             ComponentType::MeshRenderer,
             nexus::scene::ComponentPropertyId::MeshRendererMaterialReference,
@@ -4476,7 +4585,7 @@ void EditorLayer::draw_camera_component(
     const auto fov_before = nexus::scene::ComponentPropertyValue{
         data.field_of_view_degrees};
     const bool fov_edited = ImGui::DragFloat(
-        "FOV", &data.field_of_view_degrees, 0.1f, 1.0f, 179.0f);
+        nexus::editor::i18n::text("FOV"), &data.field_of_view_degrees, 0.1f, 1.0f, 179.0f);
     process_component_property_item(
         object, ComponentType::Camera,
         nexus::scene::ComponentPropertyId::CameraFieldOfViewDegrees,
@@ -4486,7 +4595,7 @@ void EditorLayer::draw_camera_component(
     const auto near_before = nexus::scene::ComponentPropertyValue{
         data.near_plane};
     const bool near_edited = ImGui::DragFloat(
-        "Near", &data.near_plane, 0.01f, 0.001f, 10.0f);
+        nexus::editor::i18n::text("Near"), &data.near_plane, 0.01f, 0.001f, 10.0f);
     process_component_property_item(
         object, ComponentType::Camera,
         nexus::scene::ComponentPropertyId::CameraNearPlane, near_before,
@@ -4494,7 +4603,7 @@ void EditorLayer::draw_camera_component(
     const auto far_before = nexus::scene::ComponentPropertyValue{
         data.far_plane};
     const bool far_edited = ImGui::DragFloat(
-        "Far", &data.far_plane, 10.0f, 10.0f, 1000000.0f);
+        nexus::editor::i18n::text("Far"), &data.far_plane, 10.0f, 10.0f, 1000000.0f);
     process_component_property_item(
         object, ComponentType::Camera,
         nexus::scene::ComponentPropertyId::CameraFarPlane, far_before,
@@ -4515,7 +4624,7 @@ void EditorLayer::draw_directional_light_component(
     float color[3] = {
         data.color.r, data.color.g, data.color.b};
     bool color_edited = false;
-    if (ImGui::ColorEdit3("Color", color)) {
+    if (ImGui::ColorEdit3(nexus::editor::i18n::text("Color"), color)) {
         data.color = glm::vec3(color[0], color[1], color[2]);
         color_edited = true;
     }
@@ -4527,13 +4636,64 @@ void EditorLayer::draw_directional_light_component(
     const auto intensity_before = nexus::scene::ComponentPropertyValue{
         data.intensity};
     const bool intensity_edited = ImGui::DragFloat(
-        "Intensity", &data.intensity, 0.05f, 0.0f, 100.0f);
+        nexus::editor::i18n::text("Intensity"), &data.intensity, 0.05f, 0.0f, 100.0f);
     process_component_property_item(
         object, ComponentType::DirectionalLight,
         nexus::scene::ComponentPropertyId::DirectionalLightIntensity,
         intensity_before,
         nexus::scene::ComponentPropertyValue{data.intensity},
         intensity_edited);
+
+    ImGui::SeparatorText(nexus::editor::i18n::text("Shadows"));
+    const auto cast_before = nexus::scene::ComponentPropertyValue{
+        data.cast_shadows};
+    const bool cast_edited = ImGui::Checkbox(
+        nexus::editor::i18n::text("Cast Shadows"), &data.cast_shadows);
+    process_component_property_item(
+        object, ComponentType::DirectionalLight,
+        nexus::scene::ComponentPropertyId::DirectionalLightCastShadows,
+        cast_before, nexus::scene::ComponentPropertyValue{data.cast_shadows},
+        cast_edited);
+
+    const auto draw_shadow_float = [&](const char* label,
+            nexus::scene::ComponentPropertyId property_id, float& value,
+            float speed, float minimum, float maximum) {
+        const auto before = nexus::scene::ComponentPropertyValue{value};
+        const bool edited = ImGui::DragFloat(
+            nexus::editor::i18n::text(label), &value, speed, minimum, maximum);
+        process_component_property_item(
+            object, ComponentType::DirectionalLight, property_id, before,
+            nexus::scene::ComponentPropertyValue{value}, edited);
+    };
+    draw_shadow_float("Shadow Strength",
+        nexus::scene::ComponentPropertyId::DirectionalLightShadowStrength,
+        data.shadow_strength, 0.01f, 0.0f, 1.0f);
+    draw_shadow_float("Shadow Bias",
+        nexus::scene::ComponentPropertyId::DirectionalLightShadowBias,
+        data.shadow_bias, 0.0001f, 0.0f, 0.1f);
+    draw_shadow_float("Shadow Normal Bias",
+        nexus::scene::ComponentPropertyId::DirectionalLightShadowNormalBias,
+        data.shadow_normal_bias, 0.001f, 0.0f, 1.0f);
+    draw_shadow_float("Shadow Distance",
+        nexus::scene::ComponentPropertyId::DirectionalLightShadowDistance,
+        data.shadow_distance, 1.0f, 0.1f, 100000.0f);
+
+    constexpr std::array<std::uint32_t, 3> shadow_resolutions{
+        1024, 2048, 4096};
+    int resolution_index = data.shadow_resolution == 1024 ? 0
+        : data.shadow_resolution == 4096 ? 2 : 1;
+    const auto resolution_before = nexus::scene::ComponentPropertyValue{
+        data.shadow_resolution};
+    const bool resolution_edited = ImGui::Combo(
+        nexus::editor::i18n::text("Shadow Resolution"), &resolution_index, "1024\0" "2048\0" "4096\0");
+    if (resolution_edited)
+        data.shadow_resolution = shadow_resolutions[resolution_index];
+    process_component_property_item(
+        object, ComponentType::DirectionalLight,
+        nexus::scene::ComponentPropertyId::DirectionalLightShadowResolution,
+        resolution_before,
+        nexus::scene::ComponentPropertyValue{data.shadow_resolution},
+        resolution_edited);
 }
 
 void EditorLayer::process_component_property_item(
@@ -4640,8 +4800,174 @@ void EditorLayer::process_component_property_item(
     inspector_component_property_object_id_ = {};
 }
 
+void EditorLayer::hide_inspector_asset_preview() {
+    // Suspend pending draws as well as future UI requests at this visibility boundary.
+    if(auto* service=asset_preview_session_.service();service && inspector_preview_binding_.key())
+        service->set_model_preview_visible(*inspector_preview_binding_.key(),false);
+    inspector_preview_binding_.clear();inspector_model_preview_dragging_=false;
+}
+bool EditorLayer::draw_asset_inspector_preview(
+    const std::filesystem::path& asset_path) {
+    if (asset_path != inspector_preview_asset_path_) {
+        hide_inspector_asset_preview();
+        inspector_preview_asset_path_ = asset_path;
+        ++inspector_preview_selection_generation_;
+        inspector_model_preview_yaw_ = 25.0f;
+        inspector_model_preview_pitch_ = 15.0f;
+        inspector_model_preview_zoom_ = 1.0f;
+        inspector_normal_map_readable_ = false;
+        inspector_model_preview_dragging_=false;
+    }
+
+    const bool material_path=asset_path.extension()==".mat" || asset_path.extension()==".nmat";
+    if(!ImGui::CollapsingHeader("Asset Preview",ImGuiTreeNodeFlags_DefaultOpen)) {
+        inspector_model_preview_dragging_=false;
+        hide_inspector_asset_preview();return !material_path;
+    }
+    const auto available = ImGui::GetContentRegionAvail();
+    const std::uint32_t preview_size=nexus::editor::preview::inspector_preview_size(available.x,available.y);
+    if(!preview_size || !ImGui::IsRectVisible(ImVec2(float(preview_size),float(preview_size)))) {
+        inspector_model_preview_dragging_=false;
+        hide_inspector_asset_preview();ImGui::TextDisabled("Preview hidden or size unavailable.");return !material_path;
+    }
+    auto request = project_panel_.selected_asset_preview_request(
+        preview_size, preview_size, inspector_preview_settings_generation_);
+    if (!request) {
+        hide_inspector_asset_preview();ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Warning),"Missing or unavailable asset preview");
+        ImGui::TextWrapped("%s",nexus::core::path_to_utf8(asset_path.filename()).c_str());
+        ImGui::BeginChild("##AssetPreviewPlaceholder",ImVec2(float(preview_size),float(preview_size)),true);
+        ImGui::TextDisabled("No preview available");ImGui::EndChild();return true;
+    }
+
+    const auto type = request->key.preview_type;
+    const bool material =
+        type == nexus::editor::preview::AssetPreviewType::Material;
+    const bool model = type == nexus::editor::preview::AssetPreviewType::Model;
+    const bool texture =
+        type == nexus::editor::preview::AssetPreviewType::Texture;
+    if (!material && !model && !texture) return false;
+    if(material) ImGui::TextDisabled("CPU sphere approximation; may differ from Scene shading.");
+
+    ImGui::Text("%s: %s",
+        nexus::editor::preview::asset_preview_type_name(type),
+        nexus::core::path_to_utf8(asset_path.filename()).c_str());
+    ImGui::TextDisabled("UUID: %s", request->key.asset_uuid.c_str());
+    ImGui::Separator();
+
+    request->realtime=model;
+    if(model)request->model_camera={true,inspector_model_preview_yaw_,inspector_model_preview_pitch_,inspector_model_preview_zoom_};
+    const auto current_key=request->key;
+    auto interactive_request=*request;
+    if(inspector_preview_binding_.key() && *inspector_preview_binding_.key()!=current_key)hide_inspector_asset_preview();
+    inspector_preview_binding_.select(current_key);
+    const auto query = project_panel_.query_asset_preview(std::move(*request));
+    std::uint64_t texture_id = 0;
+    if (query && inspector_preview_binding_.accepts(current_key) && query->handle.valid() &&
+        (query->state==nexus::editor::preview::AssetPreviewState::Ready || query->showing_stale_preview) && !query->error.failed())
+        texture_id = project_panel_.resolve_asset_preview_texture(query->handle);
+
+    const ImVec2 image_size{
+        static_cast<float>(preview_size), static_cast<float>(preview_size)};
+    if (preview_size == 0) {
+        ImGui::TextDisabled("Preview hidden: Inspector is too narrow.");
+    } else if (texture_id != 0) {
+        const auto fit=nexus::editor::preview::fit_texture_preview_thumbnail(query->gpu_publication.width,query->gpu_publication.height,float(preview_size));
+        ImGui::Image(static_cast<ImTextureID>(texture_id), ImVec2(fit.first,fit.second));
+        if(model) {
+            const bool hovered=ImGui::IsItemHovered();
+            auto& io=ImGui::GetIO();
+            if(hovered)ImGui::SetKeyOwner(ImGuiKey_MouseWheelY,ImGui::GetID("##ModelOrbitInput"));
+            if(hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))inspector_model_preview_dragging_=true;
+            if(!ImGui::IsMouseDown(ImGuiMouseButton_Left))inspector_model_preview_dragging_=false;
+            if(hovered && inspector_model_preview_dragging_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                inspector_model_preview_yaw_=std::fmod(inspector_model_preview_yaw_+io.MouseDelta.x*.5f,360.f);
+                inspector_model_preview_pitch_=std::clamp(inspector_model_preview_pitch_-io.MouseDelta.y*.5f,-85.f,85.f);
+            }
+            if(hovered && io.MouseWheel!=0)inspector_model_preview_zoom_=std::clamp(
+                inspector_model_preview_zoom_*std::exp(-io.MouseWheel*.15f),.35f,4.f);
+            const nexus::editor::preview::ModelPreviewCameraSettings camera{
+                true,inspector_model_preview_yaw_,inspector_model_preview_pitch_,inspector_model_preview_zoom_};
+            if(camera!=interactive_request.model_camera) {
+                interactive_request.model_camera=camera;
+                project_panel_.query_asset_preview(std::move(interactive_request));
+            }
+        }
+    } else {
+        ImGui::BeginChild("##AssetPreviewPlaceholder", image_size, true);
+        const char* status = query
+            ? nexus::editor::preview::asset_preview_state_name(query->state)
+            : "Unavailable";
+        if (query && query->error.failed()) {
+            ImGui::TextColored(
+                EditorTheme::color(EditorTheme::ColorToken::Warning),
+                "Preview failed");
+            ImGui::TextWrapped("%s", query->error.user_message.c_str());
+        } else {
+            ImGui::TextDisabled("%s preview: %s",
+                nexus::editor::preview::asset_preview_type_name(type), status);
+        }
+        ImGui::EndChild();
+    }
+
+    if (texture) {
+        ImGui::TextDisabled(
+            "Dimensions, mip count, format and color space are loaded "
+            "asynchronously with the preview.");
+    } else if (model) {
+        ImGui::TextDisabled("Drag to orbit; wheel to zoom (lowest complete LOD)");
+        if(ImGui::Button(nexus::editor::i18n::text("Reset View"))) {
+            inspector_model_preview_yaw_=25.f;inspector_model_preview_pitch_=15.f;inspector_model_preview_zoom_=1.f;
+            inspector_model_preview_dragging_=false;
+        }
+        const auto payload = query
+            ? std::dynamic_pointer_cast<const
+                  nexus::editor::preview::ModelPreviewPayload>(
+                  query->metadata_payload)
+            : nullptr;
+        if (payload) {
+            ImGui::SeparatorText("Model Statistics");
+            ImGui::Text("Nodes: %u", payload->node_count);
+            ImGui::Text("Meshes: %u", payload->mesh_count);
+            ImGui::Text("Materials: %u", payload->material_count);
+            ImGui::Text("Chunks: %u", payload->chunk_count);
+            ImGui::Text("LODs: %u", payload->lod_count);
+            ImGui::Text("Meshlets: %u", payload->meshlet_count);
+        } else {
+            ImGui::TextDisabled("Model statistics are preparing asynchronously.");
+        }
+    }
+
+    // Material keeps its existing editable property drawer below the preview.
+    // Texture and Model previews never touch Scene history or revision state.
+    return !material;
+}
+
 void EditorLayer::draw_inspector() {
-    ImGui::Begin("Inspector");
+    const bool inspector_visible = ImGui::Begin(nexus::editor::i18n::window("Inspector"));
+    if (!inspector_visible) {
+        inspector_model_preview_dragging_=false;
+        hide_inspector_asset_preview();
+        ImGui::End();
+        return;
+    }
+
+    const bool asset_inspector = project_panel_.inspector_source() == InspectorSelectionSource::ProjectAsset;
+    const std::filesystem::path selected_asset = asset_inspector
+        ? (project_panel_.selected_asset_path().empty() ? project_panel_.missing_selected_asset_path() : project_panel_.selected_asset_path())
+        : std::filesystem::path{};
+    if(selected_asset.empty())hide_inspector_asset_preview();
+    if (!selected_asset.empty() &&
+        draw_asset_inspector_preview(selected_asset)) {
+        ImGui::End();
+        return;
+    }
+    if (asset_inspector && (!project_panel_.selected_material_asset() || !authoring_edits_allowed())) {
+        ImGui::TextUnformatted(nexus::editor::i18n::text("Project Asset"));
+        ImGui::TextDisabled("Path: %s", selected_asset.string().c_str());
+        ImGui::TextDisabled("No editable asset drawer available.");
+        ImGui::End();
+        return;
+    }
 
     if (!authoring_edits_allowed()) {
         ImGui::TextDisabled("Play Mode: persistent Inspector editing is locked");
@@ -4655,7 +4981,7 @@ void EditorLayer::draw_inspector() {
         return;
     }
 
-    if (MaterialAsset* material_asset = project_panel_.selected_material_asset()) {
+    if (MaterialAsset* material_asset = asset_inspector ? project_panel_.selected_material_asset() : nullptr) {
         ImGui::Text("Material: %s", material_asset->name.c_str());
         ImGui::Separator();
         ImGui::TextDisabled("UUID: %s", material_asset->handle.uuid.c_str());
@@ -4725,7 +5051,7 @@ void EditorLayer::draw_inspector() {
     validate_selection();
     GameObject* component_object = selected_game_object();
     if (component_object == nullptr) {
-        ImGui::TextUnformatted("No GameObject selected");
+        ImGui::TextUnformatted(nexus::editor::i18n::text("No GameObject selected"));
         ImGui::End();
         return;
     }
@@ -5263,7 +5589,7 @@ void EditorLayer::select_scene_object_at(const ImVec2& mouse_position) {
         selection_.select_model_node(
             closest_selection.game_object_id,
             closest_selection.model_node_index);
-        project_panel_.clear_selection();
+        project_panel_.show_game_object_inspector();
     } else if (closest_selection.valid()) {
         select_game_object(closest_selection.game_object_id);
     }
@@ -5421,8 +5747,46 @@ void EditorLayer::draw_view_gizmo() {
 
 void EditorLayer::draw_project() {
     const bool refreshed = project_panel_.draw();
+    if(refreshed && scene_ && asset_preview_session_.service())
+        asset_preview_session_.replace_registry(nexus::editor::preview::create_project_preview_registry(scene_->asset_manager()));
     for (const ProjectAssetEvent& event :
          project_panel_.take_processed_asset_events()) {
+        if (scene_ && asset_preview_session_.service()) {
+            // Refresh UUID->path value snapshots, never worker-held Registry
+            // pointers. Move/rename preserves cache identity and Ready handles.
+            asset_preview_session_.replace_registry(
+                nexus::editor::preview::create_project_preview_registry(
+                    scene_->asset_manager()));
+            // Model file events carry Source UUIDs, not the Model Artifact UUID
+            // used by preview cache keys. Resolve ownership from value records,
+            // including tombstones, so deletion also expires pending GPU work.
+            using PreviewReason=nexus::editor::preview::AssetPreviewInvalidationReason;
+            const auto path_reason=event.type==ProjectAssetEventType::Moved ? PreviewReason::Moved :
+                (event.type==ProjectAssetEventType::Deleted || event.type==ProjectAssetEventType::DeleteCompleted) ? PreviewReason::Deleted : PreviewReason::Modified;
+            asset_preview_session_.service()->invalidate_resolved_path(project_context_.project_uuid,event.path,path_reason);
+            const auto model_reason=event.type==ProjectAssetEventType::Moved?PreviewReason::Moved:
+                event.type==ProjectAssetEventType::Deleted || event.type==ProjectAssetEventType::DeleteCompleted?
+                PreviewReason::Deleted:PreviewReason::Modified;
+            for(const auto& [uuid,artifact]:scene_->asset_manager().persistent_artifact_registry().entries()) {
+                const auto source=artifact.source_path.is_absolute()?artifact.source_path:
+                    project_context_.assets_root/artifact.source_path;
+                if(artifact.type==nexus::assets::AssetType::Model &&
+                    ((!event.guid_hint.empty() && artifact.source_uuid==event.guid_hint) ||
+                     source.lexically_normal()==event.path.lexically_normal() ||
+                     (!event.destination.empty() && source.lexically_normal()==event.destination.lexically_normal())))
+                    asset_preview_session_.service()->invalidate_asset(project_context_.project_uuid,uuid,model_reason);
+            }
+            if (!event.guid_hint.empty()) {
+                using Reason = nexus::editor::preview::AssetPreviewInvalidationReason;
+                const auto reason = event.type == ProjectAssetEventType::Moved
+                    ? Reason::Moved
+                    : event.type == ProjectAssetEventType::Deleted ||
+                      event.type == ProjectAssetEventType::DeleteCompleted
+                        ? Reason::Deleted : Reason::Modified;
+                asset_preview_session_.service()->invalidate_asset(
+                    project_context_.project_uuid, event.guid_hint, reason);
+            }
+        }
         handle_project_scene_event(event);
     }
     if (project_panel_.take_scene_create_request()) {
@@ -5478,7 +5842,7 @@ void EditorLayer::draw_project() {
 
 void EditorLayer::draw_project_diagnostics() {
     if (!project_diagnostics_open_) return;
-    if (!ImGui::Begin("Project Diagnostics", &project_diagnostics_open_)) {
+    if (!ImGui::Begin(nexus::editor::i18n::window("Project Diagnostics"), &project_diagnostics_open_)) {
         ImGui::End();
         return;
     }
@@ -5894,21 +6258,21 @@ void EditorLayer::draw_unsaved_scene_dialog() {
         scene_document_.path().empty()
             ? "Untitled"
             : scene_document_.path().stem().string().c_str());
-    ImGui::TextUnformatted("Save changes before continuing?");
+    ImGui::TextUnformatted(nexus::editor::i18n::text("Save changes before continuing?"));
     ImGui::Separator();
-    if (ImGui::Button("Save")) {
+    if (ImGui::Button(nexus::editor::i18n::text("Save"))) {
         if (save_current_scene()) {
             ImGui::CloseCurrentPopup();
             continue_pending_scene_action();
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Don't Save")) {
+    if (ImGui::Button(nexus::editor::i18n::text("Don't Save"))) {
         ImGui::CloseCurrentPopup();
         continue_pending_scene_action();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel")) {
+    if (ImGui::Button(nexus::editor::i18n::text("Cancel"))) {
         const bool cancelling_project_close =
             pending_scene_action_ == PendingSceneAction::Close;
         pending_scene_action_ = PendingSceneAction::None;

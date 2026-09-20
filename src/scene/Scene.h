@@ -226,6 +226,9 @@ public:
     uint64_t content_generation() const { return content_generation_; }
     uint64_t camera_generation() const { return camera_generation_; }
     uint64_t lighting_generation() const { return lighting_generation_; }
+    uint64_t shadow_settings_generation() const {
+        return shadow_settings_generation_;
+    }
     uint64_t mesh_renderer_generation() const {
         return mesh_renderer_generation_;
     }
@@ -332,6 +335,7 @@ private:
     uint64_t content_generation_ = 1;
     uint64_t camera_generation_ = 1;
     uint64_t lighting_generation_ = 1;
+    uint64_t shadow_settings_generation_ = 1;
     uint64_t mesh_renderer_generation_ = 1;
     uint64_t material_binding_generation_ = 1;
     uint64_t lifetime_generation_ = 1;

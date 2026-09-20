@@ -108,6 +108,12 @@ public:
     const std::string& name() const { return name_; }
     uint32_t vertex_count() const { return vertex_count_; }
     uint32_t index_count() const { return index_count_; }
+    VkBuffer vertex_buffer() const { return vertex_buffer_.handle(); }
+    VkBuffer index_buffer() const { return index_buffer_.handle(); }
+    bool indexed_binding_ready() const {
+        return vertex_buffer_.valid() && index_buffer_.valid() &&
+            index_count_ != 0;
+    }
     uint32_t texcoord_set_count() const {
         return texcoord_set_count_;
     }

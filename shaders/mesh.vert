@@ -29,6 +29,10 @@ layout(binding = 0) uniform UniformBufferObject {
     mat4 projection;
     vec4 light_direction;
     vec4 light_color;
+    mat4 world_to_shadow;
+    vec4 shadow_light_direction;
+    vec4 shadow_parameters;
+    vec4 shadow_state;
 } ubo;
 
 layout(push_constant) uniform PushConstantObject {

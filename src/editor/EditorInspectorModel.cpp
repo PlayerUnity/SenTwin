@@ -39,7 +39,10 @@ bool apply_camera_drawer_data(
 
 DirectionalLightDrawerData directional_light_drawer_data(
     const DirectionalLightComponent& component) {
-    return {component.color(), component.intensity()};
+    return {component.color(), component.intensity(), component.cast_shadows(),
+        component.shadow_strength(), component.shadow_bias(),
+        component.shadow_normal_bias(), component.shadow_distance(),
+        component.shadow_resolution()};
 }
 
 bool apply_directional_light_drawer_data(
@@ -49,12 +52,24 @@ bool apply_directional_light_drawer_data(
         directional_light_drawer_data(component);
     component.set_color(data.color);
     component.set_intensity(data.intensity);
+    component.set_cast_shadows(data.cast_shadows);
+    component.set_shadow_strength(data.shadow_strength);
+    component.set_shadow_bias(data.shadow_bias);
+    component.set_shadow_normal_bias(data.shadow_normal_bias);
+    component.set_shadow_distance(data.shadow_distance);
+    component.set_shadow_resolution(data.shadow_resolution);
     const DirectionalLightDrawerData after =
         directional_light_drawer_data(component);
     return glm::any(glm::greaterThan(
                glm::abs(before.color - after.color),
                glm::vec3(kEpsilon))) ||
-        different(before.intensity, after.intensity);
+        different(before.intensity, after.intensity) ||
+        before.cast_shadows != after.cast_shadows ||
+        different(before.shadow_strength, after.shadow_strength) ||
+        different(before.shadow_bias, after.shadow_bias) ||
+        different(before.shadow_normal_bias, after.shadow_normal_bias) ||
+        different(before.shadow_distance, after.shadow_distance) ||
+        before.shadow_resolution != after.shadow_resolution;
 }
 
 InspectorAssetState inspector_asset_state(

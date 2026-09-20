@@ -18,6 +18,9 @@ void ModelRuntimeResourceReferenceTracker::increment(
     case ModelRuntimeReferenceClass::CacheWarm:
         ++snapshot.cache_warm_references;
         break;
+    case ModelRuntimeReferenceClass::Preview:
+        ++snapshot.preview_references;
+        break;
     }
     refresh_state(snapshot);
 }
@@ -39,6 +42,9 @@ void ModelRuntimeResourceReferenceTracker::decrement(
     case ModelRuntimeReferenceClass::CacheWarm:
         count = &snapshot.cache_warm_references;
         break;
+    case ModelRuntimeReferenceClass::Preview:
+        count = &snapshot.preview_references;
+        break;
     }
     if (count && *count > 0) --(*count);
     refresh_state(snapshot);
@@ -46,7 +52,7 @@ void ModelRuntimeResourceReferenceTracker::decrement(
 
 void ModelRuntimeResourceReferenceTracker::refresh_state(
     ModelRuntimeResourceReferenceSnapshot& snapshot) {
-    snapshot.state = snapshot.runtime_reference_count() == 0
+    snapshot.state = snapshot.runtime_reference_count() == 0 && snapshot.preview_references == 0
         ? ModelRuntimeResourceState::Unreferenced
         : ModelRuntimeResourceState::Referenced;
 }

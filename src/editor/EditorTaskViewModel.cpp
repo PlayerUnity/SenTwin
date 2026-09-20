@@ -17,6 +17,7 @@ const char* editor_task_type_name(EditorTaskType type) {
     case EditorTaskType::RuntimeResourceCleanup:
         return "Runtime Resource Cleanup";
     case EditorTaskType::EditorShutdown: return "Editor Shutdown";
+    case EditorTaskType::AssetPreview: return "Asset Preview";
     }
     return "Unknown";
 }

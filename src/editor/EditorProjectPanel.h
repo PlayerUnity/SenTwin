@@ -3,13 +3,19 @@
 #include "ModelImportJob.h"
 #include "ModelDeleteJob.h"
 #include "ProjectDirectoryCache.h"
+#include "ProjectPanelState.h"
+#include "ProjectDirectoryDisplayList.h"
+#include "ProjectAssetInteractionController.h"
+#include "AssetGridLayout.h"
 #include "ProjectAssetEventQueue.h"
 #include "EditorTaskViewModel.h"
+#include "preview/AssetPreviewTypes.h"
 #include "../assets/MaterialAsset.h"
 #include "../assets/import/ModelAssetDeletionService.h"
 #include "../core/ProjectContext.h"
 
 #include <filesystem>
+#include <functional>
 #include <array>
 #include <chrono>
 #include <optional>
@@ -31,16 +37,47 @@ enum class ModelDeleteUiState : uint8_t {
 
 class EditorProjectPanel {
 public:
+    struct AssetPreviewUiStats {
+        std::uint64_t visible_asset_count = 0;
+        std::uint64_t preview_requested = 0;
+        std::uint64_t preview_cache_hit = 0;
+        std::uint64_t preview_ready = 0;
+        std::uint64_t preview_failed = 0;
+    };
+    using AssetPreviewQuery = std::function<
+        nexus::editor::preview::AssetPreviewQueryResult(
+            nexus::editor::preview::AssetPreviewRequest)>;
+    using AssetPreviewTextureResolver = std::function<std::uint64_t(
+        nexus::editor::preview::AssetPreviewHandle)>;
+
     static constexpr const char* kMaterialDragPayload = "NEXUS_MATERIAL_PATH";
     static constexpr const char* kModelDragPayload = "NEXUS_MODEL_PATH";
     static constexpr const char* kProjectAssetDragPayload =
         "NEXUS_PROJECT_ASSET_PATH";
 
     void set_asset_manager(AssetManager* asset_manager);
+    void set_asset_preview_bridge(
+        AssetPreviewQuery query,
+        AssetPreviewTextureResolver texture_resolver,
+        std::uint64_t project_lifecycle_operation_token, AssetPreviewQuery cached_query = {});
+    const AssetPreviewUiStats& asset_preview_ui_stats() const {
+        return asset_preview_ui_stats_;
+    }
     void set_project_context(const nexus::core::ProjectContext& context);
     bool draw();
     MaterialAsset* selected_material_asset();
     const std::filesystem::path& selected_asset_path() const;
+    const std::filesystem::path& missing_selected_asset_path() const { return missing_selected_asset_path_; }
+    std::optional<nexus::editor::preview::AssetPreviewRequest>
+        selected_asset_preview_request(
+            std::uint32_t width,
+            std::uint32_t height,
+            std::uint64_t preview_settings_generation) const;
+    std::optional<nexus::editor::preview::AssetPreviewQueryResult>
+        query_asset_preview(
+            nexus::editor::preview::AssetPreviewRequest request) const;
+    std::uint64_t resolve_asset_preview_texture(
+        nexus::editor::preview::AssetPreviewHandle handle) const;
     bool save_selected_material(std::string* error = nullptr);
     bool rename_selected_material_file(std::string* error = nullptr);
     bool load_material(
@@ -58,6 +95,10 @@ public:
     std::optional<std::filesystem::path> take_scene_open_request();
     bool take_scene_create_request();
     void clear_selection();
+    void show_game_object_inspector() { state_.inspector_source = InspectorSelectionSource::GameObject; }
+    InspectorSelectionSource inspector_source() const { return state_.inspector_source; }
+    const ProjectPanelState& panel_state() const { return state_; }
+    const AssetGridLayout& asset_grid_layout() const { return asset_grid_layout_; }
     void notify_asset_created(const std::filesystem::path& path);
     bool submit_asset_event(ProjectAssetEvent event);
     std::vector<ProjectAssetEvent> take_processed_asset_events();
@@ -97,17 +138,43 @@ private:
     void finish_model_delete(ModelDeleteJobResult result);
     bool process_asset_events();
     void clean_unused_artifacts();
-    void select_material(const std::filesystem::path& path);
+    void select_material(const std::filesystem::path& path, bool additive = false, bool update_selection = true);
     void reload_selected_material();
     void invalidate_directory_cache(const std::filesystem::path& directory);
     void draw_directory_tree(const std::filesystem::path& path);
-    void draw_entry(const ProjectDirectoryCache::Entry& entry);
+    void draw_asset_grid();
+    void record_asset_selection(const std::filesystem::path& path, bool additive = false);
+    void draw_entry(const ProjectDirectoryDisplayEntry& entry,
+        std::span<const ProjectDirectoryDisplayEntry> entries);
+    void synchronize_asset_selection(std::span<const ProjectDirectoryDisplayEntry> entries);
+    void remove_deleted_asset_selection(const std::filesystem::path& path);
+    void refresh_asset_selection_identity(const std::filesystem::path& path);
+    std::optional<nexus::editor::preview::AssetPreviewQueryResult>
+        query_visible_texture_preview(
+            const std::filesystem::path& path,
+            bool visible);
+    std::optional<nexus::editor::preview::AssetPreviewRequest>
+        build_asset_preview_request(
+            const std::filesystem::path& path,
+            std::uint32_t width,
+            std::uint32_t height,
+            std::uint64_t preview_settings_generation) const;
 
 private:
     nexus::core::ProjectContext project_context_{};
     nexus::assets::MeshImportSettings import_settings_{};
     std::filesystem::path root_path_;
-    std::filesystem::path selected_asset_path_;
+    ProjectPanelState state_;
+    std::filesystem::path missing_selected_asset_path_;
+    ProjectAssetInteractionController asset_interactions_;
+    ProjectDirectoryDisplayList display_list_;
+    AssetGridLayout asset_grid_layout_;
+    std::size_t grid_total_asset_count_ = 0, grid_visible_cell_count_ = 0;
+    double grid_build_ms_ = 0;
+    std::map<std::string, ProjectAssetIdentity> selected_asset_identities_by_path_;
+    float directory_tree_width_ = 200.f;
+    // Resolved display path, not the selection identity. UUID selection survives moves.
+    mutable std::filesystem::path selected_asset_path_;
     std::optional<MaterialAsset> selected_material_;
     AssetManager* asset_manager_ = nullptr;
     bool project_closing_ = false;
@@ -122,7 +189,11 @@ private:
     std::string pending_delete_source_uuid_;
     std::string pending_delete_model_uuid_;
     std::filesystem::path rename_candidate_path_;
+    std::optional<ProjectAssetIdentity> rename_identity_;
+    bool rename_focus_requested_ = false;
+    int rename_begin_frame_ = -1, rename_last_draw_frame_ = -1;
     std::filesystem::path pending_rename_destination_;
+    std::filesystem::path pending_rename_source_;
     std::array<char, 256> rename_buffer_{};
     std::vector<std::string> deleted_model_uuids_;
     std::optional<std::filesystem::path> pending_scene_open_;
@@ -154,4 +225,11 @@ private:
     std::chrono::steady_clock::time_point registry_refresh_started_at_{};
     unsigned delete_ui_settle_frames_ = 0;
     bool initialized_ = false;
+    AssetPreviewQuery asset_preview_query_;
+    AssetPreviewQuery asset_preview_cached_query_;
+    AssetPreviewTextureResolver asset_preview_texture_resolver_;
+    std::uint64_t preview_project_lifecycle_token_ = 0;
+    std::uint64_t preview_frame_ = 0;
+    AssetPreviewUiStats asset_preview_ui_stats_{};
+    std::map<std::string, std::string> texture_chain_trace_signatures_;
 };

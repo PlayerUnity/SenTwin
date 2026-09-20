@@ -12,6 +12,12 @@ void require(bool value, const char* message) {
 }
 
 int main() {
+    const auto source_assets = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets/editor";
+    for (const auto* name : {"Inter-Regular.otf", "Inter-Medium.otf", "Inter-OFL.txt"})
+        require(std::filesystem::is_regular_file(source_assets / "fonts" / name),
+            "Editor font/notice source resource missing");
+    require(std::filesystem::is_regular_file(source_assets / "icons/asset-preview/README.md"),
+        "icon provenance resource missing");
     const auto root = std::filesystem::temp_directory_path() /
         std::filesystem::path(u8"Nexus\u4e0a\u4e0b\u6587\u6d4b\u8bd5");
     std::filesystem::remove_all(root);
@@ -38,6 +44,12 @@ int main() {
     std::ofstream(root / "Editor/shaders/mesh.vert.spv").put('\0');
     require(editor.font_root == root / "Editor/assets/editor/fonts",
             "font root must be installation relative");
+    require(editor.asset_icon_path(nexus::core::EditorAssetIcon::Folder) ==
+        editor.icon_root / "asset-preview/folder.png", "icon must be installation relative");
+    require(nexus::core::editor_asset_icon_for_extension(".nmat") ==
+        nexus::core::EditorAssetIcon::Material, "material icon mapping");
+    require(nexus::core::editor_asset_icon(nexus::core::EditorAssetIcon::Loading).placeholder ==
+        "Loading", "missing artwork must have a text fallback");
     require(editor.icon_root == root / "Editor/assets/editor/icons" &&
             editor.theme_resource_root ==
                 root / "Editor/assets/editor/themes" &&

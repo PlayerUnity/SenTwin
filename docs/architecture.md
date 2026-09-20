@@ -1,5 +1,31 @@
 # Nexus Engine 架构说明
 
+## 2026-09-17 Project Model 缩略图闭环
+
+ModelPreviewSource 后台有界读取容器索引、最低完整 LOD 索引和实际引用顶点，
+不读取 Meshlet 数组或请求全部 LOD0。应用服务将 Model Payload 交给独立离屏
+渲染器，复用现有图形提交及 Frame Fence；Render Ticket 保存请求 Generation
+和服务 Session，完成且身份有效才注册 ImGui 纹理并 publish_ready。
+Project 可见树形行使用真实 GPU Handle。Preview 引用独立于 Instance 和
+Active Model Demand，最后 UI GPU 使用完成后才释放。删除、Reimport 和项目
+切换拒绝旧结果，退休不增加逐预览 Fence、同步等待或 Scene Modified。
+
+## 2026-09-16 Material 预览发布
+
+MaterialPreviewProvider 在现有服务后台生成固定球体 RGBA8，通过 Texture 已验证
+的共享上传与 Handle 退休适配器发布。Texture 和 CPU Material 共用预算，Model
+几何不被该适配器消费。纹理按 UUID 解析，缺失使用语义默认值；近似 CPU 着色
+不修改 Scene Shader。Material 重建使用 200ms debounce 和 Generation 校验；
+关联纹理目前采用 Registry 缓存值的保守失效，尚无精确反向依赖索引。
+
+## 2026-09-16 Texture 源文件预览路由
+
+Registry 扫描为 PNG/JPEG/TGA/BMP/HDR 源文件维护随机 UUID `.meta`。
+Project 可见行通过服务查询，后台 Provider 准备像素，渲染线程复用共享上传
+Timeline/Fence，完成并校验 Generation 后发布受控 Handle。树形行内使用
+非交互 AddImage 保留原 Selectable 的选择、拖拽、右键身份；未就绪保留 `[T]`。
+预览不创建 Artifact、不进入 Scene Residency、Revision 或 Undo 历史。
+
 更新时间：2026-08-12
 
 ## 1. 文档定位
@@ -913,3 +939,215 @@ Enabled and typed serialized properties. Component/Authoring snapshots,
 subtree cloning and `.nscene` save/load include those values; runtime handles,
 diagnostics and module state are excluded. Load results map to Ready, Missing,
 Failed or Expired by request generation, and Inspector can report that state.
+
+## Directional shadow CPU data foundation
+
+`DirectionalLightComponent` now persists CastShadows, Strength, Bias,
+NormalBias, Distance and validated 1024/2048/4096 Resolution settings. They use
+the existing ComponentPropertyCommand path and advance Lighting plus the
+separate Shadow Settings generation without requesting an unconditional
+Graphics Pipeline rebuild. Older Scenes receive safe defaults.
+
+`DirectionalShadowViewBuilder` is Vulkan-independent. It bounds the active
+camera slice by ShadowDistance and optional caster bounds, selects a stable
+light up axis, builds Vulkan ZO/Y-flipped orthographic matrices, and snaps the
+light-space center to shadow texels. Invalid light/camera/viewport/bounds input
+returns `Valid=false`, allowing the main render to continue with shadows
+disabled for that frame. This stage creates no shadow image, render pass,
+descriptor, pipeline, framebuffer, or Vulkan handle.
+
+## Asset Preview architecture and acceptance status
+
+Asset preview identity is `(ProjectUuid, AssetUuid, ArtifactGeneration,
+PreviewType, size, settings/dependency generations)`. UI queries are nonblocking;
+worker results pass through `ReadyForGpu`, and only renderer publication can make
+a handle Ready. Scheduling priority is Inspector, currently visible Project rows,
+recently visible entries, then warm cache. The cache independently limits entry
+count, CPU bytes and GPU bytes; frame gates limit upload bytes and offscreen
+render count. Eviction returns opaque handles to the renderer for timeline/fence
+retirement rather than destroying Vulkan objects on the UI or worker thread.
+
+The providers and cache do not submit Scene demand and do not participate in
+SceneRenderData, Chunk/LOD/Meshlet, Hi-Z, Picking or production draw statistics.
+Project close rejects new work, cancels queued work, expires completions and
+exposes an idle barrier before ProjectContext destruction.
+
+Texture CPU preparation, Texture/CPU Material GPU upload, Model indexed offscreen
+draw recording, service/pump/publication and Project/Inspector image display are
+now connected. Inspector Model orbit/zoom/reset uses direct GPU output and redraws
+only on camera/resource/size changes. This is still not a production Asset Browser:
+Model texture/alpha parity, precise reverse dependency indexing and legacy Model
+preview compatibility are not complete.
+
+### Lifecycle verification boundary — 2026-09-17
+
+`create_project_preview_registry` copies UUID/path resolution data into owned
+Providers; its worker closures do not retain ProjectContext/AssetManager addresses.
+`AssetPreviewApplicationSession::close` stops requests, invalidates generations,
+joins active workers and then drops Providers before project CPU systems release.
+The join is safe but not a bounded-latency cancellation of an ongoing filesystem read.
+
+Texture/Material pending upload closures own their Image and shared upload ticket.
+Deletion, Reimport or a changed service session prevents binding/publication but
+does not discard ownership before the upload completes. Published descriptors
+and images retire after their last UI frame serial. Model tickets similarly wait
+for the submission Frame Fence and last UI use before descriptors/targets retire.
+Failed/Cancelled/Stale CPU results are rejected at the upload entrance.
+
+Shutdown uses the renderer's existing upload drain followed by its existing
+`vkDeviceWaitIdle` teardown barrier, then destroys Preview descriptors/resources
+before ImGui and Vulkan Device destruction. Ordinary invalidation/eviction does
+not introduce a device-idle wait or one Fence per preview. This is not a claim of
+fully asynchronous editor shutdown.
+
+Real Vulkan validation fixtures exercise submitted Texture deletion/project-close
+and Model deletion/reopen/retirement; deterministic tests cover Material Reimport,
+LRU eviction, handle replacement and worker join. These are NOT UI disk deletion,
+live Reimport or ProjectA→ProjectB manual acceptance. Current GPU geometry is
+preview-owned; it does not reuse the Scene GpuMeshCache for all geometry. Independent
+Preview references do not count as Instance/Active Model Demand. See the dated
+acceptance table in editor-progress.md for actual manual coverage and open gaps.
+
+## Project tree/grid final acceptance — 2026-09-18
+
+### Implemented and inspected
+
+- ProjectPanelState owns directory navigation, stable asset identities, range anchor,
+  search and thumbnail size. Project selection does not overwrite GameObject selection;
+  Inspector explicitly chooses its display source.
+- Toolbar navigation/search, directory-only left tree, adjustable split and right
+  virtual grid are connected. Versioned ProjectDirectoryDisplayList is reused until
+  current-directory generation/search changes; the grid introduces no recursive scan.
+  Existing background full Refresh remains available.
+- AssetGridLayout clips rows; AssetCell and preview queries run only for visible cells.
+  One cell hit region covers image/name; aspect fit, fixed name area, UTF-8 labels,
+  ellipsis, tooltip and themed hover/selection feedback are shared.
+- Interaction controller routes single/Ctrl/Shift selection, blank clearing, directory
+  double-click, existing resource opening, context menu and existing rename/drag paths.
+  Hidden-by-search selection is retained; actual deletion clears invalid identities.
+  Unsupported batch actions are disabled. Existing Material/Model/Scene payloads are
+  reused; independent Mesh drag/rename capabilities are not invented.
+- Project and Inspector share the application-owned AssetPreviewService/providers,
+  with separate size/settings keys and Inspector priority. Texture uses real pixel
+  upload, Material uses an approximate CPU PBR sphere followed by the same upload,
+  Model uses independent GPU indexed offscreen drawing and minimum complete LOD.
+  Inspector big previews and existing model orbit/zoom/reset are connected.
+- CPU/GPU session and request checks reject obsolete results. Moves retain UUID
+  identity; deletion/Reimport invalidate results. Handles/descriptors/targets retire
+  after their last GPU use; normal-frame retirement is bounded. Closing stops requests
+  before releasing project state. Preview is not Scene visibility or Active Model Demand.
+
+### This acceptance run
+
+Debug NexusEditor build succeeded. All 16 relevant CTest cases passed. Actual GPU
+Texture upload/sampling and Model offscreen indexed drawing ran (not skipped):
+validation errors = 0 for both. Model fixture recorded 2 draws / 2 triangles and
+506 red + 506 green output pixels. The Vulkan loader separately reported two missing
+Steam layer JSON files; this is not a warning-free machine configuration.
+
+Large-directory fixture: 10,000 real temporary files; 120 cached scrolling queries;
+960 px width / 600 px viewport / 64 px thumbnails; maximum 66 visible cells;
+1 list rebuild and 120 list cache hits. Initial display-list build = 515.487 ms;
+cached list query + layout = 0.018225 ms/frame (Debug, single run, concurrent tests).
+These are CPU fixture measurements, not real editor UI/frame or preview-cache timing.
+The test cleans up its own temporary directory.
+Actual editor GridBuildMs and PreviewCacheHit during large textured-directory scrolling
+remain unverified; runtime Trace already records these counters. No task-storm claim
+is made for an unobserved user session.
+
+### Remaining limits and manual acceptance
+
+Automated contract/GPU fixtures do not validate real Project/Inspector presentation,
+industrial-model completeness, mouse/keyboard routing, Hub project switching or full
+Editor shutdown. These remain manual checks, not silently accepted functionality.
+The model preview owns preview geometry buffers rather than fully sharing all Scene
+GpuMeshCache geometry. Material texture dependency invalidation conservatively folds
+registered texture generations; a precise reverse-dependency index remains future work.
+The legacy material picker still has its own scan/I/O behavior; it is not the grid
+display-list or preview query path. Final shutdown uses the existing device-safe drain,
+not a claim of fully asynchronous shutdown. This is not a complete production Asset Browser.
+
+Manual checklist:
+
+1. Check narrow/wide toolbar, breadcrumbs, Back/Forward/Up, split resize and directory tree.
+2. Keep a Cube selected; navigate/select Project assets and return to GameObject Inspector.
+3. Check single/Ctrl/Shift/blank selection, search-hidden selection, double-click once,
+   right-click on selected/unselected assets, supported rename and existing drag targets.
+4. Scroll a large real directory; record TotalAssetCount, VisibleCellCount, GridBuildMs,
+   DirectoryListRebuildCount/CacheHit and preview cache/task counters from Trace.
+5. Check real Texture, Material sphere and small/industrial Model thumbnails, loading,
+   missing and failure states; verify Inspector uses a larger preview.
+6. Rapidly switch assets; orbit/zoom/reset Model preview; hide/collapse Inspector.
+   Confirm no wrong-asset image and no Scene Modified/Undo change.
+7. Delete during Texture upload / Model render; Reimport Material/texture dependencies;
+   rename/move through supported operations and check UUID continuity.
+8. Switch Project A/B, close/reopen, evict/replace previews, then shut down after GPU work.
+   Inspect Validation/Trace for stale publication, premature destruction and errors.
+
+Model Mesh/Material subasset expansion is explicitly a later stage. No unsupported
+subasset hierarchy/data is fabricated. Dependency graph, animation, audio, Shader
+and Scene preview types are also outside this acceptance.
+## Project page comparison and regression — 2026-09-19
+
+This pass used the local Infernux `ProjectPanel.cpp` implementation and its
+1245×653 repository demo screenshot as the reference. The live Nexus Editor
+was observed at 856×512 and 1707×1021; a live Infernux editor with identical
+DPI, window and directory content was not available. Therefore pixel-for-pixel
+parity is **not verified**.
+
+The Nexus Project page now follows the reference structure: a single `Path:`
+label, directory-only tree (200 logical px when space permits), right-side
+64 logical px grid, and `[..]` inside the grid. Back/Forward/Up, search and
+nonfunctional View controls were removed. Project-only styling sets the gray
+surface, 12×8 grid padding, 14 px tree indent, 64 px aspect-fitted image,
+single-line centered filename without extension, Project-only gray surface,
+neutral hover overlay and
+2 px red selection outline. Layout scales for DPI and keeps a usable one-column
+grid in a narrow panel. Refresh/Import remain in the existing context menu.
+This does not change the global theme.
+
+One AssetCell input region covers image and label. The interaction controller
+uses stable UUID/path identity; release (not press) selects, a drag release
+does not select/open, a second release on the same item within 0.4 s opens
+once, Ctrl toggles and takes precedence over Shift, and Shift uses the current
+primary asset in the current list order. Selected-item right-click preserves
+the selection. Model/Scene rename now edits the inline name area through the
+existing deferred file-operation path; unsupported batch operations and model
+Mesh/Material subasset expansion remain absent. Project selection does not
+change GameObject selection. No new preview/asset architecture was introduced.
+
+Live Nexus observations: Texture images, Material CPU-approximation sphere,
+Model GPU thumbnail and the corresponding larger Inspector Material/Model
+previews were visible and Ready. The Project tree opened the Model and Material
+directories. This is visual evidence for the observed assets, not a proof for
+every texture, industrial model, drag/drop destination or directory size.
+
+Build: NexusEditor Debug succeeded. Relevant CTest: 17/17 passed, including
+Project state/layout/cache, preview service/providers and real Texture/Model GPU
+fixtures. GPU Validation fixtures recorded zero validation errors; the Vulkan
+loader also reported two missing optional Steam JSON manifests. The live
+Nexus startup log enabled VK_LAYER_KHRONOS_validation. Full live Editor
+shutdown could not be completed because window automation detected user input;
+do not infer a clean shutdown from the fixture tests.
+
+The 10,000-file CPU fixture remained one display-list build and 120 cache hits
+over 120 scrolling queries, with at most 66 visible cells. Live small-directory
+Trace showed 2 total/2 visible cells, 1 preview cache hit, and roughly
+0.35–0.74 ms GridBuildMs samples; list rebuild count held at 4 while cache
+hits increased from 6716 to 7556. These observations do not establish live
+10,000-item GPU/preview behavior. Grid rendering still uses the existing
+ProjectDirectoryCache and only queries previews from clipped visible cells.
+
+Still unverified in live UI: comparable Infernux screenshot at the same DPI,
+Ctrl/Shift selection, inline rename, resource drag/drop, delete, Reimport,
+project switch, large-directory scrolling, handle replacement/eviction and
+full Editor shutdown. Deletion/Reimport were not run on the user's project.
+The GPU fixtures exercise deletion during submitted upload and Model indexed
+rendering/retirement, but cannot replace those UI/lifecycle checks.
+
+The Infernux runtime PNG icons and PingFang font have no adequate per-asset
+provenance for Nexus redistribution; they were not copied. Nexus keeps
+centralized text placeholders and its licensed Inter font. Independent model
+Mesh/Material subasset enumeration/expansion is a future data-model task.
+Nexus does not claim Infernux's complete asset creation, clipboard, prefab or
+subasset workflow.

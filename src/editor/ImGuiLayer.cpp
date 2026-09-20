@@ -1,5 +1,6 @@
 #include "ImGuiLayer.h"
 #include "EditorTheme.h"
+#include "EditorI18n.h"
 
 #include "../core/Log.h"
 #include "../scene/Scene.h"
@@ -39,6 +40,10 @@ void ImGuiLayer::init(
     const auto session =
         nexus::editor::EditorSceneSession::load(project_context_);
     session_state_ = session.state;
+    nexus::editor::i18n::set_locale(
+        session_state_.ui_locale == "en"
+            ? nexus::editor::i18n::Locale::English
+            : nexus::editor::i18n::Locale::ChineseSimplified);
     if (!session.warning.empty())
         NEXUS_WARN("{}", session.warning);
 
@@ -63,7 +68,6 @@ void ImGuiLayer::init(
     const float editor_font_size = 15.5f * dpi_scale;
     editor_layer_.set_contexts(
         editor_context, project_context, project_lifecycle);
-    editor_layer_.restore_editor_session(session_state_);
     const std::filesystem::path font_directory = editor_context.font_root;
     const std::filesystem::path regular_path =
         font_directory / "Inter-Regular.otf";
@@ -84,20 +88,28 @@ void ImGuiLayer::init(
         NEXUS_WARN("Cannot load Inter Regular '{}'; using ImGui default font",
             regular_path.string());
     } else {
-        const std::filesystem::path chinese_fallback =
-            font_directory / "NotoSansSC-Regular.otf";
-        if (std::filesystem::exists(chinese_fallback)) {
-            ImFontConfig merge_config{};
-            merge_config.MergeMode = true;
-            merge_config.PixelSnapH = false;
-            merge_config.OversampleH = 3;
-            merge_config.OversampleV = 2;
-            io.Fonts->AddFontFromFileTTF(
-                chinese_fallback.string().c_str(), editor_font_size,
-                &merge_config, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-        }
         NEXUS_INFO("Editor font loaded: '{}' ({:.1f}px)",
             regular_path.string(), editor_font_size);
+    }
+    // The editor package may omit a CJK font. On Windows use the installed
+    // system font without copying or redistributing it with Nexus.
+    std::filesystem::path chinese_fallback =
+        font_directory / "NotoSansSC-Regular.otf";
+#ifdef _WIN32
+    if (!std::filesystem::exists(chinese_fallback))
+        chinese_fallback = "C:/Windows/Fonts/simhei.ttf";
+#endif
+    if (std::filesystem::exists(chinese_fallback)) {
+        ImFontConfig merge_config{};
+        merge_config.MergeMode = true;
+        merge_config.PixelSnapH = false;
+        merge_config.OversampleH = 3;
+        merge_config.OversampleV = 2;
+        io.Fonts->AddFontFromFileTTF(
+            chinese_fallback.string().c_str(), editor_font_size,
+            &merge_config, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+    } else {
+        NEXUS_WARN("Chinese UI font unavailable; Chinese labels may not render");
     }
     io.FontDefault = regular_font;
 
@@ -118,7 +130,14 @@ void ImGuiLayer::init(
     NEXUS_INFO("ImGui layer initialized successfully");
 }
 
+uint64_t ImGuiLayer::register_preview_texture(VkSampler sampler, VkImageView view) {
+    return reinterpret_cast<uint64_t>(ImGui_ImplVulkan_AddTexture(sampler,view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+}
+void ImGuiLayer::remove_preview_texture(uint64_t descriptor) {
+    if(descriptor) ImGui_ImplVulkan_RemoveTexture(reinterpret_cast<VkDescriptorSet>(descriptor));
+}
 void ImGuiLayer::cleanup() {
+    editor_layer_.begin_project_close();
     shutdown_vulkan_backend();
 
     if (context_initialized_) {
@@ -130,6 +149,8 @@ void ImGuiLayer::cleanup() {
         size_t layout_size = 0;
         const char* layout = ImGui::SaveIniSettingsToMemory(&layout_size);
         session_state_.panel_layout.assign(layout, layout_size);
+        session_state_.ui_locale = nexus::editor::i18n::locale() ==
+            nexus::editor::i18n::Locale::English ? "en" : "zh";
         editor_layer_.capture_editor_session(session_state_);
         if (!session_state_.current_scene.empty()) {
             session_state_.recent_scenes.erase(std::remove(
@@ -182,6 +203,11 @@ void ImGuiLayer::set_scene(
     Scene* scene,
     const std::filesystem::path& current_scene_path) {
     editor_layer_.set_scene(scene, current_scene_path);
+}
+
+void ImGuiLayer::restore_editor_session() {
+    // Object selection can only resolve once the authoring Scene is bound.
+    editor_layer_.restore_editor_session(session_state_);
 }
 
 void ImGuiLayer::set_scene_camera_matrices(

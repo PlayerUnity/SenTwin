@@ -1,0 +1,16 @@
+{
+    "asset_type": "Nexus.Material",
+    "format_version": 1,
+    "material": {
+        "base_color": [
+            1.0,
+            0.0,
+            0.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.5,
+        "texture_slot": ""
+    },
+    "name": "Material",
+    "uuid": "52e7523a-a52e-c79c-cea6-c6aa9910ec01"
+}

@@ -31,6 +31,7 @@ public:
     void set_scene(
         Scene* scene,
         const std::filesystem::path& current_scene_path = {});
+    void restore_editor_session();
     void set_scene_camera_matrices(const glm::mat4& view, const glm::mat4& projection);
     void set_scene_texture(
         VkSampler sampler,
@@ -84,7 +85,22 @@ public:
     void set_status_metrics(nexus::editor::EditorStatusMetrics metrics) {
         editor_layer_.set_status_metrics(std::move(metrics));
     }
+    void set_asset_preview_bridge(
+        EditorProjectPanel::AssetPreviewQuery query,
+        EditorProjectPanel::AssetPreviewTextureResolver texture_resolver,
+        std::uint64_t project_lifecycle_operation_token) {
+        editor_layer_.set_asset_preview_bridge(
+            std::move(query), std::move(texture_resolver),
+            project_lifecycle_operation_token);
+    }
+    void set_asset_preview_gpu_consumer(
+        nexus::editor::preview::AssetPreviewApplicationSession::GpuConsumer consumer) {
+        editor_layer_.set_asset_preview_gpu_consumer(std::move(consumer));
+    }
     bool request_close() { return editor_layer_.request_close(); }
+    nexus::editor::preview::AssetPreviewApplicationSession& asset_preview_session() { return editor_layer_.asset_preview_session(); }
+    uint64_t register_preview_texture(VkSampler sampler, VkImageView view);
+    void remove_preview_texture(uint64_t descriptor);
     bool take_close_confirmed() {
         return editor_layer_.take_close_confirmed();
     }

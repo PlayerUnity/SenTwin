@@ -8,6 +8,7 @@
 #include "../../src/assets/import/ModelImportTransaction.h"
 #include "../../src/assets/import/ModelAssetDeletionService.h"
 #include "../../src/editor/ModelImportJob.h"
+#include "../../src/editor/preview/ModelPreviewSource.h"
 
 #include <chrono>
 #include <filesystem>
@@ -125,6 +126,36 @@ int main() {
         "Per-Mesh Model Container Payload ranges are incomplete");
     passed &= require(ModelContainerIndexWriter::write(
         container_package, root/"PackedContainer.model", &error), error);
+    {
+        auto lowest_mesh=std::make_shared<MeshAsset>(mesh);
+        auto coarse=lowest_mesh->chunks[0].lods.back();coarse.level=uint32_t(lowest_mesh->chunks[0].lods.size());
+        lowest_mesh->chunks[0].lods.push_back(coarse);
+        ModelContainerPackage lowest_package;
+        std::vector<std::shared_ptr<MeshAsset>> lowest_meshes{lowest_mesh};
+        passed &= require(pack_model_container(model,lowest_meshes,lowest_package,&error),error);
+        passed &= require(ModelContainerIndexWriter::write(lowest_package,root/"PreviewLowest.model",&error),error);
+        auto lowest_source=nexus::editor::preview::create_model_preview_source({{"model",root/"PreviewLowest.model"}},{});
+        auto lowest_index=lowest_source->read_index("model",error);
+        if(lowest_index) {
+            auto result=lowest_source->read_lowest_complete_lod(*lowest_index);
+            passed &= require(result.payload && result.payload->draws[0].lod==coarse.level && coarse.level>0,"Lowest LOD selection regressed to LOD0");
+        }else passed=false;
+        auto source=nexus::editor::preview::create_model_preview_source({{"model",root/"PackedContainer.model"}},{});
+        auto index=source->read_index("model",error);
+        passed &= require(index.has_value(),"Bounded preview metadata failed: "+error);
+        if(index) {
+            auto preview=source->read_lowest_complete_lod(*index);
+            passed &= require(preview.payload && preview.payload->complete_outline &&
+                preview.payload->draws.size()==mesh.chunks.size(),"Lowest complete preview geometry failed: "+preview.diagnostic);
+            if(preview.payload)for(const auto& draw:preview.payload->draws) {
+                passed &= require(!draw.vertices.empty() && !draw.indices.empty() && draw.material_missing,
+                    "Preview missing material fallback or geometry invalid");
+                passed &= require(draw.lod==mesh.chunks[draw.chunk_index].lods.back().level,
+                    "Preview selected higher precision LOD instead of lowest complete LOD");
+            }
+        }
+        passed &= require(!source->read_index("deleted-model",error),"Deleted model UUID was accepted");
+    }
     ModelContainerPackage packed_roundtrip;
     ModelContainerReadStatistics container_read_statistics;
     passed &= require(ModelContainerIndexReader::read(

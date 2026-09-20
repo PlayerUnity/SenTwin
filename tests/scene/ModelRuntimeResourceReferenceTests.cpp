@@ -98,5 +98,12 @@ int main() {
             ModelRuntimeResourceState::Unreferenced,
         "Fence completion did not release Renderer In-Flight reference");
 
+    tracker.set_owner_references(ModelRuntimeReferenceClass::Preview,"thumbnail",resources());
+    passed &= require(tracker.find(mesh).preview_references==1 &&
+        tracker.find(mesh).runtime_reference_count()==0 && tracker.find(mesh).instance_references==0,
+        "Preview references leaked into Active Model runtime demand");
+    tracker.remove_owner(ModelRuntimeReferenceClass::Preview,"thumbnail");
+    passed &= require(tracker.find(mesh).state==ModelRuntimeResourceState::Unreferenced,
+        "Preview retirement left references behind");
     return passed ? 0 : 1;
 }

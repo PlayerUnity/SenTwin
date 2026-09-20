@@ -38,6 +38,10 @@ void ProjectDirectoryCache::sort_entries(
 void ProjectDirectoryCache::set_root(
     std::filesystem::path root) {
     root_ = std::move(root);
+    ++root_generation_;
+    directories_.clear();
+    generations_.clear();
+    dirty_directories_.clear();
     request_full_rebuild();
 }
 
@@ -73,13 +77,17 @@ void ProjectDirectoryCache::insert(
         [&path](const Entry& candidate) {
             return key(candidate.path) == key(path);
         });
+    const bool changed = found == siblings.end() || *found != entry;
     if (found == siblings.end())
         siblings.push_back(std::move(entry));
     else
         *found = std::move(entry);
     sort_entries(siblings);
-    if (is_directory)
-        directories_.try_emplace(key(path));
+    if (changed) generations_[key(path.parent_path())] = ++next_generation_;
+    if (is_directory) {
+        const bool new_directory = directories_.try_emplace(key(path)).second;
+        if (new_directory) mark_dirty(path);
+    }
 }
 
 void ProjectDirectoryCache::remove(
@@ -90,17 +98,19 @@ void ProjectDirectoryCache::remove(
     removed_paths_.insert(removed_key);
     if (auto parent = directories_.find(key(path.parent_path()));
         parent != directories_.end()) {
-        std::erase_if(
+        const auto erased = std::erase_if(
             parent->second,
             [&removed_key](const Entry& entry) {
                 return key(entry.path) == removed_key;
             });
+        if (erased) generations_[key(path.parent_path())] = ++next_generation_;
     }
     for (auto iterator = directories_.begin();
          iterator != directories_.end();) {
         const bool subtree =
             iterator->first == removed_key ||
             iterator->first.starts_with(removed_key + "/");
+        if (subtree) generations_[iterator->first] = ++next_generation_;
         iterator = subtree ? directories_.erase(iterator)
                            : std::next(iterator);
     }
@@ -156,7 +166,7 @@ ProjectDirectoryCache::scan(
                 error.clear();
                 entry.regular_file = false;
             }
-            if (entry.directory) pending.push_back(entry.path);
+            if (entry.directory && full) pending.push_back(entry.path);
             entries.push_back(std::move(entry));
         }
         sort_entries(entries);
@@ -172,10 +182,13 @@ void ProjectDirectoryCache::start_pending_work() {
     if (!full) dirty.swap(dirty_directories_);
     if (!full && dirty.empty()) return;
     const std::filesystem::path root = root_;
+    const auto root_generation = root_generation_;
     build_ = std::async(
         std::launch::async,
-        [root, full, dirty = std::move(dirty)]() mutable {
-            return scan(root, full, std::move(dirty));
+        [root, root_generation, full, dirty = std::move(dirty)]() mutable {
+            auto result = scan(root, full, std::move(dirty));
+            result.root_generation = root_generation;
+            return result;
         });
 }
 
@@ -188,20 +201,13 @@ bool ProjectDirectoryCache::update() {
         std::future_status::ready)
         return false;
     BuildResult result = build_.get();
-    if (result.full) directories_ = std::move(result.directories);
-    else {
-        for (const std::string& directory :
-             result.refreshed_directories) {
-            auto found = result.directories.find(directory);
-            if (found == result.directories.end())
-                directories_.erase(directory);
-            else
-                directories_[directory] = std::move(found->second);
-        }
-    }
+    if (result.root_generation != root_generation_) { start_pending_work(); return false; }
+    // Apply pending UI events to the candidate before comparing published content.
     for (const auto& [path_key, entry] : inserted_entries_) {
         (void)path_key;
-        auto& siblings = directories_[key(entry.path.parent_path())];
+        const auto parent_key = key(entry.path.parent_path());
+        if (!result.full && !result.directories.contains(parent_key)) continue;
+        auto& siblings = result.directories[parent_key];
         const auto found = std::find_if(
             siblings.begin(), siblings.end(),
             [&entry](const Entry& candidate) {
@@ -210,27 +216,42 @@ bool ProjectDirectoryCache::update() {
         if (found == siblings.end()) siblings.push_back(entry);
         else *found = entry;
         sort_entries(siblings);
-        if (entry.directory)
-            directories_.try_emplace(key(entry.path));
+        if (entry.directory && (result.full || !directories_.contains(key(entry.path))))
+            result.directories.try_emplace(key(entry.path));
     }
     for (const std::string& removed_key : removed_paths_) {
         const std::filesystem::path removed_path(removed_key);
         if (auto parent =
-                directories_.find(key(removed_path.parent_path()));
-            parent != directories_.end()) {
+                result.directories.find(key(removed_path.parent_path()));
+            parent != result.directories.end()) {
             std::erase_if(
                 parent->second,
                 [&removed_key](const Entry& entry) {
                     return key(entry.path) == removed_key;
                 });
         }
-        for (auto iterator = directories_.begin();
-             iterator != directories_.end();) {
+        for (auto iterator = result.directories.begin();
+             iterator != result.directories.end();) {
             const bool subtree =
                 iterator->first == removed_key ||
                 iterator->first.starts_with(removed_key + "/");
-            iterator = subtree ? directories_.erase(iterator)
+            iterator = subtree ? result.directories.erase(iterator)
                                : std::next(iterator);
+        }
+    }
+    if (result.full) {
+        for (auto it = directories_.begin(); it != directories_.end();) {
+            if (!result.directories.contains(it->first)) {
+                generations_[it->first] = ++next_generation_;
+                it = directories_.erase(it);
+            } else ++it;
+        }
+    }
+    for (auto& [directory, entries] : result.directories) {
+        const auto old = directories_.find(directory);
+        if (old == directories_.end() || old->second != entries || !generations_.contains(directory)) {
+            generations_[directory] = ++next_generation_;
+            directories_[directory] = std::move(entries);
         }
     }
     start_pending_work();
@@ -248,4 +269,13 @@ ProjectDirectoryCache::entries(
 bool ProjectDirectoryCache::rebuilding() const {
     return build_.valid() || full_rebuild_requested_ ||
         !dirty_directories_.empty();
+}
+
+std::uint64_t ProjectDirectoryCache::generation(const std::filesystem::path& directory) const {
+    const auto found = generations_.find(key(directory));
+    return found == generations_.end() ? 0 : found->second;
+}
+
+void ProjectDirectoryCache::notify_content_changed(const std::filesystem::path& directory) {
+    if (!directory.empty()) generations_[key(directory)] = ++next_generation_;
 }

@@ -18,6 +18,24 @@ float EditorTheme::sanitize_dpi_scale(float scale) {
     return std::clamp(scale, 1.0f, 2.0f);
 }
 
+EditorTheme::ProjectStyle EditorTheme::project_style() {
+    return {px(200), px(14), px(64), px(10), px(18), px(2), px(2), px(3),
+        size(12,8), size(2,3), size(0,2),
+        color(ColorToken::Surface), {0.165f,0.165f,0.165f,0.90f},
+        {0.165f,0.165f,0.165f,0.22f}, {0.922f,0.341f,0.341f,0.22f},
+        {0.922f,0.341f,0.341f,1}, {0.84f,0.84f,0.84f,1}, {0.62f,0.63f,0.66f,1}};
+}
+
+AssetGridLayout EditorTheme::project_grid_layout(float available_width, std::size_t item_count, float text_height) {
+    const auto style = project_style();
+    const double width = std::isfinite(available_width) ? std::max(0.f, available_width) : 0;
+    const auto columns = std::max(1.0, std::floor(width / (style.thumbnail_size + style.cell_gap)));
+    const double column_width = std::max<double>(style.thumbnail_size, width / columns);
+    return AssetGridLayout::calculate({width, item_count, style.thumbnail_size, 0, 0,
+        column_width - style.thumbnail_size, style.row_gap,
+        std::isfinite(text_height) ? std::max(text_height, px(14)) : px(14)});
+}
+
 ImVec4 EditorTheme::color(ColorToken token) {
     switch (token) {
     case ColorToken::Accent: return {0.22f, 0.48f, 0.82f, 1.0f};
@@ -54,6 +72,10 @@ void EditorTheme::apply(float dpi_scale) {
     current_metrics.scene_overlay_rounding = 4.0f * scale;
     current_metrics.warning_height = 72.0f * scale;
     current_metrics.search_width = 220.0f * scale;
+    current_metrics.asset_grid_padding = 5.0f * scale;
+    current_metrics.asset_grid_column_spacing = 10.0f * scale;
+    current_metrics.asset_grid_row_spacing = 10.0f * scale;
+    current_metrics.asset_grid_name_height = 28.0f * scale;
 
     ImGuiStyle& style = ImGui::GetStyle();
     style = ImGuiStyle{};
@@ -130,6 +152,14 @@ void EditorTheme::apply(float dpi_scale) {
 void EditorTheme::apply_infernux_style() { apply(1.0f); }
 const EditorTheme::Metrics& EditorTheme::metrics() { return current_metrics; }
 float EditorTheme::px(float logical_pixels) { return logical_pixels * current_metrics.dpi_scale; }
+
+AssetGridLayoutInput EditorTheme::asset_grid_layout_input(
+    float available_width, std::size_t item_count, float logical_thumbnail_size) {
+    return {available_width, item_count, px(logical_thumbnail_size),
+        current_metrics.asset_grid_padding, current_metrics.asset_grid_padding,
+        current_metrics.asset_grid_column_spacing, current_metrics.asset_grid_row_spacing,
+        current_metrics.asset_grid_name_height};
+}
 ImVec2 EditorTheme::size(float width, float height) { return {px(width), px(height)}; }
 
 const char* EditorTheme::asset_icon(const char* extension, bool directory) {

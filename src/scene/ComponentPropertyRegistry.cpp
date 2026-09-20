@@ -14,7 +14,7 @@
 namespace nexus::scene {
 namespace {
 
-const std::array<ComponentPropertyDescriptor, 18> kProperties{{
+const std::array<ComponentPropertyDescriptor, 24> kProperties{{
     {ComponentPropertyId::CameraFieldOfViewDegrees, ComponentType::Camera,
      ComponentPropertyValueType::Float, "Field of View", true, true,
      ComponentPropertyValueRange{ComponentPropertyValue{1.0f},
@@ -52,6 +52,58 @@ const std::array<ComponentPropertyDescriptor, 18> kProperties{{
      ComponentPropertyChangeImpact::SceneOnly |
          ComponentPropertyChangeImpact::RenderData |
          ComponentPropertyChangeImpact::Lighting},
+    {ComponentPropertyId::DirectionalLightCastShadows,
+     ComponentType::DirectionalLight, ComponentPropertyValueType::Bool,
+     "Cast Shadows", true, true, std::nullopt, {},
+     ComponentPropertyChangeImpact::SceneOnly |
+         ComponentPropertyChangeImpact::RenderData |
+         ComponentPropertyChangeImpact::Lighting |
+         ComponentPropertyChangeImpact::ShadowSettings},
+    {ComponentPropertyId::DirectionalLightShadowStrength,
+     ComponentType::DirectionalLight, ComponentPropertyValueType::Float,
+     "Shadow Strength", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f},
+                                 ComponentPropertyValue{1.0f}}, {},
+     ComponentPropertyChangeImpact::SceneOnly |
+         ComponentPropertyChangeImpact::RenderData |
+         ComponentPropertyChangeImpact::Lighting |
+         ComponentPropertyChangeImpact::ShadowSettings},
+    {ComponentPropertyId::DirectionalLightShadowBias,
+     ComponentType::DirectionalLight, ComponentPropertyValueType::Float,
+     "Shadow Bias", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f},
+                                 ComponentPropertyValue{0.1f}}, {},
+     ComponentPropertyChangeImpact::SceneOnly |
+         ComponentPropertyChangeImpact::RenderData |
+         ComponentPropertyChangeImpact::Lighting |
+         ComponentPropertyChangeImpact::ShadowSettings},
+    {ComponentPropertyId::DirectionalLightShadowNormalBias,
+     ComponentType::DirectionalLight, ComponentPropertyValueType::Float,
+     "Shadow Normal Bias", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f},
+                                 ComponentPropertyValue{1.0f}}, {},
+     ComponentPropertyChangeImpact::SceneOnly |
+         ComponentPropertyChangeImpact::RenderData |
+         ComponentPropertyChangeImpact::Lighting |
+         ComponentPropertyChangeImpact::ShadowSettings},
+    {ComponentPropertyId::DirectionalLightShadowDistance,
+     ComponentType::DirectionalLight, ComponentPropertyValueType::Float,
+     "Shadow Distance", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.1f},
+                                 ComponentPropertyValue{100000.0f}}, {},
+     ComponentPropertyChangeImpact::SceneOnly |
+         ComponentPropertyChangeImpact::RenderData |
+         ComponentPropertyChangeImpact::Lighting |
+         ComponentPropertyChangeImpact::ShadowSettings},
+    {ComponentPropertyId::DirectionalLightShadowResolution,
+     ComponentType::DirectionalLight, ComponentPropertyValueType::UInt32,
+     "Shadow Resolution", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{std::uint32_t{1024}},
+                                 ComponentPropertyValue{std::uint32_t{4096}}}, {},
+     ComponentPropertyChangeImpact::SceneOnly |
+         ComponentPropertyChangeImpact::RenderData |
+         ComponentPropertyChangeImpact::Lighting |
+         ComponentPropertyChangeImpact::ShadowSettings},
     {ComponentPropertyId::ModelReference, ComponentType::Model,
      ComponentPropertyValueType::AssetUuid, "Model", true, false,
      std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
@@ -230,6 +282,24 @@ ComponentPropertyAccessResult read_property(
     case ComponentPropertyId::DirectionalLightIntensity:
         return ComponentPropertyAccessResult::ok(
             object->component<DirectionalLightComponent>()->intensity());
+    case ComponentPropertyId::DirectionalLightCastShadows:
+        return ComponentPropertyAccessResult::ok(
+            object->component<DirectionalLightComponent>()->cast_shadows());
+    case ComponentPropertyId::DirectionalLightShadowStrength:
+        return ComponentPropertyAccessResult::ok(
+            object->component<DirectionalLightComponent>()->shadow_strength());
+    case ComponentPropertyId::DirectionalLightShadowBias:
+        return ComponentPropertyAccessResult::ok(
+            object->component<DirectionalLightComponent>()->shadow_bias());
+    case ComponentPropertyId::DirectionalLightShadowNormalBias:
+        return ComponentPropertyAccessResult::ok(
+            object->component<DirectionalLightComponent>()->shadow_normal_bias());
+    case ComponentPropertyId::DirectionalLightShadowDistance:
+        return ComponentPropertyAccessResult::ok(
+            object->component<DirectionalLightComponent>()->shadow_distance());
+    case ComponentPropertyId::DirectionalLightShadowResolution:
+        return ComponentPropertyAccessResult::ok(
+            object->component<DirectionalLightComponent>()->shadow_resolution());
     case ComponentPropertyId::ModelReference:
         return ComponentPropertyAccessResult::ok(ComponentAssetUuid{
             ComponentAssetReferenceKind::Model,
@@ -346,6 +416,12 @@ ComponentPropertyAccessResult validate_property_value(
                 "Camera near plane must be less than its far plane");
         }
     }
+    if (property_id == ComponentPropertyId::DirectionalLightShadowResolution &&
+        !DirectionalLightComponent::valid_shadow_resolution(
+            std::get<std::uint32_t>(value)))
+        return ComponentPropertyAccessResult::failed(
+            ComponentPropertyAccessError::InvalidValue,
+            "Shadow resolution must be 1024, 2048, or 4096");
     return ComponentPropertyAccessResult::ok();
 }
 
@@ -387,6 +463,30 @@ ComponentPropertyAccessResult write_property(
     case ComponentPropertyId::DirectionalLightIntensity:
         object->component<DirectionalLightComponent>()->set_intensity(
             std::get<float>(value));
+        break;
+    case ComponentPropertyId::DirectionalLightCastShadows:
+        object->component<DirectionalLightComponent>()->set_cast_shadows(
+            std::get<bool>(value));
+        break;
+    case ComponentPropertyId::DirectionalLightShadowStrength:
+        object->component<DirectionalLightComponent>()->set_shadow_strength(
+            std::get<float>(value));
+        break;
+    case ComponentPropertyId::DirectionalLightShadowBias:
+        object->component<DirectionalLightComponent>()->set_shadow_bias(
+            std::get<float>(value));
+        break;
+    case ComponentPropertyId::DirectionalLightShadowNormalBias:
+        object->component<DirectionalLightComponent>()->set_shadow_normal_bias(
+            std::get<float>(value));
+        break;
+    case ComponentPropertyId::DirectionalLightShadowDistance:
+        object->component<DirectionalLightComponent>()->set_shadow_distance(
+            std::get<float>(value));
+        break;
+    case ComponentPropertyId::DirectionalLightShadowResolution:
+        object->component<DirectionalLightComponent>()->set_shadow_resolution(
+            std::get<std::uint32_t>(value));
         break;
     case ComponentPropertyId::BehaviorEnabled:
         object->component<BehaviorComponent>()->set_enabled(

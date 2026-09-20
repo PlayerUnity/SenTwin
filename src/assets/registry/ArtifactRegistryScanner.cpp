@@ -35,7 +35,8 @@ AssetRegistryScanResult scan_artifact_registry(
             const AssetType type =
                 asset_type_from_extension(iterator->path().extension().string());
             if (type == AssetType::Model || type == AssetType::Mesh ||
-                type == AssetType::Material || type == AssetType::Texture ||
+                type == AssetType::Material || (type == AssetType::Texture &&
+                    (iterator->path().extension()==".texture" || iterator->path().extension()==".ntexture")) ||
                 type == AssetType::Skeleton || type == AssetType::Animation) {
                 candidates.push_back(iterator->path());
             }

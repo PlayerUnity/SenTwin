@@ -316,6 +316,78 @@ int main() {
         render_data.generation == scene.content_generation(),
         "Camera or Lighting property did not reach SceneRenderData");
 
+    const auto* shadow_resolution_descriptor = find_property(
+        ComponentType::DirectionalLight,
+        ComponentPropertyId::DirectionalLightShadowResolution);
+    const std::uint64_t lighting_before_shadow = scene.lighting_generation();
+    const std::uint64_t settings_before_shadow =
+        scene.shadow_settings_generation();
+    const auto shadow_write = write_property(
+        scene, light_object.id(), ComponentType::DirectionalLight,
+        ComponentPropertyId::DirectionalLightShadowDistance,
+        ComponentPropertyValue{250.0f});
+    const auto resolution_write = write_property(
+        scene, light_object.id(), ComponentType::DirectionalLight,
+        ComponentPropertyId::DirectionalLightShadowResolution,
+        ComponentPropertyValue{std::uint32_t{4096}});
+    const auto invalid_resolution = write_property(
+        scene, light_object.id(), ComponentType::DirectionalLight,
+        ComponentPropertyId::DirectionalLightShadowResolution,
+        ComponentPropertyValue{std::uint32_t{1536}});
+    passed &= require(
+        shadow_resolution_descriptor && shadow_write.success &&
+        resolution_write.success && !invalid_resolution.success &&
+        invalid_resolution.error_code == ComponentPropertyAccessError::InvalidValue &&
+        scene.lighting_generation() == lighting_before_shadow + 2 &&
+        scene.shadow_settings_generation() == settings_before_shadow + 2 &&
+        scene.extract_render_data().directional_light.shadow_distance == 250.0f &&
+        scene.extract_render_data().directional_light.shadow_resolution == 4096,
+        "Directional shadow settings validation or generation propagation failed");
+
+    const auto shadow_scene_path = std::filesystem::temp_directory_path() /
+        "NexusDirectionalShadowSettings.scene";
+    passed &= require(scene.save_to_file(shadow_scene_path),
+        "Directional shadow settings Scene could not be saved");
+    Scene reopened_shadow_scene;
+    passed &= require(reopened_shadow_scene.load_from_file(shadow_scene_path),
+        "Directional shadow settings Scene could not be reopened");
+    const auto* reopened_light_object = reopened_shadow_scene.game_object(
+        light_object.id());
+    const auto* reopened_light = reopened_light_object
+        ? reopened_light_object->component<DirectionalLightComponent>() : nullptr;
+    passed &= require(reopened_light &&
+        reopened_light->shadow_distance() == 250.0f &&
+        reopened_light->shadow_resolution() == 4096,
+        "Directional shadow settings did not survive Scene save/load");
+
+    nlohmann::json legacy_shadow_scene;
+    if (std::ifstream input(shadow_scene_path); input.is_open())
+        input >> legacy_shadow_scene;
+    for (auto& object_json : legacy_shadow_scene["game_objects"])
+        for (auto& component_json : object_json["components"])
+            if (component_json.value("type", "") == "DirectionalLight") {
+                component_json.erase("cast_shadows");
+                component_json.erase("shadow_strength");
+                component_json.erase("shadow_bias");
+                component_json.erase("shadow_normal_bias");
+                component_json.erase("shadow_distance");
+                component_json.erase("shadow_resolution");
+            }
+    { std::ofstream output(shadow_scene_path); output << legacy_shadow_scene.dump(2); }
+    Scene legacy_shadow_loaded;
+    passed &= require(legacy_shadow_loaded.load_from_file(shadow_scene_path),
+        "Legacy DirectionalLight Scene could not be reopened");
+    const auto* legacy_light_object = legacy_shadow_loaded.game_object(
+        light_object.id());
+    const auto* legacy_light = legacy_light_object
+        ? legacy_light_object->component<DirectionalLightComponent>() : nullptr;
+    passed &= require(legacy_light && legacy_light->cast_shadows() &&
+        legacy_light->shadow_strength() == 1.0f &&
+        legacy_light->shadow_resolution() == 2048,
+        "Legacy Scene did not receive DirectionalLight shadow defaults");
+    std::error_code shadow_remove_error;
+    std::filesystem::remove(shadow_scene_path, shadow_remove_error);
+
     GameObject& model_object = scene.create_game_object("Registry Model");
     model_object.add_component<ModelComponent>(
         AssetHandle{"model:stable"}, nullptr);
@@ -477,6 +549,22 @@ int main() {
         camera_object.component<CameraComponent>()->field_of_view_degrees() ==
             80.0f,
         "Component property execute/undo/redo did not share Registry writes");
+
+    EditorCommandStack shadow_stack;
+    shadow_stack.set_scope("project", "scene");
+    passed &= require(
+        shadow_stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), light_object.id(),
+            ComponentType::DirectionalLight,
+            ComponentPropertyId::DirectionalLightShadowStrength,
+            ComponentPropertyValue{1.0f}, ComponentPropertyValue{0.35f},
+            "light-shadow-strength", command_time), context).success &&
+        light_object.component<DirectionalLightComponent>()->shadow_strength() == 0.35f &&
+        shadow_stack.undo(context).success &&
+        light_object.component<DirectionalLightComponent>()->shadow_strength() == 1.0f &&
+        shadow_stack.redo(context).success &&
+        light_object.component<DirectionalLightComponent>()->shadow_strength() == 0.35f,
+        "Directional shadow property Undo/Redo did not use Registry writes");
 
     passed &= require(
         stack.execute(std::make_unique<ComponentPropertyCommand>(

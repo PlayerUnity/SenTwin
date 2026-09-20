@@ -20,6 +20,10 @@ struct SceneMeshRenderData {
     Aabb local_bounds = Aabb::invalid();
     Aabb world_bounds = Aabb::invalid();
     bool mesh_ready = false;
+    // Stable identity copied during extraction. Consumers such as the shadow
+    // collector must not retain the component pointer merely to identify the
+    // mesh.
+    AssetHandle mesh_ref;
 };
 
 struct SceneCameraRenderData {
@@ -50,12 +54,19 @@ struct SceneDirectionalLightRenderData {
     Transform transform;
     glm::vec3 color{1.0f};
     float intensity = 1.0f;
+    bool cast_shadows = true;
+    float shadow_strength = 1.0f;
+    float shadow_bias = 0.001f;
+    float shadow_normal_bias = 0.02f;
+    float shadow_distance = 100.0f;
+    std::uint32_t shadow_resolution = 2048;
 };
 
 struct SceneRenderData {
     uint64_t generation = 0;
     uint64_t camera_generation = 0;
     uint64_t lighting_generation = 0;
+    uint64_t shadow_settings_generation = 0;
     uint64_t mesh_renderer_generation = 0;
     SceneCameraRenderData camera;
     SceneDirectionalLightRenderData directional_light;

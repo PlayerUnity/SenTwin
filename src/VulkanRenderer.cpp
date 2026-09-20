@@ -1,4 +1,5 @@
 #include "VulkanRenderer.h"
+#include "editor/preview/TexturePreviewProvider.h"
 #include "rhi/vulkan/ViewRenderPolicy.h"
 #include "VulkanBufferUtils.h"
 #include "PrimitiveMeshFactory.h"
@@ -7,7 +8,9 @@
 #include "assets/import/ModelSourceMeta.h"
 #include "core/Log.h"
 #include "rhi/vulkan/GpuMesh.h"
+#include "rhi/vulkan/VulkanDirectionalShadowDepthPass.h"
 #include "scene/Frustum.h"
+#include "scene/ShadowCasterCollector.h"
 #include "rhi/vulkan/MeshletVisibility.h"
 
 #include <algorithm>
@@ -277,6 +280,23 @@ void VulkanRenderer::init(
     swapchain_ = swapchain;
     editor_runtime_context_ = editor_context;
     project_context_ = project_context;
+    const auto shadow_resources = directional_shadow_system_.initialize(
+        context_->physical_device(), context_->device(), 2048,
+        kMaxFramesInFlight);
+    if (!shadow_resources.success()) {
+        NEXUS_WARN(
+            "Directional shadows disabled: {}",
+            shadow_resources.diagnostic);
+    } else {
+        const auto shadow_pass =
+            directional_shadow_system_.initialize_depth_pass(
+                editor_runtime_context_.shader_root);
+        if (!shadow_pass.success()) {
+            NEXUS_WARN(
+                "Directional shadow depth pass disabled: {}",
+                shadow_pass.diagnostic);
+        }
+    }
     performance_baseline_scene_ =
         project_context_.assets_root / "scenes/performance-baseline.scene";
 
@@ -459,7 +479,6 @@ void VulkanRenderer::init(
     }
     advance_project_stage(
         nexus::editor::EditorProjectInitializationStage::SceneSession);
-    imgui_layer_.set_scene(&scene_, editor_scene_path);
     offscreen_render_target_.init(
         context_,
         swapchain_->extent().width,
@@ -495,6 +514,68 @@ void VulkanRenderer::init(
     imgui_layer_.init(
         window_, context_, swapchain_, editor_runtime_context_, project_context_,
         project_lifecycle);
+    // init establishes ProjectContext and clears old command scope. Bind the
+    // authoring Scene afterwards so startup commands have a valid document ID
+    // and Generation rather than being locked by an empty scope.
+    imgui_layer_.set_scene(&scene_, editor_scene_path);
+    imgui_layer_.restore_editor_session();
+    using namespace nexus::editor::preview;
+    texture_preview_gpu_=std::make_unique<TexturePreviewGpuBridge>(PreviewGpuBackend{
+        [this](AssetPreviewCpuResult result,std::string& error)->PreviewGpuUpload {
+            if(result.rgba8_pixels.size()!=size_t(result.width)*result.height*4 ||
+               !result.width || !result.height) {error="Invalid preview RGBA8 payload";return {};}
+            nexus::assets::TextureAsset asset;
+            asset.handle.uuid=result.key.asset_uuid;
+            asset.name="TexturePreview:"+result.key.asset_uuid;
+            asset.width=result.width;asset.height=result.height;
+            const auto metadata=std::dynamic_pointer_cast<const TexturePreviewMetadata>(result.render_payload);
+            asset.color_space=metadata?metadata->color_space:nexus::assets::ColorSpace::Linear;
+            asset.format=asset.color_space==nexus::assets::ColorSpace::Srgb?
+                nexus::assets::PixelFormat::Rgba8Srgb:nexus::assets::PixelFormat::Rgba8Unorm;
+            asset.sampler.address_u=asset.sampler.address_v=nexus::assets::TextureAddressMode::ClampToEdge;
+            asset.data=std::move(result.rgba8_pixels);
+            asset.mip_levels.push_back({asset.width,asset.height,1,0,0,0,asset.data.size()});
+            auto texture=std::make_shared<nexus::rhi::vulkan::GpuTexture>();
+            auto ticket=texture->enqueue_upload(context_->physical_device(),context_->device(),*gpu_upload_queue_,asset,&error);
+            if(!ticket) return {};
+            return {texture,[ticket]{return ticket->complete();},[ticket]{return ticket->failed();},
+                ticket,[ticket]{return ticket->timeline_value();}};
+        },
+        [this](const std::shared_ptr<void>& resource) {
+            const auto texture=std::static_pointer_cast<nexus::rhi::vulkan::GpuTexture>(resource);
+            return imgui_layer_.register_preview_texture(texture->sampler(),texture->image_view());
+        },
+        [this](uint64_t descriptor){imgui_layer_.remove_preview_texture(descriptor);},
+        [](const AssetPreviewKey& key,uint64_t generation,size_t bytes,uint64_t timeline,
+            std::string_view event,std::string_view detail) {
+            NEXUS_TRACE("AssetPreview GPU {} Project={} Asset={} RequestGeneration={} "
+                "ArtifactGeneration={} Bytes={} TimelineTarget={} (0=shared Fence batch) Detail={}",
+                event,key.project_uuid,key.asset_uuid,generation,key.artifact_generation,bytes,timeline,detail);
+        }
+    });
+    imgui_layer_.set_asset_preview_gpu_consumer([this](AssetPreviewCpuResult result) {
+        auto* service=imgui_layer_.asset_preview_session().service();
+        if(result.key.preview_type==AssetPreviewType::Model){model_preview_requests_.emplace_back(std::move(result),service?service->gpu_session_id():0);return;}
+        texture_preview_gpu_->enqueue(std::move(result),service?service->gpu_session_id():0);
+    });
+    imgui_layer_.set_asset_preview_bridge({},[this](AssetPreviewHandle handle) {
+        if(handle.id&(uint64_t{1}<<63))for(auto& ticket:model_preview_tickets_)
+            if(ticket.handle==handle && ticket.published && !ticket.retired){
+                ticket.last_use=std::max(ticket.last_use,gpu_cache_epoch_);
+                model_preview_gpu_->mark_used(handle,gpu_cache_epoch_);return ticket.descriptor;
+            }
+        return texture_preview_gpu_?texture_preview_gpu_->resolve(handle,gpu_cache_epoch_):0;
+    },0);
+    model_preview_gpu_=std::make_unique<nexus::rhi::vulkan::preview::VulkanAssetPreviewRenderer>();
+    model_preview_gpu_->initialize(context_->physical_device(),context_->device());
+    const auto load_preview_shader=[&](const char* name){
+        auto bytes=read_file((editor_runtime_context_.shader_root/name).string());
+        if(bytes.size()%4)throw std::runtime_error("Invalid Model Preview shader size");
+        std::vector<uint32_t> words(bytes.size()/4);std::memcpy(words.data(),bytes.data(),bytes.size());return words;
+    };
+    try{model_preview_vertex_shader_=load_preview_shader("asset_preview_model.vert.spv");
+        model_preview_fragment_shader_=load_preview_shader("asset_preview_model.frag.spv");}
+    catch(const std::exception& error){NEXUS_TRACE("ModelPreview shader unavailable: {}",error.what());}
     if (!performance_baseline_enabled_) {
         if (const auto camera = imgui_layer_.restored_scene_camera()) {
             editor_camera_.set_pose(
@@ -579,7 +660,25 @@ void VulkanRenderer::cleanup() {
     chunk_upload_scheduler_.reset();
     pending_model_uploads_.clear();
     pending_first_frames_.clear();
-    vkDeviceWaitIdle(device);
+    const VkResult preview_shutdown_completion=vkDeviceWaitIdle(device);
+    NEXUS_TRACE("AssetPreview Shutdown GPU barrier Result={} ModelTickets={} QueuedModelRequests={} PreviewOwners={}",
+        static_cast<int>(preview_shutdown_completion),model_preview_tickets_.size(),model_preview_requests_.size(),
+        model_runtime_resource_references_.owner_count(ModelRuntimeReferenceClass::Preview));
+    if(model_preview_gpu_) {
+        for(auto& ticket:model_preview_tickets_) {
+            if(ticket.descriptor)imgui_layer_.remove_preview_texture(ticket.descriptor);
+            model_runtime_resource_references_.remove_owner(ModelRuntimeReferenceClass::Preview,"preview-"+std::to_string(ticket.handle.id));
+        }
+        model_preview_tickets_.clear();model_preview_requests_.clear();model_preview_gpu_->shutdown(true);model_preview_gpu_.reset();
+    }
+    if(texture_preview_gpu_) {
+        texture_preview_gpu_->shutdown_after_gpu_idle();
+        texture_preview_gpu_.reset();
+    }
+    NEXUS_TRACE("AssetPreview Shutdown resources released before ImGui/Device: ModelTickets={} QueuedModelRequests={} PreviewOwners={}",
+        model_preview_tickets_.size(),model_preview_requests_.size(),
+        model_runtime_resource_references_.owner_count(ModelRuntimeReferenceClass::Preview));
+    directional_shadow_system_.shutdown(true);
 
     for (VkFence fence : in_flight_fences_) {
         if (fence != VK_NULL_HANDLE) {
@@ -660,10 +759,33 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
 
     check_vk(vkWaitForFences(device, 1, &current_fence, VK_TRUE, UINT64_MAX),
         "Failed to wait for in-flight fence");
+    preview_completed_frame_=std::max(preview_completed_frame_,preview_fence_frames_[current_frame_]);
     model_runtime_resource_references_.remove_owner(
         ModelRuntimeReferenceClass::RendererInFlight,
         "frame:" + std::to_string(current_frame_));
     ++gpu_cache_epoch_;
+    // Shadow resolution changes are staged and committed only after a full
+    // replacement exists. Old descriptor/image state remains retired for the
+    // in-flight frame window; no vkDeviceWaitIdle is used for resizing.
+    const std::uint32_t requested_shadow_resolution =
+        scene_.extract_render_data().directional_light.shadow_resolution;
+    const auto shadow_request =
+        directional_shadow_system_.request_resolution(
+            requested_shadow_resolution);
+    if (shadow_request.status == nexus::rhi::vulkan::
+            ShadowMapResourceStatus::Success) {
+        const auto shadow_commit =
+            directional_shadow_system_.commit_pending(gpu_cache_epoch_);
+        if (!shadow_commit.success()) {
+            NEXUS_WARN(
+                "Directional shadows disabled after resource resize: {}",
+                shadow_commit.diagnostic);
+        }
+    }
+    directional_shadow_system_.collect_retired(
+        gpu_cache_epoch_ > kMaxFramesInFlight
+            ? gpu_cache_epoch_ - kMaxFramesInFlight
+            : 0);
     process_runtime_resource_cleanup();
     scene_.asset_manager().cpu_asset_cache().set_current_frame(
         gpu_cache_epoch_);
@@ -807,6 +929,11 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     update_uniform_buffer(image_index, delta_time);
     publish_editor_background_tasks(delta_time);
     imgui_layer_.begin_frame();
+    pump_model_previews();
+    if(texture_preview_gpu_) {
+        auto& previews=imgui_layer_.asset_preview_session();
+        texture_preview_gpu_->pump(previews.service(),previews.service()?previews.service()->gpu_session_id():0,preview_completed_frame_);
+    }
     if (const auto restored =
             imgui_layer_.take_scene_restore_notification()) {
         scene_hiz_.invalidate();
@@ -882,6 +1009,7 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     check_vk(vkQueueSubmit(
         context_->graphics_queue(), 1, &submit_info, current_fence),
         "Failed to submit Vulkan draw command buffer");
+    preview_fence_frames_[current_frame_]=gpu_cache_epoch_;
 
     VkSwapchainKHR swapchains[] = {
         swapchain_->swapchain()
@@ -2820,17 +2948,25 @@ void VulkanRenderer::cleanup_render_finished_semaphores() {
 }
 
 void VulkanRenderer::create_descriptor_set_layout() {
-    VkDescriptorSetLayoutBinding uniform_layout_binding{};
-    uniform_layout_binding.binding = 0;
-    uniform_layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    uniform_layout_binding.descriptorCount = 1;
-    uniform_layout_binding.stageFlags =
+    std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags =
         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[2].binding = 2;
+    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[2].descriptorCount = 1;
+    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layout_info{};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layout_info.bindingCount = 1;
-    layout_info.pBindings = &uniform_layout_binding;
+    layout_info.bindingCount = static_cast<uint32_t>(bindings.size());
+    layout_info.pBindings = bindings.data();
 
     check_vk(vkCreateDescriptorSetLayout(
         context_->device(),
@@ -3739,15 +3875,16 @@ void VulkanRenderer::cleanup_uniform_buffers() {
 }
 
 void VulkanRenderer::create_descriptor_pool() {
-    VkDescriptorPoolSize pool_size{};
-    pool_size.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    pool_size.descriptorCount =
+    const uint32_t count =
         static_cast<uint32_t>(swapchain_->framebuffers().size() * 2);
+    std::array<VkDescriptorPoolSize, 2> pool_sizes{{
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, count},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count * 2}}};
 
     VkDescriptorPoolCreateInfo pool_info{};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_info.poolSizeCount = 1;
-    pool_info.pPoolSizes = &pool_size;
+    pool_info.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
+    pool_info.pPoolSizes = pool_sizes.data();
     pool_info.maxSets = static_cast<uint32_t>(swapchain_->framebuffers().size() * 2);
 
     check_vk(vkCreateDescriptorPool(
@@ -3812,7 +3949,29 @@ void VulkanRenderer::create_camera_descriptor_sets(
         descriptor_write.pBufferInfo = &buffer_info;
 
         vkUpdateDescriptorSets(context_->device(), 1, &descriptor_write, 0, nullptr);
+        update_shadow_descriptor(descriptor_sets[i]);
     }
+}
+
+void VulkanRenderer::update_shadow_descriptor(VkDescriptorSet descriptor_set) {
+    const VkDescriptorImageInfo* image =
+        directional_shadow_system_.descriptor_image_info();
+    const VkDescriptorImageInfo* raw_image =
+        directional_shadow_system_.raw_descriptor_image_info();
+    if (descriptor_set == VK_NULL_HANDLE || image == nullptr ||
+        raw_image == nullptr) return;
+    std::array<VkWriteDescriptorSet, 2> writes{};
+    for (std::uint32_t i = 0; i < writes.size(); ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = descriptor_set;
+        writes[i].dstBinding = i + 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[i].descriptorCount = 1;
+    }
+    writes[0].pImageInfo = image;
+    writes[1].pImageInfo = raw_image;
+    vkUpdateDescriptorSets(context_->device(),
+        static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
 void VulkanRenderer::update_uniform_buffer(
@@ -3838,6 +3997,42 @@ void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
         light_color = directional_light.color * directional_light.intensity;
     }
 
+    current_directional_shadow_view_ = {};
+    const bool shadow_resource_ready =
+        directional_shadow_system_.enabled() &&
+        directional_shadow_system_.depth_pass() != nullptr;
+    if (directional_light.game_object_id.valid() &&
+        directional_light.active && directional_light.cast_shadows &&
+        shadow_resource_ready) {
+        SceneCameraRenderData scene_shadow_camera;
+        scene_shadow_camera.game_object_id = GameObjectId::from_string(
+            "editor:scene-view-camera");
+        scene_shadow_camera.active = true;
+        scene_shadow_camera.transform.position = editor_camera_.position();
+        scene_shadow_camera.transform.rotation = glm::quat_cast(
+            glm::inverse(editor_camera_.view_matrix()));
+        scene_shadow_camera.field_of_view_degrees =
+            editor_camera_.field_of_view_degrees();
+        scene_shadow_camera.near_plane = editor_camera_.near_plane();
+        scene_shadow_camera.far_plane = editor_camera_.far_plane();
+        std::optional<SceneCameraRenderData> game_shadow_camera;
+        if (render_data.camera.game_object_id.valid() &&
+            render_data.camera.active)
+            game_shadow_camera = render_data.camera;
+        current_directional_shadow_view_ =
+            nexus::scene::DirectionalShadowViewBuilder::build({
+                directional_light,
+                scene_shadow_camera,
+                game_shadow_camera,
+                Aabb::invalid(),
+                std::max(offscreen_render_target_.extent().width,
+                         game_render_target_.extent().width),
+                std::max(offscreen_render_target_.extent().height,
+                         game_render_target_.extent().height),
+                directional_light.shadow_distance,
+                directional_light.shadow_resolution});
+    }
+
     VkExtent2D scene_extent = offscreen_render_target_.extent();
     float scene_aspect_ratio =
         static_cast<float>(scene_extent.width) / static_cast<float>(scene_extent.height);
@@ -3847,6 +4042,14 @@ void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
     scene_ubo.projection = editor_camera_.projection_matrix(scene_aspect_ratio);
     scene_ubo.light_direction = glm::vec4(light_direction, 0.0f);
     scene_ubo.light_color = glm::vec4(light_color, 1.0f);
+    scene_ubo.directional_shadow =
+        nexus::scene::build_directional_shadow_uniform(
+            current_directional_shadow_view_, directional_light,
+            light_direction, shadow_resource_ready,
+            directional_shadow_system_.resources().hardware_compare);
+    directional_shadow_main_pass_statistics_ =
+        nexus::scene::directional_shadow_main_pass_statistics(
+            scene_ubo.directional_shadow);
     std::memcpy(uniform_buffers_mapped_[image_index], &scene_ubo, sizeof(scene_ubo));
 
     VkExtent2D game_extent = game_render_target_.extent();
@@ -3860,10 +4063,13 @@ void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
         game_ubo.projection = game_camera.projection_matrix(game_aspect_ratio);
         game_ubo.light_direction = glm::vec4(light_direction, 0.0f);
         game_ubo.light_color = glm::vec4(light_color, 1.0f);
+        game_ubo.directional_shadow = scene_ubo.directional_shadow;
         std::memcpy(
             game_uniform_buffers_mapped_[image_index], &game_ubo,
             sizeof(game_ubo));
     }
+    update_shadow_descriptor(descriptor_sets_[image_index]);
+    update_shadow_descriptor(game_descriptor_sets_[image_index]);
 }
 
 void VulkanRenderer::create_camera_uniform_buffers(
@@ -4079,6 +4285,78 @@ void VulkanRenderer::free_command_buffers() {
     }
 }
 
+void VulkanRenderer::pump_model_previews() {
+    if(!model_preview_gpu_)return;
+    using namespace nexus::editor::preview;
+    auto* service=imgui_layer_.asset_preview_session().service();
+    const uint64_t session=service?service->gpu_session_id():0;
+    if(service)for(auto handle:service->take_retired_gpu_handles(true))
+        for(auto& ticket:model_preview_tickets_)if(ticket.handle==handle)ticket.retired=true;
+    for(auto& ticket:model_preview_tickets_) {
+        if(!service || ticket.session!=session)ticket.retired=true;
+        if(!ticket.published && !ticket.retired && ticket.serial<=preview_completed_frame_) {
+            nexus::rhi::vulkan::preview::PreviewGpuOutput output;
+            const auto ready=model_preview_gpu_->completed_output(ticket.handle,preview_completed_frame_,output);
+            if(ready.success() && service->gpu_request_current(ticket.key,ticket.generation)) {
+                ticket.descriptor=imgui_layer_.register_preview_texture(output.descriptor.sampler,output.descriptor.imageView);
+                auto published=ticket.descriptor?model_preview_gpu_->publish_completed_output(*service,ticket.key,ticket.generation,ticket.handle,preview_completed_frame_):
+                    nexus::rhi::vulkan::preview::PreviewRenderResult{nexus::rhi::vulkan::preview::PreviewRenderStatus::CreationFailed,"ImGui descriptor unavailable"};
+                ticket.published=published.success();ticket.retired=!ticket.published;
+                if(!ticket.published)service->fail_gpu_request(ticket.key,ticket.generation,{AssetPreviewErrorType::InternalError,"Model preview publication failed.",ticket.key.asset_uuid,published.diagnostic});
+            } else ticket.retired=true;
+            NEXUS_TRACE("ModelPreview RenderTicket={} Asset={} RequestGeneration={} Serial={} Completed={} Published={} Handle={}",
+                ticket.ticket,ticket.key.asset_uuid,ticket.generation,ticket.serial,preview_completed_frame_,ticket.published,ticket.handle.id);
+        }
+        if(ticket.retired)model_preview_gpu_->retire(ticket.handle,std::max(ticket.serial,ticket.last_use));
+    }
+    size_t preview_released=0;
+    for(auto it=model_preview_tickets_.begin();it!=model_preview_tickets_.end();)
+        if(it->retired && std::max(it->serial,it->last_use)<=preview_completed_frame_ && preview_released<32){
+            if(it->descriptor)imgui_layer_.remove_preview_texture(it->descriptor);
+            model_runtime_resource_references_.remove_owner(ModelRuntimeReferenceClass::Preview,"preview-"+std::to_string(it->handle.id));
+            it=model_preview_tickets_.erase(it);
+            ++preview_released;
+        }else ++it;
+    model_preview_gpu_->collect_retired(preview_completed_frame_);
+}
+
+void VulkanRenderer::record_model_previews(VkCommandBuffer command) {
+    // Direct GPU output: redraw only generation-current, visible requests.
+    if(!model_preview_gpu_)return;
+    using namespace nexus::editor::preview;
+    auto* service=imgui_layer_.asset_preview_session().service();
+    model_preview_gpu_->begin_frame();
+    for(auto& [result,session]:model_preview_requests_) {
+        if(!service || session!=service->gpu_session_id() || !service->gpu_request_current(result.key,result.request_generation))continue;
+        const auto payload=std::dynamic_pointer_cast<const ModelPreviewPayload>(result.render_payload);
+        nexus::rhi::vulkan::preview::PreviewGpuOutput target;
+        auto status=model_preview_gpu_->acquire(result.key.width,false,target);
+        nexus::rhi::vulkan::preview::PreviewDrawReport report;
+        if(status.success() && payload)status=model_preview_gpu_->record_model(command,target.handle,*payload,
+            model_preview_vertex_shader_,model_preview_fragment_shader_,gpu_cache_epoch_,report,session,result.model_camera);
+        else if(!payload)status={nexus::rhi::vulkan::preview::PreviewRenderStatus::ResourceNotResident,"Missing Model preview geometry payload."};
+        if(status.success()) {
+            std::vector<ModelRuntimeResourceKey> references;
+            for(const auto& draw:payload->draws) {
+                references.push_back({ModelRuntimeResourceType::Mesh,draw.mesh_uuid,0});
+                references.push_back({ModelRuntimeResourceType::Chunk,draw.mesh_uuid,draw.chunk_index});
+            }
+            model_runtime_resource_references_.set_owner_references(ModelRuntimeReferenceClass::Preview,
+                "preview-"+std::to_string(target.handle.id),std::move(references));
+            ModelPreviewTicket ticket;ticket.key=result.key;ticket.generation=result.request_generation;ticket.session=session;
+            ticket.serial=gpu_cache_epoch_;ticket.ticket=next_model_preview_ticket_++;ticket.handle=target.handle;model_preview_tickets_.push_back(std::move(ticket));
+            NEXUS_TRACE("ModelPreview Recorded Asset={} RequestGeneration={} RenderTicket={} Draws={} Triangles={} Serial={} Orbit={} Yaw={} Pitch={} Zoom={}",
+                result.key.asset_uuid,result.request_generation,next_model_preview_ticket_-1,report.indexed_draw_count,report.triangle_count,gpu_cache_epoch_,
+                result.model_camera.enabled,result.model_camera.yaw_degrees,result.model_camera.pitch_degrees,result.model_camera.distance_scale);
+        } else {
+            if(target.handle.valid())model_preview_gpu_->retire(target.handle,preview_completed_frame_);
+            service->fail_gpu_request(result.key,result.request_generation,{AssetPreviewErrorType::InternalError,"Model thumbnail rendering failed.",result.key.asset_uuid,status.diagnostic});
+            NEXUS_TRACE("ModelPreview failed Asset={} RequestGeneration={} Detail={}",result.key.asset_uuid,result.request_generation,status.diagnostic);
+        }
+    }
+    model_preview_requests_.clear();
+}
+
 void VulkanRenderer::record_command_buffer(
     VkCommandBuffer command_buffer,
     uint32_t image_index) {
@@ -4087,6 +4365,7 @@ void VulkanRenderer::record_command_buffer(
 
     check_vk(vkBeginCommandBuffer(command_buffer, &begin_info),
         "Failed to begin recording Vulkan command buffer");
+    record_model_previews(command_buffer);
 
     model_draw_pass_.begin_frame();
     const uint32_t draw_calls_before_scene = frame_draw_calls_;
@@ -4094,6 +4373,9 @@ void VulkanRenderer::record_command_buffer(
         imgui_layer_.scene_view_render_required();
     const bool game_required =
         imgui_layer_.game_view_render_required();
+    if ((scene_required || game_required) &&
+        directional_shadow_system_.enabled())
+        record_directional_shadow_pass(command_buffer, image_index);
     if (scene_required)
         record_scene_view_pass(command_buffer, image_index);
     scene_frame_draw_calls_ =
@@ -4106,6 +4388,72 @@ void VulkanRenderer::record_command_buffer(
 
     check_vk(vkEndCommandBuffer(command_buffer),
         "Failed to record Vulkan command buffer");
+}
+
+void VulkanRenderer::record_directional_shadow_pass(
+    VkCommandBuffer command_buffer, uint32_t image_index) {
+    auto* depth_pass = directional_shadow_system_.depth_pass();
+    if (depth_pass == nullptr || !directional_shadow_system_.enabled()) return;
+    const SceneRenderData& render_data = scene_.extract_render_data();
+    nexus::scene::DirectionalShadowView pass_view =
+        current_directional_shadow_view_;
+    nexus::scene::ShadowCasterList casters;
+    if (pass_view.valid) {
+        casters = nexus::scene::ShadowCasterCollector::collect(
+            {render_data, pass_view, {}});
+    } else {
+        // The descriptor is statically present in the material pipeline.
+        // Clearing an empty map performs the required UNDEFINED -> read-only
+        // transition even when this frame has no light/camera coverage.
+        pass_view.valid = true;
+        pass_view.light_view_projection = glm::mat4(1.0f);
+    }
+    std::vector<nexus::rhi::vulkan::ShadowGpuDrawItem> items;
+    items.reserve(casters.casters.size());
+    for (const auto& caster : casters.casters) {
+        if (caster.kind == nexus::scene::ShadowCasterKind::Primitive ||
+            caster.kind == nexus::scene::ShadowCasterKind::MeshRenderer) {
+            const auto found = std::find_if(
+                render_data.mesh_renderers.begin(),
+                render_data.mesh_renderers.end(),
+                [&](const SceneMeshRenderData& mesh) {
+                    return mesh.game_object_id == caster.key.game_object_id;
+                });
+            const VulkanMesh* mesh = found != render_data.mesh_renderers.end() &&
+                    found->component && found->component->mesh().asset
+                ? found->component->mesh().asset->vulkan_mesh() : nullptr;
+            if (!mesh || !mesh->binding_ready()) continue;
+            items.push_back({caster.key, mesh->vertex_buffer(), 0,
+                mesh->index_buffer(), 0, VK_INDEX_TYPE_UINT16, 0,
+                mesh->index_count(), 0, caster.world_transform});
+            continue;
+        }
+        for (const ModelRenderProxy& model : render_data.models) {
+            if (model.game_object_id != caster.key.game_object_id) continue;
+            const auto range = std::find_if(
+                model.mesh_ranges.begin(), model.mesh_ranges.end(),
+                [&](const RenderProxyMeshRange& value) {
+                    return value.mesh_ref.uuid == caster.key.mesh_uuid &&
+                        value.node_index == caster.node_index;
+                });
+            if (range == model.mesh_ranges.end() || !range->gpu_mesh ||
+                !range->gpu_mesh->indexed_binding_ready()) break;
+            items.push_back({caster.key,
+                range->gpu_mesh->vertex_buffer(), 0,
+                range->gpu_mesh->index_buffer(), 0,
+                VK_INDEX_TYPE_UINT32, caster.first_index,
+                caster.index_count, 0, caster.world_transform});
+            break;
+        }
+    }
+    const auto result = depth_pass->execute(
+        {command_buffer, current_frame_, &pass_view,
+         &casters, items}, directional_shadow_system_.resources());
+    if (!result.success) {
+        NEXUS_TRACE("Shadow Depth Pass skipped: {}", result.diagnostic);
+        return;
+    }
+    directional_shadow_system_.mark_used(current_frame_, gpu_cache_epoch_);
 }
 
 void VulkanRenderer::record_view_render_statistics(

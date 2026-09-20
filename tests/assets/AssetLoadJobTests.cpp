@@ -451,6 +451,13 @@ int main() {
     passed &= require(validate_async_request_identity(
             completed_identity, completed_identity).success(),
         "Matching async request identity was rejected");
+    AsyncRequestIdentity authoring_identity = completed_identity;
+    authoring_identity.runtime_epoch = 0;
+    authoring_identity.play_session_generation = 0;
+    passed &= require(authoring_identity.valid() &&
+            validate_async_request_identity(
+                authoring_identity, authoring_identity).success(),
+        "Edit-mode Model load identity was incorrectly rejected");
     AsyncRequestIdentity after_undo = completed_identity;
     ++after_undo.request_generation;
     const auto undo_expired = validate_async_request_identity(

@@ -799,24 +799,25 @@ bool ModelContainerIndexReader::read(
     ModelContainerIndex& index,
     std::string* error) {
     try {
-        ArtifactFileSnapshot snapshot;
-        if (!acquire_artifact_file_snapshot(path, snapshot, nullptr, error))
-            return false;
         ArtifactIdentity identity;
-        if (!read_artifact_identity(snapshot, identity, error)) return false;
+        if (!read_artifact_identity(path, identity, error)) return false;
         if (identity.header.asset_type != AssetType::Model ||
             identity.header.format_version !=
                 kModelContainerArtifactFormatVersion) {
             fail(error, "Model Artifact is not container format v2; Reimport required");
             return false;
         }
-        const auto& bytes = *snapshot.bytes;
-        const uint64_t offset = identity.header.metadata_offset;
+        const uint64_t offset = 0;
         const uint64_t size = identity.header.metadata_size;
-        if (offset > bytes.size() || size > bytes.size() - offset) {
+        if (size > 16u*1024u*1024u) {
             fail(error, "Model Container metadata range is invalid");
             return false;
         }
+        std::vector<uint8_t> bytes(static_cast<size_t>(size));
+        std::ifstream metadata_file(path,std::ios::binary);
+        metadata_file.seekg(static_cast<std::streamoff>(identity.header.metadata_offset));
+        metadata_file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size));
+        if(!metadata_file){fail(error,"Truncated Model Container metadata");return false;}
         const uint64_t identity_prefix =
             sizeof(uint32_t) + identity.uuid.size() +
             sizeof(uint32_t) + identity.name.size();
@@ -924,7 +925,7 @@ bool ModelContainerIndexReader::read(
             index.meshes.size(),
             payload_size > 0 ? kModelContainerPayloadAlignment : 0,
             container_header.value("payloadChecksum", uint32_t{0})};
-        return index.validate(snapshot.file_size, error);
+        return index.validate(identity.header.file_size, error);
     } catch (const std::exception& exception) {
         fail(error, std::string("Cannot read Model Container: ") + exception.what());
         return false;

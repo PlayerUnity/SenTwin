@@ -48,14 +48,20 @@ int main() {
         camera.near_plane() == 0.25f && camera.far_plane() == 1500.0f,
         "Camera snapshot did not restore identical serialized values");
 
-    DirectionalLightComponent light({0.2f, 0.4f, 0.8f}, 3.0f);
+    DirectionalLightComponent light(
+        {0.2f, 0.4f, 0.8f}, 3.0f, false, 0.75f, 0.002f, 0.04f,
+        250.0f, 4096);
     auto light_snapshot = capture_component_snapshot(light);
     light.set_color({1.0f, 1.0f, 1.0f});
     light.set_intensity(1.0f);
     passed &= require(light_snapshot &&
         restore_component_snapshot(light, *light_snapshot).success &&
         light.color() == glm::vec3(0.2f, 0.4f, 0.8f) &&
-        light.intensity() == 3.0f,
+        light.intensity() == 3.0f && !light.cast_shadows() &&
+        light.shadow_strength() == 0.75f && light.shadow_bias() == 0.002f &&
+        light.shadow_normal_bias() == 0.04f &&
+        light.shadow_distance() == 250.0f &&
+        light.shadow_resolution() == 4096,
         "Light snapshot did not restore identical serialized values");
 
     MeshRef mesh;

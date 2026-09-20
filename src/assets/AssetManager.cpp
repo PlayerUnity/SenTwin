@@ -282,6 +282,20 @@ void AssetManager::apply_model_delete_result(
 bool AssetManager::apply_project_asset_created_or_modified(
     const std::filesystem::path& path,
     std::string* error) {
+    if(nexus::assets::asset_type_from_extension(path.extension().string())==nexus::assets::AssetType::Texture &&
+       path.extension()!=".texture" && path.extension()!=".ntexture") {
+        nexus::assets::AssetRegistryEntry entry;
+        if(!nexus::assets::read_texture_source_entry(path,project_context_.assets_root,entry,error))return false;
+        nexus::assets::AssetRegistryChange change;change.current=entry;
+        if(const auto* old=asset_registry_.find_by_uuid(entry.handle.uuid)) {
+            change.previous=*old;change.type=nexus::assets::AssetRegistryChangeType::Modified;
+        } else change.type=nexus::assets::AssetRegistryChangeType::Added;
+        const auto result=asset_registry_.register_asset(entry,error);
+        if(result!=nexus::assets::AssetRegistrationResult::Added &&
+           result!=nexus::assets::AssetRegistrationResult::Updated &&
+           result!=nexus::assets::AssetRegistrationResult::Unchanged)return false;
+        last_asset_registry_changes_={std::move(change)};return true;
+    }
     if (path.extension() != MaterialAssetSerializer::kFileExtension)
         return true;
     MaterialAsset material;
@@ -383,6 +397,21 @@ bool AssetManager::apply_project_asset_moved(
     if (const auto* previous =
             asset_registry_.find_by_path(relative_source)) {
         nexus::assets::AssetRegistryEntry moved = *previous;
+        if(moved.type==nexus::assets::AssetType::Texture &&
+           source.extension()!=".texture" && source.extension()!=".ntexture") {
+            const std::filesystem::path before_meta=source.string()+".meta";
+            const std::filesystem::path after_meta=destination.string()+".meta";
+            std::error_code meta_error;
+            if(std::filesystem::exists(before_meta) && !std::filesystem::exists(after_meta)) {
+                std::filesystem::rename(before_meta,after_meta,meta_error);
+                if(meta_error) {if(error)*error=meta_error.message();return false;}
+            }
+            nexus::assets::AssetRegistryEntry identity;
+            if(!nexus::assets::read_texture_source_entry(destination,project_context_.assets_root,identity,error) ||
+               identity.handle.uuid!=moved.handle.uuid) {
+                if(error && error->empty())*error="Texture move would change its UUID.";return false;
+            }
+        }
         moved.relative_path =
             relative_to_assets(project_context_, destination);
         std::error_code filesystem_error;
@@ -548,6 +577,24 @@ std::optional<std::filesystem::path> AssetManager::reference_source_path(
         : project_context_.assets_root / persistent->second.source_path;
 }
 
+std::optional<std::string> AssetManager::model_artifact_uuid_for_source(
+    const std::filesystem::path& source_path) const {
+    if (source_path.empty()) return std::nullopt;
+    const auto normalized = source_path.lexically_normal();
+    for (const auto& [uuid, entry] : persistent_artifact_registry_.entries()) {
+        if (entry.type != nexus::assets::AssetType::Model ||
+            entry.state == nexus::assets::ArtifactLifecycleState::Deleting ||
+            entry.state == nexus::assets::ArtifactLifecycleState::Deleted ||
+            entry.state == nexus::assets::ArtifactLifecycleState::SourceMissing)
+            continue;
+        const auto candidate = entry.source_path.is_absolute()
+            ? entry.source_path.lexically_normal()
+            : (project_context_.assets_root / entry.source_path).lexically_normal();
+        if (candidate == normalized) return uuid;
+    }
+    return std::nullopt;
+}
+
 nexus::assets::CpuAssetCache& AssetManager::cpu_asset_cache() {
     return cpu_asset_cache_;
 }
@@ -580,7 +627,7 @@ void AssetManager::refresh_asset_registry(const std::filesystem::path& asset_roo
     }
     asset_registry_ = std::move(scan.registry);
     NEXUS_INFO(
-        "Asset Registry scanned '{}': {} files, {} Material candidates, {} registered, {} issues",
+        "Asset Registry scanned '{}': {} files, {} asset candidates, {} registered, {} issues",
         asset_root.string(),
         scan.visited_file_count,
         scan.candidate_asset_count,

@@ -1048,6 +1048,7 @@ void Scene::notify_component_structure_changed(
             directional_light_.game_object_id = object_id;
         reconcile_directional_light_selection();
         ++lighting_generation_;
+        ++shadow_settings_generation_;
     } else if (component_type == ComponentType::MeshRenderer) {
         if (GameObject* object = game_objects_.find(object_id);
             object && object->component<MeshRendererComponent>()) {
@@ -1226,6 +1227,8 @@ bool Scene::notify_component_changed(
         sync_directional_light_from_game_object();
         ++lighting_generation_;
     }
+    if (nexus::scene::has_change_impact(impacts, Impact::ShadowSettings))
+        ++shadow_settings_generation_;
     if (nexus::scene::has_change_impact(impacts, Impact::RenderData) ||
         nexus::scene::has_change_impact(impacts, Impact::RenderProxy) ||
         nexus::scene::has_change_impact(impacts, Impact::Bounds) ||
@@ -1286,6 +1289,7 @@ const SceneRenderData& Scene::extract_render_data() const {
     result.generation = content_generation_;
     result.camera_generation = camera_generation_;
     result.lighting_generation = lighting_generation_;
+    result.shadow_settings_generation = shadow_settings_generation_;
     result.mesh_renderer_generation = mesh_renderer_generation_;
     result.mesh_renderers.reserve(game_objects_.size());
     result.models.reserve(model_instances_.size());
@@ -1310,7 +1314,8 @@ const SceneRenderData& Scene::extract_render_data() const {
                     ? renderer->mesh().asset->local_bounds().transformed(
                           world_transform)
                     : Aabb::invalid(),
-                renderer->mesh().asset != nullptr
+                renderer->mesh().asset != nullptr,
+                renderer->mesh().handle
             });
         }
         if (const ModelComponent* model =
@@ -1367,7 +1372,13 @@ const SceneRenderData& Scene::extract_render_data() const {
                     game_objects_.active_in_hierarchy(object->id()),
                     transform,
                     light->color(),
-                    light->intensity()
+                    light->intensity(),
+                    light->cast_shadows(),
+                    light->shadow_strength(),
+                    light->shadow_bias(),
+                    light->shadow_normal_bias(),
+                    light->shadow_distance(),
+                    light->shadow_resolution()
                 };
             }
         }
@@ -1731,6 +1742,12 @@ void Scene::sync_directional_light_from_game_object() {
             object->component<DirectionalLightComponent>()) {
         directional_light_.color = light->color();
         directional_light_.intensity = light->intensity();
+        directional_light_.cast_shadows = light->cast_shadows();
+        directional_light_.shadow_strength = light->shadow_strength();
+        directional_light_.shadow_bias = light->shadow_bias();
+        directional_light_.shadow_normal_bias = light->shadow_normal_bias();
+        directional_light_.shadow_distance = light->shadow_distance();
+        directional_light_.shadow_resolution = light->shadow_resolution();
     }
 }
 
@@ -1747,6 +1764,12 @@ void Scene::sync_game_object_from_directional_light() {
             object->component<DirectionalLightComponent>()) {
         light->set_color(directional_light_.color);
         light->set_intensity(directional_light_.intensity);
+        light->set_cast_shadows(directional_light_.cast_shadows);
+        light->set_shadow_strength(directional_light_.shadow_strength);
+        light->set_shadow_bias(directional_light_.shadow_bias);
+        light->set_shadow_normal_bias(directional_light_.shadow_normal_bias);
+        light->set_shadow_distance(directional_light_.shadow_distance);
+        light->set_shadow_resolution(directional_light_.shadow_resolution);
     }
     game_objects_.update_world_transforms();
 }
@@ -2028,7 +2051,13 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                 object_json["components"].push_back({
                     {"type", "DirectionalLight"},
                     {"color", vec3_to_json(light->color())},
-                    {"intensity", light->intensity()}
+                    {"intensity", light->intensity()},
+                    {"cast_shadows", light->cast_shadows()},
+                    {"shadow_strength", light->shadow_strength()},
+                    {"shadow_bias", light->shadow_bias()},
+                    {"shadow_normal_bias", light->shadow_normal_bias()},
+                    {"shadow_distance", light->shadow_distance()},
+                    {"shadow_resolution", light->shadow_resolution()}
                 });
             }
             if (const nexus::scene::BehaviorComponent* behavior =
@@ -2593,7 +2622,17 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                             json_to_vec3(component.value(
                                 "color", nlohmann::json::array()),
                                 glm::vec3(1.0f, 0.96f, 0.84f)),
-                            component.value("intensity", 1.0f)};
+                            component.value("intensity", 1.0f),
+                            component.value("cast_shadows", true),
+                            component.value("shadow_strength", 1.0f),
+                            component.value("shadow_bias",
+                                DirectionalLightComponent::kDefaultShadowBias),
+                            component.value("shadow_normal_bias",
+                                DirectionalLightComponent::kDefaultShadowNormalBias),
+                            component.value("shadow_distance",
+                                DirectionalLightComponent::kDefaultShadowDistance),
+                            component.value("shadow_resolution",
+                                DirectionalLightComponent::kDefaultShadowResolution)};
                     } else if (type == "Behavior") {
                         nexus::scene::BehaviorSnapshot value;
                         value.behavior_type_id.value =
@@ -2879,6 +2918,7 @@ void Scene::clear() {
     ++content_generation_;
     ++camera_generation_;
     ++lighting_generation_;
+    ++shadow_settings_generation_;
     ++mesh_renderer_generation_;
     ++lifetime_generation_;
     model_instances_.clear();

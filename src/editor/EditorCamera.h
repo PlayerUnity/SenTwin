@@ -22,6 +22,9 @@ public:
     float yaw_radians() const { return yaw_; }
     float pitch_radians() const { return pitch_; }
     float fly_speed() const { return fly_speed_; }
+    float field_of_view_degrees() const { return field_of_view_degrees_; }
+    float near_plane() const { return near_plane_; }
+    float far_plane() const { return far_plane_; }
     void set_pose(
         const glm::vec3& position,
         float yaw_radians,

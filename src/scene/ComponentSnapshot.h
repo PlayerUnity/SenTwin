@@ -41,6 +41,12 @@ struct CameraSnapshot {
 struct DirectionalLightSnapshot {
     glm::vec3 color{1.0f, 0.96f, 0.84f};
     float intensity = 1.0f;
+    bool cast_shadows = true;
+    float shadow_strength = 1.0f;
+    float shadow_bias = 0.001f;
+    float shadow_normal_bias = 0.02f;
+    float shadow_distance = 100.0f;
+    std::uint32_t shadow_resolution = 2048;
     std::uint32_t version = kComponentSnapshotVersion;
 };
 struct BehaviorSnapshot {

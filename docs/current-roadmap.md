@@ -1,5 +1,31 @@
 # Nexus Engine 当前路线图
 
+## 2026-09-17 Model Project 闭环验收
+
+bounded 最低完整 LOD 来源适配、应用调度、真实离屏输出和 Project 显示已接通，
+不是仅有前置数据。AK117 已真实显示，相关自动与 Vulkan 验证通过。
+当前暂停继续扩展，等待小模型和工业大模型手动验收；重点检查完整轮廓、
+滚动缓存复用、Reimport 和项目切换。已知限制为旧容器和超预算最低 LOD
+显式失败、近似材质因子。Inspector 旋转缩放不属于此步骤。
+
+## 2026-09-17 Model 渲染基础验收
+
+完整 Payload 的离屏 Indexed Draw 和直接 GPU 输出已实际验证，不再只有目标
+分配或数据准备。bounded 最低完整 LOD 来源适配与应用调度现已接通；
+当前不接 Inspector 交互、不改 Scene Renderer，材质纹理/Alpha parity 未承诺。
+
+## 2026-09-16 Material 显示状态
+
+Material CPU 球体 → 共享 GPU 上传 → Project 图片已接通并实际验证。
+本步结束等待用户材质球验收，不继续 Model。后续可优化精确反向纹理依赖；
+当前近似 CPU 着色和保守失效不等同于生产级 Material Preview Renderer。
+
+## 2026-09-16 Texture 显示修复状态
+
+Texture 原始 JPG 等文件的 UUID 登记和 Project 树形行内缩略图闭环已接通；
+Debug 编辑器实际显示 textures/CC.jpg。下一验收由用户重开项目检查该文件。
+Material/Model 离屏绘制不属于本次任务；不扩展新的预览类型。
+
 ## 文档用途
 
 本文只描述当前里程碑、近期实施顺序和开发边界。完成情况的完整历史以 `editor-progress.md` 为准，长期架构以 `architecture.md` 为准。每次当前工作方向发生变化时，应优先更新本文。
@@ -239,3 +265,28 @@ The persistence and diagnostics boundary is complete: Script Asset UUID,
 stable type identity and typed properties survive Scene save/restore, while VM
 instances, runtime handles and diagnostics remain transient. Script creation,
 compilation, backend selection and hot reload remain future work.
+
+## Directional shadow roadmap
+
+Completed foundation: persistent DirectionalLight shadow settings, typed
+Inspector Undo/Redo, compatibility defaults, independent Lighting/Shadow
+Settings generations, and a Vulkan-free texel-snapped DirectionalShadowView.
+
+Next rendering steps remain separate: shadow depth image/resource lifetime,
+depth-only caster pass, descriptor/sampling integration, lighting attenuation,
+debug visualization and real-GPU quality/performance validation. Those steps
+must consume the CPU view result without moving Vulkan ownership into Scene or
+Component code.
+
+## Asset Preview next integration milestone
+
+The cache, concurrency, budget and retirement contracts are implemented, but
+final visual acceptance is blocked on the existing three-type pipeline: add the
+Texture provider, create the application-owned AssetPreviewService, register
+Material/Model concrete sources, pump CPU completions on the editor side, perform
+preview upload/offscreen rendering on the render thread, publish ImGui-safe
+handles, and retire evicted handles before Vulkan device teardown.
+
+Do not add new preview types during this milestone. Asset dependency graphs,
+animation, audio, Shader and Scene thumbnails remain later work. The current
+infrastructure must not be presented as a production Asset Browser.

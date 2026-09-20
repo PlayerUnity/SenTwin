@@ -24,7 +24,7 @@ struct AsyncRequestIdentity {
 
     bool valid() const noexcept {
         return !project_uuid.empty() && !scene_identity.empty() &&
-            scene_generation != 0 && runtime_epoch != 0 &&
+            scene_generation != 0 &&
             !game_object_id.empty() &&
             !asset_uuid.empty() && request_generation != 0 &&
             artifact_generation != 0;

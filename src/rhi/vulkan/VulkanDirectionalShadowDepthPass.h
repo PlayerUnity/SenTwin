@@ -1,0 +1,88 @@
+#pragma once
+
+#include "VulkanDirectionalShadowSystem.h"
+#include "../../scene/ShadowCasterCollector.h"
+
+#include <filesystem>
+#include <span>
+
+namespace nexus::rhi::vulkan {
+
+struct ShadowGpuDrawItem {
+    nexus::scene::ShadowCasterKey caster_key;
+    VkBuffer vertex_buffer = VK_NULL_HANDLE;
+    VkDeviceSize vertex_offset = 0;
+    VkBuffer index_buffer = VK_NULL_HANDLE;
+    VkDeviceSize index_offset = 0;
+    VkIndexType index_type = VK_INDEX_TYPE_UINT32;
+    std::uint32_t first_index = 0;
+    std::uint32_t index_count = 0;
+    std::int32_t vertex_offset_indices = 0;
+    glm::mat4 model{1.0f};
+    bool opaque = true;
+    bool casts_shadow = true;
+    bool double_sided = false;
+};
+
+struct ShadowDepthDrawBatch {
+    VkBuffer vertex_buffer = VK_NULL_HANDLE;
+    VkDeviceSize vertex_offset = 0;
+    VkBuffer index_buffer = VK_NULL_HANDLE;
+    VkDeviceSize index_offset = 0;
+    VkIndexType index_type = VK_INDEX_TYPE_UINT32;
+    std::uint32_t first_index = 0;
+    std::uint32_t index_count = 0;
+    std::int32_t vertex_offset_indices = 0;
+    std::vector<glm::mat4> instances;
+};
+
+struct ShadowDepthPassStatistics {
+    std::uint32_t shadow_draw_batches = 0;
+    std::uint32_t shadow_draw_calls = 0;
+    std::uint32_t caster_count = 0;
+    std::uint64_t triangle_estimate = 0;
+    std::uint32_t rejected_items = 0;
+    std::uint32_t duplicate_items = 0;
+};
+
+struct ShadowDepthPassResult {
+    bool success = true;
+    std::string diagnostic;
+    ShadowDepthPassStatistics statistics;
+};
+
+struct ShadowDepthPassInput {
+    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+    std::uint32_t frame_slot = 0;
+    const nexus::scene::DirectionalShadowView* shadow_view = nullptr;
+    const nexus::scene::ShadowCasterList* casters = nullptr;
+    std::span<const ShadowGpuDrawItem> gpu_draw_items{};
+};
+
+class VulkanDirectionalShadowDepthPass {
+public:
+    ShadowDepthPassResult initialize(
+        VkPhysicalDevice physical_device, VkDevice device,
+        std::uint32_t frames_in_flight, VkRenderPass render_pass,
+        const std::filesystem::path& shader_root);
+    void cleanup();
+    ShadowDepthPassResult execute(
+        const ShadowDepthPassInput& input,
+        const ShadowMapResources& target);
+
+    static std::vector<ShadowDepthDrawBatch> build_batches(
+        const nexus::scene::ShadowCasterList& casters,
+        std::span<const ShadowGpuDrawItem> items,
+        ShadowDepthPassStatistics& statistics);
+
+private:
+    VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
+    VkDevice device_ = VK_NULL_HANDLE;
+    VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_ = VK_NULL_HANDLE;
+    std::vector<VkBuffer> instance_buffers_;
+    std::vector<VkDeviceMemory> instance_memories_;
+    std::vector<void*> instance_mapped_;
+};
+
+} // namespace nexus::rhi::vulkan

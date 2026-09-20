@@ -111,7 +111,7 @@ int main() {
     passed &= require(!registry.uuid_for_relative_path("materials/Missing.mat").has_value(),
         "Missing path must not resolve to a UUID");
 #ifdef _WIN32
-    passed &= require(registry.find_by_path("MATERIALS/red.NMAT") != nullptr,
+    passed &= require(registry.find_by_path("MATERIALS/red.MAT") != nullptr,
         "Windows path lookup must be case-insensitive");
 #endif
 
@@ -357,6 +357,27 @@ int main() {
     }
     passed &= require(rename_reported_as_move,
         "Material rename was not reported as a Moved Registry entry");
+    {
+        std::ofstream image(scan_root/"CC.jpg",std::ios::binary);image<<"Scanner must not decode pixels";
+    }
+    const auto texture_scan=scan_asset_registry(scan_root);
+    const auto texture_uuid=texture_scan.registry.uuid_for_relative_path("CC.jpg");
+    passed &= require(texture_uuid && texture_scan.registry.find_by_uuid(*texture_uuid)->type==AssetType::Texture,
+        "Source CC.jpg was not registered with a real Texture UUID");
+    passed &= require(std::filesystem::exists(scan_root/"CC.jpg.meta"),"Texture UUID metadata was not persisted");
+    const auto texture_reload=scan_asset_registry(scan_root);
+    passed &= require(texture_reload.registry.uuid_for_relative_path("CC.jpg")==texture_uuid,
+        "Texture UUID changed on project reload");
+    std::filesystem::rename(scan_root/"CC.jpg",scan_root/"Renamed.jpg",filesystem_error);
+    std::filesystem::rename(scan_root/"CC.jpg.meta",scan_root/"Renamed.jpg.meta",filesystem_error);
+    passed &= require(scan_asset_registry(scan_root).registry.uuid_for_relative_path("Renamed.jpg")==texture_uuid,
+        "Texture UUID changed after a source/metadata move");
+    {std::ofstream corrupt(scan_root/"Renamed.jpg.meta");corrupt<<"corrupt";}
+    const auto invalid_texture=scan_asset_registry(scan_root);
+    passed &= require(!invalid_texture.registry.contains_path("Renamed.jpg") && invalid_texture.has_issues(),
+        "Corrupt Texture metadata was silently assigned a new UUID");
+    passed &= require(asset_type_from_extension(".JPG")==AssetType::Texture && asset_type_from_extension(".png")==AssetType::Texture,
+        "Source Texture extension recognition is incomplete");
     std::filesystem::remove_all(scan_root, filesystem_error);
 
     const std::filesystem::path artifact_root =

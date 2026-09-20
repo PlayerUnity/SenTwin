@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <cstdint>
 #include <future>
 #include <map>
 #include <set>
@@ -13,6 +14,7 @@ public:
         std::filesystem::path path;
         bool directory = false;
         bool regular_file = false;
+        bool operator==(const Entry&) const = default;
     };
 
     ProjectDirectoryCache() = default;
@@ -33,11 +35,14 @@ public:
     const std::vector<Entry>& entries(
         const std::filesystem::path& directory) const;
     bool rebuilding() const;
+    std::uint64_t generation(const std::filesystem::path& directory) const;
+    void notify_content_changed(const std::filesystem::path& directory);
 
 private:
     using DirectoryMap = std::map<std::string, std::vector<Entry>>;
     struct BuildResult {
         bool full = false;
+        std::uint64_t root_generation = 0;
         DirectoryMap directories;
         std::set<std::string> refreshed_directories;
     };
@@ -52,6 +57,9 @@ private:
 
     std::filesystem::path root_;
     DirectoryMap directories_;
+    std::map<std::string, std::uint64_t> generations_;
+    std::uint64_t next_generation_ = 0;
+    std::uint64_t root_generation_ = 0;
     std::map<std::string, Entry> inserted_entries_;
     std::set<std::string> removed_paths_;
     std::map<std::string, std::filesystem::path> dirty_directories_;

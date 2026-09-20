@@ -1,4 +1,4 @@
-#include "EditorInstallationScanner.h"
+#include "EditorInstallationScanner.h"  
 #include "EditorManifest.h"
 
 #include "../core/Utf8Path.h"

@@ -1,5 +1,6 @@
 #include "EditorBackgroundTasksPanel.h"
 #include "EditorTheme.h"
+#include "EditorI18n.h"
 
 #include <imgui.h>
 
@@ -55,20 +56,20 @@ void draw_task_table(
             std::snprintf(label, sizeof(label), "%.0f%%", std::clamp(task.progress, 0.0f, 1.0f) * 100.0f);
             ImGui::ProgressBar(std::clamp(task.progress, 0.0f, 1.0f), ImVec2(-1.0f, 0.0f), label);
         } else {
-            ImGui::TextDisabled("Working");
+            ImGui::TextDisabled("%s", i18n::text("Working"));
         }
         ImGui::TableNextColumn();
         ImGui::Text("%.1fs", task.elapsed_seconds);
         ImGui::TableNextColumn();
         if (task.can_cancel && editor_task_active(task.state)) {
-            if (ImGui::SmallButton("Cancel") && cancel) cancel(task.task_id);
+            if (ImGui::SmallButton(i18n::text("Cancel")) && cancel) cancel(task.task_id);
             ImGui::SameLine();
         }
         if (!task.asset_uuid.empty()) {
-            if (ImGui::SmallButton("Locate") && locate) locate(task.asset_uuid);
+            if (ImGui::SmallButton(i18n::text("Locate")) && locate) locate(task.asset_uuid);
             ImGui::SameLine();
         }
-        if (!task.error.empty() && ImGui::SmallButton("Copy Error"))
+        if (!task.error.empty() && ImGui::SmallButton(i18n::text("Copy Error")))
             ImGui::SetClipboardText(task.error.c_str());
         ImGui::PopID();
     }
@@ -103,17 +104,17 @@ void EditorBackgroundTasksPanel::draw(
     const LocateCallback& locate,
     const OpenLogCallback& open_log) {
     if (!open || !*open) return;
-    if (!ImGui::Begin("Background Tasks", open)) { ImGui::End(); return; }
-    if (ImGui::Button("Open Full Log") && open_log) open_log();
+    if (!ImGui::Begin(i18n::window("Background Tasks"), open)) { ImGui::End(); return; }
+    if (ImGui::Button(i18n::text("Open Full Log")) && open_log) open_log();
     ImGui::SameLine();
-    ImGui::TextDisabled("Finished task history is limited to 100 entries");
+    ImGui::TextDisabled("%s", i18n::text("Finished task history is limited to 100 entries"));
     if (ImGui::BeginTabBar("BackgroundTaskGroups")) {
         for (TaskGroup group : {TaskGroup::Running, TaskGroup::Completed, TaskGroup::Failed, TaskGroup::Cancelled}) {
             const size_t count = static_cast<size_t>(std::count_if(tasks.begin(), tasks.end(), [group](const auto& task) { return belongs_to(task.state, group); }));
             char label[48]{};
-            std::snprintf(label, sizeof(label), "%s (%zu)", task_group_name(group), count);
+            std::snprintf(label, sizeof(label), "%s (%zu)", i18n::text(task_group_name(group)), count);
             if (ImGui::BeginTabItem(label)) {
-                if (count == 0) ImGui::TextDisabled("No tasks");
+                if (count == 0) ImGui::TextDisabled("%s", i18n::text("No tasks"));
                 else draw_task_table(task_group_name(group), tasks, group, cancel, locate);
                 ImGui::EndTabItem();
             }

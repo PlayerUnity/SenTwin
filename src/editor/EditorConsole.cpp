@@ -1,5 +1,6 @@
 #include "EditorConsole.h"
 #include "EditorTheme.h"
+#include "EditorI18n.h"
 
 #include <imgui.h>
 
@@ -172,22 +173,22 @@ void EditorConsole::draw(
     if (received_messages && follow_tail_)
         scroll_to_bottom_ = true;
 
-    ImGui::Begin("Console");
+    ImGui::Begin(nexus::editor::i18n::window("Console"));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
         EditorTheme::size(6.0f, 3.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
         EditorTheme::size(6.0f, 3.0f));
-    if (flat_toggle_button("ConsoleClear", "Clear", false)) {
+    if (flat_toggle_button("ConsoleClear", nexus::editor::i18n::text("Clear"), false)) {
         model_.clear(); Log::clear_editor_messages(); selected_sequence_ = 0;
     }
     ImGui::SameLine();
-    if (flat_toggle_button("ConsoleCollapse", "Collapse", fold_repeated_))
+    if (flat_toggle_button("ConsoleCollapse", nexus::editor::i18n::text("Collapse"), fold_repeated_))
         fold_repeated_ = !fold_repeated_;
     ImGui::SameLine();
-    if (flat_toggle_button("ConsoleErrorPause", "Error Pause", error_pause_))
+    if (flat_toggle_button("ConsoleErrorPause", nexus::editor::i18n::text("Error Pause"), error_pause_))
         error_pause_ = !error_pause_;
     ImGui::SameLine();
-    if (flat_toggle_button("ConsolePause", paused_ ? "Resume" : "Pause", paused_))
+    if (flat_toggle_button("ConsolePause", nexus::editor::i18n::text(paused_ ? "Resume" : "Pause"), paused_))
         paused_ = !paused_;
     const float segment_width = EditorTheme::px(56.0f);
     const float gap = EditorTheme::px(3.0f);
@@ -265,12 +266,12 @@ void EditorConsole::draw(
 
     if (ImGui::BeginPopupContextWindow("ConsoleOptions",
         ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-        if (ImGui::MenuItem("Open Full Log")) {
+        if (ImGui::MenuItem(nexus::editor::i18n::text("Open Full Log"))) {
 #ifdef _WIN32
             ShellExecuteW(nullptr, L"open", Log::trace_log_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #endif
         }
-        if (ImGui::MenuItem("Copy Log Path"))
+        if (ImGui::MenuItem(nexus::editor::i18n::text("Copy Log Path")))
             ImGui::SetClipboardText(Log::trace_log_path().string().c_str());
         ImGui::EndPopup();
     }

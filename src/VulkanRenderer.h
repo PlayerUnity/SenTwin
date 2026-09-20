@@ -6,6 +6,8 @@
 #include "VulkanSwapchain.h"
 #include "editor/EditorCamera.h"
 #include "editor/ImGuiLayer.h"
+#include "editor/preview/TexturePreviewGpuBridge.h"
+#include "rhi/vulkan/preview/VulkanAssetPreviewRenderer.h"
 #include "rhi/vulkan/GpuUploadQueue.h"
 #include "rhi/vulkan/GpuMeshCache.h"
 #include "rhi/vulkan/ChunkGpuUploadScheduler.h"
@@ -18,7 +20,10 @@
 #include "assets/AssetLoadJob.h"
 #include "assets/AsyncRequestIdentity.h"
 #include "rhi/vulkan/VulkanHiZPyramid.h"
+#include "rhi/vulkan/VulkanDirectionalShadowSystem.h"
 #include "scene/Scene.h"
+#include "scene/DirectionalShadowViewBuilder.h"
+#include "scene/DirectionalShadowMaterial.h"
 #include "scene/ModelRuntimeResourceReferences.h"
 #include "core/EditorRuntimeContext.h"
 #include "core/ProjectContext.h"
@@ -40,6 +45,7 @@ struct UniformBufferObject {
     glm::mat4 projection;
     glm::vec4 light_direction;
     glm::vec4 light_color;
+    nexus::scene::DirectionalShadowUniform directional_shadow;
 };
 
 // Frame orchestration boundary.
@@ -98,6 +104,7 @@ private:
         render_target_pipeline_compatibility(
             const VulkanOffscreenRenderTarget& target) const;
     void update_camera_uniform_buffers(uint32_t image_index);
+    void update_shadow_descriptor(VkDescriptorSet descriptor_set);
     void create_camera_uniform_buffers(
         std::vector<VkBuffer>& buffers,
         std::vector<VkDeviceMemory>& memories,
@@ -111,6 +118,8 @@ private:
         const std::vector<VkBuffer>& buffers);
     void free_command_buffers();
     void record_command_buffer(VkCommandBuffer command_buffer, uint32_t image_index);
+    void record_directional_shadow_pass(
+        VkCommandBuffer command_buffer, uint32_t image_index);
     void record_scene_view_pass(VkCommandBuffer command_buffer, uint32_t image_index);
     void record_game_view_pass(VkCommandBuffer command_buffer, uint32_t image_index);
     void record_view_render_statistics(
@@ -357,6 +366,11 @@ private:
     nexus::rhi::vulkan::VulkanTextureSystem texture_system_;
     nexus::rhi::vulkan::VulkanVisibilitySystem visibility_system_;
     nexus::rhi::vulkan::VulkanModelDrawPass model_draw_pass_;
+    // Shadow image ownership and retirement stay inside the subsystem.
+    nexus::rhi::vulkan::VulkanDirectionalShadowSystem directional_shadow_system_;
+    nexus::scene::DirectionalShadowView current_directional_shadow_view_;
+    nexus::scene::DirectionalShadowMainPassStatistics
+        directional_shadow_main_pass_statistics_;
     std::vector<VkDescriptorSet> descriptor_sets_;
     std::vector<VkDescriptorSet> game_descriptor_sets_;
     std::vector<VkBuffer> uniform_buffers_;
@@ -387,6 +401,22 @@ private:
     std::vector<VkSemaphore> image_available_semaphores_;
     std::vector<VkSemaphore> render_finished_semaphores_;
     std::vector<VkFence> in_flight_fences_;
+    std::unique_ptr<nexus::editor::preview::TexturePreviewGpuBridge> texture_preview_gpu_;
+    std::unique_ptr<nexus::rhi::vulkan::preview::VulkanAssetPreviewRenderer> model_preview_gpu_;
+    std::vector<std::pair<nexus::editor::preview::AssetPreviewCpuResult,uint64_t>> model_preview_requests_;
+    struct ModelPreviewTicket {
+        nexus::editor::preview::AssetPreviewKey key;
+        uint64_t generation{},session{},serial{},ticket{},descriptor{},last_use{};
+        nexus::editor::preview::AssetPreviewHandle handle;
+        bool published=false,retired=false;
+    };
+    std::vector<ModelPreviewTicket> model_preview_tickets_;
+    std::vector<uint32_t> model_preview_vertex_shader_,model_preview_fragment_shader_;
+    uint64_t next_model_preview_ticket_=1;
+    void pump_model_previews();
+    void record_model_previews(VkCommandBuffer);
+    std::array<uint64_t, kMaxFramesInFlight> preview_fence_frames_{};
+    uint64_t preview_completed_frame_=0;
     std::vector<VkFence> images_in_flight_;
     uint32_t current_frame_ = 0;
     bool is_drawing_ = false;

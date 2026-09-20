@@ -115,7 +115,13 @@ bool same_component(
                 left_value.far_plane == right_value->far_plane;
         } else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>) {
             return glm::all(glm::equal(left_value.color, right_value->color)) &&
-                left_value.intensity == right_value->intensity;
+                left_value.intensity == right_value->intensity &&
+                left_value.cast_shadows == right_value->cast_shadows &&
+                left_value.shadow_strength == right_value->shadow_strength &&
+                left_value.shadow_bias == right_value->shadow_bias &&
+                left_value.shadow_normal_bias == right_value->shadow_normal_bias &&
+                left_value.shadow_distance == right_value->shadow_distance &&
+                left_value.shadow_resolution == right_value->shadow_resolution;
         } else if constexpr (std::is_same_v<T, BehaviorSnapshot>) {
             if (left_value.behavior_type_id != right_value->behavior_type_id ||
                 left_value.enabled != right_value->enabled ||

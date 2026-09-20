@@ -25,6 +25,9 @@
 #include "DuplicateGameObjectCommand.h"
 #include "ReparentGameObjectCommand.h"
 #include "EditorBackgroundTasksPanel.h"
+#include "preview/ModelPreviewProvider.h"
+#include "preview/AssetPreviewApplicationSession.h"
+#include "preview/InspectorAssetPreviewPolicy.h"
 #include "../PrimitiveMeshFactory.h"
 #include "../assets/core/AssetBounds.h"
 #include "../core/EditorRuntimeContext.h"
@@ -124,6 +127,15 @@ public:
     void set_runtime_background_tasks(
         std::vector<nexus::editor::EditorTaskViewModel> tasks);
     void set_status_metrics(nexus::editor::EditorStatusMetrics metrics);
+    void set_asset_preview_bridge(
+        EditorProjectPanel::AssetPreviewQuery query,
+        EditorProjectPanel::AssetPreviewTextureResolver texture_resolver,
+        std::uint64_t project_lifecycle_operation_token);
+    void set_asset_preview_gpu_consumer(
+        nexus::editor::preview::AssetPreviewApplicationSession::GpuConsumer consumer) {
+        asset_preview_gpu_consumer_ = std::move(consumer);
+    }
+    nexus::editor::preview::AssetPreviewApplicationSession& asset_preview_session() { return asset_preview_session_; }
     bool request_close();
     bool take_close_confirmed();
     void begin_project_close();
@@ -161,6 +173,11 @@ private:
     void rebuild_hierarchy_filter();
     bool hierarchy_object_visible(const GameObjectId& id) const;
     void draw_inspector();
+    void synchronize_asset_preview_session();
+    void bind_asset_preview_session();
+    bool draw_asset_inspector_preview(
+        const std::filesystem::path& asset_path);
+    void hide_inspector_asset_preview();
     void draw_game_object_header(GameObject& object);
     bool draw_component_header(
         GameObject& object,
@@ -480,6 +497,20 @@ private:
     bool project_diagnostics_open_ = false;
     std::string project_diagnostics_status_;
     EditorProjectPanel project_panel_;
+    nexus::editor::preview::AssetPreviewApplicationSession asset_preview_session_;
+    nexus::editor::preview::AssetPreviewApplicationSession::GpuConsumer
+        asset_preview_gpu_consumer_;
+    EditorProjectPanel::AssetPreviewTextureResolver asset_preview_texture_resolver_;
+    bool asset_preview_project_closing_ = false;
+    nexus::editor::preview::InspectorPreviewBinding inspector_preview_binding_;
+    std::filesystem::path inspector_preview_asset_path_;
+    std::uint64_t inspector_preview_selection_generation_ = 1;
+    std::uint64_t inspector_preview_settings_generation_ = nexus::editor::preview::InspectorPreviewSettingsGeneration;
+    float inspector_model_preview_yaw_ = 25.0f;
+    float inspector_model_preview_pitch_ = -15.0f;
+    float inspector_model_preview_zoom_ = 1.0f;
+    bool inspector_model_preview_dragging_ = false;
+    bool inspector_normal_map_readable_ = false;
     glm::mat4 scene_view_matrix_{1.0f};
     glm::mat4 scene_projection_matrix_{1.0f};
     ImGuizmo::OPERATION gizmo_operation_ = ImGuizmo::TRANSLATE;

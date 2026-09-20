@@ -1,12 +1,60 @@
 #include "AssetRegistryScanner.h"
 
 #include "../MaterialAssetSerializer.h"
+#include "../AssetUuid.h"
+#include <nlohmann/json.hpp>
+#include <fstream>
 
 #include <algorithm>
 #include <system_error>
 #include <utility>
 
 namespace nexus::assets {
+
+bool read_texture_source_entry(const std::filesystem::path& path,
+    const std::filesystem::path& root, AssetRegistryEntry& entry,std::string* error) {
+    entry={};std::error_code ec;
+    entry.relative_path=std::filesystem::relative(path,root,ec);
+    entry.type=AssetType::Texture;
+    if(ec || entry.relative_path.empty() || entry.relative_path.is_absolute()) {
+        if(error)*error="Texture source is outside AssetsRoot.";return false;
+    }
+    for(const auto& part:entry.relative_path) if(part=="..") {
+        if(error)*error="Texture source is outside AssetsRoot.";return false;
+    }
+    const auto extension=path.extension().string();
+    if(asset_type_from_extension(extension)!=AssetType::Texture ||
+       extension==".texture" || extension==".ntexture") {
+        if(error)*error="Not a supported source image.";return false;
+    }
+    const std::filesystem::path meta=path.string()+".meta";
+    try {
+        if(!std::filesystem::exists(meta)) {
+            const auto uuid=generate_asset_uuid();
+            const std::filesystem::path temporary=meta.string()+"."+uuid+".tmp";
+            {
+                std::ofstream output(temporary,std::ios::binary);
+                output<<nlohmann::json{{"version",1},{"assetType","Texture"},{"uuid",uuid}}.dump(2);
+                output.flush();
+                if(!output) {std::filesystem::remove(temporary,ec);throw std::runtime_error("Cannot persist Texture UUID metadata.");}
+            }
+            std::filesystem::rename(temporary,meta,ec);
+            if(ec) {
+                std::filesystem::remove(temporary);
+                if(!std::filesystem::exists(meta)) throw std::runtime_error("Cannot commit Texture UUID metadata.");
+            }
+        }
+        if(std::filesystem::file_size(meta)>64*1024)throw std::runtime_error("Texture source metadata exceeds 64 KiB.");
+        std::ifstream input(meta,std::ios::binary);
+        nlohmann::json data;input>>data;
+        if(data.value("version",0)!=1 || data.value("assetType",std::string{})!="Texture")
+            throw std::runtime_error("Unsupported Texture source metadata; existing metadata was not overwritten.");
+        entry.handle.uuid=data.at("uuid").get<std::string>();
+        entry.file_size=std::filesystem::file_size(path);
+        entry.last_write_time=std::filesystem::last_write_time(path);
+        return entry.validate(error);
+    } catch(const std::exception& exception) {if(error)*error=exception.what();return false;}
+}
 
 AssetRegistryScanResult scan_asset_registry(
     const std::filesystem::path& asset_root) {
@@ -42,7 +90,9 @@ AssetRegistryScanResult scan_asset_registry(
         std::error_code entry_error;
         if (entry.is_regular_file(entry_error)) {
             ++result.visited_file_count;
-            if (entry.path().extension() == MaterialAssetSerializer::kFileExtension) {
+            const auto type=asset_type_from_extension(entry.path().extension().string());
+            if (entry.path().extension() == MaterialAssetSerializer::kFileExtension ||
+                (type==AssetType::Texture && entry.path().extension()!=".texture" && entry.path().extension()!=".ntexture")) {
                 candidates.push_back(entry.path());
             }
         } else if (entry_error) {
@@ -69,6 +119,14 @@ AssetRegistryScanResult scan_asset_registry(
     result.candidate_asset_count = candidates.size();
 
     for (const std::filesystem::path& path : candidates) {
+        if(asset_type_from_extension(path.extension().string())==AssetType::Texture) {
+            AssetRegistryEntry texture;std::string issue;
+            if(!read_texture_source_entry(path,asset_root,texture,&issue) ||
+               result.registry.register_asset(std::move(texture),&issue)!=AssetRegistrationResult::Added)
+                result.issues.push_back({path,"AssetRegistry.InvalidTextureSource",issue});
+            else ++result.registered_asset_count;
+            continue;
+        }
         MaterialAsset material;
         std::string load_error;
         if (!MaterialAssetSerializer::load(path, material, &load_error)) {

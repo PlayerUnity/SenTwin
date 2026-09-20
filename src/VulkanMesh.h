@@ -27,6 +27,12 @@ public:
     void draw(VkCommandBuffer command_buffer) const;
 
     uint32_t index_count() const;
+    VkBuffer vertex_buffer() const { return vertex_buffer_; }
+    VkBuffer index_buffer() const { return index_buffer_; }
+    bool binding_ready() const {
+        return vertex_buffer_ != VK_NULL_HANDLE &&
+            index_buffer_ != VK_NULL_HANDLE && index_count() != 0;
+    }
 
 private:
     void create_vertex_buffer();

@@ -75,7 +75,11 @@ std::optional<ComponentSnapshot> capture_component_snapshot(
     case ComponentType::DirectionalLight:
         if (const auto* value =
                 dynamic_cast<const DirectionalLightComponent*>(&component))
-            return DirectionalLightSnapshot{value->color(), value->intensity()};
+            return DirectionalLightSnapshot{
+                value->color(), value->intensity(), value->cast_shadows(),
+                value->shadow_strength(), value->shadow_bias(),
+                value->shadow_normal_bias(), value->shadow_distance(),
+                value->shadow_resolution()};
         break;
     case ComponentType::Behavior:
         if (const auto* value = dynamic_cast<const BehaviorComponent*>(&component))
@@ -122,7 +126,17 @@ ComponentSnapshotResult validate_component_snapshot(
         } else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>) {
             if (!finite_vector(value.color) || !std::isfinite(value.intensity) ||
                 value.color.x < 0.0f || value.color.y < 0.0f ||
-                value.color.z < 0.0f || value.intensity < 0.0f)
+                value.color.z < 0.0f || value.intensity < 0.0f ||
+                !std::isfinite(value.shadow_strength) ||
+                value.shadow_strength < 0.0f || value.shadow_strength > 1.0f ||
+                !std::isfinite(value.shadow_bias) || value.shadow_bias < 0.0f ||
+                value.shadow_bias > 0.1f ||
+                !std::isfinite(value.shadow_normal_bias) ||
+                value.shadow_normal_bias < 0.0f || value.shadow_normal_bias > 1.0f ||
+                !std::isfinite(value.shadow_distance) ||
+                value.shadow_distance < 0.1f || value.shadow_distance > 100000.0f ||
+                !DirectionalLightComponent::valid_shadow_resolution(
+                    value.shadow_resolution))
                 return ComponentSnapshotResult::failed(
                     "Directional light snapshot contains invalid values");
         } else if constexpr (std::is_same_v<T, MeshRendererSnapshot>) {
@@ -201,6 +215,12 @@ ComponentSnapshotResult restore_component_snapshot(
                 "Component type does not match DirectionalLight snapshot");
             target->set_color(value.color);
             target->set_intensity(value.intensity);
+            target->set_cast_shadows(value.cast_shadows);
+            target->set_shadow_strength(value.shadow_strength);
+            target->set_shadow_bias(value.shadow_bias);
+            target->set_shadow_normal_bias(value.shadow_normal_bias);
+            target->set_shadow_distance(value.shadow_distance);
+            target->set_shadow_resolution(value.shadow_resolution);
         } else if constexpr (std::is_same_v<T, BehaviorSnapshot>) {
             auto* target = dynamic_cast<BehaviorComponent*>(&component);
             if (!target) return ComponentSnapshotResult::failed(

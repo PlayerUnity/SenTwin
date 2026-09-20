@@ -78,6 +78,7 @@ enum class ComponentPropertyChangeImpact : std::uint32_t {
     Pipeline = 1u << 7,
     Camera = 1u << 8,
     Lighting = 1u << 9,
+    ShadowSettings = 1u << 10,
 };
 
 constexpr ComponentPropertyChangeImpact operator|(

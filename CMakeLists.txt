@@ -55,6 +55,9 @@ set(SHADER_SOURCES
     "${SHADER_SOURCE_DIR}/procedural_sky.frag"
     "${SHADER_SOURCE_DIR}/grid.vert"
     "${SHADER_SOURCE_DIR}/grid.frag"
+    "${SHADER_SOURCE_DIR}/asset_preview_model.vert"
+    "${SHADER_SOURCE_DIR}/asset_preview_model.frag"
+    "${SHADER_SOURCE_DIR}/shadow_depth.vert"
     "${SHADER_SOURCE_DIR}/hiz_build.comp"
     "${SHADER_SOURCE_DIR}/occlusion_cull.comp"
 )
@@ -116,6 +119,26 @@ set(NEXUS_CORE_SOURCES
 )
 
 set(NEXUS_EDITOR_SOURCES
+    src/editor/preview/AssetPreviewTypes.h
+    src/editor/preview/IAssetPreviewProvider.h
+    src/editor/preview/AssetPreviewRegistry.h
+    src/editor/preview/AssetPreviewRegistry.cpp
+    src/editor/preview/AssetPreviewService.h
+    src/editor/preview/AssetPreviewService.cpp
+    src/editor/preview/AssetPreviewApplicationSession.h
+    src/editor/preview/AssetPreviewApplicationSession.cpp
+    src/editor/preview/ProjectAssetPreviewProviders.h
+    src/editor/preview/ProjectAssetPreviewProviders.cpp
+    src/editor/preview/ModelPreviewSource.cpp
+    src/rhi/vulkan/preview/VulkanModelPreviewPublication.cpp
+    src/editor/preview/TexturePreviewProvider.h
+    src/editor/preview/TexturePreviewProvider.cpp
+    src/editor/preview/TexturePreviewGpuBridge.h
+    src/editor/preview/TexturePreviewGpuBridge.cpp
+    src/editor/preview/MaterialPreviewProvider.h
+    src/editor/preview/MaterialPreviewProvider.cpp
+    src/editor/preview/ModelPreviewProvider.h
+    src/editor/preview/ModelPreviewProvider.cpp
     src/editor/EditorProjectLifecycle.h
     src/editor/EditorProjectLifecycle.cpp
     src/editor/EditorSelection.h
@@ -318,6 +341,12 @@ set(NEXUS_SCENE_SOURCES
     src/scene/CameraComponent.cpp
     src/scene/DirectionalLightComponent.h
     src/scene/DirectionalLightComponent.cpp
+    src/scene/DirectionalShadowViewBuilder.h
+    src/scene/DirectionalShadowViewBuilder.cpp
+    src/scene/DirectionalShadowMaterial.h
+    src/scene/DirectionalShadowMaterial.cpp
+    src/scene/ShadowCasterCollector.h
+    src/scene/ShadowCasterCollector.cpp
     src/scene/CameraObject.h
     src/scene/CameraObject.cpp
     src/scene/LightObject.h
@@ -390,6 +419,10 @@ if(WIN32)
 endif()
 
 set(NEXUS_RHI_SOURCES
+    src/rhi/vulkan/preview/PreviewRenderTarget.h
+    src/rhi/vulkan/preview/PreviewRenderTarget.cpp
+    src/rhi/vulkan/preview/VulkanAssetPreviewRenderer.h
+    src/rhi/vulkan/preview/VulkanAssetPreviewRenderer.cpp
     src/rhi/RhiRenderer.h
     src/rhi/null/NullRhiRenderer.h
     src/rhi/null/NullRhiRenderer.cpp
@@ -429,6 +462,10 @@ set(NEXUS_RHI_SOURCES
     src/rhi/vulkan/VulkanModelDrawPass.cpp
     src/rhi/vulkan/VulkanHiZPyramid.h
     src/rhi/vulkan/VulkanHiZPyramid.cpp
+    src/rhi/vulkan/VulkanDirectionalShadowSystem.h
+    src/rhi/vulkan/VulkanDirectionalShadowSystem.cpp
+    src/rhi/vulkan/VulkanDirectionalShadowDepthPass.h
+    src/rhi/vulkan/VulkanDirectionalShadowDepthPass.cpp
 )
 
 add_library(NexusAssimpImporter STATIC
@@ -462,6 +499,7 @@ add_executable(NexusEditor
     ${NEXUS_PLATFORM_SOURCES}
     ${NEXUS_RHI_SOURCES}
 )
+target_include_directories(NexusEditor PRIVATE ${STB_INCLUDE_DIR})
 
 set(NEXUS_HUB_CORE_SOURCES
     src/core/Log.h
@@ -649,6 +687,10 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/"
     DESTINATION "Editors/${PROJECT_VERSION}/assets/editor"
     COMPONENT Editor
 )
+# Fail configuration rather than distribute the existing Inter fonts without notice.
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/assets/editor/fonts/Inter-OFL.txt")
+    message(FATAL_ERROR "Editor Inter font license notice is missing")
+endif()
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/Templates/"
     DESTINATION "Editors/${PROJECT_VERSION}/Templates"
     COMPONENT Editor
@@ -735,6 +777,9 @@ add_custom_target(NexusEditorDistributionPackage
     VERBATIM)
 
 if(BUILD_TESTING)
+    add_test(NAME NexusEditorStartupBindingOrderTests
+        COMMAND ${CMAKE_COMMAND} -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_SOURCE_DIR}/tests/editor/VerifyEditorStartupBindingOrder.cmake)
     add_executable(NexusEditorStartupValidatorTests
         tests/core/EditorStartupValidatorTests.cpp
         src/core/EditorStartupValidator.cpp
@@ -1125,6 +1170,7 @@ if(BUILD_TESTING)
 
     add_executable(NexusProjectIsolationTests
         tests/core/ProjectIsolationTests.cpp
+        src/assets/AssetUuid.cpp
         src/core/Log.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectDescriptor.cpp
@@ -1563,6 +1609,7 @@ if(BUILD_TESTING)
 
     add_executable(NexusAssetRegistryTests
         tests/assets/AssetRegistryTests.cpp
+        src/assets/AssetUuid.cpp
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/registry/AssetRegistry.cpp
         src/assets/registry/AssetRegistryScanner.cpp
@@ -1607,6 +1654,7 @@ if(BUILD_TESTING)
 
     add_executable(NexusModelArtifactTests
         tests/assets/ModelArtifactTests.cpp
+        src/editor/preview/ModelPreviewSource.cpp
         src/assets/CpuAssetCache.cpp
         src/assets/artifact/ArtifactHeader.cpp
         src/assets/artifact/ModelArtifact.cpp
@@ -1803,6 +1851,21 @@ if(BUILD_TESTING)
         NAME NexusVulkanBufferPagePoolTests
         COMMAND NexusVulkanBufferPagePoolTests)
 
+    add_executable(NexusProjectPanelStateTests
+        tests/editor/ProjectPanelStateTests.cpp
+        src/scene/GameObjectId.cpp
+        src/editor/EditorSelection.cpp)
+    target_include_directories(NexusProjectPanelStateTests PRIVATE src)
+    add_test(NAME NexusProjectPanelStateTests COMMAND NexusProjectPanelStateTests)
+
+    add_executable(NexusAssetGridLayoutTests
+        tests/editor/AssetGridLayoutTests.cpp
+        src/editor/EditorTheme.cpp
+        src/editor/ProjectDirectoryCache.cpp)
+    target_include_directories(NexusAssetGridLayoutTests PRIVATE src)
+    target_link_libraries(NexusAssetGridLayoutTests PRIVATE imgui::imgui Threads::Threads)
+    add_test(NAME NexusAssetGridLayoutTests COMMAND NexusAssetGridLayoutTests)
+
     add_executable(NexusProjectDirectoryCacheTests
         tests/editor/ProjectDirectoryCacheTests.cpp
         src/editor/ProjectDirectoryCache.cpp
@@ -1812,6 +1875,13 @@ if(BUILD_TESTING)
     add_test(
         NAME NexusProjectDirectoryCacheTests
         COMMAND NexusProjectDirectoryCacheTests)
+
+    add_executable(NexusProjectDirectoryDisplayListTests
+        tests/editor/ProjectDirectoryDisplayListTests.cpp
+        src/editor/ProjectDirectoryCache.cpp)
+    target_include_directories(NexusProjectDirectoryDisplayListTests PRIVATE src)
+    target_link_libraries(NexusProjectDirectoryDisplayListTests PRIVATE Threads::Threads)
+    add_test(NAME NexusProjectDirectoryDisplayListTests COMMAND NexusProjectDirectoryDisplayListTests)
 
     add_executable(NexusProjectAssetEventQueueTests
         tests/editor/ProjectAssetEventQueueTests.cpp
@@ -1888,6 +1958,88 @@ if(BUILD_TESTING)
         src/editor/ComponentDescriptorRegistry.cpp)
     add_test(NAME NexusComponentDescriptorRegistryTests
         COMMAND NexusComponentDescriptorRegistryTests)
+
+    add_executable(NexusAssetPreviewRegistryTests
+        tests/editor/AssetPreviewRegistryTests.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp)
+    target_include_directories(NexusAssetPreviewRegistryTests PRIVATE src)
+    add_test(NAME NexusAssetPreviewRegistryTests
+        COMMAND NexusAssetPreviewRegistryTests)
+
+    add_executable(NexusAssetPreviewServiceTests
+        tests/editor/AssetPreviewServiceTests.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/editor/preview/AssetPreviewService.cpp
+        src/editor/EditorTaskViewModel.cpp)
+    target_include_directories(NexusAssetPreviewServiceTests PRIVATE src)
+    add_test(NAME NexusAssetPreviewServiceTests
+        COMMAND NexusAssetPreviewServiceTests)
+
+    add_executable(NexusAssetPreviewApplicationSessionTests
+        tests/editor/AssetPreviewApplicationSessionTests.cpp
+        src/editor/preview/AssetPreviewApplicationSession.cpp
+        src/editor/preview/AssetPreviewService.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/editor/EditorTaskViewModel.cpp)
+    target_include_directories(NexusAssetPreviewApplicationSessionTests PRIVATE src)
+    add_test(NAME NexusAssetPreviewApplicationSessionTests
+        COMMAND NexusAssetPreviewApplicationSessionTests)
+
+    add_executable(NexusTexturePreviewValidationTests
+        tests/rhi/TexturePreviewValidationTests.cpp
+        src/editor/preview/TexturePreviewGpuBridge.cpp
+        src/editor/preview/AssetPreviewService.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/editor/EditorTaskViewModel.cpp
+        src/rhi/vulkan/GpuTexture.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/VulkanBufferUtils.cpp
+        src/assets/texture/TextureAsset.cpp
+        src/core/Log.cpp)
+    target_include_directories(NexusTexturePreviewValidationTests PRIVATE src)
+    target_link_libraries(NexusTexturePreviewValidationTests PRIVATE Vulkan::Vulkan glfw spdlog::spdlog Threads::Threads)
+    add_test(NAME NexusTexturePreviewValidationTests COMMAND NexusTexturePreviewValidationTests)
+    set_tests_properties(NexusTexturePreviewValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+    add_executable(NexusTexturePreviewGpuBridgeTests
+        tests/editor/TexturePreviewGpuBridgeTests.cpp
+        src/editor/preview/TexturePreviewGpuBridge.cpp
+        src/editor/preview/AssetPreviewService.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/editor/EditorTaskViewModel.cpp)
+    target_include_directories(NexusTexturePreviewGpuBridgeTests PRIVATE src)
+    target_link_libraries(NexusTexturePreviewGpuBridgeTests PRIVATE Threads::Threads)
+    add_test(NAME NexusTexturePreviewGpuBridgeTests COMMAND NexusTexturePreviewGpuBridgeTests)
+    add_executable(NexusTexturePreviewProviderTests
+        tests/editor/TexturePreviewProviderTests.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/editor/preview/AssetPreviewService.cpp
+        src/editor/EditorTaskViewModel.cpp
+        src/editor/preview/TexturePreviewProvider.cpp
+        src/assets/texture/TextureAsset.cpp)
+    target_include_directories(NexusTexturePreviewProviderTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(NexusTexturePreviewProviderTests PRIVATE Threads::Threads)
+    add_test(NAME NexusTexturePreviewProviderTests COMMAND NexusTexturePreviewProviderTests)
+    add_executable(NexusMaterialPreviewProviderTests
+        tests/editor/MaterialPreviewProviderTests.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/editor/preview/MaterialPreviewProvider.cpp
+        src/assets/material/CpuMaterialAsset.cpp
+        src/assets/texture/TextureAsset.cpp)
+    target_include_directories(NexusMaterialPreviewProviderTests PRIVATE src)
+    target_link_libraries(NexusMaterialPreviewProviderTests PRIVATE glm::glm)
+    add_test(NAME NexusMaterialPreviewProviderTests
+        COMMAND NexusMaterialPreviewProviderTests)
+
+    add_executable(NexusModelPreviewProviderTests
+        tests/editor/ModelPreviewProviderTests.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/editor/preview/ModelPreviewProvider.cpp
+        src/assets/core/AssetBounds.cpp)
+    target_include_directories(NexusModelPreviewProviderTests PRIVATE src)
+    target_link_libraries(NexusModelPreviewProviderTests PRIVATE glm::glm)
+    add_test(NAME NexusModelPreviewProviderTests
+        COMMAND NexusModelPreviewProviderTests)
 
     add_executable(NexusInspectorComponentMenuTests
         tests/editor/InspectorComponentMenuTests.cpp
@@ -2032,6 +2184,82 @@ if(BUILD_TESTING)
     target_link_libraries(NexusScriptRuntimeContractTests PRIVATE glm::glm)
     add_test(NAME NexusScriptRuntimeContractTests
         COMMAND NexusScriptRuntimeContractTests)
+
+    add_executable(NexusDirectionalShadowViewBuilderTests
+        tests/scene/DirectionalShadowViewBuilderTests.cpp
+        src/scene/DirectionalShadowViewBuilder.cpp
+        src/scene/DirectionalLightComponent.cpp
+        src/scene/Frustum.cpp
+        src/scene/Transform.cpp
+        src/scene/GameObjectId.cpp
+        src/assets/core/AssetBounds.cpp)
+    target_include_directories(NexusDirectionalShadowViewBuilderTests PRIVATE src)
+    target_link_libraries(NexusDirectionalShadowViewBuilderTests PRIVATE glm::glm)
+    add_test(NAME NexusDirectionalShadowViewBuilderTests
+        COMMAND NexusDirectionalShadowViewBuilderTests)
+
+    add_executable(NexusDirectionalShadowMaterialTests
+        tests/scene/DirectionalShadowMaterialTests.cpp
+        src/scene/DirectionalShadowMaterial.cpp
+        src/scene/GameObjectId.cpp
+        src/assets/core/AssetBounds.cpp)
+    target_include_directories(NexusDirectionalShadowMaterialTests PRIVATE src)
+    target_link_libraries(NexusDirectionalShadowMaterialTests PRIVATE glm::glm)
+    add_test(NAME NexusDirectionalShadowMaterialTests
+        COMMAND NexusDirectionalShadowMaterialTests)
+
+    add_executable(NexusShadowCasterCollectorTests
+        tests/scene/ShadowCasterCollectorTests.cpp
+        src/scene/ShadowCasterCollector.cpp
+        src/scene/Frustum.cpp
+        src/scene/GameObjectId.cpp
+        src/assets/core/AssetBounds.cpp)
+    target_include_directories(NexusShadowCasterCollectorTests PRIVATE src)
+    target_link_libraries(NexusShadowCasterCollectorTests PRIVATE glm::glm)
+    add_test(NAME NexusShadowCasterCollectorTests
+        COMMAND NexusShadowCasterCollectorTests)
+
+    add_executable(NexusVulkanDirectionalShadowSystemTests
+        tests/rhi/VulkanDirectionalShadowSystemTests.cpp
+        src/rhi/vulkan/VulkanDirectionalShadowSystem.cpp
+        src/rhi/vulkan/VulkanDirectionalShadowDepthPass.cpp
+        src/VulkanBufferUtils.cpp
+        src/scene/GameObjectId.cpp
+        src/assets/core/AssetBounds.cpp)
+    target_include_directories(NexusVulkanDirectionalShadowSystemTests PRIVATE src)
+    target_link_libraries(NexusVulkanDirectionalShadowSystemTests PRIVATE Vulkan::Vulkan glfw)
+    add_test(NAME NexusVulkanDirectionalShadowSystemTests
+        COMMAND NexusVulkanDirectionalShadowSystemTests)
+
+    add_executable(NexusVulkanAssetPreviewRendererTests
+        src/editor/preview/ModelPreviewProvider.cpp
+        tests/rhi/VulkanAssetPreviewRendererTests.cpp
+        src/rhi/vulkan/preview/PreviewRenderTarget.cpp
+        src/rhi/vulkan/preview/VulkanAssetPreviewRenderer.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/assets/core/AssetBounds.cpp
+        src/VulkanBufferUtils.cpp)
+    target_include_directories(NexusVulkanAssetPreviewRendererTests PRIVATE src)
+    target_link_libraries(NexusVulkanAssetPreviewRendererTests PRIVATE
+        Vulkan::Vulkan glm::glm)
+    add_test(NAME NexusVulkanAssetPreviewRendererTests
+        COMMAND NexusVulkanAssetPreviewRendererTests)
+
+    add_executable(NexusModelPreviewValidationTests
+        src/rhi/vulkan/preview/VulkanModelPreviewPublication.cpp
+        src/editor/preview/AssetPreviewService.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        tests/rhi/ModelPreviewValidationTests.cpp
+        src/rhi/vulkan/preview/VulkanAssetPreviewRenderer.cpp
+        src/rhi/vulkan/preview/PreviewRenderTarget.cpp
+        src/editor/preview/ModelPreviewProvider.cpp
+        src/assets/core/AssetBounds.cpp src/VulkanBufferUtils.cpp)
+    target_include_directories(NexusModelPreviewValidationTests PRIVATE src)
+    target_link_libraries(NexusModelPreviewValidationTests PRIVATE Vulkan::Vulkan glm::glm)
+    target_compile_definitions(NexusModelPreviewValidationTests PRIVATE PREVIEW_SHADER_DIR="${SHADER_BINARY_DIR}")
+    add_dependencies(NexusModelPreviewValidationTests CompileShaders)
+    add_test(NAME NexusModelPreviewValidationTests COMMAND NexusModelPreviewValidationTests)
+    set_tests_properties(NexusModelPreviewValidationTests PROPERTIES SKIP_RETURN_CODE 77)
 
     add_executable(NexusRuntimeBehaviorRegistryTests
         tests/runtime/RuntimeBehaviorRegistryTests.cpp

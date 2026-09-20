@@ -27,5 +27,9 @@ struct AssetRegistryScanResult {
 
 AssetRegistryScanResult scan_asset_registry(
     const std::filesystem::path& asset_root);
+// Source UUID is persisted in a small .meta sidecar; image bytes are never read here.
+bool read_texture_source_entry(const std::filesystem::path& source,
+    const std::filesystem::path& asset_root, AssetRegistryEntry& entry,
+    std::string* error = nullptr);
 
 } // namespace nexus::assets

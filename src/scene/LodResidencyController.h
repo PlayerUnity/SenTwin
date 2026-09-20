@@ -2,9 +2,14 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+std::string make_lod_consumer_key(
+    bool scene_view, std::string_view game_object_id,
+    std::string_view mesh_uuid, uint32_t chunk_index);
 
 struct LodSelectionInput {
     std::string consumer_key;

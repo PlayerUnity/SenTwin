@@ -45,6 +45,7 @@ struct RenderProxyMeshRange {
     uint32_t first_index = 0;
     uint32_t index_count = 0;
     std::vector<Aabb> chunk_world_bounds;
+    bool geometry_ready = false;
 };
 
 struct RenderProxyNode {
@@ -74,6 +75,10 @@ struct ModelRenderProxy {
     AssetHandle model_ref;
     const ModelInstance* runtime_instance = nullptr;
     uint64_t source_update_generation = 0;
+    // Resolved runtime state copied into the frame proxy. Read-only render
+    // consumers do not need to retain or dereference ModelInstance.
+    bool runtime_detached = false;
+    bool render_ready = false;
     std::vector<RenderProxyNode> nodes;
     std::vector<RenderProxyMeshRange> mesh_ranges;
     std::unordered_map<std::string, uint32_t> source_node_lookup;

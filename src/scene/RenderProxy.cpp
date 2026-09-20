@@ -37,6 +37,10 @@ ModelRenderProxy extract_model_render_proxy(
         instance,
         instance != nullptr ? instance->update_generation() : 0
     };
+    result.runtime_detached =
+        instance != nullptr && instance->runtime_detached();
+    result.render_ready =
+        instance != nullptr && instance->render_ready();
     if (instance == nullptr) return result;
 
     const auto& instance_nodes = instance->nodes();
@@ -119,6 +123,7 @@ ModelRenderProxy extract_model_render_proxy(
         result.nodes.push_back(std::move(proxy_node));
     }
     for (RenderProxyMeshRange& range : result.mesh_ranges) {
+        range.geometry_ready = range.gpu_mesh != nullptr;
         if (!range.gpu_mesh || range.submesh_index != 0 ||
             range.node_index >= result.nodes.size())
             continue;
@@ -148,6 +153,8 @@ bool update_model_render_proxy(
     proxy.active = game_object.active();
     proxy.game_object_id = game_object.id();
     proxy.selection_id.game_object_id = game_object.id();
+    proxy.runtime_detached = instance->runtime_detached();
+    proxy.render_ready = instance->render_ready();
     if (proxy.source_update_generation ==
         instance->update_generation())
         return changed;

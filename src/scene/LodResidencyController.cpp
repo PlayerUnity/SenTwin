@@ -3,6 +3,18 @@
 #include <algorithm>
 #include <cmath>
 
+std::string make_lod_consumer_key(
+    bool scene_view, std::string_view game_object_id,
+    std::string_view mesh_uuid, uint32_t chunk_index) {
+    std::string key = scene_view ? "Scene:" : "Game:";
+    key.append(game_object_id);
+    key.push_back(':');
+    key.append(mesh_uuid);
+    key.push_back(':');
+    key.append(std::to_string(chunk_index));
+    return key;
+}
+
 LodResidencyController::LodResidencyController(
     LodSelectionPolicy policy)
     : policy_(policy) {}

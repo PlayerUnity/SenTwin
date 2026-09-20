@@ -33,6 +33,7 @@ struct EditorSessionState {
     EditorSceneCameraSession scene_camera;
     std::string selected_game_object_uuid;
     std::filesystem::path project_directory;
+    std::string ui_locale = "zh";
 };
 
 struct EditorSessionLoadResult {

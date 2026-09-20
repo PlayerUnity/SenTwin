@@ -82,7 +82,7 @@ VulkanBufferPagePoolConfig VulkanBufferPagePool::default_config() {
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT};
-    return result;
+    return result; 
 }
 
 bool VulkanBufferPagePool::init(
@@ -231,7 +231,7 @@ bool VulkanBufferPagePool::create_vulkan_page(
     VulkanBufferPageResource& resource,
     std::string* error) {
     VkBufferCreateInfo buffer_info{};
-    buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO; 
     buffer_info.size = config.page_size;
     buffer_info.usage = config.usage;
     buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -324,12 +324,24 @@ bool VulkanBufferPagePool::release_gpu_use(GpuPageId id) {
     return true;
 }
 
+
+
+
+
 size_t VulkanBufferPagePool::trim_empty_pages() {
     std::scoped_lock lock(mutex_);
     size_t removed = 0;
     for (auto iterator = pages_.begin(); iterator != pages_.end();) {
         const auto page_statistics =
             allocator_.page_statistics(iterator->id);
+
+
+
+
+
+
+
+
         const bool safe =
             page_statistics &&
             page_statistics->active_allocations == 0 &&
