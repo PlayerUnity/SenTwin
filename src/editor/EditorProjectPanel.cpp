@@ -7,6 +7,7 @@
 #include "../core/EditorAssetIcons.h"
 #include "ProjectPanelLayout.h"
 #include "preview/TexturePreviewProvider.h"
+#include "PrefabCreationProjectUpdater.h"
 
 #include "../assets/AssetUuid.h"
 #include "../assets/AssetManager.h"
@@ -189,6 +190,15 @@ void EditorProjectPanel::set_project_context(
 void EditorProjectPanel::begin_project_close() {
     if (project_closing_) return;
     project_closing_ = true;
+    for (auto& [path, result] : pending_prefab_creation_commits_) {
+        result.status = nexus::assets::PrefabCreationStatus::PartialSuccess;
+        result.user_error =
+            "Prefab 已保存，但项目正在关闭，资产注册尚未提交。";
+        result.diagnostic =
+            "Reopen the project and use Refresh/Rebuild Registry to register the saved Prefab";
+        completed_prefab_creations_.push_back(std::move(result));
+    }
+    pending_prefab_creation_commits_.clear();
     rename_candidate_path_.clear(); pending_rename_source_.clear(); pending_rename_destination_.clear();
     delete_candidate_path_.clear(); pending_move_source_.clear(); pending_move_directory_.clear();
     if (model_import_job_.busy()) model_import_job_.request_cancel();
@@ -672,6 +682,38 @@ void EditorProjectPanel::refresh_asset_selection_identity(const std::filesystem:
 void EditorProjectPanel::notify_asset_created(
     const std::filesystem::path& path) {
     submit_asset_event({ProjectAssetEventType::Created, path});
+}
+
+nexus::assets::PrefabCreationResult EditorProjectPanel::create_prefab_asset(
+    const Scene& scene,
+    const GameObjectId& root_id,
+    const std::filesystem::path& target_path,
+    std::optional<AssetHandle> prefab_asset_uuid) {
+    auto result = nexus::assets::PrefabCreationService::create(
+        project_context_, scene, root_id, target_path,
+        std::move(prefab_asset_uuid));
+    result = nexus::editor::PrefabCreationProjectUpdater::enqueue_created(
+        std::move(result), asset_event_queue_);
+    if (result.status == nexus::assets::PrefabCreationStatus::RegistryPending) {
+        pending_prefab_creation_commits_[event_result_key(result.final_path)] = result;
+    } else if (result.file_saved()) {
+        completed_prefab_creations_.push_back(result);
+    }
+    return result;
+}
+
+std::vector<nexus::assets::PrefabCreationResult>
+EditorProjectPanel::take_prefab_creation_results() {
+    auto results = std::move(completed_prefab_creations_);
+    completed_prefab_creations_.clear();
+    return results;
+}
+
+void EditorProjectPanel::select_asset(const std::filesystem::path& path) {
+    if (!path_is_inside_root(root_path_, path)) return;
+    state_.navigate(path.parent_path());
+    record_asset_selection(path);
+    selected_asset_path_ = path;
 }
 
 bool EditorProjectPanel::submit_asset_event(
@@ -1504,6 +1546,26 @@ bool EditorProjectPanel::process_asset_events() {
         switch (event.type) {
         case ProjectAssetEventType::Created:
         case ProjectAssetEventType::Modified:
+            if (event.type == ProjectAssetEventType::Created) {
+                const auto pending = pending_prefab_creation_commits_.find(
+                    event_result_key(event.path));
+                if (pending != pending_prefab_creation_commits_.end()) {
+                    auto result = nexus::editor::PrefabCreationProjectUpdater::commit_created(
+                        std::move(pending->second), event, asset_manager_, directory_cache_);
+                    if (result.status == nexus::assets::PrefabCreationStatus::RegistryCommitFailed) {
+                        NEXUS_WARN("Prefab saved but Registry commit failed: path='{}' {}",
+                            result.final_path.string(), result.diagnostic);
+                    } else {
+                        refresh_asset_selection_identity(event.path);
+                        select_asset(event.path);
+                    }
+                    completed_prefab_creations_.push_back(std::move(result));
+                    pending_prefab_creation_commits_.erase(pending);
+                    changed = true;
+                    processed_asset_events_.push_back(event);
+                    break;
+                }
+            }
             directory_cache_.insert(event.path);
             directory_cache_.notify_content_changed(event.path.parent_path());
             directory_cache_.mark_dirty(event.path.parent_path());
@@ -1998,6 +2060,7 @@ void EditorProjectPanel::draw_entry(
     const bool is_material = path.extension() == MaterialAssetSerializer::kFileExtension;
     const bool is_model = is_model_source(path);
     const bool is_scene = path.extension() == ".scene" || path.extension() == ".nscene";
+    const bool is_prefab = path.extension() == ".nprefab";
     const auto& layout = asset_grid_layout_;
     const bool selected = std::find(state_.selected_assets.begin(), state_.selected_assets.end(),
         entry.identity) != state_.selected_assets.end();
@@ -2010,10 +2073,12 @@ void EditorProjectPanel::draw_entry(
     using nexus::core::EditorAssetIcon;
     cell.placeholder = nexus::core::editor_asset_icon(entry.directory ? EditorAssetIcon::Folder :
         is_material ? EditorAssetIcon::Material : is_model ? EditorAssetIcon::Model :
-        is_scene ? EditorAssetIcon::Scene : EditorAssetIcon::File).placeholder;
+        is_scene ? EditorAssetIcon::Scene :
+        is_prefab ? EditorAssetIcon::Prefab : EditorAssetIcon::File).placeholder;
     if (!entry.directory && nexus::assets::asset_type_from_extension(path.extension().string()) == nexus::assets::AssetType::Texture)
         cell.placeholder = nexus::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
-    cell.state = entry.directory ? "Directory" : "Preview not requested";
+    cell.state = entry.directory ? "Directory" :
+        is_prefab ? "Prefab (instantiation not available)" : "Preview not requested";
     if (!entry.directory && !project_closing_ && asset_preview_query_) {
         const auto extent = asset_cell_preview_extent(layout.thumbnail_size);
         if (auto request = build_asset_preview_request(path,extent,extent,1)) {
@@ -2128,7 +2193,7 @@ void EditorProjectPanel::draw_entry(
     }
     // One complete cell is the only drag source. Preserve legacy payload names
     // and path byte encoding: existing Scene/Inspector/drop targets consume them.
-    const bool drag_supported = is_material || is_model || is_scene;
+    const bool drag_supported = is_material || is_model || is_scene || is_prefab;
     if (!ImGui::IsPopupOpen("AssetContextMenu") && rename_candidate_path_.empty() &&
         drag_supported && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         const auto old_primary = state_.primary_asset;
@@ -2142,7 +2207,7 @@ void EditorProjectPanel::draw_entry(
             is_material ? kMaterialDragPayload : is_model ? kModelDragPayload : kProjectAssetDragPayload,
             path_text.c_str(),
             path_text.size() + 1);
-        ImGui::Text("%s: %s",is_material ? "Material" : is_model ? "Model" : "Scene", name.c_str());
+        ImGui::Text("%s: %s",is_material ? "Material" : is_model ? "Model" : is_prefab ? "Prefab" : "Scene", name.c_str());
         ImGui::EndDragDropSource();
     } else if (drag_supported && !drag.allowed && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         ImGui::SetTooltip("%s",drag.reason);

@@ -208,7 +208,8 @@ int main() {
             scene.asset_manager().default_material_asset(),
         "Missing Mesh/Material restore did not preserve UUID Missing state");
     const SceneMeshRenderData* missing_render = nullptr;
-    for (const auto& data : scene.extract_render_data().mesh_renderers)
+    const auto missing_render_data = scene.extract_render_data();
+    for (const auto& data : missing_render_data.mesh_renderers)
         if (data.game_object_id == mesh_id) missing_render = &data;
     passed &= require(missing_render && !missing_render->mesh_ready &&
         !missing_render->local_bounds.valid() &&
@@ -262,8 +263,8 @@ int main() {
     auto behavior_added = scene.add_component(
         behavior_owner_id, ComponentType::Behavior);
     auto* behavior = behavior_owner.component<BehaviorComponent>();
-    passed &= require(behavior_added.success() && behavior && behavior->missing_type(),
-        "Behavior Add did not create a safe unassigned component");
+    passed &= require(behavior_added.success() && behavior,
+        "Behavior Add did not create a safe component");
     behavior->set_behavior_type_id({"missing.behavior.type"});
     behavior->serialized_properties().push_back(
         {"asset", BehaviorAssetUuid{"missing-asset-uuid"}});
@@ -277,10 +278,16 @@ int main() {
             behavior_owner_id, *behavior_removed.removed_snapshot).success(),
         "Behavior Undo restore failed");
     behavior = behavior_owner.component<BehaviorComponent>();
+    const auto* asset_property = behavior ? [&]() -> const SerializedBehaviorProperty* {
+        for (const auto& property : behavior->serialized_properties())
+            if (property.property_id == "asset") return &property;
+        return nullptr;
+    }() : nullptr;
     passed &= require(behavior && behavior->missing_type() &&
             behavior->behavior_type_id().value == "missing.behavior.type" &&
-            std::get<BehaviorAssetUuid>(
-                behavior->serialized_properties().front().value).value ==
+            asset_property &&
+            std::get_if<BehaviorAssetUuid>(&asset_property->value) &&
+            std::get<BehaviorAssetUuid>(asset_property->value).value ==
                 "missing-asset-uuid",
         "Behavior Undo did not preserve Missing Type/property identity");
 

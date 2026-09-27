@@ -55,6 +55,12 @@ public:
         std::string scene_id,
         GameObjectId source_id,
         EditorCommandClock::time_point timestamp = EditorCommandClock::now());
+    DuplicateGameObjectCommand(
+        std::string project_id,
+        std::string scene_id,
+        nexus::scene::GameObjectSubtreeSnapshot clipboard_source,
+        GameObjectId target_parent_id,
+        std::size_t target_sibling_index);
 
     const EditorCommandMetadata& metadata() const noexcept override {
         return metadata_;
@@ -91,6 +97,8 @@ private:
     nexus::scene::GameObjectIdRemap source_to_duplicate_;
     std::optional<nexus::scene::GameObjectSubtreeSnapshot>
         duplicate_snapshot_;
+    std::optional<nexus::scene::GameObjectSubtreeSnapshot>
+        clipboard_source_;
     GameObjectId target_parent_id_;
     std::size_t target_sibling_index_ = 0;
     std::optional<DuplicateGameObjectSelectionSnapshot> selection_;

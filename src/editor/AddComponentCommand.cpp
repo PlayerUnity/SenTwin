@@ -77,7 +77,7 @@ EditorCommandResult AddComponentCommand::execute(
     snapshot_ = std::move(created);
     return result;
 }
-
+ 
 EditorCommandResult AddComponentCommand::undo(
     EditorCommandContext& context) {
     if (auto scope = validate_scope(context); !scope.success) return scope;

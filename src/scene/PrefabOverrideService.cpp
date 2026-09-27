@@ -1,0 +1,115 @@
+#include "PrefabOverrideService.h"
+#include "Scene.h"
+#include "GameObject.h"
+#include "TransformComponent.h"
+#include "ComponentPropertyId.h"
+
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+
+namespace nexus::scene {
+namespace {
+const PrefabNodeData* find_node(const PrefabData& p, const std::string& id) {
+    auto i=std::find_if(p.nodes.begin(),p.nodes.end(),[&](const auto& n){return n.id.value==id;});
+    return i==p.nodes.end()?nullptr:&*i;
+}
+bool components_equal(const std::vector<ComponentSnapshot>& a,const std::vector<ComponentSnapshot>& b) {
+    if(a.size()!=b.size())return false;
+    GameObjectSubtreeSnapshot x,y;x.root_id=GameObjectId::from_string("a");x.root.id=x.root_id;
+    y.root_id=GameObjectId::from_string("b");y.root.id=y.root_id;
+    // Clone validation rejects anonymous nodes. Component comparison uses
+    // synthetic nodes, so give both a stable non-empty name.
+    x.root.name="component";y.root.name="component";
+    x.root.components=a;y.root.components=b;
+    return validate_cloned_snapshot(x,y,{{x.root_id,y.root_id}}).success;
+}
+bool same_component(const ComponentSnapshot&a,const ComponentSnapshot&b){return components_equal({a},{b});}
+std::string stable_id(ComponentPropertyId id){return "component."+std::to_string(static_cast<std::uint32_t>(id));}
+
+bool property_value_equal(const BehaviorPropertyValue& lhs,
+                          const BehaviorPropertyValue& rhs) {
+    if (lhs.index() != rhs.index()) return false;
+    return std::visit([](const auto& a, const auto& b) {
+        using A = std::decay_t<decltype(a)>;
+        using B = std::decay_t<decltype(b)>;
+        if constexpr (!std::is_same_v<A, B>) return false;
+        else if constexpr (std::is_same_v<A, float>) return std::abs(a - b) <= 1.0e-5f;
+        else if constexpr (std::is_same_v<A, glm::vec2> || std::is_same_v<A, glm::vec3>)
+            return glm::all(glm::lessThanEqual(glm::abs(a - b), A(1.0e-5f)));
+        else return a == b;
+    }, lhs, rhs);
+}
+
+std::optional<std::pair<ComponentPropertyId, const char*>> behavior_property_id(
+    std::string_view id) {
+    if (id == "angular_velocity") return {{ComponentPropertyId::BehaviorAngularVelocity, "Angular Velocity"}};
+    if (id == "use_local_space") return {{ComponentPropertyId::BehaviorUseLocalSpace, "Use Local Space"}};
+    if (id == "move_speed") return {{ComponentPropertyId::BehaviorMoveSpeed, "Move Speed"}};
+    if (id == "direction") return {{ComponentPropertyId::BehaviorDirection, "Direction"}};
+    if (id == "local_space") return {{ComponentPropertyId::BehaviorMoverLocalSpace, "Local Space"}};
+    if (id == "use_input_axis") return {{ComponentPropertyId::BehaviorUseInputAxis, "Use Input Axis"}};
+    if (id == "spawn_on_start") return {{ComponentPropertyId::BehaviorSpawnOnStart, "Spawn On Start"}};
+    if (id == "spawn_interval") return {{ComponentPropertyId::BehaviorSpawnInterval, "Spawn Interval"}};
+    if (id == "max_count") return {{ComponentPropertyId::BehaviorMaxCount, "Max Count"}};
+    return std::nullopt;
+}
+
+void append_behavior_overrides(PrefabOverrideState& state, const PrefabNodeId& node_id,
+                               const BehaviorSnapshot& current,
+                               const BehaviorSnapshot& baseline) {
+    if (current.enabled != baseline.enabled) {
+        state.entries.push_back({node_id, stable_id(ComponentPropertyId::BehaviorEnabled), "Behavior Enabled"});
+    }
+    for (const auto& property : current.serialized_properties) {
+        const auto old = std::find_if(baseline.serialized_properties.begin(),
+            baseline.serialized_properties.end(), [&](const auto& candidate) {
+                return candidate.property_id == property.property_id;
+            });
+        if (old != baseline.serialized_properties.end() &&
+            property_value_equal(property.value, old->value)) continue;
+        if (const auto mapped = behavior_property_id(property.property_id)) {
+            state.entries.push_back({node_id, stable_id(mapped->first), mapped->second});
+        }
+    }
+}
+}
+std::optional<PrefabOverrideState> inspect_prefab_overrides(const Scene& scene,const GameObjectId& root) {
+    const auto* root_link=scene.prefab_instance_link(root);
+    if(!root_link||!root_link->source_prefab)return std::nullopt;
+    PrefabOverrideState s; s.baseline=root_link->source_prefab;s.generation=root_link->source_generation;
+    s.identity.prefab_asset_uuid=root_link->prefab_asset_uuid;s.identity.instance_root_id=root;
+    for(const auto& object:scene.game_objects()) { if(!object)continue;const auto* link=scene.prefab_instance_link(object->id());
+        if(!link||link->instance_root_id!=root)continue;s.identity.nodes.push_back({link->prefab_node_id,object->id()});
+        const auto* old=find_node(*s.baseline,link->prefab_node_id.value);if(!old)continue;
+        if(object->name()!=old->name)s.entries.push_back({link->prefab_node_id,"game_object.name","Name"});
+        if(object->active()!=old->active)s.entries.push_back({link->prefab_node_id,"game_object.active","Active"});
+        std::string error;auto captured=capture_subtree(scene,object->id(),&error);
+        if(captured&&!components_equal(captured->root.components,old->components)) {
+            for(const auto& c:old->components){const auto type=component_type(c);
+                auto current=std::find_if(captured->root.components.begin(),captured->root.components.end(),[&](const auto& value){return component_type(value)==type;});
+                if(current==captured->root.components.end())continue;
+                if(same_component(*current,c))continue;
+                if(type==ComponentType::Transform){if(object->id()==root)s.entries.push_back({link->prefab_node_id,"transform.local","Root Transform"});continue;}
+                if(type==ComponentType::Camera){const auto&a=std::get<CameraSnapshot>(*current);const auto&b=std::get<CameraSnapshot>(c);if(a.field_of_view_degrees!=b.field_of_view_degrees)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::CameraFieldOfViewDegrees),"Field of View"});if(a.near_plane!=b.near_plane)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::CameraNearPlane),"Near Plane"});if(a.far_plane!=b.far_plane)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::CameraFarPlane),"Far Plane"});}
+                else if(type==ComponentType::DirectionalLight){const auto&a=std::get<DirectionalLightSnapshot>(*current);const auto&b=std::get<DirectionalLightSnapshot>(c);if(!glm::all(glm::equal(a.color,b.color)))s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightColor),"Light Color"});if(a.intensity!=b.intensity)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightIntensity),"Light Intensity"});if(a.cast_shadows!=b.cast_shadows)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightCastShadows),"Cast Shadows"});if(a.shadow_strength!=b.shadow_strength)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowStrength),"Shadow Strength"});if(a.shadow_bias!=b.shadow_bias)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowBias),"Shadow Bias"});if(a.shadow_normal_bias!=b.shadow_normal_bias)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowNormalBias),"Shadow Normal Bias"});if(a.shadow_distance!=b.shadow_distance)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowDistance),"Shadow Distance"});if(a.shadow_resolution!=b.shadow_resolution)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowResolution),"Shadow Resolution"});}
+                else if(type==ComponentType::Model){if(std::get<ModelSnapshot>(*current).model_ref.uuid!=std::get<ModelSnapshot>(c).model_ref.uuid)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::ModelReference),"ModelRef"});}
+                else if(type==ComponentType::MeshRenderer){const auto&a=std::get<MeshRendererSnapshot>(*current);const auto&b=std::get<MeshRendererSnapshot>(c);if(a.mesh_ref.uuid!=b.mesh_ref.uuid)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::MeshRendererMeshReference),"MeshRef"});if(a.material_ref.uuid!=b.material_ref.uuid)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::MeshRendererMaterialReference),"MaterialRef"});}
+                else if(type==ComponentType::Behavior) append_behavior_overrides(s, link->prefab_node_id, std::get<BehaviorSnapshot>(*current), std::get<BehaviorSnapshot>(c));
+            }
+        }
+    }
+    return s;
+}
+std::optional<GameObjectSubtreeSnapshot> build_revert_all_prefab_snapshot(
+    const Scene& scene,const PrefabOverrideState& state,std::string* error) {
+    auto snapshot=capture_subtree(scene,state.identity.instance_root_id,error);if(!snapshot)return std::nullopt;
+    std::unordered_map<std::string,GameObjectId> ids;for(const auto& n:state.identity.nodes)ids[n.prefab_node_id.value]=n.game_object_id;
+    std::function<void(GameObjectSubtreeNodeSnapshot&)> apply=[&](auto& target){
+        const auto found=std::find_if(state.identity.nodes.begin(),state.identity.nodes.end(),[&](const auto& n){return n.game_object_id==target.id;});
+        if(found==state.identity.nodes.end())return;const auto* source=find_node(*state.baseline,found->prefab_node_id.value);if(!source)return;
+        target.name=source->name;target.active=source->active;target.components=source->components;
+        for(auto& child:target.children)apply(child);
+    };apply(snapshot->root);return snapshot;
+}
+} // namespace nexus::scene

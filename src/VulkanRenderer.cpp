@@ -913,8 +913,7 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
             scene_camera_input_enabled
                 ? imgui_layer_.scene_viewport_mouse_wheel_delta() : 0.0f,
             imgui_layer_.is_scene_hand_tool_active(),
-            scene_camera_input_enabled &&
-                imgui_layer_.scene_focus_requested(),
+            imgui_layer_.scene_focus_requested(),
             focus_position ? &(*focus_position) : nullptr,
             imgui_layer_.scene_focus_radius());
     }
@@ -1095,10 +1094,25 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
                     hi_z_off_result_->draw_calls,
                     hi_z_on_result_->fps,
                     hi_z_on_result_->draw_calls);
+
             }
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 bool VulkanRenderer::instantiate_project_model(
     const std::filesystem::path& source_path) {

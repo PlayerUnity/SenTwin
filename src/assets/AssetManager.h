@@ -29,6 +29,7 @@ public:
 
     std::shared_ptr<MeshAsset> get_or_create_primitive_mesh(PrimitiveMeshType type);
     std::shared_ptr<MeshAsset> mesh_asset(const std::string& id);
+    bool is_builtin_primitive_mesh_id(const std::string& id) const;
     std::shared_ptr<MaterialAsset> create_material_asset(
         const std::string& name,
         const Material& material = Material{});

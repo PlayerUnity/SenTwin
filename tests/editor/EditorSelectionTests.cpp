@@ -82,5 +82,20 @@ int main() {
     passed &= require(
         selection.primary_id() == light && !selection.model_node(),
         "Camera to Light Inspector selection switch failed");
+
+    selection.toggle(cube);
+    passed &= require(selection.contains(cube) && selection.contains(light),
+        "Ctrl toggle should add an object");
+    selection.toggle(light);
+    passed &= require(!selection.contains(light) && selection.contains(cube),
+        "Ctrl toggle should remove an object");
+    selection.select_range({cube, model, camera, light}, cube, camera);
+    passed &= require(selection.size() == 3 &&
+        selection.primary_id() == camera && selection.contains(model),
+        "Shift range should follow visible order");
+    selection.select_range({cube, model, camera, light},
+        GameObjectId::from_string("missing"), light);
+    passed &= require(selection.size() == 1 && selection.contains(light),
+        "Missing range anchor should fall back to target");
     return passed ? 0 : 1;
 }

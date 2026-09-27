@@ -32,6 +32,7 @@ void VulkanApp::init_window() {
     desc.width = kWindowWidth;
     desc.height = kWindowHeight;
     desc.resizable = true;
+    desc.start_maximized = true;
     desc.require_vulkan = !use_null_rhi;
     desc.use_opengl = false;
 

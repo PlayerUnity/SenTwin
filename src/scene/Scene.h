@@ -11,6 +11,7 @@
 #include "GameObjectSubtreeSnapshot.h"
 #include "LightObject.h"
 #include "ModelInstance.h"
+#include "PrefabData.h"
 #include "ModelComponent.h"
 #include "MeshRendererComponent.h"
 #include "SceneRenderData.h"
@@ -180,6 +181,16 @@ public:
     }
     bool save_to_file(const std::filesystem::path& path) const;
     bool load_from_file(const std::filesystem::path& path);
+    bool attach_prefab_instance(
+        const nexus::scene::PrefabInstanceIdentity& identity,
+        bool missing_prefab = false,
+        std::shared_ptr<const nexus::scene::PrefabData> source_prefab = {},
+        std::uint64_t source_generation = 1);
+    std::vector<GameObjectId> prefab_instance_roots(
+        const std::string& asset_uuid) const;
+    void detach_prefab_instance(const GameObjectId& instance_root_id);
+    const nexus::scene::PrefabInstanceLink* prefab_instance_link(
+        const GameObjectId& object_id) const;
     bool requires_save_migration() const noexcept {
         return requires_save_migration_;
     }
@@ -328,6 +339,8 @@ private:
         mesh_runtime_reference_counts_;
     std::unordered_map<std::string, std::uint32_t>
         material_runtime_reference_counts_;
+    std::unordered_map<GameObjectId, nexus::scene::PrefabInstanceLink>
+        prefab_instance_links_;
     std::vector<PendingParentBinding> pending_parent_bindings_;
     ModelInstanceDeletionObserver model_instance_deletion_observer_;
     size_t last_model_cleanup_queued_ = 0;

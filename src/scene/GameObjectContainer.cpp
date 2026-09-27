@@ -1,8 +1,39 @@
 #include "GameObjectContainer.h"
 
 #include <algorithm>
+#include <charconv>
+#include <limits>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
+
+namespace {
+
+struct NumberedName {
+    std::string base;
+    uint64_t next_suffix = 1;
+};
+
+NumberedName split_numbered_name(std::string_view name) {
+    NumberedName result{std::string(name), 1};
+    if (name.size() < 4 || name.back() != ')') return result;
+    const size_t open = name.rfind('(');
+    if (open == std::string_view::npos || open == 0) return result;
+    uint64_t number = 0;
+    const char* first = name.data() + open + 1;
+    const char* last = name.data() + name.size() - 1;
+    const auto parsed = std::from_chars(first, last, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != last ||
+        number == std::numeric_limits<uint64_t>::max()) return result;
+    size_t base_end = open;
+    if (name[base_end - 1] == ' ') --base_end;
+    if (base_end == 0) return result;
+    result.base = std::string(name.substr(0, base_end));
+    result.next_suffix = number + 1;
+    return result;
+}
+
+} // namespace
 
 GameObject& GameObjectContainer::create(
     std::string name,
@@ -64,10 +95,11 @@ GameObject* GameObjectContainer::duplicate(const GameObjectId& id) {
 
 std::string GameObjectContainer::make_unique_duplicate_name(
     const std::string& source_name) const {
-    const std::string base = source_name.empty() ? "GameObject" : source_name;
-    for (uint32_t suffix = 1;; ++suffix) {
+    const NumberedName numbered = split_numbered_name(
+        source_name.empty() ? "GameObject" : source_name);
+    for (uint64_t suffix = numbered.next_suffix;; ++suffix) {
         const std::string candidate =
-            base + " (" + std::to_string(suffix) + ")";
+            numbered.base + " (" + std::to_string(suffix) + ")";
         if (std::none_of(
                 objects_.begin(), objects_.end(),
                 [&candidate](const std::unique_ptr<GameObject>& object) {
@@ -75,6 +107,11 @@ std::string GameObjectContainer::make_unique_duplicate_name(
                 }))
             return candidate;
     }
+}
+
+std::string GameObjectContainer::make_unique_game_object_name(
+    const std::string& requested_name) const {
+    return unique_name(requested_name.empty() ? "GameObject" : requested_name);
 }
 
 bool GameObjectContainer::remove(const GameObjectId& id) {
@@ -250,17 +287,19 @@ void GameObjectContainer::clear() {
 
 std::string GameObjectContainer::unique_name(
     const std::string& base_name) const {
-    std::string candidate = base_name;
-    for (uint32_t suffix = 2; std::any_of(
-             objects_.begin(),
-             objects_.end(),
-             [&candidate](const std::unique_ptr<GameObject>& object) {
-                 return object->name() == candidate;
-             });
-         ++suffix) {
-        candidate = base_name + " " + std::to_string(suffix);
+    const auto exists = [this](const std::string& candidate) {
+        return std::any_of(objects_.begin(), objects_.end(),
+            [&candidate](const std::unique_ptr<GameObject>& object) {
+                return object && object->name() == candidate;
+            });
+    };
+    if (!exists(base_name)) return base_name;
+    const NumberedName numbered = split_numbered_name(base_name);
+    for (uint64_t suffix = numbered.next_suffix;; ++suffix) {
+        std::string candidate = numbered.base + " (" +
+            std::to_string(suffix) + ")";
+        if (!exists(candidate)) return candidate;
     }
-    return candidate;
 }
 
 void GameObjectContainer::collect_subtree(

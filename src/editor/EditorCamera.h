@@ -52,4 +52,8 @@ private:
     double last_cursor_x_ = 0.0;
     double last_cursor_y_ = 0.0;
     bool has_last_cursor_ = false;
+    bool focus_transition_active_ = false;
+    glm::vec3 focus_start_position_{0.0f};
+    glm::vec3 focus_target_position_{0.0f};
+    float focus_elapsed_seconds_ = 0.0f;
 };

@@ -41,6 +41,20 @@ DuplicateGameObjectCommand::DuplicateGameObjectCommand(
     metadata_.timestamp = timestamp;
 }
 
+DuplicateGameObjectCommand::DuplicateGameObjectCommand(
+    std::string project_id, std::string scene_id,
+    nexus::scene::GameObjectSubtreeSnapshot clipboard_source,
+    GameObjectId target_parent_id, std::size_t target_sibling_index)
+    : project_id_(std::move(project_id)),
+      source_id_(clipboard_source.root_id),
+      clipboard_source_(std::move(clipboard_source)),
+      target_parent_id_(std::move(target_parent_id)),
+      target_sibling_index_(target_sibling_index) {
+    metadata_.name = "Paste GameObject";
+    metadata_.target_scene_id = std::move(scene_id);
+    metadata_.timestamp = EditorCommandClock::now();
+}
+
 EditorCommandResult DuplicateGameObjectCommand::execute(
     EditorCommandContext& context) {
     const auto started = EditorCommandClock::now();
@@ -57,14 +71,16 @@ EditorCommandResult DuplicateGameObjectCommand::execute(
         return EditorCommandResult::failed(
             "Duplicate GameObject source ID is invalid",
             EditorCommandError::TargetMissing);
-    if (!target->duplicate_game_object_exists(source_id_))
+    if (!clipboard_source_ && !target->duplicate_game_object_exists(source_id_))
         return EditorCommandResult::failed(
             "Duplicate GameObject source no longer exists",
             EditorCommandError::TargetMissing);
 
     selection_ = target->capture_duplicate_selection();
     std::string error;
-    auto source = target->capture_duplicate_source(source_id_, &error);
+    auto source = clipboard_source_
+        ? clipboard_source_
+        : target->capture_duplicate_source(source_id_, &error);
     if (!source)
         return EditorCommandResult::failed(
             error.empty() ? "Cannot capture duplicate source subtree" : error,
@@ -75,13 +91,14 @@ EditorCommandResult DuplicateGameObjectCommand::execute(
             std::move(source_validation.error),
             EditorCommandError::InvalidSnapshot);
 
-    target_parent_id_ = source->original_parent_id;
-    if (source->original_sibling_index ==
+    if (!clipboard_source_) target_parent_id_ = source->original_parent_id;
+    if (!clipboard_source_ && source->original_sibling_index ==
         std::numeric_limits<std::size_t>::max())
         return EditorCommandResult::failed(
             "Duplicate GameObject source sibling position is invalid",
             EditorCommandError::InvalidSnapshot);
-    target_sibling_index_ = source->original_sibling_index + 1;
+    if (!clipboard_source_)
+        target_sibling_index_ = source->original_sibling_index + 1;
     if (target_parent_id_.valid() &&
         !target->duplicate_game_object_exists(target_parent_id_))
         return EditorCommandResult::failed(
@@ -113,7 +130,9 @@ EditorCommandResult DuplicateGameObjectCommand::execute(
     duplicate_root_id_ = cloned->snapshot.root_id;
     source_to_duplicate_ = std::move(cloned->source_to_duplicate);
     duplicate_snapshot_ = std::move(cloned->snapshot);
-    metadata_.name = "Duplicate " + source->root.name;
+    metadata_.name = std::string(clipboard_source_ ? "Paste " : "Duplicate ") +
+        source->root.name;
+    clipboard_source_.reset();
     auto result = restore_saved_copy(context);
     if (!result.success) {
         duplicate_snapshot_.reset();
@@ -193,6 +212,8 @@ std::size_t DuplicateGameObjectCommand::estimated_memory_bytes()
         target_parent_id_.value().capacity();
     if (duplicate_snapshot_)
         bytes += nexus::scene::estimate_memory_bytes(*duplicate_snapshot_);
+    if (clipboard_source_)
+        bytes += nexus::scene::estimate_memory_bytes(*clipboard_source_);
     bytes += source_to_duplicate_.size() *
         sizeof(nexus::scene::GameObjectIdRemap::value_type);
     for (const auto& [source, duplicate] : source_to_duplicate_)

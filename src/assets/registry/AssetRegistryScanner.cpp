@@ -2,6 +2,7 @@
 
 #include "../MaterialAssetSerializer.h"
 #include "../AssetUuid.h"
+#include "../prefab/PrefabAssetIdentity.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 
@@ -92,6 +93,7 @@ AssetRegistryScanResult scan_asset_registry(
             ++result.visited_file_count;
             const auto type=asset_type_from_extension(entry.path().extension().string());
             if (entry.path().extension() == MaterialAssetSerializer::kFileExtension ||
+                type == AssetType::Prefab ||
                 (type==AssetType::Texture && entry.path().extension()!=".texture" && entry.path().extension()!=".ntexture")) {
                 candidates.push_back(entry.path());
             }
@@ -124,6 +126,29 @@ AssetRegistryScanResult scan_asset_registry(
             if(!read_texture_source_entry(path,asset_root,texture,&issue) ||
                result.registry.register_asset(std::move(texture),&issue)!=AssetRegistrationResult::Added)
                 result.issues.push_back({path,"AssetRegistry.InvalidTextureSource",issue});
+            else ++result.registered_asset_count;
+            continue;
+        }
+        if (path.extension() == ".nprefab") {
+            std::string uuid;
+            std::string issue;
+            if (!read_prefab_asset_identity(path, uuid, &issue)) {
+                result.issues.push_back({path, "AssetRegistry.InvalidPrefab", issue});
+                continue;
+            }
+            AssetRegistryEntry entry;
+            entry.handle.uuid = std::move(uuid);
+            entry.type = AssetType::Prefab;
+            entry.relative_path = std::filesystem::relative(path, asset_root, error);
+            if (!error) entry.file_size = std::filesystem::file_size(path, error);
+            if (!error) entry.last_write_time = std::filesystem::last_write_time(path, error);
+            if (error) {
+                result.issues.push_back({path, "AssetRegistry.InvalidPrefab", error.message()});
+                error.clear();
+                continue;
+            }
+            if (result.registry.register_asset(std::move(entry), &issue) != AssetRegistrationResult::Added)
+                result.issues.push_back({path, "AssetRegistry.InvalidPrefab", issue});
             else ++result.registered_asset_count;
             continue;
         }

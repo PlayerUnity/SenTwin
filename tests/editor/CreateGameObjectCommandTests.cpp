@@ -1,5 +1,7 @@
 #include "../../src/editor/CreateGameObjectCommand.h"
 #include "../../src/editor/EditorCommandStack.h"
+#include "../../src/editor/HierarchyCreatePolicy.h"
+#include "../../src/editor/HierarchyPrefabSavePolicy.h"
 
 #include <iostream>
 #include <memory>
@@ -154,5 +156,112 @@ int main() {
     stack.set_scope("project", "other-scene");
     passed &= check(!stack.can_undo(),
         "Scene switch should clear Create history");
+
+    // Hierarchy context identity is independent of the current selection.
+    const EditorCommandScope hierarchy_scope{"project", "hierarchy-scene", 7};
+    const auto background = hierarchy_create_target(
+        hierarchy_scope, HierarchyCreateRegion::Background, parent.id);
+    const auto child_target = hierarchy_create_target(
+        hierarchy_scope, HierarchyCreateRegion::ObjectRow, parent.id);
+    passed &= check(!background.parent_id.valid() &&
+        child_target.parent_id == parent.id,
+        "Background creation inherited the selected row as Parent");
+    passed &= check(!hierarchy_background_context_requested(true, true) &&
+        hierarchy_background_context_requested(true, false) &&
+        !hierarchy_background_context_requested(false, false),
+        "One right click opened both Hierarchy context menus");
+    passed &= check(validate_hierarchy_create_target(
+        child_target, hierarchy_scope,
+        [&](const GameObjectId& id) { return resolver.game_object_exists(id); }).success,
+        "Existing row Parent was rejected");
+    passed &= check(!validate_hierarchy_create_target(
+        child_target, {"project", "other-scene", 8},
+        [&](const GameObjectId& id) { return resolver.game_object_exists(id); }).success,
+        "Stale Scene context was accepted");
+    passed &= check(!validate_hierarchy_create_target(
+        child_target, hierarchy_scope,
+        [](const GameObjectId&) { return false; }).success,
+        "Deleted Parent was accepted");
+
+    const auto prefab_save = hierarchy_prefab_save_request(
+        hierarchy_scope, parent.id);
+    resolver.selection = GameObjectId::from_string("different-selection");
+    passed &= check(prefab_save.object_id == parent.id,
+        "Save as Prefab used the previous Hierarchy selection instead of the right-click row");
+    passed &= check(validate_hierarchy_prefab_save_request(
+        prefab_save, hierarchy_scope, true,
+        [&](const GameObjectId& id) { return resolver.game_object_exists(id); }).success,
+        "Valid Hierarchy Prefab save target was rejected");
+    const auto edit_disabled = validate_hierarchy_prefab_save_request(
+        prefab_save, hierarchy_scope, false,
+        [&](const GameObjectId& id) { return resolver.game_object_exists(id); });
+    passed &= check(edit_disabled.category == EditorCommandStatus::Cancelled,
+        "Play Mode did not disable Save as Prefab");
+    passed &= check(!validate_hierarchy_prefab_save_request(
+        prefab_save, {"project", "switched-scene", 8}, true,
+        [&](const GameObjectId& id) { return resolver.game_object_exists(id); }).success,
+        "Save as Prefab accepted a stale Scene scope");
+    passed &= check(!validate_hierarchy_prefab_save_request(
+        prefab_save, hierarchy_scope, true,
+        [](const GameObjectId&) { return false; }).success,
+        "Save as Prefab accepted a deleted right-click target");
+
+    CreateResolver hierarchy_resolver;
+    EditorCommandContext hierarchy_context{
+        "project", "hierarchy-scene", 7, &hierarchy_resolver};
+    EditorCommandStack hierarchy_stack(16);
+    hierarchy_stack.set_scope("project", "hierarchy-scene");
+    const auto empty_root = snapshot(
+        "root-from-empty", "GameObject", GameObjectSnapshotKind::Empty,
+        background.parent_id);
+    passed &= check(hierarchy_stack.execute(
+        std::make_unique<CreateGameObjectCommand>(
+            "hierarchy-scene", empty_root), hierarchy_context).success &&
+        !hierarchy_resolver.objects.at(empty_root.id).parent_id.valid(),
+        "Empty Scene background did not create a Scene Root object");
+    hierarchy_resolver.selection = empty_root.id;
+    for (const auto [id, kind, primitive] : {
+            std::tuple{"empty-child", GameObjectSnapshotKind::Empty,
+                PrimitiveMeshType::Cube},
+            std::tuple{"cube-child", GameObjectSnapshotKind::Primitive,
+                PrimitiveMeshType::Cube},
+            std::tuple{"quad-child", GameObjectSnapshotKind::Primitive,
+                PrimitiveMeshType::Quad},
+            std::tuple{"camera-child", GameObjectSnapshotKind::Camera,
+                PrimitiveMeshType::Cube},
+            std::tuple{"light-child", GameObjectSnapshotKind::DirectionalLight,
+                PrimitiveMeshType::Cube}}) {
+        auto value = snapshot(id, id, kind, empty_root.id);
+        if (value.primitive) value.primitive->type = primitive;
+        const auto stable_id = value.id;
+        passed &= check(hierarchy_stack.execute(
+            std::make_unique<CreateGameObjectCommand>(
+                "hierarchy-scene", value, empty_root.id),
+            hierarchy_context).success &&
+            hierarchy_resolver.objects.at(stable_id).parent_id == empty_root.id,
+            "Hierarchy child kind lost its explicit Parent");
+        passed &= check(hierarchy_stack.undo(hierarchy_context).success &&
+            !hierarchy_resolver.objects.contains(stable_id) &&
+            hierarchy_stack.redo(hierarchy_context).success &&
+            hierarchy_resolver.objects.at(stable_id).id == stable_id &&
+            hierarchy_resolver.objects.at(stable_id).parent_id == empty_root.id,
+            "Hierarchy child Undo/Redo changed stable ID or Parent");
+    }
+    auto selected_background = snapshot(
+        "root-with-selection", "Cube", GameObjectSnapshotKind::Primitive,
+        background.parent_id);
+    passed &= check(hierarchy_stack.execute(
+        std::make_unique<CreateGameObjectCommand>(
+            "hierarchy-scene", selected_background, empty_root.id),
+        hierarchy_context).success &&
+        !hierarchy_resolver.objects.at(selected_background.id).parent_id.valid(),
+        "Background create used the selected GameObject as Parent");
+    passed &= check(hierarchy_stack.undo(hierarchy_context).success &&
+        !hierarchy_resolver.objects.contains(selected_background.id) &&
+        hierarchy_stack.redo(hierarchy_context).success &&
+        hierarchy_resolver.objects.at(selected_background.id).id ==
+            selected_background.id &&
+        !hierarchy_resolver.objects.at(selected_background.id).parent_id.valid(),
+        "Background create Undo/Redo did not preserve its Root ID");
     return passed ? 0 : 1;
 }

@@ -16,7 +16,37 @@ void EditorCamera::update(
     bool focus_requested,
     const glm::vec3* focus_position,
     float focus_radius) {
-    if (!viewport_hovered || window == nullptr) {
+    if (window == nullptr) return;
+
+    if (focus_requested && focus_position != nullptr) {
+        const float safe_radius = std::max(focus_radius, 0.25f);
+        const float half_fov = glm::radians(field_of_view_degrees_) * 0.5f;
+        const float framing_distance =
+            safe_radius / std::max(std::tan(half_fov), 0.1f) * 1.25f;
+        focus_start_position_ = position_;
+        focus_target_position_ = *focus_position - forward() *
+            std::max(framing_distance, safe_radius * 1.5f);
+        fly_speed_ = std::clamp(safe_radius * 0.5f, 0.1f, 80.0f);
+        focus_elapsed_seconds_ = 0.0f;
+        focus_transition_active_ = true;
+    }
+
+    // Match the short ease-out fly-to used by Infernux. This only changes
+    // editor camera pose; Scene objects and authoring data stay untouched.
+    if (focus_transition_active_) {
+        constexpr float duration_seconds = 0.5f;
+        focus_elapsed_seconds_ += std::clamp(delta_time, 0.0f, 0.1f);
+        const float linear = std::min(
+            focus_elapsed_seconds_ / duration_seconds, 1.0f);
+        const float remaining = 1.0f - linear;
+        const float eased = 1.0f - remaining * remaining * remaining;
+        position_ = focus_start_position_ +
+            (focus_target_position_ - focus_start_position_) * eased;
+        update_target();
+        if (linear >= 1.0f) focus_transition_active_ = false;
+    }
+
+    if (!viewport_hovered) {
         has_last_cursor_ = false;
         return;
     }
@@ -33,17 +63,8 @@ void EditorCamera::update(
         hand_tool_active &&
         glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
     const bool pan_mouse_down = middle_mouse_down || hand_mouse_down;
-
-    if (focus_requested && focus_position != nullptr) {
-        const float safe_radius = std::max(focus_radius, 0.25f);
-        const float half_fov = glm::radians(field_of_view_degrees_) * 0.5f;
-        const float framing_distance =
-            safe_radius / std::max(std::tan(half_fov), 0.1f) * 1.25f;
-        position_ = *focus_position - forward() *
-            std::max(framing_distance, safe_radius * 1.5f);
-        fly_speed_ = std::clamp(safe_radius * 0.5f, 0.1f, 80.0f);
-        update_target();
-    }
+    if (pan_mouse_down || right_mouse_down || mouse_wheel_delta != 0.0f)
+        focus_transition_active_ = false;
 
     glm::vec3 view_forward = forward();
     glm::vec3 right = glm::normalize(glm::cross(
@@ -138,6 +159,7 @@ void EditorCamera::set_pose(
     float yaw_radians,
     float pitch_radians) {
     position_ = position;
+    focus_transition_active_ = false;
     yaw_ = yaw_radians;
     pitch_ = std::clamp(pitch_radians, -1.45f, 1.45f);
     has_last_cursor_ = false;

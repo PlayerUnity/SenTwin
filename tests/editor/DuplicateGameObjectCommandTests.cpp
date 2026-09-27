@@ -1,4 +1,5 @@
 #include "../../src/editor/DuplicateGameObjectCommand.h"
+#include "../../src/editor/HierarchyCommandGroup.h"
 #include "../../src/editor/EditorCommandStack.h"
 #include "../../src/scene/ModelRuntimeResourceReferences.h"
 
@@ -176,6 +177,76 @@ int main() {
     scene.selection.model_node_index = 7;
 
     EditorCommandContext context{"project", "scene", 1, &scene};
+    {
+        SceneResolver grouped_scene;
+        EditorCommandContext grouped_context{
+            "project", "scene", 1, &grouped_scene};
+        EditorCommandStack grouped_history(8);
+        grouped_history.set_scope("project", "scene");
+        std::vector<std::unique_ptr<IEditorCommand>> commands;
+        commands.push_back(std::make_unique<DuplicateGameObjectCommand>(
+            "project", "scene", source, GameObjectId{}, 0));
+        commands.push_back(std::make_unique<DuplicateGameObjectCommand>(
+            "project", "scene", source, GameObjectId{}, 1));
+        passed &= check(grouped_history.execute(
+            std::make_unique<HierarchyCommandGroup>(
+                "Paste GameObjects", "scene", std::move(commands)),
+            grouped_context).success && grouped_history.undo_count() == 1 &&
+            grouped_scene.objects.size() == 2,
+            "Multi-paste should be one history entry");
+        passed &= check(grouped_history.undo(grouped_context).success &&
+            grouped_scene.objects.empty() &&
+            grouped_history.redo(grouped_context).success &&
+            grouped_scene.objects.size() == 2,
+            "Multi-paste undo/redo should be atomic");
+
+        SceneResolver rollback_scene;
+        EditorCommandContext rollback_context{
+            "project", "scene", 1, &rollback_scene};
+        EditorCommandStack rollback_history(8);
+        rollback_history.set_scope("project", "scene");
+        auto damaged = source;
+        damaged.root.children[0].id = damaged.root.id;
+        std::vector<std::unique_ptr<IEditorCommand>> failing;
+        failing.push_back(std::make_unique<DuplicateGameObjectCommand>(
+            "project", "scene", source, GameObjectId{}, 0));
+        failing.push_back(std::make_unique<DuplicateGameObjectCommand>(
+            "project", "scene", damaged, GameObjectId{}, 1));
+        const auto failed = rollback_history.execute(
+            std::make_unique<HierarchyCommandGroup>(
+                "Paste GameObjects", "scene", std::move(failing)),
+            rollback_context);
+        passed &= check(!failed.success && rollback_scene.objects.empty() &&
+            rollback_history.undo_count() == 0,
+            "Failed multi-paste should roll back every created object");
+    }
+    {
+        SceneResolver clipboard_scene;
+        EditorCommandContext clipboard_context{
+            "project", "scene", 1, &clipboard_scene};
+        EditorCommandStack clipboard_history(8);
+        clipboard_history.set_scope("project", "scene");
+        auto pasted = std::make_unique<DuplicateGameObjectCommand>(
+            "project", "scene", source, GameObjectId{}, 0);
+        DuplicateGameObjectCommand* pasted_view = pasted.get();
+        passed &= check(clipboard_history.execute(
+            std::move(pasted), clipboard_context).success,
+            "Pasting captured subtree should not require live source");
+        const GameObjectId pasted_id = pasted_view->duplicate_root_id();
+        passed &= check(pasted_id.valid() && pasted_id != source.root_id,
+            "Paste should allocate fresh stable IDs");
+        passed &= check(clipboard_history.undo(clipboard_context).success &&
+            clipboard_history.redo(clipboard_context).success &&
+            clipboard_scene.objects.contains(pasted_id),
+            "Paste undo/redo should restore the same IDs");
+        auto second_paste = std::make_unique<DuplicateGameObjectCommand>(
+            "project", "scene", source, GameObjectId{}, 1);
+        DuplicateGameObjectCommand* second_view = second_paste.get();
+        passed &= check(clipboard_history.execute(
+            std::move(second_paste), clipboard_context).success &&
+            second_view->duplicate_root_id() != pasted_id,
+            "A new paste should allocate a different ID mapping");
+    }
     EditorCommandStack stack(16);
     stack.set_scope("project", "scene");
     auto command = std::make_unique<DuplicateGameObjectCommand>(

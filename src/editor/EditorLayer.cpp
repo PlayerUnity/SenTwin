@@ -1,11 +1,16 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "EditorLayer.h"
+#include "../assets/prefab/PrefabAssetSerializer.h"
+#include "../scene/PrefabInstanceSyncService.h"
+#include "../scene/PrefabOverrideService.h"
 #include "../core/Utf8Path.h"
 #include "EditorProjectLifecycle.h"
 #include "EditorShortcutRouting.h"
 #include "EditorSceneSession.h"
 #include "EditorHierarchyFilter.h"
 #include "HierarchyReparentDropPolicy.h"
+#include "HierarchyCommandGroup.h"
+#include "PrefabSourceLinkService.h"
 #include "EditorInspectorModel.h"
 #include "ScenePickingPolicy.h"
 #include "EditorTheme.h"
@@ -131,6 +136,38 @@ std::optional<std::filesystem::path> choose_scene_file(
 #else
     (void)save;
     NEXUS_WARN("Native Scene file dialog is not implemented on this platform");
+#endif
+    return std::nullopt;
+}
+
+std::optional<std::filesystem::path> choose_prefab_file(
+    const std::filesystem::path& initial_directory,
+    std::string default_name) {
+#ifdef _WIN32
+    std::array<wchar_t, 32768> buffer{};
+    default_name = sanitized_scene_name(std::move(default_name));
+    if (default_name.empty()) default_name = "Prefab";
+    const auto initial_file =
+        std::filesystem::u8path(default_name + ".nprefab").wstring();
+    std::copy_n(initial_file.begin(),
+        std::min(initial_file.size(), buffer.size() - 1), buffer.begin());
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = static_cast<DWORD>(buffer.size());
+    dialog.lpstrFilter =
+        L"Nexus Prefab (*.nprefab)\0*.nprefab\0";
+    dialog.lpstrDefExt = L"nprefab";
+    dialog.nFilterIndex = 1;
+    const std::wstring initial_directory_wide = initial_directory.wstring();
+    dialog.lpstrInitialDir = initial_directory_wide.c_str();
+    dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
+        OFN_EXPLORER;
+    if (GetSaveFileNameW(&dialog) == TRUE)
+        return std::filesystem::path(buffer.data());
+#else
+    (void)initial_directory;
+    (void)default_name;
 #endif
     return std::nullopt;
 }
@@ -479,11 +516,20 @@ void EditorLayer::begin_new_scene_generation(
     const std::filesystem::path& scene_path,
     bool preserve_document_identity) {
     (void)scene_path;
+    hierarchy_last_focus_id_ = {};
+    hierarchy_close_focus_ = false;
+    hierarchy_selection_anchor_ = {};
+    hierarchy_pending_selection_id_ = {};
+    hierarchy_clipboard_snapshots_.clear();
+    hierarchy_clipboard_scope_ = {};
+    hierarchy_expanded_ids_.clear();
+    hierarchy_expanded_model_nodes_.clear();
     if (scene_ == nullptr) {
         command_scene_identity_.clear();
         command_scene_generation_ = 0;
         return;
     }
+
     if (!preserve_document_identity || command_scene_identity_.empty()) {
         command_scene_identity_ = "scene-document:" + std::to_string(
             next_scene_document_identity.fetch_add(1));
@@ -564,6 +610,12 @@ void EditorLayer::reset_command_scope() {
     gizmo_cancelled_until_release_ = false;
     gizmo_world_before_ = glm::mat4(1.0f);
     hierarchy_reparent_request_.reset();
+    hierarchy_pending_selection_id_ = {};
+    hierarchy_selection_anchor_ = {};
+    hierarchy_clipboard_snapshots_.clear();
+    hierarchy_clipboard_scope_ = {};
+    hierarchy_expanded_ids_.clear();
+    hierarchy_expanded_model_nodes_.clear();
     hierarchy_force_open_ids_.clear();
     hierarchy_drag_scene_generation_ = 0;
     inspector_remove_component_request_.reset();
@@ -573,6 +625,7 @@ void EditorLayer::reset_command_scope() {
     renaming_game_object_id_ = {};
     hierarchy_rename_buffer_.fill('\0');
     hierarchy_rename_focus_requested_ = false;
+    hierarchy_rename_activated_ = false;
     if (const auto scope = current_command_scope();
         scope.valid() && scene_commands_allowed())
         command_stack_.set_scope(scope);
@@ -1412,6 +1465,61 @@ nexus::editor::EditorCommandResult EditorLayer::delete_duplicate_subtree(
             "Duplicated GameObject no longer exists",
             nexus::editor::EditorCommandError::TargetMissing);
     return nexus::editor::EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::restore_prefab_instance(
+    const nexus::scene::PreparedPrefabInstance& instance) {
+    if (!scene_) return nexus::editor::EditorCommandResult::failed("Scene is unavailable");
+    auto restored = nexus::scene::restore_subtree(*scene_, instance.snapshot,
+        instance.snapshot.original_parent_id, instance.snapshot.original_sibling_index);
+    if (!restored.success)
+        return nexus::editor::EditorCommandResult::failed(restored.error,
+            nexus::editor::EditorCommandStatus::InvalidSnapshot);
+    if (!scene_->attach_prefab_instance(instance.identity, false,
+            std::make_shared<nexus::scene::PrefabData>(instance.source_prefab),
+            instance.source_generation)) {
+        scene_->remove_game_object_for_command(instance.identity.instance_root_id);
+        return nexus::editor::EditorCommandResult::failed(
+            "Cannot attach Prefab instance identity", nexus::editor::EditorCommandStatus::InvalidSnapshot);
+    }
+    return nexus::editor::EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::remove_prefab_instance(
+    const GameObjectId& root_id) {
+    if (!scene_) return nexus::editor::EditorCommandResult::failed("Scene is unavailable");
+    scene_->detach_prefab_instance(root_id);
+    if (!scene_->remove_game_object_for_command(root_id))
+        return nexus::editor::EditorCommandResult::failed("Prefab instance is missing",
+            nexus::editor::EditorCommandStatus::TargetMissing);
+    return nexus::editor::EditorCommandResult::ok();
+}
+
+bool EditorLayer::prefab_game_object_exists(const GameObjectId& id) const {
+    return scene_ && scene_->game_object(id);
+}
+
+void EditorLayer::select_prefab_instance(const GameObjectId& root_id) {
+    select_game_object(root_id);
+}
+
+nexus::editor::EditorCommandResult EditorLayer::apply_prefab_instance_state(
+    const nexus::scene::GameObjectSubtreeSnapshot& snapshot,
+    const nexus::scene::PrefabInstanceIdentity& identity,
+    std::shared_ptr<const nexus::scene::PrefabData> baseline,
+    std::uint64_t generation, bool unpacked) {
+    if (!scene_) return nexus::editor::EditorCommandResult::failed("Scene unavailable");
+    if (unpacked) { scene_->detach_prefab_instance(identity.instance_root_id); return nexus::editor::EditorCommandResult::ok(); }
+    if (scene_->game_object(identity.instance_root_id)) {
+        scene_->detach_prefab_instance(identity.instance_root_id);
+        if (!scene_->remove_game_object_for_command(identity.instance_root_id))
+            return nexus::editor::EditorCommandResult::failed("Cannot replace Prefab instance");
+        auto restored=nexus::scene::restore_subtree(*scene_,snapshot,snapshot.original_parent_id,snapshot.original_sibling_index);
+        if(!restored.success)return nexus::editor::EditorCommandResult::failed(restored.error);
+    }
+    if(!scene_->attach_prefab_instance(identity,false,std::move(baseline),generation))
+        return nexus::editor::EditorCommandResult::failed("Cannot restore Prefab association");
+    select_game_object(identity.instance_root_id);return nexus::editor::EditorCommandResult::ok();
 }
 
 bool EditorLayer::duplicate_game_object_exists(
@@ -2474,6 +2582,8 @@ bool EditorLayer::enter_play_mode() {
         return false;
     }
     renaming_game_object_id_ = {};
+    hierarchy_rename_focus_requested_ = false;
+    hierarchy_rename_activated_ = false;
     hierarchy_reparent_request_.reset();
     inspector_remove_component_request_.reset();
     inspector_add_component_popup_open_ = false;
@@ -2765,6 +2875,12 @@ void EditorLayer::draw_viewport() {
                     std::filesystem::path(path_text));
             }
         }
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+                EditorProjectPanel::kProjectAssetDragPayload)) {
+            const char* path_text = static_cast<const char*>(payload->Data);
+            if (path_text && std::filesystem::path(path_text).extension() == ".nprefab")
+                instantiate_prefab_from_path(std::filesystem::path(path_text));
+        }
         ImGui::EndDragDropTarget();
     }
 
@@ -2963,6 +3079,9 @@ std::optional<glm::vec3> EditorLayer::scene_focus_position() const {
     if (!bounds || !bounds->valid()) return std::nullopt;
     scene_focus_radius_ =
         std::max(glm::length(bounds->extent()), 0.5f);
+    if (!scene_frame_all_requested_ && hierarchy_close_focus_ &&
+        selection_.primary_id() == hierarchy_last_focus_id_)
+        scene_focus_radius_ *= 0.4f;
     return bounds->center();
 }
 
@@ -3173,8 +3292,13 @@ void EditorLayer::draw_model_instance_node(
 
 void EditorLayer::begin_rename_game_object(const GameObject& object) {
     if (!authoring_edits_allowed()) return;
+    if (renaming_game_object_id_ == object.id()) {
+        hierarchy_rename_focus_requested_ = true;
+        return;
+    }
     renaming_game_object_id_ = object.id();
     hierarchy_rename_focus_requested_ = true;
+    hierarchy_rename_activated_ = false;
     hierarchy_rename_buffer_.fill('\0');
     std::snprintf(
         hierarchy_rename_buffer_.data(),
@@ -3183,17 +3307,93 @@ void EditorLayer::begin_rename_game_object(const GameObject& object) {
         object.name().c_str());
 }
 
+void EditorLayer::append_hierarchy_model_rows(
+    const GameObjectId& object_id, const ModelInstance& instance,
+    uint32_t node_index, int depth,
+    std::vector<HierarchyFlatRow>& rows) {
+    if (node_index >= instance.nodes().size()) return;
+    const auto filtered = hierarchy_visible_model_nodes_.find(object_id);
+    if (hierarchy_filter_active_ &&
+        filtered != hierarchy_visible_model_nodes_.end() &&
+        !filtered->second.contains(node_index)) return;
+    rows.push_back({object_id, node_index, depth, true});
+    const auto& node = instance.nodes()[node_index];
+    const auto expanded = hierarchy_expanded_model_nodes_.find(object_id);
+    const bool open = hierarchy_filter_active_ ||
+        (expanded != hierarchy_expanded_model_nodes_.end() &&
+         expanded->second.contains(node_index));
+    if (!open) return;
+    for (uint32_t child : node.children)
+        append_hierarchy_model_rows(
+            object_id, instance, child, depth + 1, rows);
+}
+
+void EditorLayer::append_hierarchy_object_rows(
+    const GameObjectId& id, int depth,
+    std::vector<HierarchyFlatRow>& rows) {
+    const GameObject* object = scene_ ? scene_->game_object(id) : nullptr;
+    if (!object || !hierarchy_object_visible(id)) return;
+    rows.push_back({id, 0, depth, false});
+    hierarchy_drawn_ids_.push_back(id);
+    const bool open = hierarchy_filter_active_ ||
+        hierarchy_force_open_ids_.contains(id) ||
+        hierarchy_expanded_ids_.contains(id);
+    if (!open) return;
+    if (const auto* model = object->component<ModelComponent>()) {
+        const ModelInstance* instance = model->runtime_instance();
+        if (instance && instance->root_node() < instance->nodes().size())
+            append_hierarchy_model_rows(
+                id, *instance, instance->root_node(), depth + 1, rows);
+    }
+    for (const GameObjectId& child : object->children())
+        append_hierarchy_object_rows(child, depth + 1, rows);
+}
+
+void EditorLayer::draw_flat_model_node(const HierarchyFlatRow& row) {
+    GameObject* object = scene_ ? scene_->game_object(row.object_id) : nullptr;
+    auto* model = object ? object->component<ModelComponent>() : nullptr;
+    ModelInstance* instance = model ? model->runtime_instance() : nullptr;
+    if (!instance || row.model_node_index >= instance->nodes().size()) return;
+    const auto& node = instance->nodes()[row.model_node_index];
+    ImGui::Indent(row.depth * ImGui::GetStyle().IndentSpacing);
+    ImGui::PushID(row.object_id.value().c_str());
+    ImGui::PushID(static_cast<int>(row.model_node_index));
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
+        ImGuiTreeNodeFlags_SpanAvailWidth |
+        ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    if (node.children.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
+    const auto& selected_node = selection_.model_node();
+    if (selected_node && selected_node->game_object_id == row.object_id &&
+        selected_node->node_index == row.model_node_index)
+        flags |= ImGuiTreeNodeFlags_Selected;
+    const bool previous_open = hierarchy_expanded_model_nodes_[row.object_id]
+        .contains(row.model_node_index);
+    ImGui::SetNextItemOpen(
+        hierarchy_filter_active_ || previous_open, ImGuiCond_Always);
+    const bool open = ImGui::TreeNodeEx(
+        node.name.empty() ? "Unnamed Model Node" : node.name.c_str(), flags);
+    if (open) hierarchy_expanded_model_nodes_[row.object_id]
+        .insert(row.model_node_index);
+    else hierarchy_expanded_model_nodes_[row.object_id]
+        .erase(row.model_node_index);
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+        selection_.select_model_node(row.object_id, row.model_node_index);
+        project_panel_.show_game_object_inspector();
+    }
+    if (ImGui::IsItemHovered() && !node.meshes.empty())
+        ImGui::SetTooltip("%zu Mesh binding(s)\n%s",
+            node.meshes.size(), node.source_node_path.c_str());
+    ImGui::PopID();
+    ImGui::PopID();
+    ImGui::Unindent(row.depth * ImGui::GetStyle().IndentSpacing);
+}
+
 void EditorLayer::draw_game_object_node(GameObject& object) {
     if (!hierarchy_object_visible(object.id())) return;
+    if (!hierarchy_flat_mode_) hierarchy_drawn_ids_.push_back(object.id());
+    if (hierarchy_flat_mode_)
+        ImGui::Indent(hierarchy_flat_depth_ * ImGui::GetStyle().IndentSpacing);
     ImGui::PushID(object.id().value().c_str());
-
-    bool active = object.active();
-    if (ImGui::Checkbox("##Active", &active)) {
-        set_game_object_active_with_command(object, active);
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(active ? "Active" : "Inactive");
-    ImGui::SameLine();
 
     ModelComponent* model = object.component<ModelComponent>();
     ModelInstance* model_instance =
@@ -3206,15 +3406,17 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
     if (!has_children)
         flags |= ImGuiTreeNodeFlags_Leaf |
             ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    if (hierarchy_flat_mode_)
+        flags |= ImGuiTreeNodeFlags_NoTreePushOnOpen;
     if (selection_.contains(object.id()) && !selection_.model_node())
         flags |= ImGuiTreeNodeFlags_Selected;
 
     bool open = false;
     if (renaming_game_object_id_ == object.id()) {
-        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SetNextItemWidth(
+            std::max(80.0f, ImGui::GetContentRegionAvail().x));
         if (hierarchy_rename_focus_requested_) {
             ImGui::SetKeyboardFocusHere();
-            hierarchy_rename_focus_requested_ = false;
         }
         const std::string before_frame = object.name();
         const bool changed = ImGui::InputText(
@@ -3222,19 +3424,58 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
             hierarchy_rename_buffer_.data(),
             hierarchy_rename_buffer_.size(),
             ImGuiInputTextFlags_AutoSelectAll);
-        process_inspector_name_item(
-            object, before_frame, hierarchy_rename_buffer_.data(), changed);
-        if (!inspector_name_transaction_.active() ||
-            inspector_name_object_id_ != object.id()) {
-            renaming_game_object_id_ = {};
+        if (ImGui::IsItemActivated() || ImGui::IsItemActive()) {
+            hierarchy_rename_activated_ = true;
             hierarchy_rename_focus_requested_ = false;
         }
+        process_inspector_name_item(
+            object, before_frame, hierarchy_rename_buffer_.data(), changed);
+        // Focus is applied when ImGui submits the input item. On the first
+        // frame the edit transaction may not have begun yet; do not discard
+        // the field until it has actually activated and then finished.
+        if (hierarchy_rename_activated_ &&
+            (!inspector_name_transaction_.active() ||
+             inspector_name_object_id_ != object.id())) {
+            renaming_game_object_id_ = {};
+            hierarchy_rename_focus_requested_ = false;
+            hierarchy_rename_activated_ = false;
+        }
     } else {
-        if (hierarchy_force_open_ids_.contains(object.id()))
+        if (hierarchy_flat_mode_)
+            ImGui::SetNextItemOpen(
+                hierarchy_expanded_ids_.contains(object.id()) ||
+                hierarchy_force_open_ids_.contains(object.id()) ||
+                hierarchy_filter_active_, ImGuiCond_Always);
+        else if (hierarchy_force_open_ids_.contains(object.id()))
             ImGui::SetNextItemOpen(true, ImGuiCond_Always);
         open = ImGui::TreeNodeEx(
             object.name().empty() ? "GameObject" : object.name().c_str(),
             flags);
+        if (hierarchy_flat_mode_ && has_children) {
+            if (open) hierarchy_expanded_ids_.insert(object.id());
+            else hierarchy_expanded_ids_.erase(object.id());
+        }
+        const bool row_double_clicked =
+            ImGui::IsItemHovered() &&
+            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        const bool row_left_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        const ImVec2 row_min = ImGui::GetItemRectMin();
+        const ImVec2 row_max = ImGui::GetItemRectMax();
+        const ImVec2 mouse = ImGui::GetMousePos();
+        const auto in_rect = [&](const ImVec2& min, const ImVec2& max) {
+            return mouse.x >= min.x && mouse.x < max.x &&
+                mouse.y >= min.y && mouse.y < max.y &&
+                ImGui::GetCurrentWindow()->ClipRect.Contains(mouse);
+        };
+        if (hierarchy_right_click_available_ &&
+            in_rect(row_min, row_max)) {
+            hierarchy_row_right_clicked_ = true;
+            hierarchy_context_target_ =
+                nexus::editor::hierarchy_create_target(
+                    current_command_scope(),
+                    nexus::editor::HierarchyCreateRegion::ObjectRow,
+                    object.id());
+        }
         hierarchy_force_open_ids_.erase(object.id());
         const ImVec2 hierarchy_item_min = ImGui::GetItemRectMin();
         const ImVec2 hierarchy_item_max = ImGui::GetItemRectMax();
@@ -3273,11 +3514,21 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
                 ImGui::TextDisabled("[Loading]");
             }
         }
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+        if (row_left_clicked && !row_double_clicked) {
+            hierarchy_pending_selection_id_ = object.id();
+            hierarchy_pending_ctrl_ = ImGui::GetIO().KeyCtrl;
+            hierarchy_pending_shift_ = ImGui::GetIO().KeyShift;
+        }
+        if (row_double_clicked) {
+            hierarchy_pending_selection_id_ = {};
             select_game_object(object.id());
-        if (ImGui::IsItemHovered() &&
-            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            begin_rename_game_object(object);
+            hierarchy_selection_anchor_ = object.id();
+            if (hierarchy_last_focus_id_ == object.id())
+                hierarchy_close_focus_ = !hierarchy_close_focus_;
+            else
+                hierarchy_close_focus_ = false;
+            hierarchy_last_focus_id_ = object.id();
+            scene_focus_requested_ = true;
         }
 
         if (ImGui::BeginDragDropSource(
@@ -3380,29 +3631,18 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
                         SetModelReference && path)
                     assign_model_to_object(object.id(), path);
             }
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+                    EditorProjectPanel::kProjectAssetDragPayload)) {
+                const char* path = static_cast<const char*>(payload->Data);
+                if (path && std::filesystem::path(path).extension() == ".nprefab")
+                    instantiate_prefab_from_path(std::filesystem::path(path), object.id());
+            }
             ImGui::EndDragDropTarget();
         }
 
-        if (ImGui::BeginPopupContextItem("GameObjectContext")) {
-            select_game_object(object.id());
-            if (ImGui::MenuItem("Rename"))
-                begin_rename_game_object(object);
-            const bool protected_runtime_object =
-                object.component<CameraComponent>() != nullptr ||
-                object.component<DirectionalLightComponent>() != nullptr;
-            if (ImGui::MenuItem(
-                    "Duplicate", nullptr, false,
-                    !protected_runtime_object))
-                hierarchy_duplicate_request_ = object.id();
-            if (ImGui::MenuItem(
-                    "Delete", nullptr, false,
-                    !protected_runtime_object))
-                hierarchy_delete_request_ = object.id();
-            ImGui::EndPopup();
-        }
     }
 
-    if (open && has_children) {
+    if (!hierarchy_flat_mode_ && open && has_children) {
         if (model_instance != nullptr &&
             model_instance->root_node() <
                 model_instance->nodes().size()) {
@@ -3418,6 +3658,8 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
         ImGui::TreePop();
     }
     ImGui::PopID();
+    if (hierarchy_flat_mode_)
+        ImGui::Unindent(hierarchy_flat_depth_ * ImGui::GetStyle().IndentSpacing);
 }
 
 void EditorLayer::rebuild_hierarchy_filter() {
@@ -3504,6 +3746,7 @@ void EditorLayer::draw_hierarchy() {
         if (edit_session_.active()) edit_session_.cancel_edit(context);
         renaming_game_object_id_ = {};
         hierarchy_rename_focus_requested_ = false;
+        hierarchy_rename_activated_ = false;
         inspector_name_object_id_ = {};
         inspector_name_before_.clear();
         inspector_name_changed_ = false;
@@ -3539,85 +3782,204 @@ void EditorLayer::draw_hierarchy() {
         return;
     }
 
+    const bool hierarchy_has_keyboard_context =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
+    const bool hierarchy_popup_open =
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    const bool hierarchy_keyboard_active =
+        hierarchy_has_keyboard_context && !ImGui::GetIO().WantTextInput &&
+        !hierarchy_popup_open;
+    if (hierarchy_has_keyboard_context && !hierarchy_popup_open &&
+        authoring_edits_allowed() &&
+        ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
+        if (GameObject* object = scene_->game_object(selection_.primary_id()))
+            begin_rename_game_object(*object);
+    }
+    if (hierarchy_keyboard_active && authoring_edits_allowed()) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+            hierarchy_multi_delete_requests_.clear();
+            for (const GameObjectId& id : selection_.selected_ids()) {
+                const GameObject* object = scene_->game_object(id);
+                if (!object || object->component<CameraComponent>() ||
+                    object->component<DirectionalLightComponent>()) continue;
+                bool ancestor_selected = false;
+                for (GameObjectId parent = object->parent_id(); parent.valid();) {
+                    if (selection_.contains(parent)) {
+                        ancestor_selected = true;
+                        break;
+                    }
+                    const GameObject* parent_object = scene_->game_object(parent);
+                    parent = parent_object ? parent_object->parent_id() : GameObjectId{};
+                }
+                if (!ancestor_selected)
+                    hierarchy_multi_delete_requests_.push_back(id);
+            }
+        }
+        const ImGuiIO& io = ImGui::GetIO();
+        if (io.KeyCtrl &&
+            (ImGui::IsKeyPressed(ImGuiKey_C, false) ||
+             ImGui::IsKeyPressed(ImGuiKey_X, false))) {
+            const bool cut = ImGui::IsKeyPressed(ImGuiKey_X, false);
+            std::vector<nexus::scene::GameObjectSubtreeSnapshot> captured;
+            std::vector<GameObjectId> roots;
+            bool valid = true;
+            for (const GameObjectId& id : selection_.selected_ids()) {
+                const GameObject* object = scene_->game_object(id);
+                if (!object) continue;
+                if (cut && (object->component<CameraComponent>() ||
+                    object->component<DirectionalLightComponent>())) {
+                    NEXUS_WARN("Hierarchy cut rejected for a protected object");
+                    valid = false;
+                    break;
+                }
+                bool ancestor_selected = false;
+                for (GameObjectId parent = object->parent_id(); parent.valid();) {
+                    if (selection_.contains(parent)) {
+                        ancestor_selected = true;
+                        break;
+                    }
+                    const GameObject* parent_object = scene_->game_object(parent);
+                    parent = parent_object ? parent_object->parent_id() : GameObjectId{};
+                }
+                if (ancestor_selected) continue;
+                std::string error;
+                auto snapshot = nexus::scene::capture_subtree(*scene_, id, &error);
+                if (!snapshot) {
+                    NEXUS_WARN("Hierarchy clipboard capture failed: {}", error);
+                    valid = false;
+                    break;
+                }
+                captured.push_back(std::move(*snapshot));
+                roots.push_back(id);
+            }
+            if (valid && !captured.empty()) {
+                hierarchy_clipboard_snapshots_ = std::move(captured);
+                hierarchy_clipboard_scope_ = current_command_scope();
+                if (cut) hierarchy_multi_delete_requests_ = std::move(roots);
+            }
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) &&
+            hierarchy_clipboard_scope_ == current_command_scope() &&
+            !hierarchy_clipboard_snapshots_.empty())
+            hierarchy_paste_requested_ = true;
+    }
+
     validate_selection();
     rebuild_hierarchy_filter();
+    // Flat rows use one fixed indent step per parent, matching the compact
+    // Infernux hierarchy instead of inheriting the global ImGui tree width.
+    ImGui::PushStyleVar(
+        ImGuiStyleVar_IndentSpacing,
+        EditorTheme::px(EditorTheme::metrics().hierarchy_indent));
+    hierarchy_drawn_ids_.clear();
     hierarchy_duplicate_request_ = {};
     hierarchy_delete_request_ = {};
-    hierarchy_reparent_request_.reset();
-
-    size_t root_count = 0;
-    for (const std::unique_ptr<GameObject>& object :
-         scene_->game_objects()) {
-        if (object &&
-            (!object->parent_id().valid() ||
-             scene_->game_object(object->parent_id()) == nullptr)) {
-            ++root_count;
-            draw_game_object_node(*object);
+    hierarchy_row_right_clicked_ = false;
+    hierarchy_right_click_available_ = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+    if (hierarchy_right_click_available_) {
+        const ImVec2 mouse = ImGui::GetMousePos();
+        for (const ImGuiPopupData& popup : GImGui->OpenPopupStack) {
+            if (popup.Window &&
+                mouse.x >= popup.Window->Pos.x &&
+                mouse.x < popup.Window->Pos.x + popup.Window->Size.x &&
+                mouse.y >= popup.Window->Pos.y &&
+                mouse.y < popup.Window->Pos.y + popup.Window->Size.y) {
+                hierarchy_right_click_available_ = false;
+                break;
+            }
         }
     }
-    if (root_count == 0) {
+    hierarchy_reparent_request_.reset();
+
+    std::vector<HierarchyFlatRow> rows;
+    rows.reserve(scene_->game_objects().size());
+    size_t root_count = 0;
+    for (const std::unique_ptr<GameObject>& object : scene_->game_objects()) {
+        if (!object || (object->parent_id().valid() &&
+            scene_->game_object(object->parent_id()))) continue;
+        ++root_count;
+        append_hierarchy_object_rows(object->id(), 0, rows);
+    }
+    if (rows.empty()) {
         ImGui::TextDisabled(
             "%s", hierarchy_filter_active_
                 ? nexus::editor::i18n::text("No matching GameObjects")
                 : nexus::editor::i18n::text("Scene is empty"));
+    } else {
+        const float row_height = ImGui::GetFrameHeightWithSpacing();
+        if (hierarchy_rename_focus_requested_ &&
+            renaming_game_object_id_.valid()) {
+            for (std::size_t row = 0; row < rows.size(); ++row) {
+                if (!rows[row].model_node &&
+                    rows[row].object_id == renaming_game_object_id_) {
+                    ImGui::SetScrollY(static_cast<float>(row) * row_height);
+                    break;
+                }
+            }
+        }
+        hierarchy_flat_mode_ = true;
+        std::size_t visible_rows = 0;
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(rows.size()), row_height);
+        while (clipper.Step()) {
+            for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+                ++visible_rows;
+                const float before_y = ImGui::GetCursorPosY();
+                const HierarchyFlatRow& item = rows[static_cast<size_t>(row)];
+                hierarchy_flat_depth_ = item.depth;
+                if (item.model_node) draw_flat_model_node(item);
+                else if (GameObject* object = scene_->game_object(item.object_id))
+                    draw_game_object_node(*object);
+                ImGui::SetCursorPosY(
+                    std::max(ImGui::GetCursorPosY(), before_y + row_height));
+            }
+        }
+        hierarchy_flat_mode_ = false;
+        if (command_history_trace_frame_ % 120 == 0)
+            NEXUS_TRACE("Hierarchy FlatRows={} VisibleRows={}",
+                rows.size(), visible_rows);
     }
-    if (ImGui::BeginPopupContextWindow(
-        "HierarchyContextMenu",
-        ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-        if (ImGui::BeginMenu(nexus::editor::i18n::text("Create"))) {
-            if (ImGui::MenuItem(nexus::editor::i18n::text("Empty GameObject"))) {
-                create_game_object_from_snapshot(
-                    scene_->make_game_object_snapshot(
-                        GameObjectSnapshotKind::Empty,
-                        selection_.primary_id()));
+    if (hierarchy_pending_selection_id_.valid() &&
+        ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+        hierarchy_pending_selection_id_ = {};
+    if (hierarchy_pending_selection_id_.valid() &&
+        ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        const GameObjectId id = hierarchy_pending_selection_id_;
+        if (scene_->game_object(id)) {
+            if (hierarchy_pending_shift_) {
+                selection_.select_range(hierarchy_drawn_ids_,
+                    hierarchy_selection_anchor_, id, hierarchy_pending_ctrl_);
+            } else if (hierarchy_pending_ctrl_) {
+                selection_.toggle(id);
+                hierarchy_selection_anchor_ = id;
+            } else {
+                select_game_object(id);
+                hierarchy_selection_anchor_ = id;
             }
-            if (ImGui::MenuItem(nexus::editor::i18n::text("Cube"))) {
-                create_primitive_object(PrimitiveMeshType::Cube);
-            }
-
-            if (ImGui::MenuItem(nexus::editor::i18n::text("Quad"))) {
-                create_primitive_object(PrimitiveMeshType::Quad);
-            }
-
-            if (ImGui::MenuItem(nexus::editor::i18n::text("Camera"))) {
-                create_game_object_from_snapshot(
-                    scene_->make_game_object_snapshot(
-                        GameObjectSnapshotKind::Camera,
-                        selection_.primary_id()));
-            }
-
-            if (ImGui::MenuItem(nexus::editor::i18n::text("Directional Light"))) {
-                create_game_object_from_snapshot(
-                    scene_->make_game_object_snapshot(
-                        GameObjectSnapshotKind::DirectionalLight,
-                        selection_.primary_id()));
-            }
-
-            ImGui::EndMenu();
+            project_panel_.show_game_object_inspector();
         }
-
-        ImGui::Separator();
-
-        const GameObject* selected = selected_game_object();
-        const bool has_selection = selected != nullptr &&
-            selected->component<CameraComponent>() == nullptr &&
-            selected->component<DirectionalLightComponent>() == nullptr;
-
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Duplicate"), nullptr, false, has_selection)) {
-            duplicate_selected_object();
-        }
-
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Delete"), nullptr, false, has_selection)) {
-            delete_selected_object();
-        }
-
-        ImGui::EndPopup();
+        hierarchy_pending_selection_id_ = {};
     }
-
     const ImVec2 drop_size(
         ImGui::GetContentRegionAvail().x,
         std::max(24.0f, ImGui::GetContentRegionAvail().y));
     ImGui::InvisibleButton("##HierarchyRootDrop", drop_size);
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+        selection_.clear();
+    const ImVec2 root_mouse = ImGui::GetMousePos();
+    const ImVec2 root_min = ImGui::GetItemRectMin();
+    const ImVec2 root_max = ImGui::GetItemRectMax();
+    if (hierarchy_right_click_available_ && !hierarchy_row_right_clicked_ &&
+        root_mouse.x >= root_min.x && root_mouse.x < root_max.x &&
+        root_mouse.y >= root_min.y && root_mouse.y < root_max.y &&
+        ImGui::GetCurrentWindow()->ClipRect.Contains(root_mouse)) {
+        hierarchy_context_target_ =
+            nexus::editor::hierarchy_create_target(
+                current_command_scope(),
+                nexus::editor::HierarchyCreateRegion::Background);
+        hierarchy_row_right_clicked_ = true;
+    }
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload =
                 ImGui::AcceptDragDropPayload(
@@ -3648,7 +4010,54 @@ void EditorLayer::draw_hierarchy() {
             if (payload->IsDelivery() && valid)
                 hierarchy_reparent_request_ = plan->request;
         }
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+                EditorProjectPanel::kProjectAssetDragPayload)) {
+            const char* path = static_cast<const char*>(payload->Data);
+            if (path && std::filesystem::path(path).extension() == ".nprefab")
+                instantiate_prefab_from_path(std::filesystem::path(path));
+        }
         ImGui::EndDragDropTarget();
+    }
+
+    if (hierarchy_row_right_clicked_)
+        ImGui::OpenPopup("HierarchyContextMenu");
+    if (ImGui::BeginPopup("HierarchyContextMenu")) {
+        const auto target = hierarchy_context_target_;
+        if (target.parent_id.valid()) {
+            GameObject* object = scene_->game_object(target.parent_id);
+            if (object && nexus::editor::validate_hierarchy_create_target(
+                    target, current_command_scope(),
+                    [&](GameObjectId id) {
+                        return scene_->game_object(id) != nullptr;
+                    }).success) {
+                if (!selection_.contains(object->id()))
+                    select_game_object(object->id());
+                draw_hierarchy_create_menu(target, true);
+                ImGui::Separator();
+                if (ImGui::MenuItem(nexus::editor::i18n::text("Rename")))
+                    begin_rename_game_object(*object);
+                if (ImGui::MenuItem(
+                        nexus::editor::i18n::text("Save as Prefab"), nullptr,
+                        false, authoring_edits_allowed()))
+                    hierarchy_save_prefab_request_ =
+                        nexus::editor::hierarchy_prefab_save_request(
+                            current_command_scope(), object->id());
+                const bool protected_runtime_object =
+                    object->component<CameraComponent>() != nullptr ||
+                    object->component<DirectionalLightComponent>() != nullptr;
+                if (ImGui::MenuItem("Duplicate", nullptr, false,
+                        !protected_runtime_object))
+                    hierarchy_duplicate_request_ = object->id();
+                if (ImGui::MenuItem("Delete", nullptr, false,
+                        !protected_runtime_object))
+                    hierarchy_delete_request_ = object->id();
+            } else {
+                ImGui::CloseCurrentPopup();
+            }
+        } else {
+            draw_hierarchy_create_menu(target, false);
+        }
+        ImGui::EndPopup();
     }
 
     if (hierarchy_reparent_request_)
@@ -3665,7 +4074,68 @@ void EditorLayer::draw_hierarchy() {
         if (!result.success && !result.reported)
             NEXUS_ERROR("Delete GameObject failed: {}", result.error);
     }
+    if (hierarchy_save_prefab_request_) {
+        auto request = std::move(*hierarchy_save_prefab_request_);
+        hierarchy_save_prefab_request_.reset();
+        save_hierarchy_object_as_prefab(request);
+    }
+    if (!hierarchy_multi_delete_requests_.empty()) {
+        auto context = command_context();
+        std::vector<std::unique_ptr<nexus::editor::IEditorCommand>> commands;
+        commands.reserve(hierarchy_multi_delete_requests_.size());
+        for (const GameObjectId& id : hierarchy_multi_delete_requests_) {
+            if (scene_->game_object(id))
+                commands.push_back(
+                    std::make_unique<nexus::editor::DeleteGameObjectCommand>(
+                        context.scene_id, id));
+        }
+        std::unique_ptr<nexus::editor::IEditorCommand> operation;
+        if (commands.size() == 1)
+            operation = std::move(commands.front());
+        else if (!commands.empty())
+            operation = std::make_unique<nexus::editor::HierarchyCommandGroup>(
+                "Delete GameObjects", context.scene_id, std::move(commands));
+        const auto result = operation
+            ? command_stack_.execute(std::move(operation), context)
+            : nexus::editor::EditorCommandResult::no_change();
+        if (!result.success && !result.reported)
+            NEXUS_ERROR("Delete GameObject failed: {}", result.error);
+    }
+    hierarchy_multi_delete_requests_.clear();
+    if (hierarchy_paste_requested_) {
+        hierarchy_paste_requested_ = false;
+        if (hierarchy_clipboard_scope_ == current_command_scope()) {
+            GameObjectId parent_id;
+            std::size_t sibling_index = scene_->game_objects().size();
+            if (const auto location = scene_->query_hierarchy_location(
+                    selection_.primary_id())) {
+                parent_id = location->parent_id;
+                sibling_index = location->sibling_index + 1;
+            }
+            auto context = command_context();
+            std::vector<std::unique_ptr<nexus::editor::IEditorCommand>> commands;
+            commands.reserve(hierarchy_clipboard_snapshots_.size());
+            for (const auto& snapshot : hierarchy_clipboard_snapshots_)
+                commands.push_back(
+                    std::make_unique<nexus::editor::DuplicateGameObjectCommand>(
+                        context.project_id, context.scene_id, snapshot,
+                        parent_id, sibling_index++));
+            std::unique_ptr<nexus::editor::IEditorCommand> operation;
+            if (commands.size() == 1)
+                operation = std::move(commands.front());
+            else if (!commands.empty())
+                operation = std::make_unique<nexus::editor::HierarchyCommandGroup>(
+                    "Paste GameObjects", context.scene_id, std::move(commands));
+            if (operation) {
+                const auto result = command_stack_.execute(
+                    std::move(operation), context);
+                if (!result.success && !result.reported)
+                    NEXUS_ERROR("Paste GameObject failed: {}", result.error);
+            }
+        }
+    }
 
+    ImGui::PopStyleVar();
     ImGui::End();
 }
 
@@ -5055,6 +5525,30 @@ void EditorLayer::draw_inspector() {
         ImGui::End();
         return;
     }
+    if (scene_) {
+        if (const auto* link = scene_->prefab_instance_link(component_object->id())) {
+            ImGui::TextDisabled("Prefab: %s", link->prefab_asset_uuid.uuid.c_str());
+            if (link->missing_prefab)
+                ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "Missing Prefab");
+            if (link->instance_root_id == component_object->id()) {
+                if (auto state = nexus::scene::inspect_prefab_overrides(*scene_, component_object->id())) {
+                    for (const auto& entry : state->entries)
+                        ImGui::BulletText("Override: %s [%s]", entry.display_name.c_str(), entry.property_id.c_str());
+                    if (!state->entries.empty() && ImGui::Button("Revert Prefab Overrides")) {
+                        std::string error; auto before=nexus::scene::capture_subtree(*scene_,component_object->id(),&error);
+                        auto after=nexus::scene::build_revert_all_prefab_snapshot(*scene_,*state,&error);
+                        if(before&&after){auto context=command_context();command_stack_.execute(std::make_unique<nexus::editor::PrefabInstanceCommand>(context.command_scope(),std::move(*before),std::move(after),state->identity,state->baseline,state->generation,nexus::editor::PrefabInstanceCommand::Action::RevertAll),context);}
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Unpack Prefab")) {
+                        std::string error;auto before=nexus::scene::capture_subtree(*scene_,component_object->id(),&error);
+                        if(before){auto context=command_context();command_stack_.execute(std::make_unique<nexus::editor::PrefabInstanceCommand>(context.command_scope(),std::move(*before),std::nullopt,state->identity,state->baseline,state->generation,nexus::editor::PrefabInstanceCommand::Action::Unpack),context);}
+                    }
+                    ImGui::TextDisabled("Apply To Prefab, nested Prefab, Variant and structural overrides are not supported.");
+                }
+            }
+        }
+    }
 
     const auto& selected_node = selection_.model_node();
     if (selected_node &&
@@ -5747,10 +6241,61 @@ void EditorLayer::draw_view_gizmo() {
 
 void EditorLayer::draw_project() {
     const bool refreshed = project_panel_.draw();
+    for (auto& creation : project_panel_.take_prefab_creation_results()) {
+        const auto key = creation.final_path.lexically_normal().generic_string();
+        const auto pending = pending_prefab_source_links_.find(key);
+        if (pending == pending_prefab_source_links_.end()) continue;
+        const auto request = pending->second;
+        pending_prefab_source_links_.erase(pending);
+        if (!creation.success()) {
+            NEXUS_ERROR(
+                "Prefab 已保存，但源对象关联失败：资产注册未成功。{}",
+                creation.user_error);
+            continue;
+        }
+        const auto valid = nexus::editor::validate_hierarchy_prefab_save_request(
+            request, current_command_scope(), authoring_edits_allowed(),
+            [this](const GameObjectId& id) {
+                return scene_ && scene_->game_object(id) != nullptr;
+            });
+        if (!valid.success ||
+            valid.category == nexus::editor::EditorCommandStatus::Cancelled) {
+            NEXUS_ERROR("Prefab 已保存，但源对象关联失败：{}", valid.error);
+            continue;
+        }
+        const auto linked = nexus::editor::PrefabSourceLinkService::link_existing_subtree(
+            *scene_, creation, 1);
+        if (!linked.success()) {
+            NEXUS_ERROR("Prefab 已保存，但源对象关联失败：{}", linked.diagnostic);
+            continue;
+        }
+        record_external_scene_mutation("Link source GameObject to Prefab");
+        NEXUS_INFO("源对象已关联为 Prefab 实例：'{}'", creation.final_path.string());
+        NEXUS_TRACE(
+            "PrefabSourceLinked AssetUuid={} Root={} Nodes={} Path='{}'",
+            linked.identity.prefab_asset_uuid.uuid,
+            linked.identity.instance_root_id.value(), linked.identity.nodes.size(),
+            creation.final_path.string());
+    }
     if(refreshed && scene_ && asset_preview_session_.service())
         asset_preview_session_.replace_registry(nexus::editor::preview::create_project_preview_registry(scene_->asset_manager()));
     for (const ProjectAssetEvent& event :
          project_panel_.take_processed_asset_events()) {
+        const auto prefab_path = event.type == ProjectAssetEventType::Moved
+            ? event.destination : event.path;
+        if (scene_ && authoring_edits_allowed() &&
+            prefab_path.extension() == ".nprefab" &&
+            event.type != ProjectAssetEventType::Deleted &&
+            event.type != ProjectAssetEventType::DeleteCompleted) {
+            nexus::scene::PrefabData updated;
+            std::string error;
+            if (nexus::assets::PrefabAssetSerializer::load(prefab_path, updated, &error)) {
+                const auto synced = nexus::scene::PrefabInstanceSyncService::synchronize(
+                    *scene_, updated, event.sequence + 1);
+                if (synced.status == nexus::scene::PrefabSyncStatus::StructuralConflict)
+                    NEXUS_WARN("Prefab update kept instance data: {} conflict(s)", synced.conflicts.size());
+            }
+        }
         if (scene_ && asset_preview_session_.service()) {
             // Refresh UUID->path value snapshots, never worker-held Registry
             // pointers. Move/rename preserves cache identity and Ready handles.
@@ -6064,6 +6609,29 @@ bool EditorLayer::create_model_object_from_path(
     return true;
 }
 
+bool EditorLayer::instantiate_prefab_from_path(
+    const std::filesystem::path& path, const GameObjectId& parent_id) {
+    if (!authoring_edits_allowed() || !scene_ || path.extension() != ".nprefab") return false;
+    if (parent_id.valid() && !scene_->game_object(parent_id)) return false;
+    nexus::scene::PrefabData prefab;
+    std::string error;
+    if (!nexus::assets::PrefabAssetSerializer::load(path, prefab, &error)) {
+        NEXUS_ERROR("Cannot load Prefab '{}': {}", path.string(), error); return false;
+    }
+    const std::size_t index = parent_id.valid()
+        ? scene_->game_object(parent_id)->children().size() : scene_->game_objects().size();
+    auto prepared = nexus::scene::PrefabInstantiationService::prepare(
+        prefab, parent_id, index, std::nullopt, &error);
+    if (!prepared) { NEXUS_ERROR("Cannot prepare Prefab '{}': {}", path.string(), error); return false; }
+    auto context = command_context();
+    const auto result = command_stack_.execute(
+        std::make_unique<nexus::editor::InstantiatePrefabCommand>(
+            context.command_scope(), std::move(*prepared)), context);
+    if (!result.success && !result.reported)
+        NEXUS_ERROR("Cannot instantiate Prefab '{}': {}", path.string(), result.error);
+    return result.success;
+}
+
 void EditorLayer::sync_selected_material_to_scene() {
     if (scene_ == nullptr) {
         return;
@@ -6097,22 +6665,119 @@ void EditorLayer::sync_selected_material_to_scene() {
     }
 }
 
-void EditorLayer::create_primitive_object(PrimitiveMeshType type) {
+void EditorLayer::save_hierarchy_object_as_prefab(
+    const nexus::editor::HierarchyPrefabSaveRequest& request) {
+    const auto validate = [this, &request]() {
+        return nexus::editor::validate_hierarchy_prefab_save_request(
+            request, current_command_scope(), authoring_edits_allowed(),
+            [this](const GameObjectId& id) {
+                return scene_ && scene_->game_object(id) != nullptr;
+            });
+    };
+    auto validation = validate();
+    if (!validation.success ||
+        validation.category == nexus::editor::EditorCommandStatus::Cancelled) {
+        if (validation.category != nexus::editor::EditorCommandStatus::Cancelled)
+            NEXUS_WARN("Save as Prefab rejected: {}", validation.error);
+        return;
+    }
+
+    const GameObject* object = scene_->game_object(request.object_id);
+    if (!object) return;
+    std::filesystem::path initial_directory = project_panel_.session_directory();
+    std::error_code directory_error;
+    if (initial_directory.empty() ||
+        !std::filesystem::is_directory(initial_directory, directory_error) ||
+        directory_error)
+        initial_directory = project_context_.assets_root;
+    const auto chosen = choose_prefab_file(initial_directory, object->name());
+    if (!chosen) return; // Native dialog cancellation is intentionally silent.
+
+    validation = validate();
+    if (!validation.success ||
+        validation.category == nexus::editor::EditorCommandStatus::Cancelled) {
+        NEXUS_WARN("Save as Prefab target expired: {}", validation.error);
+        return;
+    }
+    auto result = project_panel_.create_prefab_asset(
+        *scene_, request.object_id, *chosen);
+    if (!result.file_saved()) {
+        NEXUS_ERROR("Save as Prefab failed: {} ({})",
+            result.user_error, result.diagnostic);
+        return;
+    }
+    pending_prefab_source_links_[
+        result.final_path.lexically_normal().generic_string()] = request;
+    NEXUS_TRACE(
+        "PrefabCreationSavedPendingRegistry HierarchyTarget={} AssetUuid={} Path='{}' Nodes={} Status={}",
+        request.object_id.value(), result.prefab_asset_uuid.uuid,
+        result.final_path.string(),
+        result.prefab_data ? result.prefab_data->nodes.size() : 0,
+        static_cast<unsigned>(result.status));
+}
+
+void EditorLayer::draw_hierarchy_create_menu(
+    const nexus::editor::HierarchyCreateTarget& target,
+    bool child_menu) {
+    const char* label = child_menu
+        ? nexus::editor::i18n::text("Create Child")
+        : nexus::editor::i18n::text("Create");
+    if (!ImGui::BeginMenu(label)) return;
+    if (ImGui::MenuItem(nexus::editor::i18n::text("Empty GameObject")))
+        create_hierarchy_game_object(GameObjectSnapshotKind::Empty, target);
+    if (ImGui::BeginMenu(nexus::editor::i18n::text("3D Object"))) {
+        for (const auto& [name, type] : {
+                 std::pair{"Cube", PrimitiveMeshType::Cube},
+                 std::pair{"Sphere", PrimitiveMeshType::Sphere},
+                 std::pair{"Capsule", PrimitiveMeshType::Capsule},
+                 std::pair{"Cylinder", PrimitiveMeshType::Cylinder},
+                 std::pair{"Plane", PrimitiveMeshType::Plane},
+                 std::pair{"Quad", PrimitiveMeshType::Quad}}) {
+            if (ImGui::MenuItem(nexus::editor::i18n::text(name)))
+                create_hierarchy_game_object(
+                    GameObjectSnapshotKind::Primitive, target, type);
+        }
+        ImGui::EndMenu();
+    }
+    if (ImGui::MenuItem(nexus::editor::i18n::text("Camera")))
+        create_hierarchy_game_object(GameObjectSnapshotKind::Camera, target);
+    if (ImGui::MenuItem(nexus::editor::i18n::text("Directional Light")))
+        create_hierarchy_game_object(
+            GameObjectSnapshotKind::DirectionalLight, target);
+    ImGui::EndMenu();
+}
+
+void EditorLayer::create_hierarchy_game_object(
+    GameObjectSnapshotKind kind,
+    const nexus::editor::HierarchyCreateTarget& target,
+    std::optional<PrimitiveMeshType> primitive_type) {
     if (!authoring_edits_allowed() || scene_ == nullptr) return;
+    const auto validation = nexus::editor::validate_hierarchy_create_target(
+        target, current_command_scope(),
+        [this](const GameObjectId& id) {
+            return scene_ != nullptr && scene_->game_object(id) != nullptr;
+        });
+    if (!validation.success) {
+        NEXUS_WARN("Hierarchy create rejected: {}", validation.error);
+        return;
+    }
+    if (kind == GameObjectSnapshotKind::Primitive && !primitive_type) return;
     GameObjectSnapshot snapshot = scene_->make_game_object_snapshot(
-        GameObjectSnapshotKind::Primitive,
-        selection_.primary_id());
-    snapshot.primitive->type = type;
-    const std::string base_name = type == PrimitiveMeshType::Quad
-        ? "Quad"
-        : type == PrimitiveMeshType::Triangle ? "Triangle" : "Cube";
-    snapshot.name = base_name;
-    for (uint32_t suffix = 1; std::any_of(
-             scene_->game_objects().begin(), scene_->game_objects().end(),
-             [&snapshot](const std::unique_ptr<GameObject>& candidate) {
-                 return candidate && candidate->name() == snapshot.name;
-             }); ++suffix)
-        snapshot.name = base_name + " " + std::to_string(suffix);
+        kind, target.parent_id);
+    if (primitive_type) {
+        snapshot.primitive->type = *primitive_type;
+        const char* base_name = "Cube";
+        switch (*primitive_type) {
+        case PrimitiveMeshType::Triangle: base_name = "Triangle"; break;
+        case PrimitiveMeshType::Quad: base_name = "Quad"; break;
+        case PrimitiveMeshType::Cube: break;
+        case PrimitiveMeshType::Sphere: base_name = "Sphere"; break;
+        case PrimitiveMeshType::Capsule: base_name = "Capsule"; break;
+        case PrimitiveMeshType::Cylinder: base_name = "Cylinder"; break;
+        case PrimitiveMeshType::Plane: base_name = "Plane"; break;
+        }
+        snapshot.name = scene_->make_unique_game_object_name(base_name);
+    }
     create_game_object_from_snapshot(std::move(snapshot));
 }
 
@@ -6120,8 +6785,10 @@ void EditorLayer::create_game_object_from_snapshot(
     GameObjectSnapshot snapshot) {
     if (!authoring_edits_allowed() || scene_ == nullptr) return;
     if (snapshot.parent_id.valid() &&
-        scene_->game_object(snapshot.parent_id) == nullptr)
-        snapshot.parent_id = {};
+        scene_->game_object(snapshot.parent_id) == nullptr) {
+        NEXUS_WARN("Create GameObject rejected: Parent no longer exists");
+        return;
+    }
     auto context = command_context();
     const auto result = command_stack_.execute(
         std::make_unique<nexus::editor::CreateGameObjectCommand>(

@@ -23,6 +23,10 @@ public:
     bool contains(const GameObjectId& id) const;
 
     void select(const GameObjectId& id, bool additive = false);
+    void toggle(const GameObjectId& id);
+    void select_range(const std::vector<GameObjectId>& ordered_ids,
+        const GameObjectId& anchor, const GameObjectId& target,
+        bool additive = false);
     void select_model_node(
         const GameObjectId& model_id,
         uint32_t node_index);

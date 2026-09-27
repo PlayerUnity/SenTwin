@@ -342,7 +342,7 @@ SceneRenderData
 **部分实现**
 
 - Play/Pause/Step/Stop 与内置 Runtime Behavior 已形成可运行闭环；用户脚本后端、物理和独立 Runtime Player 尚未实现。
-- 通用 Add/Remove Component 已接入；Prefab、多选组件编辑和脚本工作流尚未形成。
+- 通用 Add/Remove Component 与 Prefab MVP 已接入；多选组件编辑和完整用户脚本工作流尚未形成。
 - Project Asset 文件删除（包括 `.meta` 与 Artifact）不属于 Scene Undo/Redo；当前删除历史只覆盖 Scene GameObject。
 - 场景资源管理仍以默认场景和打开/保存操作为主，不是完整的多场景工作流。
 
@@ -870,14 +870,43 @@ Transform。Create 的目标 Parent 丢失同样拒绝执行。所有快照恢�
 不可撤销。Failed、Cancelled、NoChange 不占用历史。Trace 在历史状态变化或每 120 帧
 记录 Undo/Redo/Merged/Dropped Count 与 Snapshot Bytes。
 
-当前已知限制：历史不跨 Scene/Project 保存；Save As 更换 Scope 后清空历史；不支持
-Prefab、任意多选属性编辑和未登记的自定义 Component；独立 `.mesh` 绑定 UI 仍以
+当前已知限制：历史不跨 Scene/Project 保存；Save As 更换 Scope 后清空历史；Prefab
+仅支持 MVP 实例、属性覆盖、Revert 和 Unpack，不支持嵌套、Variant、Apply、组件增删
+及节点结构覆盖；任意多选属性编辑和未登记的自定义 Component 仍不支持；独立 `.mesh` 绑定 UI 仍以
 当前产品实际入口为准；自动化测试不替代真实 GPU、超大模型和长时间 Editor 压力回归。
 
 下一阶段在现有通用 Component 工作流上增加多选批量编辑、Descriptor 创建参数 UI 和
 未来组件扩展，并继续执行真实 GPU、超大模型、长时间 Undo/Redo 与 Shutdown 压力回归。
 新增路径仍须使用 Scene 原子 API 与命令系统，禁止命令持有组件裸指针或复制 GPU
 Runtime 数据。
+
+## 24. Prefab MVP、实例同步与覆盖
+
+Prefab Asset 使用稳定 `AssetUuid`，Prefab 文档内部节点使用稳定
+`PrefabNodeId`；Scene 实例继续使用 `GameObjectId`，二者通过实例节点映射关联，
+不按名称或兄弟顺序猜测身份。`.nprefab` 保存 Name、Active、Local Transform、
+可序列化组件及 Model/Mesh/Material UUID，不保存 Asset、Component、ModelInstance、
+GPU 对象、Vulkan Handle、Job 或 Upload Ticket。
+
+Project 拖入通过单条实例化命令恢复完整子树，Redo 复用首次生成的 GameObjectId。
+多个实例共享 Prefab Asset，但不共享 Scene 对象或运行时实例；删除一个实例不修改
+其他实例或磁盘 Prefab。Scene 保存实例关联、节点映射、Prefab 源基线和当前实例值，
+所以 Missing Prefab 时仍保留可恢复 Scene 数据，不伪造磁盘资产。
+
+Prefab 更新使用源基线、当前实例值和新 Prefab 的三方同步。Name、Active、Camera、
+DirectionalLight、Behavior 标量属性及 ModelRef、MeshRef、MaterialRef 按
+`PrefabNodeId + ComponentPropertyId` 独立判断；实例已覆盖的字段优先，未覆盖字段继续
+跟随 Prefab。实例根 Local Transform 始终独立。结构或组件集合变化不能安全合并时
+报告冲突并保留实例，不静默删除对象。
+
+Inspector 显示覆盖字段，并提供可撤销的 Revert All 和实例根 Unpack。Unpack 仅解除
+Prefab 关联，保留当前 GameObject 子树。覆盖编辑继续走现有 Transform、Name、Active、
+ComponentProperty 和资源引用命令；资源 UUID 切换沿用 Request/Artifact Generation、
+RuntimeDetach、Warm/Retired 与 Fence/Timeline 生命周期。Project 文件创建、删除、移动、
+改名和 Reimport 不伪装成 Scene Undo。
+
+明确不支持：嵌套 Prefab、Variant、Apply To Prefab、组件增删覆盖和节点结构覆盖。
+Play Mode 的 Runtime 修改由 Authoring Snapshot 在 Stop 时恢复，不写回 Prefab 或 Edit Scene。
 
 ## 23. Editor Play Mode Snapshot 与异步生命周期
 

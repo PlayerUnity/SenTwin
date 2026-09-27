@@ -2,10 +2,15 @@
 #include "scene/Scene.h"
 #include "scene/SceneAuthoringSnapshot.h"
 #include "scene/SceneRestoreTransaction.h"
+#include "scene/BehaviorComponent.h"
+#include "scene/MeshRendererComponent.h"
+#include "core/Log.h"
 #include "scene/ModelComponent.h"
 #include "scene/TransformComponent.h"
 
 #include <iostream>
+#include <filesystem>
+#include <algorithm>
 
 namespace {
 
@@ -17,6 +22,8 @@ bool require(bool condition, const char* message) {
 } // namespace
 
 int main() {
+    Log::init(std::filesystem::temp_directory_path() /
+        "NexusSceneRestoreTransactionTestLogs");
     using namespace nexus::editor;
     using namespace nexus::scene;
     bool passed = true;
@@ -167,5 +174,95 @@ int main() {
             scene.game_object(authored_id)->name() == "Authored",
         "Invalid snapshot changed the current Scene");
 
+    // A rendered object with a Behavior must be visible again after Stop.
+    // Commit extracts render data before finalize rebinds UUID resources.
+    Scene primitive_scene;
+    GameObject& rotating_cube = primitive_scene.create_primitive_object(
+        PrimitiveMeshType::Cube);
+    const GameObjectId rotating_id = rotating_cube.id();
+    rotating_cube.add_component<BehaviorComponent>(
+        BehaviorTypeId{"nexus.builtin.rotator"});
+    SceneAuthoringSnapshot primitive_snapshot;
+    passed &= require(capture_authoring_snapshot(
+            primitive_scene, primitive_snapshot).success(),
+        "Could not capture a rendered Behavior object");
+    PlayIdentityModel primitive_identities;
+    passed &= require(primitive_identities.begin_authoring_scope(
+            {"primitive-scene"}).success() &&
+            primitive_identities.begin_play_session().success(),
+        "Could not enter primitive Play identity");
+    primitive_scene.begin_play_runtime(7, 9);
+    rotating_cube.component<TransformComponent>()->local_transform().
+        set_euler_degrees(glm::vec3(0.0f, 90.0f, 0.0f));
+    passed &= require(primitive_identities.begin_exit_play().success(),
+        "Could not stop primitive Play identity");
+    primitive_scene.begin_stop_runtime(8);
+    SceneRestoreTransaction primitive_restore(
+        primitive_scene, primitive_identities);
+    passed &= require(primitive_restore.prepare(primitive_snapshot).success() &&
+            primitive_restore.commit().success() &&
+            primitive_restore.finalize().success(),
+        "Could not restore rendered Behavior object");
+    const auto& restored_data = primitive_scene.extract_render_data();
+    const auto restored_mesh = std::find_if(restored_data.mesh_renderers.begin(),
+        restored_data.mesh_renderers.end(), [&](const auto& data) {
+            return data.game_object_id == rotating_id;
+        });
+    const auto* restored_object = primitive_scene.game_object(rotating_id);
+    passed &= require(restored_object &&
+            restored_object->component<BehaviorComponent>() &&
+            restored_object->component<TransformComponent>() &&
+            glm::abs(restored_object->component<TransformComponent>()->
+                local_transform().rotation.y) < 0.001f &&
+            restored_mesh != restored_data.mesh_renderers.end() &&
+            restored_mesh->mesh_ready && restored_mesh->active &&
+            restored_mesh->world_bounds.valid(),
+        "Stop retained the Behavior object but left its mesh invisible");
+
+    // A real Scene commonly groups many rendered Behaviors under empty roots.
+    Scene grouped_scene;
+    GameObject& group = grouped_scene.create_game_object("Group");
+    group.add_component<TransformComponent>();
+    std::vector<GameObjectId> child_ids;
+    for (int index = 0; index < 12; ++index) {
+        auto& child = grouped_scene.create_primitive_object(
+            PrimitiveMeshType::Cube);
+        child.add_component<BehaviorComponent>(
+            BehaviorTypeId{"nexus.builtin.rotator"});
+        child_ids.push_back(child.id());
+        passed &= require(grouped_scene.set_game_object_parent_at(
+                child.id(), group.id(), static_cast<std::size_t>(index)),
+            "Could not parent a Behavior child");
+    }
+    SceneAuthoringSnapshot grouped_snapshot;
+    passed &= require(capture_authoring_snapshot(
+            grouped_scene, grouped_snapshot).success(),
+        "Could not capture grouped Behavior objects");
+    PlayIdentityModel grouped_identities;
+    passed &= require(grouped_identities.begin_authoring_scope(
+            {"grouped-scene"}).success() &&
+            grouped_identities.begin_play_session().success(),
+        "Could not enter grouped Play identity");
+    grouped_scene.begin_play_runtime(9, 11);
+    for (const auto& id : child_ids)
+        grouped_scene.game_object(id)->component<TransformComponent>()->
+            local_transform().set_euler_degrees(glm::vec3(0.0f, 80.0f, 0.0f));
+    passed &= require(grouped_identities.begin_exit_play().success(),
+        "Could not stop grouped Play identity");
+    grouped_scene.begin_stop_runtime(10);
+    SceneRestoreTransaction grouped_restore(grouped_scene, grouped_identities);
+    passed &= require(grouped_restore.prepare(grouped_snapshot).success() &&
+            grouped_restore.commit().success() &&
+            grouped_restore.finalize().success(),
+        "Could not restore grouped Behavior objects");
+    for (int frame = 0; frame < 120; ++frame) grouped_scene.update(1.0f / 60.0f);
+    const auto& grouped_render = grouped_scene.extract_render_data();
+    std::size_t ready = 0;
+    for (const auto& mesh : grouped_render.mesh_renderers)
+        ready += mesh.active && mesh.mesh_ready && mesh.world_bounds.valid();
+    passed &= require(grouped_scene.game_objects().size() == 13 && ready == 12,
+        "Grouped Behavior children disappeared after Play Stop");
+
+    Log::shutdown();
     return passed ? 0 : 1;
 }

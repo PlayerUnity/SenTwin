@@ -149,6 +149,11 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorConsole.cpp
     src/editor/EditorProjectPanel.h
     src/editor/EditorProjectPanel.cpp
+    src/editor/PrefabCreationProjectUpdater.h
+    src/editor/PrefabCreationProjectUpdater.cpp
+    src/editor/PrefabSourceLinkService.h
+    src/editor/PrefabSourceLinkService.cpp
+    src/editor/HierarchyPrefabSavePolicy.h
     src/editor/ModelImportJob.h
     src/editor/ModelImportJob.cpp
     src/editor/ModelDeleteJob.h
@@ -217,6 +222,10 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/DeleteGameObjectCommand.cpp
     src/editor/DuplicateGameObjectCommand.h
     src/editor/DuplicateGameObjectCommand.cpp
+    src/editor/InstantiatePrefabCommand.h
+    src/editor/InstantiatePrefabCommand.cpp
+    src/editor/PrefabInstanceCommand.h
+    src/editor/PrefabInstanceCommand.cpp
     src/editor/ReparentGameObjectCommand.h
     src/editor/ReparentGameObjectCommand.cpp
     src/editor/ScenePickingPolicy.h
@@ -260,6 +269,8 @@ set(NEXUS_ASSET_SOURCES
     src/assets/registry/AssetRegistry.cpp
     src/assets/registry/AssetRegistryScanner.h
     src/assets/registry/AssetRegistryScanner.cpp
+    src/assets/prefab/PrefabAssetIdentity.h
+    src/assets/prefab/PrefabAssetIdentity.cpp
     src/assets/registry/AssetRegistryDiff.h
     src/assets/registry/AssetRegistryDiff.cpp
     src/assets/registry/ArtifactRegistryScanner.h
@@ -299,6 +310,10 @@ set(NEXUS_ASSET_SOURCES
 )
 
 set(NEXUS_SCENE_SOURCES
+    src/assets/prefab/PrefabAssetSerializer.h
+    src/assets/prefab/PrefabAssetSerializer.cpp
+    src/assets/prefab/PrefabCreationService.h
+    src/assets/prefab/PrefabCreationService.cpp
     src/scene/GameObjectId.h
     src/scene/GameObjectId.cpp
     src/scene/Component.h
@@ -331,6 +346,16 @@ set(NEXUS_SCENE_SOURCES
     src/scene/GameObjectSubtreeSnapshotClone.cpp
     src/scene/SceneAuthoringSnapshot.h
     src/scene/SceneAuthoringSnapshot.cpp
+    src/scene/PrefabData.h
+    src/scene/PrefabData.cpp
+    src/scene/PrefabDataBuilder.h
+    src/scene/PrefabDataBuilder.cpp
+    src/scene/PrefabInstantiationService.h
+    src/scene/PrefabInstantiationService.cpp
+    src/scene/PrefabInstanceSyncService.h
+    src/scene/PrefabInstanceSyncService.cpp
+    src/scene/PrefabOverrideService.h
+    src/scene/PrefabOverrideService.cpp
     src/scene/CandidateSceneState.h
     src/scene/CandidateSceneState.cpp
     src/scene/ModelComponent.h
@@ -1181,6 +1206,7 @@ if(BUILD_TESTING)
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/registry/AssetRegistry.cpp
         src/assets/registry/AssetRegistryScanner.cpp)
+    target_sources(NexusProjectIsolationTests PRIVATE src/assets/prefab/PrefabAssetIdentity.cpp)
     target_include_directories(NexusProjectIsolationTests PRIVATE src)
     target_link_libraries(NexusProjectIsolationTests PRIVATE
         nlohmann_json::nlohmann_json glm::glm spdlog::spdlog)
@@ -1613,6 +1639,7 @@ if(BUILD_TESTING)
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/registry/AssetRegistry.cpp
         src/assets/registry/AssetRegistryScanner.cpp
+        src/assets/prefab/PrefabAssetIdentity.cpp
         src/assets/registry/AssetRegistryDiff.cpp
         src/assets/registry/ArtifactRegistryScanner.cpp
         src/assets/artifact/ArtifactHeader.cpp
@@ -2086,6 +2113,27 @@ if(BUILD_TESTING)
     add_test(NAME NexusSceneComponentMutationTests
         COMMAND NexusSceneComponentMutationTests)
 
+    add_executable(NexusBuiltinPrimitiveTests
+        tests/scene/BuiltinPrimitiveTests.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(
+        NexusBuiltinPrimitiveTests PRIVATE ${STB_INCLUDE_DIR})
+    target_link_libraries(NexusBuiltinPrimitiveTests PRIVATE
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusBuiltinPrimitiveTests COMMAND NexusBuiltinPrimitiveTests)
+
     add_executable(NexusSceneAuthoringSnapshotTests
         tests/scene/SceneAuthoringSnapshotTests.cpp
         src/PrimitiveMeshFactory.cpp
@@ -2109,6 +2157,32 @@ if(BUILD_TESTING)
         nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
     add_test(NAME NexusSceneAuthoringSnapshotTests
         COMMAND NexusSceneAuthoringSnapshotTests)
+
+    add_executable(NexusPrefabDataTests
+        tests/scene/PrefabDataTests.cpp
+        src/editor/InstantiatePrefabCommand.cpp
+        src/editor/PrefabInstanceCommand.cpp
+        src/editor/PrefabCreationProjectUpdater.cpp
+        src/editor/PrefabSourceLinkService.cpp
+        src/editor/ProjectAssetEventQueue.cpp
+        src/editor/ProjectDirectoryCache.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(NexusPrefabDataTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(NexusPrefabDataTests PRIVATE
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusPrefabDataTests COMMAND NexusPrefabDataTests)
 
     add_executable(NexusCandidateSceneStateTests
         tests/scene/CandidateSceneStateTests.cpp

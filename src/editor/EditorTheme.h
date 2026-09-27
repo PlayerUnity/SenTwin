@@ -24,6 +24,7 @@ struct Metrics {
     float scene_overlay_rounding = 4.0f;
     float warning_height = 72.0f;
     float search_width = 220.0f;
+    float hierarchy_indent = 14.0f;
     float asset_grid_padding = 5.0f;
     float asset_grid_column_spacing = 10.0f;
     float asset_grid_row_spacing = 10.0f;

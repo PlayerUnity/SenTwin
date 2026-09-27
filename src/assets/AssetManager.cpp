@@ -2,6 +2,7 @@
 
 #include "AssetUuid.h"
 #include "MaterialAssetSerializer.h"
+#include "prefab/PrefabAssetIdentity.h"
 #include "registry/AssetRegistryScanner.h"
 #include "registry/ArtifactRegistryScanner.h"
 #include "../core/Log.h"
@@ -10,10 +11,16 @@
 
 #include <stdexcept>
 #include <set>
+#include <array>
 
 namespace {
 
 constexpr const char* kDefaultMaterialUuid = "material:default";
+constexpr std::array kPrimitiveTypes{
+    PrimitiveMeshType::Triangle, PrimitiveMeshType::Quad,
+    PrimitiveMeshType::Cube, PrimitiveMeshType::Sphere,
+    PrimitiveMeshType::Capsule, PrimitiveMeshType::Cylinder,
+    PrimitiveMeshType::Plane};
 
 std::filesystem::path relative_to_assets(
     const nexus::core::ProjectContext& context,
@@ -84,10 +91,7 @@ std::shared_ptr<MeshAsset> AssetManager::get_or_create_primitive_mesh(PrimitiveM
 }
 
 std::shared_ptr<MeshAsset> AssetManager::mesh_asset(const std::string& id) {
-    for (PrimitiveMeshType type : {
-             PrimitiveMeshType::Triangle,
-             PrimitiveMeshType::Quad,
-             PrimitiveMeshType::Cube}) {
+    for (PrimitiveMeshType type : kPrimitiveTypes) {
         if (primitive_mesh_id(type) == id) {
             return get_or_create_primitive_mesh(type);
         }
@@ -95,6 +99,13 @@ std::shared_ptr<MeshAsset> AssetManager::mesh_asset(const std::string& id) {
 
     NEXUS_WARN("MeshAsset not found: {}", id);
     return nullptr;
+}
+
+bool AssetManager::is_builtin_primitive_mesh_id(
+    const std::string& id) const {
+    for (PrimitiveMeshType type : kPrimitiveTypes)
+        if (primitive_mesh_id(type) == id) return true;
+    return false;
 }
 
 std::shared_ptr<MaterialAsset> AssetManager::create_material_asset(
@@ -296,6 +307,36 @@ bool AssetManager::apply_project_asset_created_or_modified(
            result!=nexus::assets::AssetRegistrationResult::Unchanged)return false;
         last_asset_registry_changes_={std::move(change)};return true;
     }
+    if (path.extension() == ".nprefab") {
+        std::string uuid;
+        if (!nexus::assets::read_prefab_asset_identity(path, uuid, error)) return false;
+        nexus::assets::AssetRegistryEntry entry;
+        entry.handle.uuid = uuid;
+        entry.type = nexus::assets::AssetType::Prefab;
+        entry.relative_path = relative_to_assets(project_context_, path);
+        std::error_code ec;
+        entry.file_size = std::filesystem::file_size(path, ec);
+        if (!ec) entry.last_write_time = std::filesystem::last_write_time(path, ec);
+        if (ec) { if (error) *error = ec.message(); return false; }
+        nexus::assets::AssetRegistryChange change;
+        change.current = entry;
+        if (const auto* old = asset_registry_.find_by_uuid(uuid)) {
+            change.previous = *old;
+            change.type = old->relative_path == entry.relative_path
+                ? nexus::assets::AssetRegistryChangeType::Modified
+                : nexus::assets::AssetRegistryChangeType::Moved;
+        } else change.type = nexus::assets::AssetRegistryChangeType::Added;
+        const auto registration = change.type == nexus::assets::AssetRegistryChangeType::Added
+            ? asset_registry_.apply_created(entry, error)
+            : change.type == nexus::assets::AssetRegistryChangeType::Moved
+                ? asset_registry_.apply_moved(entry, error)
+                : asset_registry_.apply_modified(entry, error);
+        if (registration != nexus::assets::AssetRegistrationResult::Added &&
+            registration != nexus::assets::AssetRegistrationResult::Updated &&
+            registration != nexus::assets::AssetRegistrationResult::Unchanged) return false;
+        last_asset_registry_changes_ = {std::move(change)};
+        return true;
+    }
     if (path.extension() != MaterialAssetSerializer::kFileExtension)
         return true;
     MaterialAsset material;
@@ -396,7 +437,16 @@ bool AssetManager::apply_project_asset_moved(
         relative_to_assets(project_context_, source);
     if (const auto* previous =
             asset_registry_.find_by_path(relative_source)) {
-        nexus::assets::AssetRegistryEntry moved = *previous;
+        const nexus::assets::AssetRegistryEntry previous_entry = *previous;
+        nexus::assets::AssetRegistryEntry moved = previous_entry;
+        if (moved.type == nexus::assets::AssetType::Prefab) {
+            std::string destination_uuid;
+            if (!nexus::assets::read_prefab_asset_identity(destination, destination_uuid, error)) return false;
+            if (destination_uuid != moved.handle.uuid) {
+                if (error) *error = "Prefab move would change its AssetUuid.";
+                return false;
+            }
+        }
         if(moved.type==nexus::assets::AssetType::Texture &&
            source.extension()!=".texture" && source.extension()!=".ntexture") {
             const std::filesystem::path before_meta=source.string()+".meta";
@@ -427,6 +477,14 @@ bool AssetManager::apply_project_asset_moved(
         if (asset_registry_.apply_moved(moved, error) !=
             nexus::assets::AssetRegistrationResult::Updated)
             return false;
+        if (moved.type == nexus::assets::AssetType::Prefab) {
+            nexus::assets::AssetRegistryChange change;
+            change.type = nexus::assets::AssetRegistryChangeType::Moved;
+            change.previous = previous_entry;
+            change.current = moved;
+            last_asset_registry_changes_ = {std::move(change)};
+            return true;
+        }
         return apply_project_asset_created_or_modified(
             destination, error);
     }
@@ -749,6 +807,14 @@ std::string AssetManager::primitive_mesh_name(PrimitiveMeshType type) const {
         return "Primitive Quad Mesh";
     case PrimitiveMeshType::Cube:
         return "Primitive Cube Mesh";
+    case PrimitiveMeshType::Sphere:
+        return "Primitive Sphere Mesh";
+    case PrimitiveMeshType::Capsule:
+        return "Primitive Capsule Mesh";
+    case PrimitiveMeshType::Cylinder:
+        return "Primitive Cylinder Mesh";
+    case PrimitiveMeshType::Plane:
+        return "Primitive Plane Mesh";
     }
 
     return "Primitive Mesh";
@@ -762,6 +828,14 @@ std::string AssetManager::primitive_mesh_id(PrimitiveMeshType type) const {
         return "mesh:primitive:quad";
     case PrimitiveMeshType::Cube:
         return "mesh:primitive:cube";
+    case PrimitiveMeshType::Sphere:
+        return "mesh:primitive:sphere";
+    case PrimitiveMeshType::Capsule:
+        return "mesh:primitive:capsule";
+    case PrimitiveMeshType::Cylinder:
+        return "mesh:primitive:cylinder";
+    case PrimitiveMeshType::Plane:
+        return "mesh:primitive:plane";
     }
 
     return "mesh:primitive:unknown";

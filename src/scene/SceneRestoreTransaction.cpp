@@ -256,8 +256,10 @@ SceneRestoreResult SceneRestoreTransaction::finalize() {
     // exiting PlaySessionGeneration and immediately expire.
     for (const auto& object : scene_.game_objects_.objects()) {
         const auto location = scene_.game_objects_.location_of(object->id());
-        if (object->component<MeshRendererComponent>() && location &&
-            !location->parent_id.valid())
+        // Resolve from every root, including empty grouping objects. The
+        // recursive resolver walks descendant MeshRenderers; gating this on
+        // the root's own MeshRenderer leaves all grouped children unbound.
+        if (location && !location->parent_id.valid())
             scene_.resolve_restored_asset_references(object->id());
         if (const auto* model = object->component<ModelComponent>();
             model && model->model_ref().valid())

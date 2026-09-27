@@ -6,6 +6,7 @@
 #include "GameObject.h"
 #include "MeshRendererComponent.h"
 #include "ModelComponent.h"
+#include "ScriptComponent.h"
 #include "Scene.h"
 #include "TransformComponent.h"
 
@@ -39,11 +40,18 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
             value->far_plane()});
     if (const auto* value = object.component<DirectionalLightComponent>())
         node.components.emplace_back(DirectionalLightSnapshot{
-            value->color(), value->intensity()});
+            value->color(), value->intensity(), value->cast_shadows(),
+            value->shadow_strength(), value->shadow_bias(),
+            value->shadow_normal_bias(), value->shadow_distance(),
+            value->shadow_resolution()});
     if (const auto* value = object.component<BehaviorComponent>())
         node.components.emplace_back(BehaviorSnapshot{
             value->behavior_type_id(), value->enabled(),
             value->serialized_properties(), value->execution_order()});
+    if (const auto* value = object.component<ScriptComponent>())
+        node.components.emplace_back(ScriptSnapshot{
+            value->script_asset_uuid(), value->script_type_id(), value->enabled(),
+            value->serialized_properties()});
     if (node.components.size() != object.component_count()) {
         if (error) *error = "GameObject contains an unsupported component type";
         return std::nullopt;
@@ -89,12 +97,24 @@ SnapshotResult restore_node(
                 object.add_component<CameraComponent>(
                     value.field_of_view_degrees, value.near_plane, value.far_plane);
             else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>)
-                object.add_component<DirectionalLightComponent>(
+            {
+                auto* light = object.add_component<DirectionalLightComponent>(
                     value.color, value.intensity);
+                if (!light) return;
+                light->set_cast_shadows(value.cast_shadows);
+                light->set_shadow_strength(value.shadow_strength);
+                light->set_shadow_bias(value.shadow_bias);
+                light->set_shadow_normal_bias(value.shadow_normal_bias);
+                light->set_shadow_distance(value.shadow_distance);
+                light->set_shadow_resolution(value.shadow_resolution);
+            }
             else if constexpr (std::is_same_v<T, BehaviorSnapshot>)
                 object.add_component<BehaviorComponent>(
                     value.behavior_type_id, value.enabled,
                     value.serialized_properties, value.execution_order);
+            else if constexpr (std::is_same_v<T, ScriptSnapshot>)
+                object.add_component<ScriptComponent>(value.script_asset_uuid,
+                    value.script_type_id, value.enabled, value.serialized_properties);
         }, component);
     }
     if (parent_id.valid() &&

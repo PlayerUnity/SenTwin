@@ -9,6 +9,7 @@ struct WindowDesc {
     uint32_t width = 1280;
     uint32_t height = 720;
     bool resizable = true;
+    bool start_maximized = false;
     bool require_vulkan = true;
     bool use_opengl = false;
 };

@@ -16,6 +16,31 @@ void EditorSelection::select(const GameObjectId& id, bool additive) {
     model_node_.reset();
 }
 
+void EditorSelection::toggle(const GameObjectId& id) {
+    if (!id.valid()) return;
+    if (contains(id)) remove(id);
+    else select(id, true);
+}
+
+void EditorSelection::select_range(
+    const std::vector<GameObjectId>& ordered_ids,
+    const GameObjectId& anchor, const GameObjectId& target,
+    bool additive) {
+    const auto first = std::find(ordered_ids.begin(), ordered_ids.end(), anchor);
+    const auto last = std::find(ordered_ids.begin(), ordered_ids.end(), target);
+    if (last == ordered_ids.end()) return;
+    if (first == ordered_ids.end()) {
+        select(target, additive);
+        return;
+    }
+    if (!additive) clear();
+    const auto begin = std::min(first, last);
+    const auto end = std::max(first, last);
+    for (auto item = begin; item != end + 1; ++item)
+        select(*item, true);
+    primary_id_ = target;
+}
+
 void EditorSelection::select_model_node(
     const GameObjectId& model_id,
     uint32_t node_index) {

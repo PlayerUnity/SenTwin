@@ -38,7 +38,7 @@ int main() {
         container.create("Duplicate Id", root.id());
     passed &= require(
         root.name() == "Machine" &&
-        second_machine.name() == "Machine 2" &&
+        second_machine.name() == "Machine (1)" &&
         duplicate_id_object.id() != root.id(),
         "Container did not generate unique names");
 
@@ -103,6 +103,22 @@ int main() {
         second_duplicate != nullptr &&
             second_duplicate->name() == "Part (2)",
         "Repeated duplication did not use the unified numbered name");
+    GameObject* duplicate_of_duplicate = container.duplicate(duplicate->id());
+    passed &= require(
+        duplicate_of_duplicate != nullptr &&
+            duplicate_of_duplicate->name() == "Part (3)",
+        "Duplicating a numbered name should advance its suffix");
+    GameObjectContainer naming_container;
+    GameObject& first_cube = naming_container.create("Cube");
+    GameObject& second_cube = naming_container.create("Cube");
+    GameObject& third_cube = naming_container.create("Cube");
+    passed &= require(
+        first_cube.name() == "Cube" &&
+            second_cube.name() == "Cube (1)" &&
+            third_cube.name() == "Cube (2)" &&
+            naming_container.make_unique_duplicate_name("Cube (1)") == "Cube (3)" &&
+            naming_container.make_unique_duplicate_name("Cube(2)") == "Cube (3)",
+        "Create and clipboard naming should share Unity-style suffixes");
     TransformComponent* duplicate_transform =
         duplicate->component<TransformComponent>();
     passed &= require(

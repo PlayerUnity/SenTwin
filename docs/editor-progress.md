@@ -419,7 +419,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - 未登记的自定义 Component、Descriptor 创建参数 UI 和批量 Add/Remove。
 - Undo/Redo 已支持 Transform、Name、Active、创建 GameObject 和删除完整 GameObject 子树。删除命令恢复稳定 ID、原父级/兄弟顺序与安全选择，并覆盖 Missing Asset、Model RuntimeDetached、异步恢复和历史内存预算。剩余命令为复制、Reparent、组件属性和资源引用。
 - Scene GameObject 删除不会删除磁盘 Model、`.meta` 或 Artifact；Project Asset 删除仍不进入 Scene Undo History。
-- Prefab。
+- Prefab MVP 已完成；嵌套、Variant、Apply、组件增删和结构覆盖仍在后续规划。
 - 多选和完善的 Snap。
 - 脚本系统与运行时热重载。
 - 动画播放、Animator 和 GPU Skinning。
@@ -875,3 +875,24 @@ centralized text placeholders and its licensed Inter font. Independent model
 Mesh/Material subasset enumeration/expansion is a future data-model task.
 Nexus does not claim Infernux's complete asset creation, clipboard, prefab or
 subasset workflow.
+
+## Prefab MVP 最终回归（2026-09-22）
+
+已完成的代码与自动化范围：`.nprefab` 创建/往返与 Registry 识别、Project 实例化服务、
+多个实例稳定 ID 隔离、Prefab 更新三方合并、属性覆盖优先级、Revert All、Unpack、
+Undo/Redo、Scene 保存重开、Missing Prefab/资源 UUID、Model Runtime Reference、项目生命周期、
+Play/Stop Authoring Snapshot 恢复和 Runtime Behavior 清理。Prefab 更新按属性合并，同一组件中
+已覆盖字段保留，其他未覆盖字段仍可跟随资产更新。
+
+本次 `NexusEditor` Debug 构建成功。相关 11 项 CTest 全部通过：PrefabData、
+EditorCommandStack、AssetRegistry、ModelRuntimeResourceReference、EditorProjectLifecycle、
+PlayModeIdentity、EditorPlayModeController、SceneRestoreTransaction 以及三组 RuntimeBehavior
+测试。Debug Editor 已启动且窗口保持响应。
+
+当前自动化环境未暴露原生窗口输入，因此以下真实 UI 操作标记为 **未验证**：从 Project
+拖入真实 `.nprefab`、两个实例材质覆盖的可视结果、Inspector Revert/Unpack 点击、资源移动/
+删除期间的实时 UI、真实 Model Loading 中删除、Project 切换、连续 Play/Stop 画面以及带
+GPU 工作的 Editor Shutdown。自动测试结果不能替代这些手动项目验证。
+
+明确边界：不支持嵌套 Prefab、Variant、Apply To Prefab、组件增删覆盖和节点结构覆盖；
+Project 磁盘 Asset 的创建、删除、移动、改名和 Reimport 不属于 Scene Undo。

@@ -12,6 +12,7 @@
 #include "preview/AssetPreviewTypes.h"
 #include "../assets/MaterialAsset.h"
 #include "../assets/import/ModelAssetDeletionService.h"
+#include "../assets/prefab/PrefabCreationService.h"
 #include "../core/ProjectContext.h"
 
 #include <filesystem>
@@ -24,6 +25,7 @@
 #include <vector>
 
 class AssetManager;
+class Scene;
 
 enum class ModelDeleteUiState : uint8_t {
     Idle,
@@ -100,6 +102,14 @@ public:
     const ProjectPanelState& panel_state() const { return state_; }
     const AssetGridLayout& asset_grid_layout() const { return asset_grid_layout_; }
     void notify_asset_created(const std::filesystem::path& path);
+    nexus::assets::PrefabCreationResult create_prefab_asset(
+        const Scene& scene,
+        const GameObjectId& root_id,
+        const std::filesystem::path& target_path,
+        std::optional<AssetHandle> prefab_asset_uuid = std::nullopt);
+    std::vector<nexus::assets::PrefabCreationResult>
+        take_prefab_creation_results();
+    void select_asset(const std::filesystem::path& path);
     bool submit_asset_event(ProjectAssetEvent event);
     std::vector<ProjectAssetEvent> take_processed_asset_events();
     std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
@@ -212,6 +222,10 @@ private:
         pending_import_commits_;
     std::map<std::string, ModelDeleteJobResult>
         pending_delete_commits_;
+    std::map<std::string, nexus::assets::PrefabCreationResult>
+        pending_prefab_creation_commits_;
+    std::vector<nexus::assets::PrefabCreationResult>
+        completed_prefab_creations_;
     ModelDeleteUiState delete_ui_state_ = ModelDeleteUiState::Idle;
     std::filesystem::path delete_ui_source_;
     std::string delete_ui_source_uuid_;

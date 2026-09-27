@@ -1,6 +1,7 @@
 #include "Scene.h"
 
 #include "../editor/ComponentDescriptorRegistry.h"
+#include "../assets/prefab/PrefabAssetSerializer.h"
 
 #include "../PrimitiveMeshFactory.h"
 #include "../core/Log.h"
@@ -374,6 +375,9 @@ void Scene::resolve_restored_asset_references(const GameObjectId& root_id) {
             renderer->material() = renderer->material_ref().asset->material;
         }
         refresh_mesh_renderer_runtime_references(root_id);
+        // The restore transaction may have extracted SceneRenderData before
+        // persistent UUIDs were rebound. Rebuild it with the resolved mesh.
+        render_data_cache_dirty_ = true;
     }
     for (const GameObjectId& child_id : object->children())
         resolve_restored_asset_references(child_id);
@@ -556,6 +560,7 @@ std::optional<GameObjectSnapshot> Scene::capture_game_object_subtree(
 bool Scene::remove_game_object_for_command(const GameObjectId& id) {
     GameObject* object = game_objects_.find(id);
     if (object == nullptr) return false;
+    prefab_instance_links_.erase(id);
     const std::vector<GameObjectId> children = object->children();
     for (const GameObjectId& child_id : children) {
         if (!remove_game_object_for_command(child_id)) return false;
@@ -1187,6 +1192,47 @@ bool Scene::set_game_object_parent(
     return changed;
 }
 
+bool Scene::attach_prefab_instance(
+    const nexus::scene::PrefabInstanceIdentity& identity,
+    bool missing_prefab,
+    std::shared_ptr<const nexus::scene::PrefabData> source_prefab,
+    std::uint64_t source_generation) {
+    if (!identity.prefab_asset_uuid.valid() || !identity.instance_root_id.valid() ||
+        game_object(identity.instance_root_id) == nullptr) return false;
+    for (const auto& mapping : identity.nodes) {
+        if (!mapping.prefab_node_id.valid() || game_object(mapping.game_object_id) == nullptr)
+            return false;
+    }
+    detach_prefab_instance(identity.instance_root_id);
+    for (const auto& mapping : identity.nodes)
+        prefab_instance_links_[mapping.game_object_id] = {
+            identity.prefab_asset_uuid, mapping.prefab_node_id,
+            identity.instance_root_id, missing_prefab,
+            source_generation, source_prefab};
+    return true;
+}
+
+std::vector<GameObjectId> Scene::prefab_instance_roots(
+    const std::string& asset_uuid) const {
+    std::vector<GameObjectId> result;
+    for (const auto& [id, link] : prefab_instance_links_)
+        if (id == link.instance_root_id && link.prefab_asset_uuid.uuid == asset_uuid)
+            result.push_back(id);
+    return result;
+}
+
+void Scene::detach_prefab_instance(const GameObjectId& instance_root_id) {
+    std::erase_if(prefab_instance_links_, [&](const auto& item) {
+        return item.second.instance_root_id == instance_root_id;
+    });
+}
+
+const nexus::scene::PrefabInstanceLink* Scene::prefab_instance_link(
+    const GameObjectId& object_id) const {
+    const auto found = prefab_instance_links_.find(object_id);
+    return found == prefab_instance_links_.end() ? nullptr : &found->second;
+}
+
 void Scene::notify_game_object_changed(const GameObjectId& id) {
     if (game_objects_.find(id) == nullptr) return;
     game_objects_.update_world_transforms();
@@ -1775,9 +1821,16 @@ void Scene::sync_game_object_from_directional_light() {
 }
 
 GameObject& Scene::create_primitive_object(PrimitiveMeshType type) {
-    const char* base_name = type == PrimitiveMeshType::Quad
-        ? "Quad"
-        : type == PrimitiveMeshType::Triangle ? "Triangle" : "Cube";
+    const char* base_name = "Cube";
+    switch (type) {
+    case PrimitiveMeshType::Triangle: base_name = "Triangle"; break;
+    case PrimitiveMeshType::Quad: base_name = "Quad"; break;
+    case PrimitiveMeshType::Cube: break;
+    case PrimitiveMeshType::Sphere: base_name = "Sphere"; break;
+    case PrimitiveMeshType::Capsule: base_name = "Capsule"; break;
+    case PrimitiveMeshType::Cylinder: base_name = "Cylinder"; break;
+    case PrimitiveMeshType::Plane: base_name = "Plane"; break;
+    }
     GameObject& object =
         game_objects_.create(make_unique_name(base_name));
     object.add_component<TransformComponent>();
@@ -1883,9 +1936,7 @@ bool Scene::resolve_mesh_reference_binding(
 
     const std::string uuid = renderer->mesh().handle.uuid;
     std::shared_ptr<MeshAsset> resolved;
-    const bool builtin = uuid == "mesh:primitive:triangle" ||
-        uuid == "mesh:primitive:quad" ||
-        uuid == "mesh:primitive:cube";
+    const bool builtin = asset_manager_.is_builtin_primitive_mesh_id(uuid);
     if (builtin) resolved = asset_manager_.mesh_asset(uuid);
     renderer->mesh().asset = resolved;
     renderer->mesh().handle.uuid = uuid;
@@ -2005,6 +2056,20 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
             };
             if (const auto location = game_objects_.location_of(object->id()))
                 object_json["sibling_index"] = location->sibling_index;
+            if (const auto* link = prefab_instance_link(object->id())) {
+                object_json["prefab_instance"] = {
+                    {"asset_uuid", link->prefab_asset_uuid.uuid},
+                    {"node_id", link->prefab_node_id.value},
+                    {"instance_root_id", link->instance_root_id.value()}};
+                if (object->id() == link->instance_root_id && link->source_prefab) {
+                    std::string source;
+                    if (nexus::assets::PrefabAssetSerializer::serialize_to_utf8(
+                            *link->source_prefab, source)) {
+                        object_json["prefab_source"] = nlohmann::json::parse(source);
+                        object_json["prefab_generation"] = link->source_generation;
+                    }
+                }
+            }
             if (const TransformComponent* transform =
                     object->component<TransformComponent>()) {
                 object_json["components"].push_back(
@@ -2740,6 +2805,37 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
         if (!component_scene)
             pending_model_instances_ = std::move(loaded_model_instances);
 
+        if (component_scene) {
+            struct PendingPrefab { AssetHandle asset; GameObjectId root; std::vector<nexus::scene::PrefabInstanceNodeLink> nodes; std::shared_ptr<nexus::scene::PrefabData> source; std::uint64_t generation = 1; };
+            std::unordered_map<GameObjectId, PendingPrefab> prefabs;
+            for (const auto& saved : serialized_component_objects) {
+                if (!saved.contains("prefab_instance") || !saved["prefab_instance"].is_object()) continue;
+                const auto& link = saved["prefab_instance"];
+                const GameObjectId object_id = GameObjectId::from_string(saved.value("id", ""));
+                const GameObjectId root_id = GameObjectId::from_string(link.value("instance_root_id", ""));
+                const std::string asset_uuid = link.value("asset_uuid", "");
+                const std::string node_id = link.value("node_id", "");
+                if (!object_id.valid() || !root_id.valid() || asset_uuid.empty() || node_id.empty())
+                    throw std::runtime_error("Invalid Prefab instance association");
+                auto& value = prefabs[root_id]; value.asset.uuid = asset_uuid; value.root = root_id;
+                value.nodes.push_back({{node_id}, object_id});
+                if (object_id == root_id && saved.contains("prefab_source")) {
+                    value.source = std::make_shared<nexus::scene::PrefabData>();
+                    std::string source_error;
+                    if (!nexus::assets::PrefabAssetSerializer::deserialize_from_utf8(
+                            saved["prefab_source"].dump(), *value.source, &source_error))
+                        throw std::runtime_error("Invalid saved Prefab source baseline: " + source_error);
+                    value.generation = saved.value("prefab_generation", std::uint64_t{1});
+                }
+            }
+            for (auto& [root_id, value] : prefabs) {
+                const bool missing = asset_manager_.asset_registry().find_by_uuid(value.asset.uuid) == nullptr;
+                if (!attach_prefab_instance({value.asset, root_id, std::move(value.nodes)}, missing,
+                        std::move(value.source), value.generation))
+                    throw std::runtime_error("Cannot restore Prefab instance association");
+            }
+        }
+
         NEXUS_INFO(
             "Scene loaded: {} (source format v{}, runtime "
             "GameObjects={})",
@@ -2862,9 +2958,7 @@ void Scene::refresh_material_references() {
 
         const std::string mesh_uuid = renderer->mesh().handle.uuid;
         const bool builtin_mesh =
-            mesh_uuid == "mesh:primitive:triangle" ||
-            mesh_uuid == "mesh:primitive:quad" ||
-            mesh_uuid == "mesh:primitive:cube";
+            asset_manager_.is_builtin_primitive_mesh_id(mesh_uuid);
         std::shared_ptr<MeshAsset> resolved_mesh = builtin_mesh
             ? asset_manager_.mesh_asset(mesh_uuid) : nullptr;
         if (renderer->mesh().asset != resolved_mesh) {
@@ -2932,6 +3026,7 @@ void Scene::clear() {
     mesh_renderer_material_runtime_refs_.clear();
     mesh_runtime_reference_counts_.clear();
     material_runtime_reference_counts_.clear();
+    prefab_instance_links_.clear();
     pending_parent_bindings_.clear();
     runtime_epoch_ = 0;
     play_session_generation_ = 0;
@@ -3126,6 +3221,11 @@ PrimitiveMeshType Scene::primitive_type_from_string(const std::string& value) co
         return PrimitiveMeshType::Quad;
     }
 
+    if (value == "Sphere") return PrimitiveMeshType::Sphere;
+    if (value == "Capsule") return PrimitiveMeshType::Capsule;
+    if (value == "Cylinder") return PrimitiveMeshType::Cylinder;
+    if (value == "Plane") return PrimitiveMeshType::Plane;
+
     return PrimitiveMeshType::Cube;
 }
 
@@ -3137,28 +3237,19 @@ std::string Scene::primitive_type_to_string(PrimitiveMeshType type) const {
         return "Quad";
     case PrimitiveMeshType::Cube:
         return "Cube";
+    case PrimitiveMeshType::Sphere:
+        return "Sphere";
+    case PrimitiveMeshType::Capsule:
+        return "Capsule";
+    case PrimitiveMeshType::Cylinder:
+        return "Cylinder";
+    case PrimitiveMeshType::Plane:
+        return "Plane";
     }
 
     return "Cube";
 }
 
 std::string Scene::make_unique_name(const std::string& base_name) const {
-    std::string candidate = base_name;
-    int suffix = 1;
-
-    bool exists = true;
-    while (exists) {
-        exists = false;
-        for (const std::unique_ptr<GameObject>& object :
-             game_objects_.objects()) {
-            if (object && object->name() == candidate) {
-                exists = true;
-                candidate = base_name + " " + std::to_string(suffix++);
-
-                break;
-            }
-        }
-    }
-
-    return candidate;
+    return game_objects_.make_unique_game_object_name(base_name);
 }

@@ -227,12 +227,28 @@ Scope 后清空历史。
 
 - 完整多选组件编辑与批量 Add/Remove。
 - Descriptor 创建参数 UI 和未来通用 Add Component 扩展。
-- Prefab 与实例覆盖体系。
+- Prefab 后续能力：嵌套、Variant、Apply、组件增删覆盖和结构覆盖。
 - Camera Projection/Orthographic，以及 Renderer 真正支持后再登记阴影、Double Sided。
 - 真实 GPU、超大模型、长时间 Undo/Redo 与 Shutdown 压力回归。
 
-当前已知限制：历史不跨 Scene/Project；Save As 更换 Scope 后清空历史；尚无 Prefab、
-完整多选和任意创建参数 UI；自动化测试不能替代真实驱动/GPU 压力验证。
+当前已知限制：历史不跨 Scene/Project；Save As 更换 Scope 后清空历史；Prefab 当前仅为
+MVP，不含嵌套、Variant、Apply、组件增删和结构覆盖；完整多选和任意创建参数 UI 仍未完成；
+自动化测试不能替代真实驱动/GPU 压力验证。
+
+## 已完成：Prefab MVP
+
+- `.nprefab` 使用稳定 AssetUuid 和 PrefabNodeId，支持原子保存、Registry 移动/改名识别、
+  损坏数据拒绝及 Missing 资源 UUID 保留。
+- Project 拖入、多个独立实例、单命令 Undo/Redo、Scene 保存重开和 Missing Prefab 保留已接入。
+- Prefab 更新按节点及稳定 PropertyId 做三方合并；实例根 Transform、Name、Active、已登记
+  标量属性和 Model/Mesh/Material UUID 覆盖优先，未覆盖字段继续同步。
+- Inspector 显示覆盖字段，支持 Revert All 和 Unpack；两者进入 Scene Undo/Redo，Unpack
+  保留当前子树。
+- Model/资源引用继续使用现有异步 Generation、Runtime Reference 和 GPU 延迟退休路径；
+  Project 磁盘资产操作不进入 Scene Undo。
+- Play/Stop 通过 Authoring Snapshot 隔离运行态修改，不写回 Prefab 或 Edit Scene。
+
+未实现：嵌套 Prefab、Variant、Apply To Prefab、组件增删覆盖和节点结构覆盖。
 
 ## 已完成：Play Mode 核心与生命周期
 

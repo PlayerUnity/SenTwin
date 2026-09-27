@@ -1,0 +1,400 @@
+#include "PrefabAssetSerializer.h"
+#include "PrefabAssetIdentity.h"
+
+#include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <fstream>
+#include <type_traits>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
+#endif
+
+namespace nexus::assets {
+namespace {
+using Json = nlohmann::json;
+using namespace nexus::scene;
+
+bool fail(std::string* error, const std::string& message) {
+    if (error) *error = message;
+    return false;
+}
+
+Json vec2(const glm::vec2& v) { return Json::array({v.x, v.y}); }
+Json vec3(const glm::vec3& v) { return Json::array({v.x, v.y, v.z}); }
+
+glm::vec2 read_vec2(const Json& v) {
+    if (!v.is_array() || v.size() != 2) throw std::runtime_error("Expected vec2");
+    return {v.at(0).get<float>(), v.at(1).get<float>()};
+}
+glm::vec3 read_vec3(const Json& v) {
+    if (!v.is_array() || v.size() != 3) throw std::runtime_error("Expected vec3");
+    return {v.at(0).get<float>(), v.at(1).get<float>(), v.at(2).get<float>()};
+}
+glm::quat read_quat(const Json& v) {
+    if (!v.is_array() || v.size() != 4) throw std::runtime_error("Expected quaternion");
+    return {v.at(0).get<float>(), v.at(1).get<float>(),
+        v.at(2).get<float>(), v.at(3).get<float>()};
+}
+
+Json property_json(const SerializedBehaviorProperty& p) {
+    Json result{{"id", p.property_id}};
+    std::visit([&](const auto& value) {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, bool>) {
+            result["type"] = "bool"; result["value"] = value;
+        } else if constexpr (std::is_same_v<T, std::int32_t>) {
+            result["type"] = "int32"; result["value"] = value;
+        } else if constexpr (std::is_same_v<T, float>) {
+            result["type"] = "float"; result["value"] = value;
+        } else if constexpr (std::is_same_v<T, glm::vec2>) {
+            result["type"] = "vec2"; result["value"] = vec2(value);
+        } else if constexpr (std::is_same_v<T, glm::vec3>) {
+            result["type"] = "vec3"; result["value"] = vec3(value);
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            result["type"] = "string"; result["value"] = value;
+        } else if constexpr (std::is_same_v<T, GameObjectId>) {
+            result["type"] = "game_object_id"; result["value"] = value.value();
+        } else {
+            result["type"] = "asset_uuid"; result["value"] = value.value;
+        }
+    }, p.value);
+    return result;
+}
+
+SerializedBehaviorProperty read_property(const Json& source) {
+    SerializedBehaviorProperty result;
+    result.property_id = source.at("id").get<std::string>();
+    const std::string type = source.at("type").get<std::string>();
+    const auto& value = source.at("value");
+    if (type == "bool") result.value = value.get<bool>();
+    else if (type == "int32") result.value = value.get<std::int32_t>();
+    else if (type == "float") result.value = value.get<float>();
+    else if (type == "vec2") result.value = read_vec2(value);
+    else if (type == "vec3") result.value = read_vec3(value);
+    else if (type == "string") result.value = value.get<std::string>();
+    else if (type == "game_object_id")
+        result.value = GameObjectId::from_string(value.get<std::string>());
+    else if (type == "asset_uuid")
+        result.value = BehaviorAssetUuid{value.get<std::string>()};
+    else throw std::runtime_error("Unknown Behavior property value type");
+    return result;
+}
+
+Json properties_json(const std::vector<SerializedBehaviorProperty>& values) {
+    Json result = Json::array();
+    for (const auto& value : values) result.push_back(property_json(value));
+    return result;
+}
+
+std::vector<SerializedBehaviorProperty> read_properties(const Json& values) {
+    if (!values.is_array()) throw std::runtime_error("Properties must be an array");
+    std::vector<SerializedBehaviorProperty> result;
+    result.reserve(values.size());
+    for (const auto& value : values) result.push_back(read_property(value));
+    return result;
+}
+
+Json component_json(const ComponentSnapshot& snapshot) {
+    return std::visit([](const auto& value) -> Json {
+        using T = std::decay_t<decltype(value)>;
+        Json item{{"version", value.version}};
+        if constexpr (std::is_same_v<T, TransformSnapshot>) {
+            item["type"] = "Transform";
+            item["position"] = vec3(value.local.position);
+            item["rotation_xyzw"] = Json::array({value.local.rotation.x,
+                value.local.rotation.y, value.local.rotation.z,
+                value.local.rotation.w});
+            item["scale"] = vec3(value.local.scale);
+        } else if constexpr (std::is_same_v<T, MeshRendererSnapshot>) {
+            item["type"] = "MeshRenderer";
+            item["mesh_uuid"] = value.mesh_ref.uuid;
+            item["material_uuid"] = value.material_ref.uuid;
+            item["material"] = {{"base_color", vec3(value.material.base_color)},
+                {"metallic", value.material.metallic},
+                {"roughness", value.material.roughness},
+                {"texture_slot", value.material.texture_slot}};
+        } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
+            item["type"] = "Model"; item["model_uuid"] = value.model_ref.uuid;
+        } else if constexpr (std::is_same_v<T, CameraSnapshot>) {
+            item["type"] = "Camera";
+            item["field_of_view_degrees"] = value.field_of_view_degrees;
+            item["near_plane"] = value.near_plane;
+            item["far_plane"] = value.far_plane;
+        } else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>) {
+            item["type"] = "DirectionalLight";
+            item["color"] = vec3(value.color);
+            item["intensity"] = value.intensity;
+            item["cast_shadows"] = value.cast_shadows;
+            item["shadow_strength"] = value.shadow_strength;
+            item["shadow_bias"] = value.shadow_bias;
+            item["shadow_normal_bias"] = value.shadow_normal_bias;
+            item["shadow_distance"] = value.shadow_distance;
+            item["shadow_resolution"] = value.shadow_resolution;
+        } else if constexpr (std::is_same_v<T, BehaviorSnapshot>) {
+            item["type"] = "Behavior";
+            item["behavior_type_id"] = value.behavior_type_id.value;
+            item["enabled"] = value.enabled;
+            item["execution_order"] = value.execution_order;
+            item["properties"] = properties_json(value.serialized_properties);
+        } else if constexpr (std::is_same_v<T, ScriptSnapshot>) {
+            item["type"] = "Script";
+            item["script_asset_uuid"] = value.script_asset_uuid;
+            item["script_type_id"] = value.script_type_id;
+            item["enabled"] = value.enabled;
+            item["properties"] = properties_json(value.serialized_properties);
+        }
+        return item;
+    }, snapshot);
+}
+
+ComponentSnapshot read_component(const Json& source) {
+    const std::string type = source.at("type").get<std::string>();
+    const auto version = source.at("version").get<std::uint32_t>();
+    if (type == "Transform") {
+        TransformSnapshot value;
+        value.version = version;
+        value.local.position = read_vec3(source.at("position"));
+        const auto& rotation = source.at("rotation_xyzw");
+        if (!rotation.is_array() || rotation.size() != 4)
+            throw std::runtime_error("Expected rotation_xyzw quaternion");
+        value.local.rotation = glm::quat(rotation.at(3).get<float>(),
+            rotation.at(0).get<float>(), rotation.at(1).get<float>(),
+            rotation.at(2).get<float>());
+        value.local.scale = read_vec3(source.at("scale"));
+        return value;
+    }
+    if (type == "MeshRenderer") {
+        MeshRendererSnapshot value;
+        value.version = version;
+        value.mesh_ref.uuid = source.at("mesh_uuid").get<std::string>();
+        value.material_ref.uuid = source.at("material_uuid").get<std::string>();
+        const auto& material = source.at("material");
+        value.material.base_color = read_vec3(material.at("base_color"));
+        value.material.metallic = material.at("metallic").get<float>();
+        value.material.roughness = material.at("roughness").get<float>();
+        value.material.texture_slot = material.at("texture_slot").get<std::string>();
+        return value;
+    }
+    if (type == "Model") {
+        ModelSnapshot value;
+        value.version = version;
+        value.model_ref.uuid = source.at("model_uuid").get<std::string>();
+        return value;
+    }
+    if (type == "Camera") {
+        CameraSnapshot value;
+        value.version = version;
+        value.field_of_view_degrees = source.at("field_of_view_degrees").get<float>();
+        value.near_plane = source.at("near_plane").get<float>();
+        value.far_plane = source.at("far_plane").get<float>();
+        return value;
+    }
+    if (type == "DirectionalLight") {
+        DirectionalLightSnapshot value;
+        value.version = version;
+        value.color = read_vec3(source.at("color"));
+        value.intensity = source.at("intensity").get<float>();
+        value.cast_shadows = source.at("cast_shadows").get<bool>();
+        value.shadow_strength = source.at("shadow_strength").get<float>();
+        value.shadow_bias = source.at("shadow_bias").get<float>();
+        value.shadow_normal_bias = source.at("shadow_normal_bias").get<float>();
+        value.shadow_distance = source.at("shadow_distance").get<float>();
+        value.shadow_resolution = source.at("shadow_resolution").get<std::uint32_t>();
+        return value;
+    }
+    if (type == "Behavior") {
+        BehaviorSnapshot value;
+        value.version = version;
+        value.behavior_type_id = {source.at("behavior_type_id").get<std::string>()};
+        value.enabled = source.at("enabled").get<bool>();
+        value.execution_order = source.at("execution_order").get<std::int32_t>();
+        value.serialized_properties = read_properties(source.at("properties"));
+        return value;
+    }
+    if (type == "Script") {
+        ScriptSnapshot value;
+        value.version = version;
+        value.script_asset_uuid = source.at("script_asset_uuid").get<std::string>();
+        value.script_type_id = source.at("script_type_id").get<std::string>();
+        value.enabled = source.at("enabled").get<bool>();
+        value.serialized_properties = read_properties(source.at("properties"));
+        return value;
+    }
+    throw std::runtime_error("Unknown Prefab Component type: " + type);
+}
+
+Json document_json(const PrefabData& data) {
+    Json root{{"asset_type", "Nexus.Prefab"},
+        {"format_version", data.version},
+        {"asset_uuid", data.asset_uuid.uuid},
+        {"root_node_id", data.root_node_id.value},
+        {"nodes", Json::array()},
+        {"object_references", Json::array()}};
+    for (const auto& node : data.nodes) {
+        Json components = Json::array();
+        for (const auto& component : node.components)
+            components.push_back(component_json(component));
+        root["nodes"].push_back({{"id", node.id.value},
+            {"parent_id", node.parent_id.value},
+            {"sibling_index", node.sibling_index},
+            {"name", node.name}, {"active", node.active},
+            {"components", std::move(components)}});
+    }
+    for (const auto& reference : data.object_references) {
+        root["object_references"].push_back({
+            {"owner_node_id", reference.owner_node_id.value},
+            {"component_type", reference.component_type == ComponentType::Behavior
+                ? "Behavior" : "Script"},
+            {"property_id", reference.property_id},
+            {"target_node_id", reference.target_node_id.value}});
+    }
+    return root;
+}
+
+PrefabData read_document(const Json& root) {
+    if (!root.is_object() || root.at("asset_type") != "Nexus.Prefab")
+        throw std::runtime_error("Not a Nexus Prefab document");
+    PrefabData data;
+    data.version = root.at("format_version").get<std::uint32_t>();
+    data.asset_uuid.uuid = root.at("asset_uuid").get<std::string>();
+    data.root_node_id.value = root.at("root_node_id").get<std::string>();
+    for (const auto& source : root.at("nodes")) {
+        PrefabNodeData node;
+        node.id.value = source.at("id").get<std::string>();
+        node.parent_id.value = source.at("parent_id").get<std::string>();
+        node.sibling_index = source.at("sibling_index").get<std::size_t>();
+        node.name = source.at("name").get<std::string>();
+        node.active = source.at("active").get<bool>();
+        for (const auto& component : source.at("components"))
+            node.components.push_back(read_component(component));
+        data.nodes.push_back(std::move(node));
+    }
+    for (const auto& source : root.at("object_references")) {
+        PrefabObjectReference reference;
+        reference.owner_node_id.value = source.at("owner_node_id").get<std::string>();
+        const std::string type = source.at("component_type").get<std::string>();
+        if (type == "Behavior") reference.component_type = ComponentType::Behavior;
+        else if (type == "Script") reference.component_type = ComponentType::Script;
+        else throw std::runtime_error("Invalid Prefab reference component type");
+        reference.property_id = source.at("property_id").get<std::string>();
+        reference.target_node_id.value = source.at("target_node_id").get<std::string>();
+        data.object_references.push_back(std::move(reference));
+    }
+    return data;
+}
+
+bool publish(const std::filesystem::path& temporary,
+    const std::filesystem::path& destination, std::string* error) {
+#ifdef _WIN32
+    if (MoveFileExW(temporary.c_str(), destination.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    return fail(error, "Cannot atomically replace Prefab (Windows error " +
+        std::to_string(GetLastError()) + ")");
+#else
+    std::error_code code;
+    std::filesystem::rename(temporary, destination, code);
+    return code ? fail(error, "Cannot atomically replace Prefab: " + code.message()) : true;
+#endif
+}
+
+} // namespace
+
+bool PrefabAssetSerializer::save(const PrefabData& data,
+    const std::filesystem::path& path, std::string* error) {
+    const auto valid = validate_prefab_data(data);
+    if (!valid.success()) return fail(error, valid.diagnostic);
+    if (path.extension() != kFileExtension)
+        return fail(error, "Prefab path must end with .nprefab");
+    std::filesystem::path temporary;
+    try {
+        std::error_code code;
+        if (std::filesystem::exists(path, code)) {
+            std::string existing;
+            PrefabData existing_data;
+            if (!load(path, existing_data, error)) return false;
+            existing = existing_data.asset_uuid.uuid;
+            if (existing != data.asset_uuid.uuid)
+                return fail(error, "Refusing to change an existing Prefab AssetUuid");
+        }
+        if (!path.parent_path().empty())
+            std::filesystem::create_directories(path.parent_path());
+        const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+        temporary = path;
+#ifdef _WIN32
+        temporary += L".tmp." + std::to_wstring(GetCurrentProcessId()) +
+            L"." + std::to_wstring(nonce);
+#else
+        temporary += ".tmp.0." + std::to_string(nonce);
+#endif
+        const std::string bytes = document_json(data).dump(2, ' ', false,
+            Json::error_handler_t::strict) + "\n";
+        if (bytes.size() > 64ull * 1024 * 1024)
+            return fail(error, "Prefab exceeds 64 MiB");
+        {
+            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+            if (!output) return fail(error, "Cannot open temporary Prefab file");
+            output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            output.flush();
+            if (!output) {
+                output.close();
+                std::filesystem::remove(temporary, code);
+                return fail(error, "Cannot write temporary Prefab file");
+            }
+        }
+        if (!publish(temporary, path, error)) {
+            std::filesystem::remove(temporary, code);
+            return false;
+        }
+        return true;
+    } catch (const std::exception& exception) {
+        if (!temporary.empty()) {
+            std::error_code cleanup_error;
+            std::filesystem::remove(temporary, cleanup_error);
+        }
+        return fail(error, std::string("Prefab save failed: ") + exception.what());
+    }
+}
+
+bool PrefabAssetSerializer::load(const std::filesystem::path& path,
+    PrefabData& data, std::string* error) {
+    try {
+        if (path.extension() != kFileExtension)
+            return fail(error, "Prefab path must end with .nprefab");
+        if (std::filesystem::file_size(path) > 64ull * 1024 * 1024)
+            return fail(error, "Prefab exceeds 64 MiB");
+        std::ifstream input(path, std::ios::binary);
+        if (!input) return fail(error, "Cannot open Prefab file");
+        Json document;
+        input >> document;
+        PrefabData candidate = read_document(document);
+        const auto valid = validate_prefab_data(candidate);
+        if (!valid.success()) return fail(error, valid.diagnostic);
+        data = std::move(candidate);
+        return true;
+    } catch (const std::exception& exception) {
+        return fail(error, std::string("Invalid Prefab file: ") + exception.what());
+    }
+}
+
+bool PrefabAssetSerializer::serialize_to_utf8(const PrefabData& data,
+    std::string& bytes, std::string* error) {
+    const auto valid = validate_prefab_data(data);
+    if (!valid.success()) return fail(error, valid.diagnostic);
+    try { bytes = document_json(data).dump(-1, ' ', false, Json::error_handler_t::strict); return true; }
+    catch (const std::exception& e) { return fail(error, e.what()); }
+}
+
+bool PrefabAssetSerializer::deserialize_from_utf8(std::string_view bytes,
+    PrefabData& data, std::string* error) {
+    try {
+        PrefabData candidate = read_document(Json::parse(bytes));
+        const auto valid = validate_prefab_data(candidate);
+        if (!valid.success()) return fail(error, valid.diagnostic);
+        data = std::move(candidate); return true;
+    } catch (const std::exception& e) { return fail(error, e.what()); }
+}
+
+} // namespace nexus::assets

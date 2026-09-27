@@ -18,6 +18,7 @@ enum class AssetType : uint8_t {
     Skeleton,
     Animation,
     Scene,
+    Prefab,
 };
 
 struct AssetRegistryEntry {

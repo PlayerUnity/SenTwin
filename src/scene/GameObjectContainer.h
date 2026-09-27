@@ -20,6 +20,8 @@ public:
     GameObject* duplicate(const GameObjectId& id);
     std::string make_unique_duplicate_name(
         const std::string& source_name) const;
+    std::string make_unique_game_object_name(
+        const std::string& requested_name) const;
     bool remove(const GameObjectId& id);
     bool set_parent(
         const GameObjectId& child_id,

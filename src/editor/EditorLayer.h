@@ -23,7 +23,11 @@
 #include "CreateGameObjectCommand.h"
 #include "DeleteGameObjectCommand.h"
 #include "DuplicateGameObjectCommand.h"
+#include "InstantiatePrefabCommand.h"
+#include "PrefabInstanceCommand.h"
 #include "ReparentGameObjectCommand.h"
+#include "HierarchyCreatePolicy.h"
+#include "HierarchyPrefabSavePolicy.h"
 #include "EditorBackgroundTasksPanel.h"
 #include "preview/ModelPreviewProvider.h"
 #include "preview/AssetPreviewApplicationSession.h"
@@ -74,6 +78,8 @@ class EditorLayer :
     private nexus::editor::ICreateGameObjectCommandTargetResolver,
     private nexus::editor::IDeleteGameObjectCommandTargetResolver,
     private nexus::editor::IDuplicateGameObjectCommandTargetResolver,
+    private nexus::editor::IInstantiatePrefabCommandTargetResolver,
+    private nexus::editor::IPrefabInstanceCommandResolver,
     private nexus::editor::IReparentGameObjectCommandTargetResolver,
     private nexus::runtime::IRuntimeMutation,
     private nexus::runtime::IRuntimeInputProvider {
@@ -167,6 +173,20 @@ private:
     void draw_game_view();
     void draw_hierarchy();
     void draw_game_object_node(GameObject& object);
+    struct HierarchyFlatRow {
+        GameObjectId object_id;
+        uint32_t model_node_index = 0;
+        int depth = 0;
+        bool model_node = false;
+    };
+    void append_hierarchy_object_rows(
+        const GameObjectId& id, int depth,
+        std::vector<HierarchyFlatRow>& rows);
+    void append_hierarchy_model_rows(
+        const GameObjectId& object_id, const ModelInstance& instance,
+        uint32_t node_index, int depth,
+        std::vector<HierarchyFlatRow>& rows);
+    void draw_flat_model_node(const HierarchyFlatRow& row);
     void draw_model_instance_node(
         ModelInstance& instance,
         uint32_t node_index);
@@ -392,6 +412,17 @@ private:
         std::size_t subtree_objects,
         std::size_t resource_references,
         double elapsed_milliseconds) const override;
+    nexus::editor::EditorCommandResult restore_prefab_instance(
+        const nexus::scene::PreparedPrefabInstance& instance) override;
+    nexus::editor::EditorCommandResult remove_prefab_instance(
+        const GameObjectId& root_id) override;
+    bool prefab_game_object_exists(const GameObjectId& id) const override;
+    void select_prefab_instance(const GameObjectId& root_id) override;
+    nexus::editor::EditorCommandResult apply_prefab_instance_state(
+        const nexus::scene::GameObjectSubtreeSnapshot& snapshot,
+        const nexus::scene::PrefabInstanceIdentity& identity,
+        std::shared_ptr<const nexus::scene::PrefabData> baseline,
+        std::uint64_t generation, bool unpacked) override;
     std::optional<nexus::scene::GameObjectHierarchyLocation>
         query_reparent_location(const GameObjectId& id) const override;
     std::optional<nexus::editor::ReparentGameObjectTransformState>
@@ -430,8 +461,19 @@ private:
         const std::filesystem::path& path);
     bool create_model_object_from_path(
         const std::filesystem::path& path);
+    bool instantiate_prefab_from_path(
+        const std::filesystem::path& path,
+        const GameObjectId& parent_id = {});
     void sync_selected_material_to_scene();
-    void create_primitive_object(PrimitiveMeshType type);
+    void draw_hierarchy_create_menu(
+        const nexus::editor::HierarchyCreateTarget& target,
+        bool child_menu);
+    void save_hierarchy_object_as_prefab(
+        const nexus::editor::HierarchyPrefabSaveRequest& request);
+    void create_hierarchy_game_object(
+        GameObjectSnapshotKind kind,
+        const nexus::editor::HierarchyCreateTarget& target,
+        std::optional<PrimitiveMeshType> primitive_type = std::nullopt);
     void create_game_object_from_snapshot(GameObjectSnapshot snapshot);
     void duplicate_selected_object();
     void duplicate_object_with_command(const GameObjectId& source_id);
@@ -493,7 +535,7 @@ private:
     std::vector<nexus::editor::EditorTaskViewModel> runtime_background_tasks_;
     nexus::editor::EditorTaskHistory task_history_;
     nexus::editor::EditorStatusMetrics status_metrics_;
-    bool background_tasks_open_ = true;
+    bool background_tasks_open_ = false;
     bool project_diagnostics_open_ = false;
     std::string project_diagnostics_status_;
     EditorProjectPanel project_panel_;
@@ -620,6 +662,7 @@ private:
     GameObjectId renaming_game_object_id_;
     std::array<char, 128> hierarchy_rename_buffer_{};
     bool hierarchy_rename_focus_requested_ = false;
+    bool hierarchy_rename_activated_ = false;
     std::array<char, 128> hierarchy_search_buffer_{};
     HierarchyComponentFilter hierarchy_component_filter_ =
         HierarchyComponentFilter::All;
@@ -630,9 +673,34 @@ private:
         hierarchy_visible_model_nodes_;
     GameObjectId hierarchy_duplicate_request_;
     GameObjectId hierarchy_delete_request_;
+    std::optional<nexus::editor::HierarchyPrefabSaveRequest>
+        hierarchy_save_prefab_request_;
+    std::unordered_map<std::string,
+        nexus::editor::HierarchyPrefabSaveRequest>
+        pending_prefab_source_links_;
+    std::vector<GameObjectId> hierarchy_multi_delete_requests_;
+    std::vector<nexus::scene::GameObjectSubtreeSnapshot>
+        hierarchy_clipboard_snapshots_;
+    nexus::editor::EditorCommandScope hierarchy_clipboard_scope_;
+    bool hierarchy_paste_requested_ = false;
+    GameObjectId hierarchy_last_focus_id_;
+    bool hierarchy_close_focus_ = false;
+    GameObjectId hierarchy_selection_anchor_;
+    GameObjectId hierarchy_pending_selection_id_;
+    bool hierarchy_pending_ctrl_ = false;
+    bool hierarchy_pending_shift_ = false;
+    std::vector<GameObjectId> hierarchy_drawn_ids_;
+    nexus::editor::HierarchyCreateTarget hierarchy_context_target_;
+    bool hierarchy_row_right_clicked_ = false;
+    bool hierarchy_right_click_available_ = false;
     std::optional<nexus::scene::GameObjectReparentRequest>
         hierarchy_reparent_request_;
     std::unordered_set<GameObjectId> hierarchy_force_open_ids_;
+    std::unordered_set<GameObjectId> hierarchy_expanded_ids_;
+    std::unordered_map<GameObjectId, std::unordered_set<uint32_t>>
+        hierarchy_expanded_model_nodes_;
+    bool hierarchy_flat_mode_ = false;
+    int hierarchy_flat_depth_ = 0;
     uint64_t hierarchy_drag_scene_generation_ = 0;
     bool dock_layout_initialized_ = false;
     std::optional<std::filesystem::path> pending_model_drop_;
