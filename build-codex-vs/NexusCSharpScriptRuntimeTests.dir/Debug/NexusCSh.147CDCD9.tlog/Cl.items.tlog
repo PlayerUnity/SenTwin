@@ -1,0 +1,10 @@
+E:\Dev\NexusEngine\tests\runtime\CSharpScriptRuntimeTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\CSharpScriptRuntimeTests.obj
+E:\Dev\NexusEngine\src\runtime\CSharpScriptRuntime.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\CSharpScriptRuntime.obj
+E:\Dev\NexusEngine\src\runtime\ScriptRuntime.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\ScriptRuntime.obj
+E:\Dev\NexusEngine\src\runtime\RuntimeBehavior.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\RuntimeBehavior.obj
+E:\Dev\NexusEngine\src\scene\ScriptComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\ScriptComponent.obj
+E:\Dev\NexusEngine\src\scene\BehaviorComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\BehaviorComponent.obj
+E:\Dev\NexusEngine\src\scene\ComponentProperty.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\ComponentProperty.obj
+E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\GameObjectId.obj
+E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\Transform.obj
+E:\Dev\NexusEngine\src\editor\PlayModeIdentity.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.dir\Debug\PlayModeIdentity.obj

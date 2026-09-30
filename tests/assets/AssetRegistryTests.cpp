@@ -378,6 +378,66 @@ int main() {
         "Corrupt Texture metadata was silently assigned a new UUID");
     passed &= require(asset_type_from_extension(".JPG")==AssetType::Texture && asset_type_from_extension(".png")==AssetType::Texture,
         "Source Texture extension recognition is incomplete");
+
+    const std::filesystem::path script_path =
+        scan_root / std::filesystem::path(L"玩家行为.cs");
+    {
+        std::ofstream script(script_path, std::ios::binary);
+        script << "public sealed class PlayerBehavior {}";
+    }
+    const auto script_scan = scan_asset_registry(scan_root);
+    const auto script_uuid = script_scan.registry.uuid_for_relative_path(
+        std::filesystem::path(L"玩家行为.cs"));
+    passed &= require(script_uuid.has_value() &&
+        script_scan.registry.find_by_uuid(*script_uuid)->type ==
+            AssetType::CSharpScript,
+        "UTF-8 C# source was not registered as CSharpScript");
+    passed &= require(std::filesystem::exists(script_path.string() + ".meta"),
+        "C# Script UUID metadata was not persisted");
+    const auto script_reload = scan_asset_registry(scan_root);
+    passed &= require(script_reload.registry.uuid_for_relative_path(
+            std::filesystem::path(L"玩家行为.cs")) == script_uuid,
+        "C# Script UUID changed on project reload");
+
+    const std::filesystem::path renamed_script =
+        scan_root / std::filesystem::path(L"移动后脚本.cs");
+    const std::filesystem::path script_meta = script_path.string() + ".meta";
+    const std::filesystem::path renamed_meta = renamed_script.string() + ".meta";
+    std::filesystem::rename(script_path, renamed_script, filesystem_error);
+    passed &= require(!filesystem_error, "Cannot rename UTF-8 C# Script source");
+    std::filesystem::rename(script_meta, renamed_meta, filesystem_error);
+    passed &= require(!filesystem_error, "Cannot move C# Script metadata");
+    const auto moved_script_scan = scan_asset_registry(scan_root);
+    passed &= require(moved_script_scan.registry.uuid_for_relative_path(
+            std::filesystem::path(L"移动后脚本.cs")) == script_uuid,
+        "C# Script UUID changed after move/rename");
+
+    const std::filesystem::path duplicate_script = scan_root / "Duplicate.cs";
+    {
+        std::ofstream script(duplicate_script, std::ios::binary);
+        script << "public sealed class DuplicateBehavior {}";
+    }
+    std::filesystem::copy_file(renamed_meta,
+        duplicate_script.string() + ".meta",
+        std::filesystem::copy_options::overwrite_existing, filesystem_error);
+    passed &= require(!filesystem_error,
+        "Cannot prepare duplicate C# Script UUID metadata");
+    const auto duplicate_script_scan = scan_asset_registry(scan_root);
+    passed &= require(std::any_of(duplicate_script_scan.issues.begin(),
+            duplicate_script_scan.issues.end(), [](const auto& issue) {
+                return issue.code == "AssetRegistry.DuplicateUuid";
+            }),
+        "Duplicate C# Script UUID was not rejected");
+
+    std::filesystem::remove(renamed_script, filesystem_error);
+    std::filesystem::remove(duplicate_script, filesystem_error);
+    std::filesystem::remove(duplicate_script.string() + ".meta", filesystem_error);
+    const auto deleted_script_scan = scan_asset_registry(scan_root);
+    passed &= require(!deleted_script_scan.registry.contains_uuid(*script_uuid),
+        "Deleted C# Script remained in the Asset Registry");
+    passed &= require(asset_type_from_extension(".cs") == AssetType::CSharpScript &&
+        asset_type_from_extension(".CS") == AssetType::CSharpScript,
+        "C# Script extension recognition is incomplete");
     std::filesystem::remove_all(scan_root, filesystem_error);
 
     const std::filesystem::path artifact_root =

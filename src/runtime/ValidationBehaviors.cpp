@@ -39,9 +39,9 @@ public:
                 RuntimeBehaviorStatus::InvalidContext);
         glm::vec3 direction = direction_;
         if (use_input_axis_) {
-            direction = context.input.game_view_focused
-                ? glm::vec3(context.input.move_axis.x, 0.0f,
-                      context.input.move_axis.y)
+            direction = context.input && context.input->game_view_focused
+                ? glm::vec3(context.input->move_axis.x, 0.0f,
+                      context.input->move_axis.y)
                 : glm::vec3(0.0f);
         }
         const float length = glm::length(direction);

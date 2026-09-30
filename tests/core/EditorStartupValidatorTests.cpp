@@ -17,6 +17,18 @@ void resources(const std::filesystem::path& root) {
     for (const auto* shader : {"mesh.vert.spv", "mesh.frag.spv",
             "hiz_build.comp.spv", "occlusion_cull.comp.spv"})
         touch(root / "shaders" / shader);
+#ifdef _WIN32
+    touch(root / "Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll");
+    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe");
+#elif defined(__APPLE__)
+    touch(root / "Runtime/dotnet/host/fxr/10.0.9/libhostfxr.dylib");
+    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler");
+#else
+    touch(root / "Runtime/dotnet/host/fxr/10.0.9/libhostfxr.so");
+    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler");
+#endif
+    touch(root / "Managed/Nexus.ScriptHost.dll");
+    touch(root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
 }
 }
 
@@ -36,6 +48,16 @@ int main() {
     assert(EditorStartupValidator::validate_installation(
         context, true, current_editor_version()).error ==
         EditorStartupValidationError::ResourceMissing);
+    touch(root / "shaders/mesh.vert.spv");
+    std::filesystem::remove(
+        root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
+    const auto missing_runtime_config =
+        EditorStartupValidator::validate_installation(
+            context, true, current_editor_version());
+    assert(missing_runtime_config.error ==
+        EditorStartupValidationError::ResourceMissing);
+    assert(missing_runtime_config.message.find(
+        "Nexus.ScriptHost.runtimeconfig.json") != std::string::npos);
 
     ProjectLoadResult project;
     project.success = true;

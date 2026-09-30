@@ -30,12 +30,17 @@ void make_editor(const std::filesystem::path& root) {
     touch(root / "shaders/mesh.frag.spv");
     touch(root / "shaders/hiz_build.comp.spv");
     touch(root / "shaders/occlusion_cull.comp.spv");
-    std::filesystem::create_directories(root / "Templates/Empty/Assets");
+    touch(root / "Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll");
+    touch(root / "Managed/Nexus.ScriptHost.dll");
+    touch(root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
+    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe");
+    std::filesystem::create_directories(root / "Templates/Empty/Assets/Scripts");
+    touch(root / "Templates/Empty/Assets/Scripts/.gitkeep");
     std::filesystem::create_directories(root / "Templates/Empty/ProjectSettings");
     std::ofstream(root / "Templates/Empty/Template.json", std::ios::binary) <<
         R"({"TemplateId":"Empty","DisplayName":"Empty","Description":"Empty Project","FormatVersion":1})";
     std::ofstream(root / "EditorManifest.json", std::ios::binary) <<
-        R"({"FormatVersion":1,"EditorId":"formal-editor-010","EditorVersion":"0.1.0","Platform":"windows","Architecture":"x64","Executable":"NexusEditor.exe","BuildType":"Release","BuildCommit":"test","MinimumHubVersion":"0.1.0","RequiredDirectories":["assets/editor","shaders","Templates"],"IntegrityMarker":".nexus-editor-complete"})";
+        R"({"FormatVersion":1,"EditorId":"formal-editor-010","EditorVersion":"0.1.0","Platform":"windows","Architecture":"x64","Executable":"NexusEditor.exe","BuildType":"Release","BuildCommit":"test","MinimumHubVersion":"0.1.0","DotNetRuntimeVersion":"10.0.9","ScriptApiVersion":"1.0.0","RequiredDirectories":["assets/editor","shaders","Templates","Runtime/dotnet","Managed","Tools/Nexus.ScriptCompiler"],"IntegrityMarker":".nexus-editor-complete"})";
 }
 }
 
@@ -86,6 +91,16 @@ int main() {
     assert(editor.valid(&error) && editor.required_resources_available(&error));
     assert(editor.installation_root == editor_root);
     assert(editor.template_root == editor_root / "Templates");
+    assert(editor.dotnet_root == editor_root / "Runtime/dotnet");
+    assert(editor.hostfxr_path ==
+        editor_root / "Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll");
+    assert(editor.managed_assemblies_root == editor_root / "Managed");
+    assert(editor.script_host_assembly ==
+        editor_root / "Managed/Nexus.ScriptHost.dll");
+    assert(editor.script_host_runtime_config ==
+        editor_root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
+    assert(editor.script_compiler_executable == editor_root /
+        "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe");
 
     core::ProjectCreationRequest request_a;
     request_a.parent_directory = root / L"用户项目 空格";

@@ -1,0 +1,12 @@
+E:\Dev\NexusEngine\tests\rhi\GpuMeshResidencyTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\GpuMeshResidencyTests.obj
+E:\Dev\NexusEngine\src\assets\core\AssetBounds.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\AssetBounds.obj
+E:\Dev\NexusEngine\src\assets\model\MeshVertexStreams.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\MeshVertexStreams.obj
+E:\Dev\NexusEngine\src\assets\model\ModelMeshAsset.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\ModelMeshAsset.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\GpuBuffer.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\GpuBuffer.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\GpuMesh.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\GpuMesh.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\GpuPageAllocator.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\GpuPageAllocator.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\VulkanBufferPagePool.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\VulkanBufferPagePool.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\GpuUploadQueue.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\GpuUploadQueue.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\StagingBufferPool.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\StagingBufferPool.obj
+E:\Dev\NexusEngine\src\VulkanBufferUtils.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\VulkanBufferUtils.obj
+E:\Dev\NexusEngine\src\core\Log.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.dir\Debug\Log.obj

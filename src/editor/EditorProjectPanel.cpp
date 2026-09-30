@@ -8,6 +8,7 @@
 #include "ProjectPanelLayout.h"
 #include "preview/TexturePreviewProvider.h"
 #include "PrefabCreationProjectUpdater.h"
+#include "InputActionAssetCreationService.h"
 
 #include "../assets/AssetUuid.h"
 #include "../assets/AssetManager.h"
@@ -25,6 +26,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <fstream>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -134,6 +136,16 @@ std::optional<std::filesystem::path> choose_model_source_file() {
 
 void EditorProjectPanel::set_asset_manager(AssetManager* asset_manager) {
     asset_manager_ = asset_manager;
+    if (!asset_manager_ || script_compilation_service_->
+            script_compilation_snapshot().available)
+        return;
+    if (std::ranges::any_of(
+            asset_manager_->asset_registry().entries(), [](const auto& entry) {
+                return entry.type == nexus::assets::AssetType::CSharpScript &&
+                    !entry.missing;
+            })) {
+        script_compilation_service_->request_compile();
+    }
 }
 
 void EditorProjectPanel::set_asset_preview_bridge(
@@ -148,8 +160,12 @@ void EditorProjectPanel::set_asset_preview_bridge(
 
 void EditorProjectPanel::set_project_context(
     const nexus::core::ProjectContext& context) {
+    asset_event_queue_.clear();
+    pending_prefab_creation_commits_.clear();
+    completed_prefab_creations_.clear();
     project_context_ = context;
     project_closing_ = false;
+    closing_script_task_.reset();
     root_path_ = context.assets_root;
     state_.reset(context.project_uuid, root_path_);
     missing_selected_asset_path_.clear();
@@ -187,6 +203,46 @@ void EditorProjectPanel::set_project_context(
     else directory_cache_.request_full_rebuild();
 }
 
+void EditorProjectPanel::set_script_compilation_context(
+    const nexus::core::EditorRuntimeContext& editor_context,
+    std::uint64_t project_generation) {
+    script_compilation_service_->configure(
+        editor_context, project_context_, project_generation,
+        [this](const nexus::editor::ScriptCompileResult& result,
+               std::string* error) {
+            return asset_manager_ &&
+                asset_manager_->apply_script_compilation_completed(
+                    result.project_uuid, result.compile_generation,
+                    result.assembly_path, error);
+        });
+    if (asset_manager_ && std::ranges::any_of(
+            asset_manager_->asset_registry().entries(), [](const auto& entry) {
+                return entry.type == nexus::assets::AssetType::CSharpScript &&
+                    !entry.missing;
+            })) {
+        script_compilation_service_->request_compile();
+    }
+}
+
+void EditorProjectPanel::detach_script_compilation_service_after_close(
+    bool success, std::string diagnostic) {
+    nexus::editor::EditorTaskViewModel task;
+    if (auto current = script_compilation_service_->task_view())
+        task = std::move(*current);
+    else {
+        task.task_id = "project:script-compilation";
+        task.task_type = nexus::editor::EditorTaskType::ScriptCompilation;
+        task.display_name = "Project C# Scripts (closing)";
+    }
+    task.state = success ? nexus::editor::EditorTaskState::Cancelled
+                         : nexus::editor::EditorTaskState::Failed;
+    task.progress = 1.0f;
+    task.error = std::move(diagnostic);
+    task.can_cancel = false;
+    closing_script_task_ = std::move(task);
+    script_compilation_service_ = &owned_script_compilation_service_;
+}
+
 void EditorProjectPanel::begin_project_close() {
     if (project_closing_) return;
     project_closing_ = true;
@@ -202,6 +258,8 @@ void EditorProjectPanel::begin_project_close() {
     rename_candidate_path_.clear(); pending_rename_source_.clear(); pending_rename_destination_.clear();
     delete_candidate_path_.clear(); pending_move_source_.clear(); pending_move_directory_.clear();
     if (model_import_job_.busy()) model_import_job_.request_cancel();
+    script_compilation_service_->begin_project_close();
+    closing_script_task_ = script_compilation_service_->task_view();
 }
 
 void EditorProjectPanel::request_registry_rebuild() {
@@ -312,6 +370,8 @@ bool EditorProjectPanel::draw() {
     poll_model_import_job();
     poll_model_delete_job();
     if (process_asset_events()) refreshed = true;
+    if (asset_manager_)
+        script_compilation_service_->update(asset_manager_->asset_registry());
     const bool import_busy = model_import_job_.busy();
     const bool delete_busy = model_delete_job_.busy();
     const bool project_busy = import_busy || delete_busy || project_closing_;
@@ -351,21 +411,34 @@ bool EditorProjectPanel::draw() {
         ImGuiTreeNodeFlags_FramePadding |
         (state_.current_directory == root_path_ ? ImGuiTreeNodeFlags_Selected : 0));
     if (ImGui::IsItemClicked()) state_.navigate(root_path_);
+    if (!project_busy) accept_material_drop(root_path_);
     if (root_open) { draw_directory_tree(root_path_); ImGui::TreePop(); }
     const auto tree_blank = ImGui::GetContentRegionAvail();
     if (tree_blank.y > 0 && tree_blank.x > 0) {
         ImGui::InvisibleButton("##FolderTreeBlank", tree_blank);
         if (ImGui::IsItemClicked()) clear_selection();
+        if (!project_busy) accept_material_drop(root_path_);
     }
     ImGui::EndChild();
     ImGui::PopStyleVar(3);
     ImGui::SameLine();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, project_style.grid_padding);
     ImGui::BeginChild("ProjectAssets", ImVec2(0, 0), true);
-    if (state_.current_directory != root_path_ && ImGui::Selectable("[..]", false))
-        state_.navigate(state_.current_directory.parent_path());
+    if (state_.current_directory != root_path_) {
+        if (ImGui::Selectable("[..]", false))
+            state_.navigate(state_.current_directory.parent_path());
+        reject_game_object_prefab_drop(
+            "上一级导航项不是 Prefab 保存目录，请拖到文件夹或空白区域");
+    }
     draw_asset_grid();
-    if (!project_busy) accept_material_drop(state_.current_directory);
+    const ImVec2 grid_blank = ImGui::GetContentRegionAvail();
+    if (grid_blank.x > 0.0f && grid_blank.y > 0.0f) {
+        ImGui::InvisibleButton("##ProjectAssetGridBlank", grid_blank);
+        if (ImGui::IsItemClicked()) clear_selection();
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            ImGui::OpenPopup("ProjectContextMenu");
+        if (!project_busy) accept_material_drop(state_.current_directory);
+    }
     draw_context_menu();
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -768,6 +841,12 @@ void EditorProjectPanel::draw_context_menu() {
         if (ImGui::MenuItem(nexus::editor::i18n::text("Material"))) {
             create_material_asset();
         }
+        if (ImGui::MenuItem(nexus::editor::i18n::text("C# Script"))) {
+            create_csharp_script_asset();
+        }
+        if (ImGui::MenuItem(nexus::editor::i18n::text("Input Actions"))) {
+            create_input_action_asset();
+        }
         ImGui::EndMenu();
     }
     ImGui::Separator();
@@ -778,7 +857,10 @@ void EditorProjectPanel::draw_context_menu() {
         clean_unused_artifacts();
     }
     if (ImGui::MenuItem(nexus::editor::i18n::text("Refresh"))) {
-        if (asset_manager_) asset_manager_->reload_material_assets();
+        if (asset_manager_) {
+            asset_manager_->reload_material_assets();
+            notify_refreshed_csharp_changes();
+        }
         directory_cache_.request_full_rebuild();
         registry_refresh_started_at_ = std::chrono::steady_clock::now();
         reload_selected_material();
@@ -913,6 +995,55 @@ void EditorProjectPanel::accept_material_drop(
             pending_move_source_ = std::filesystem::path(source_text);
             pending_move_directory_ = destination_directory;
         }
+    }
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+            "NEXUS_GAME_OBJECT", ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+        std::error_code error;
+        const bool is_directory =
+            std::filesystem::is_directory(destination_directory, error) && !error;
+        const auto permissions = is_directory
+            ? std::filesystem::status(destination_directory, error).permissions()
+            : std::filesystem::perms::none;
+        const bool writable = !error &&
+            (permissions & (std::filesystem::perms::owner_write |
+                std::filesystem::perms::group_write |
+                std::filesystem::perms::others_write)) !=
+                std::filesystem::perms::none;
+        auto validation = nexus::editor::validate_project_prefab_drop_target(
+            root_path_, destination_directory, is_directory, writable);
+        if (validation.allowed &&
+            !path_is_inside_root(root_path_, destination_directory))
+            validation = {false, "Prefab 只能保存到当前项目 Assets 目录"};
+        if (validation.allowed && !game_object_prefab_drop_handler_)
+            validation = {false, "Prefab 创建服务当前不可用"};
+        if (!validation.allowed) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
+            ImGui::SetTooltip("%s", validation.reason.c_str());
+        } else {
+            ImGui::SetTooltip("创建 Prefab 到：%s",
+                nexus::core::path_to_utf8(destination_directory).c_str());
+        }
+        if (nexus::editor::should_dispatch_project_prefab_drop(
+                payload->IsDelivery(), validation.allowed,
+                ImGui::GetFrameCount(), game_object_prefab_drop_frame_)) {
+            game_object_prefab_drop_frame_ = ImGui::GetFrameCount();
+            const char* id = static_cast<const char*>(payload->Data);
+            const auto result = game_object_prefab_drop_handler_(
+                GameObjectId::from_string(id ? id : ""), destination_directory);
+            if (!result.success && !result.message.empty())
+                NEXUS_ERROR("Create Prefab from Project drop failed: {}",
+                    result.message);
+        }
+    }
+    ImGui::EndDragDropTarget();
+}
+
+void EditorProjectPanel::reject_game_object_prefab_drop(const char* reason) {
+    if (!ImGui::BeginDragDropTarget()) return;
+    if (ImGui::AcceptDragDropPayload(
+            "NEXUS_GAME_OBJECT", ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
+        ImGui::SetTooltip("%s", reason);
     }
     ImGui::EndDragDropTarget();
 }
@@ -1072,13 +1203,35 @@ bool EditorProjectPanel::process_pending_file_operations() {
                 remove_deleted_asset_selection(path);
             }
         } else if (std::filesystem::remove(path, error)) {
+            std::string deleted_uuid;
+            if (asset_manager_) {
+                const auto relative = path.lexically_normal().lexically_relative(
+                    root_path_.lexically_normal());
+                if (const auto* registered =
+                        asset_manager_->asset_registry().find_by_path(relative))
+                    deleted_uuid = registered->handle.uuid;
+            }
             directory_cache_.remove(path);
             remove_deleted_asset_selection(path);
             submit_asset_event({
                 path.extension() == ".meta"
                     ? ProjectAssetEventType::MetaDeleted
                     : ProjectAssetEventType::Deleted,
-                path});
+                path, {}, deleted_uuid});
+            if (nexus::assets::asset_type_from_extension(
+                    path.extension().string()) ==
+                nexus::assets::AssetType::CSharpScript) {
+                const std::filesystem::path meta = path.string() + ".meta";
+                std::error_code meta_error;
+                if (std::filesystem::remove(meta, meta_error)) {
+                    directory_cache_.remove(meta);
+                    submit_asset_event({ProjectAssetEventType::MetaDeleted,
+                        meta, {}, deleted_uuid});
+                } else if (meta_error) {
+                    NEXUS_WARN("C# Script source deleted but metadata removal failed '{}': {}",
+                        meta.string(), meta_error.message());
+                }
+            }
             NEXUS_WARN("Project asset deleted permanently: '{}'", path.string());
             changed = true;
         } else {
@@ -1123,6 +1276,113 @@ void EditorProjectPanel::create_material_asset() {
         {},
         asset.handle.uuid});
     select_material(asset_path);
+}
+
+void EditorProjectPanel::create_csharp_script_asset() {
+    std::filesystem::path directory = state_.current_directory;
+    if (directory.empty() || !path_is_inside_root(root_path_, directory) ||
+        directory.lexically_normal() == root_path_.lexically_normal())
+        directory = root_path_ / "Scripts";
+
+    std::error_code filesystem_error;
+    std::filesystem::create_directories(directory, filesystem_error);
+    if (filesystem_error) {
+        NEXUS_ERROR("Failed to create Script directory '{}': {}",
+            directory.string(), filesystem_error.message());
+        return;
+    }
+
+    std::string class_name = "NewScript";
+    std::filesystem::path asset_path = directory / (class_name + ".cs");
+    for (int suffix = 1; std::filesystem::exists(asset_path); ++suffix) {
+        class_name = "NewScript" + std::to_string(suffix);
+        asset_path = directory / (class_name + ".cs");
+    }
+
+    const std::string type_id = "script." + generate_asset_uuid();
+    const std::filesystem::path temporary = asset_path.string() + ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        output << "using Nexus.ScriptCore;\n\n"
+            << "[ScriptTypeId(\"" << type_id << "\")]\n"
+            << "public sealed class " << class_name
+            << " : NexusBehaviour\n{\n"
+            << "    public override void Start()\n    {\n"
+            << "        Debug.Log(\"" << class_name
+            << " started.\");\n    }\n}\n";
+        output.flush();
+        if (!output) {
+            std::filesystem::remove(temporary, filesystem_error);
+            NEXUS_ERROR("Failed to write C# Script '{}'.", asset_path.string());
+            return;
+        }
+    }
+    std::filesystem::rename(temporary, asset_path, filesystem_error);
+    if (filesystem_error) {
+        std::filesystem::remove(temporary);
+        NEXUS_ERROR("Failed to publish C# Script '{}': {}",
+            asset_path.string(), filesystem_error.message());
+        return;
+    }
+
+    NEXUS_INFO("C# Script created: '{}' TypeId='{}'",
+        asset_path.string(), type_id);
+    directory_cache_.insert(directory);
+    directory_cache_.insert(asset_path);
+    submit_asset_event({ProjectAssetEventType::Created, asset_path});
+    select_asset(asset_path);
+}
+
+void EditorProjectPanel::create_input_action_asset() {
+    std::filesystem::path directory = state_.current_directory;
+    if (directory.empty() || !path_is_inside_root(root_path_, directory))
+        directory = root_path_;
+
+    std::error_code filesystem_error;
+    std::filesystem::create_directories(directory, filesystem_error);
+    if (filesystem_error) {
+        NEXUS_ERROR("Failed to create Input Action directory '{}': {}",
+            directory.string(), filesystem_error.message());
+        return;
+    }
+
+    std::filesystem::path asset_path =
+        directory / "Default Input Actions.ninput";
+    for (int suffix = 1; std::filesystem::exists(asset_path); ++suffix) {
+        asset_path = directory /
+            ("Default Input Actions " + std::to_string(suffix) + ".ninput");
+    }
+
+    auto created = nexus::editor::InputActionAssetCreationService::create_default(
+        project_context_, asset_path, asset_event_queue_);
+    if (!created.status.success()) {
+        NEXUS_ERROR("Failed to create Input Action Asset '{}': {} ({})",
+            asset_path.string(), created.status.message,
+            created.status.diagnostic);
+        return;
+    }
+
+    directory_cache_.insert(directory);
+    directory_cache_.insert(asset_path);
+    select_asset(asset_path);
+    NEXUS_INFO("Input Action Asset created: '{}' ({})",
+        asset_path.string(), created.asset_uuid);
+}
+
+void EditorProjectPanel::notify_refreshed_csharp_changes() {
+    if (!asset_manager_) return;
+    bool changed = false;
+    for (const auto& change : asset_manager_->last_asset_registry_changes()) {
+        const auto script = [](const auto& entry) {
+            return entry && entry->type ==
+                nexus::assets::AssetType::CSharpScript;
+        };
+        if (script(change.previous) || script(change.current)) {
+            changed = true;
+            break;
+        }
+    }
+    if (changed) script_compilation_service_->request_compile();
 }
 
 void EditorProjectPanel::import_model_asset() {
@@ -1291,6 +1551,10 @@ EditorProjectPanel::background_tasks() const {
     using namespace nexus::editor;
     const auto now = std::chrono::steady_clock::now();
     std::vector<EditorTaskViewModel> tasks;
+    if (auto script_task = script_compilation_service_->task_view())
+        tasks.push_back(std::move(*script_task));
+    else if (closing_script_task_)
+        tasks.push_back(*closing_script_task_);
     if (model_import_job_.busy()) {
         const ModelImportJobState state = model_import_job_.state();
         float progress = state == ModelImportJobState::Committing ? 0.85f
@@ -1352,10 +1616,46 @@ EditorProjectPanel::background_tasks() const {
     return tasks;
 }
 
+nexus::editor::ScriptCompilationSnapshot
+EditorProjectPanel::script_compilation_snapshot() const {
+    return script_compilation_service_->script_compilation_snapshot();
+}
+
+nexus::editor::ScriptCompileJobState
+EditorProjectPanel::script_compile_state() const {
+    return script_compilation_service_->state();
+}
+
+const std::vector<nexus::editor::ScriptCompileDiagnostic>&
+EditorProjectPanel::script_compile_diagnostics() const {
+    return script_compilation_service_->diagnostics();
+}
+
+const nexus::assets::AssetRegistry*
+EditorProjectPanel::asset_registry() const {
+    return asset_manager_ ? &asset_manager_->asset_registry() : nullptr;
+}
+
+nexus::core::PlatformShellResult EditorProjectPanel::open_script_source(
+    const std::string& asset_uuid,
+    const std::filesystem::path& diagnostic_path) const {
+    std::filesystem::path path = diagnostic_path;
+    if (path.empty() && asset_manager_) {
+        if (const auto* entry =
+                asset_manager_->asset_registry().find_by_uuid(asset_uuid))
+            path = project_context_.assets_root / entry->relative_path;
+    }
+    if (path.is_relative()) path = project_context_.project_root / path;
+    path = std::filesystem::absolute(path).lexically_normal();
+    return platform_shell_.open_file(path);
+}
+
 void EditorProjectPanel::cancel_background_task(
     const std::string& task_id) {
     if (task_id == "project:model-import" && model_import_job_.busy())
         model_import_job_.request_cancel();
+    if (task_id == "project:script-compilation")
+        script_compilation_service_->request_cancel();
 }
 
 void EditorProjectPanel::locate_asset(const std::string& asset_uuid) {
@@ -1535,6 +1835,10 @@ void EditorProjectPanel::finish_model_delete(
 
 bool EditorProjectPanel::process_asset_events() {
     bool changed = false;
+    const auto record_processed = [this](const ProjectAssetEvent& event) {
+        processed_asset_events_.push_back(event);
+        script_compilation_service_->notify_asset_event(event);
+    };
     for (ProjectAssetEvent& event :
          asset_event_queue_.drain_ready(
              32, std::chrono::milliseconds(2))) {
@@ -1562,7 +1866,7 @@ bool EditorProjectPanel::process_asset_events() {
                     completed_prefab_creations_.push_back(std::move(result));
                     pending_prefab_creation_commits_.erase(pending);
                     changed = true;
-                    processed_asset_events_.push_back(event);
+                    record_processed(event);
                     break;
                 }
             }
@@ -1583,7 +1887,7 @@ bool EditorProjectPanel::process_asset_events() {
                 const auto relative=event.path.lexically_normal().lexically_relative(root_path_.lexically_normal());
                 if(const auto* source=asset_manager_->asset_registry().find_by_path(relative))event.guid_hint=source->handle.uuid;
             }
-            processed_asset_events_.push_back(event);
+            record_processed(event);
             break;
         case ProjectAssetEventType::Deleted: {
             std::error_code filesystem_error;
@@ -1602,7 +1906,7 @@ bool EditorProjectPanel::process_asset_events() {
             if (asset_manager_)
                 asset_manager_->apply_project_asset_deleted(event.path);
             changed = true;
-            processed_asset_events_.push_back(event);
+            record_processed(event);
             break;
         }
         case ProjectAssetEventType::Moved:
@@ -1643,7 +1947,7 @@ bool EditorProjectPanel::process_asset_events() {
                     error);
             }
             changed = true;
-            processed_asset_events_.push_back(event);
+            record_processed(event);
             break;
         case ProjectAssetEventType::MetaDeleted: {
             std::error_code filesystem_error;
@@ -1658,9 +1962,15 @@ bool EditorProjectPanel::process_asset_events() {
                 if (asset_manager_) {
                     std::filesystem::path owner = event.path;
                     owner.replace_extension();
+                    const auto relative = owner.lexically_normal().lexically_relative(
+                        root_path_.lexically_normal());
+                    if (const auto* source =
+                            asset_manager_->asset_registry().find_by_path(relative))
+                        event.guid_hint = source->handle.uuid;
                     asset_manager_->apply_project_asset_deleted(owner);
                 }
                 changed = true;
+                record_processed(event);
             }
             break;
         }
@@ -2061,6 +2371,10 @@ void EditorProjectPanel::draw_entry(
     const bool is_model = is_model_source(path);
     const bool is_scene = path.extension() == ".scene" || path.extension() == ".nscene";
     const bool is_prefab = path.extension() == ".nprefab";
+    const bool is_input_actions = path.extension() == ".ninput";
+    const bool is_script =
+        nexus::assets::asset_type_from_extension(path.extension().string()) ==
+        nexus::assets::AssetType::CSharpScript;
     const auto& layout = asset_grid_layout_;
     const bool selected = std::find(state_.selected_assets.begin(), state_.selected_assets.end(),
         entry.identity) != state_.selected_assets.end();
@@ -2074,7 +2388,8 @@ void EditorProjectPanel::draw_entry(
     cell.placeholder = nexus::core::editor_asset_icon(entry.directory ? EditorAssetIcon::Folder :
         is_material ? EditorAssetIcon::Material : is_model ? EditorAssetIcon::Model :
         is_scene ? EditorAssetIcon::Scene :
-        is_prefab ? EditorAssetIcon::Prefab : EditorAssetIcon::File).placeholder;
+        is_prefab ? EditorAssetIcon::Prefab :
+        is_script ? EditorAssetIcon::Script : EditorAssetIcon::File).placeholder;
     if (!entry.directory && nexus::assets::asset_type_from_extension(path.extension().string()) == nexus::assets::AssetType::Texture)
         cell.placeholder = nexus::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
     cell.state = entry.directory ? "Directory" :
@@ -2148,6 +2463,17 @@ void EditorProjectPanel::draw_entry(
     if (is_scene && open == ProjectAssetInteractionController::OpenAction::Asset) {
         pending_scene_open_ = path;
     }
+    if (is_script && open == ProjectAssetInteractionController::OpenAction::Asset) {
+        const auto result = platform_shell_.open_file(path.lexically_normal());
+        if (!result.success) {
+            NEXUS_ERROR("Cannot open C# Script '{}': {}{}{}",
+                path.string(), result.message,
+                result.underlying_error.empty() ? "" : " (",
+                result.underlying_error.empty() ? "" : result.underlying_error + ")");
+        }
+    }
+    if (is_input_actions && open == ProjectAssetInteractionController::OpenAction::Asset)
+        pending_input_actions_open_ = path;
 
     using Operation = ProjectAssetInteractionController::Operation;
     const bool project_busy = project_closing_ || model_import_job_.busy() || model_delete_job_.busy();
@@ -2162,7 +2488,7 @@ void EditorProjectPanel::draw_entry(
     };
     if (state_.primary_asset == entry.identity && rename_candidate_path_.empty() &&
         ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
-        ImGui::IsKeyPressed(ImGuiKey_F2) && permission(Operation::Rename,is_model || is_scene).allowed)
+        ImGui::IsKeyPressed(ImGuiKey_F2) && permission(Operation::Rename,is_model || is_scene || is_script).allowed)
         begin_rename();
     if (ImGui::BeginPopupContextItem("AssetContextMenu")) {
         // Also covers keyboard/context-popup activation without a mouse press.
@@ -2170,19 +2496,19 @@ void EditorProjectPanel::draw_entry(
         asset_interactions_.context_target(state_,entries,entry.identity);
         if (old_primary != state_.primary_asset) synchronize_asset_selection(entries);
         const auto reimport = permission(Operation::Reimport,is_model);
-        const auto rename = permission(Operation::Rename,is_model || is_scene);
-        const auto remove = permission(Operation::Delete,is_model);
+        const auto rename = permission(Operation::Rename,is_model || is_scene || is_script);
+        const auto remove = permission(Operation::Delete,is_model || is_script);
         if (is_model && ImGui::MenuItem(nexus::editor::i18n::text("Reimport"),nullptr,false,reimport.allowed)) {
             import_model_asset_from_path(path);
         }
-        if ((is_model || is_scene) && ImGui::MenuItem(nexus::editor::i18n::text("Rename"),nullptr,false,rename.allowed)) begin_rename();
-        if (is_model && ImGui::MenuItem(nexus::editor::i18n::text("Delete"),nullptr,false,remove.allowed)) {
+        if ((is_model || is_scene || is_script) && ImGui::MenuItem(nexus::editor::i18n::text("Rename"),nullptr,false,rename.allowed)) begin_rename();
+        if ((is_model || is_script) && ImGui::MenuItem(nexus::editor::i18n::text("Delete"),nullptr,false,remove.allowed)) {
             delete_candidate_path_ = path;
         }
         if (state_.selected_assets.size() > 1) ImGui::TextDisabled("Batch asset operations are not supported.");
         else if (project_busy) ImGui::TextDisabled("Project is busy or closing.");
         else if (entry.directory) ImGui::TextDisabled("Folder operations are not supported.");
-        else if (!is_model) ImGui::TextDisabled("Async file deletion is not supported for this type.");
+        else if (!is_model && !is_script) ImGui::TextDisabled("Deletion is not supported for this type.");
         ImGui::EndPopup();
     }
 
@@ -2191,6 +2517,8 @@ void EditorProjectPanel::draw_entry(
         ImGui::PopID(); ImGui::PopID();
         return;
     }
+    reject_game_object_prefab_drop(
+        "请将 GameObject 拖到 Project 文件夹或资产网格空白区域");
     // One complete cell is the only drag source. Preserve legacy payload names
     // and path byte encoding: existing Scene/Inspector/drop targets consume them.
     const bool drag_supported = is_material || is_model || is_scene || is_prefab;

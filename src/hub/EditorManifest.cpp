@@ -73,10 +73,16 @@ EditorManifestLoadResult EditorManifestLoader::load(
         manifest.build_commit = json.at("BuildCommit").get<std::string>();
         manifest.minimum_hub_version =
             json.at("MinimumHubVersion").get<std::string>();
+        manifest.dotnet_runtime_version =
+            json.at("DotNetRuntimeVersion").get<std::string>();
+        manifest.script_api_version =
+            json.at("ScriptApiVersion").get<std::string>();
         if (!is_valid_semantic_version(manifest.editor_version) ||
-            !is_valid_semantic_version(manifest.minimum_hub_version))
+            !is_valid_semantic_version(manifest.minimum_hub_version) ||
+            !is_valid_semantic_version(manifest.dotnet_runtime_version) ||
+            !is_valid_semantic_version(manifest.script_api_version))
             return fail(std::move(result), EditorManifestLoadError::InvalidVersion,
-                "EditorVersion and MinimumHubVersion must use major.minor.patch");
+                "Editor, Hub, .NET Runtime, and Script API versions must use major.minor.patch");
         if (manifest.platform == EditorPlatform::Unknown)
             return fail(std::move(result), EditorManifestLoadError::InvalidPlatform,
                 "Editor Manifest Platform is unsupported");

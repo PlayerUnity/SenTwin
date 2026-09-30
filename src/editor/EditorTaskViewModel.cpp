@@ -18,6 +18,7 @@ const char* editor_task_type_name(EditorTaskType type) {
         return "Runtime Resource Cleanup";
     case EditorTaskType::EditorShutdown: return "Editor Shutdown";
     case EditorTaskType::AssetPreview: return "Asset Preview";
+    case EditorTaskType::ScriptCompilation: return "C# Script Compilation";
     }
     return "Unknown";
 }

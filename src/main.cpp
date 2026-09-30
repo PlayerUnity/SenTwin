@@ -11,6 +11,7 @@
 #include "core/RecentProjectsStore.h"
 #include "core/Utf8Path.h"
 #include "editor/EditorProjectLifecycle.h"
+#include "runtime/DotNetHost.h"
 #include "VulkanApp.h"
 
 #include <exception>
@@ -106,8 +107,22 @@ int main(int argc, char** argv) {
 #else
     const std::filesystem::path development_shader_root;
 #endif
+#ifdef NEXUS_DEVELOPMENT_DOTNET_ROOT
+    const std::filesystem::path development_dotnet_root =
+        NEXUS_DEVELOPMENT_DOTNET_ROOT;
+    const std::filesystem::path development_managed_assemblies_root =
+        NEXUS_DEVELOPMENT_MANAGED_ASSEMBLIES_DIR;
+    const std::filesystem::path development_script_compiler =
+        NEXUS_DEVELOPMENT_SCRIPT_COMPILER;
+#else
+    const std::filesystem::path development_dotnet_root;
+    const std::filesystem::path development_managed_assemblies_root;
+    const std::filesystem::path development_script_compiler;
+#endif
     const auto editor_context = nexus::core::EditorRuntimeContext::discover(
-        executable_path_absolute, development_root, development_shader_root);
+        executable_path_absolute, development_root, development_shader_root,
+        development_dotnet_root, development_managed_assemblies_root,
+        development_script_compiler);
 #ifdef NEXUS_DEVELOPMENT_ROOT
     constexpr bool development_binary = true;
 #else
@@ -123,6 +138,7 @@ int main(int argc, char** argv) {
             (installation_validation.related_path.empty() ? std::string{} :
                 "\nPath: " + nexus::core::path_to_utf8(
                     installation_validation.related_path)));
+    nexus::runtime::DotNetHost dotnet_host;
     const auto command_line =
         nexus::core::EditorCommandLine::parse_arguments(native.arguments);
     if (!command_line.success()) {
@@ -210,6 +226,7 @@ int main(int argc, char** argv) {
     }
 
     nexus::editor::EditorProjectLifecycle project_lifecycle;
+    project_lifecycle.bind_editor_dotnet_host(&dotnet_host);
     std::string lifecycle_error;
     if (development_compatibility) {
         if (!project_lifecycle.accept_development_project(
@@ -228,6 +245,17 @@ int main(int argc, char** argv) {
     }
 
     Log::init(project_context.logs_root);
+    nexus::runtime::set_native_managed_log_handler(
+        [](std::uint32_t level, std::string_view message) {
+            auto logger = Log::core();
+            if (!logger) return;
+            if (level >= NexusManagedLogLevel_Error)
+                logger->error("Script: {}", message);
+            else if (level >= NexusManagedLogLevel_Warning)
+                logger->warn("Script: {}", message);
+            else
+                logger->info("Script: {}", message);
+        });
     if (!project_lifecycle.mark_initialized(
             nexus::editor::EditorProjectInitializationStage::ProjectLog,
             &lifecycle_error)) {
@@ -280,14 +308,28 @@ int main(int argc, char** argv) {
                       << lifecycle_error << '\n';
             return 1;
         }
+        const auto dotnet_shutdown = dotnet_host.shutdown();
+        if (!dotnet_shutdown.success())
+            NEXUS_ERROR("Cannot shut down .NET Runtime: {}",
+                dotnet_shutdown.diagnostic);
         Log::shutdown();
         return 0;
     }
     catch (const std::exception& error) {
         project_lifecycle.fail(error.what());
         NEXUS_ERROR("Fatal error: {}", error.what());
-        if (project_lifecycle.begin_close())
+        if (project_lifecycle.begin_close()) {
+            project_lifecycle.begin_script_close();
+            const auto scripts = project_lifecycle.release_script_services();
+            if (!scripts.success)
+                NEXUS_ERROR("Project Script shutdown retained safe state: {}",
+                    scripts.diagnostic);
             project_lifecycle.complete_close();
+        }
+        const auto dotnet_shutdown = dotnet_host.shutdown();
+        if (!dotnet_shutdown.success())
+            NEXUS_ERROR("Cannot shut down .NET Runtime: {}",
+                dotnet_shutdown.diagnostic);
         Log::shutdown();
         return 1;
     }

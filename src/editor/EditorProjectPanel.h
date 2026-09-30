@@ -8,12 +8,15 @@
 #include "ProjectAssetInteractionController.h"
 #include "AssetGridLayout.h"
 #include "ProjectAssetEventQueue.h"
+#include "ProjectPrefabDropPolicy.h"
 #include "EditorTaskViewModel.h"
+#include "ScriptCompilationService.h"
 #include "preview/AssetPreviewTypes.h"
 #include "../assets/MaterialAsset.h"
 #include "../assets/import/ModelAssetDeletionService.h"
 #include "../assets/prefab/PrefabCreationService.h"
 #include "../core/ProjectContext.h"
+#include "../core/PlatformShell.h"
 
 #include <filesystem>
 #include <functional>
@@ -23,6 +26,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <utility>
 
 class AssetManager;
 class Scene;
@@ -51,6 +55,13 @@ public:
             nexus::editor::preview::AssetPreviewRequest)>;
     using AssetPreviewTextureResolver = std::function<std::uint64_t(
         nexus::editor::preview::AssetPreviewHandle)>;
+    struct GameObjectPrefabDropResult {
+        bool success = false;
+        std::string message;
+    };
+    using GameObjectPrefabDropHandler = std::function<
+        GameObjectPrefabDropResult(
+            const GameObjectId&, const std::filesystem::path&)>;
 
     static constexpr const char* kMaterialDragPayload = "NEXUS_MATERIAL_PATH";
     static constexpr const char* kModelDragPayload = "NEXUS_MODEL_PATH";
@@ -58,6 +69,10 @@ public:
         "NEXUS_PROJECT_ASSET_PATH";
 
     void set_asset_manager(AssetManager* asset_manager);
+    void set_game_object_prefab_drop_handler(
+        GameObjectPrefabDropHandler handler) {
+        game_object_prefab_drop_handler_ = std::move(handler);
+    }
     void set_asset_preview_bridge(
         AssetPreviewQuery query,
         AssetPreviewTextureResolver texture_resolver,
@@ -66,6 +81,16 @@ public:
         return asset_preview_ui_stats_;
     }
     void set_project_context(const nexus::core::ProjectContext& context);
+    void set_script_compilation_service(
+        nexus::editor::ScriptCompilationService* service) noexcept {
+        script_compilation_service_ = service
+            ? service : &owned_script_compilation_service_;
+    }
+    void detach_script_compilation_service_after_close(
+        bool success, std::string diagnostic = {});
+    void set_script_compilation_context(
+        const nexus::core::EditorRuntimeContext& editor_context,
+        std::uint64_t project_generation);
     bool draw();
     MaterialAsset* selected_material_asset();
     const std::filesystem::path& selected_asset_path() const;
@@ -95,6 +120,9 @@ public:
         size_t cleanup_queued,
         uint64_t cleanup_queued_bytes);
     std::optional<std::filesystem::path> take_scene_open_request();
+    std::optional<std::filesystem::path> take_input_actions_open_request() {
+        return std::exchange(pending_input_actions_open_, std::nullopt);
+    }
     bool take_scene_create_request();
     void clear_selection();
     void show_game_object_inspector() { state_.inspector_source = InspectorSelectionSource::GameObject; }
@@ -113,6 +141,14 @@ public:
     bool submit_asset_event(ProjectAssetEvent event);
     std::vector<ProjectAssetEvent> take_processed_asset_events();
     std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
+    nexus::editor::ScriptCompilationSnapshot script_compilation_snapshot() const;
+    nexus::editor::ScriptCompileJobState script_compile_state() const;
+    const std::vector<nexus::editor::ScriptCompileDiagnostic>&
+        script_compile_diagnostics() const;
+    const nexus::assets::AssetRegistry* asset_registry() const;
+    nexus::core::PlatformShellResult open_script_source(
+        const std::string& asset_uuid,
+        const std::filesystem::path& diagnostic_path = {}) const;
     void cancel_background_task(const std::string& task_id);
     void locate_asset(const std::string& asset_uuid);
     void begin_project_close();
@@ -130,12 +166,16 @@ private:
     void draw_delete_confirmation();
     void draw_rename_popup();
     void accept_material_drop(const std::filesystem::path& destination_directory);
+    void reject_game_object_prefab_drop(const char* reason);
     bool process_pending_file_operations();
     bool move_model_asset(
         const std::filesystem::path& source,
         const std::filesystem::path& destination,
         std::string* error);
     void create_material_asset();
+    void create_csharp_script_asset();
+    void create_input_action_asset();
+    void notify_refreshed_csharp_changes();
     void import_model_asset();
     void import_model_asset_from_path(const std::filesystem::path& source);
     bool poll_model_import_job();
@@ -207,6 +247,7 @@ private:
     std::array<char, 256> rename_buffer_{};
     std::vector<std::string> deleted_model_uuids_;
     std::optional<std::filesystem::path> pending_scene_open_;
+    std::optional<std::filesystem::path> pending_input_actions_open_;
     bool pending_scene_create_ = false;
     ModelImportJob model_import_job_;
     ModelDeleteJob model_delete_job_;
@@ -217,6 +258,10 @@ private:
     std::string last_import_status_;
     ProjectDirectoryCache directory_cache_;
     ProjectAssetEventQueue asset_event_queue_;
+    nexus::editor::ScriptCompilationService owned_script_compilation_service_;
+    nexus::editor::ScriptCompilationService* script_compilation_service_ =
+        &owned_script_compilation_service_;
+    std::optional<nexus::editor::EditorTaskViewModel> closing_script_task_;
     std::vector<ProjectAssetEvent> processed_asset_events_;
     std::map<std::string, nexus::assets::ModelSourceMeta>
         pending_import_commits_;
@@ -226,6 +271,8 @@ private:
         pending_prefab_creation_commits_;
     std::vector<nexus::assets::PrefabCreationResult>
         completed_prefab_creations_;
+    GameObjectPrefabDropHandler game_object_prefab_drop_handler_;
+    int game_object_prefab_drop_frame_ = -1;
     ModelDeleteUiState delete_ui_state_ = ModelDeleteUiState::Idle;
     std::filesystem::path delete_ui_source_;
     std::string delete_ui_source_uuid_;
@@ -242,6 +289,7 @@ private:
     AssetPreviewQuery asset_preview_query_;
     AssetPreviewQuery asset_preview_cached_query_;
     AssetPreviewTextureResolver asset_preview_texture_resolver_;
+    nexus::core::PlatformShell platform_shell_;
     std::uint64_t preview_project_lifecycle_token_ = 0;
     std::uint64_t preview_frame_ = 0;
     AssetPreviewUiStats asset_preview_ui_stats_{};

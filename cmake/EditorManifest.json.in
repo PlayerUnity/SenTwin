@@ -1,17 +1,22 @@
 {
   "FormatVersion": 1,
-  "EditorId": "nexus-editor-@PROJECT_VERSION@-windows-x64",
+  "EditorId": "nexus-editor-@PROJECT_VERSION@-@NEXUS_PACKAGE_PLATFORM@-@NEXUS_PACKAGE_ARCHITECTURE@",
   "EditorVersion": "@PROJECT_VERSION@",
-  "Platform": "windows",
-  "Architecture": "x64",
-  "Executable": "NexusEditor.exe",
+  "Platform": "@NEXUS_PACKAGE_PLATFORM@",
+  "Architecture": "@NEXUS_PACKAGE_ARCHITECTURE@",
+  "Executable": "NexusEditor@CMAKE_EXECUTABLE_SUFFIX@",
   "BuildType": "$<CONFIG>",
   "BuildCommit": "@NEXUS_BUILD_COMMIT@",
   "MinimumHubVersion": "@PROJECT_VERSION@",
+  "DotNetRuntimeVersion": "@NEXUS_DOTNET_RUNTIME_VERSION@",
+  "ScriptApiVersion": "@NEXUS_SCRIPT_API_VERSION@",
   "RequiredDirectories": [
     "assets/editor",
     "shaders",
-    "Templates"
+    "Templates",
+    "Runtime/dotnet",
+    "Managed",
+    "Tools/Nexus.ScriptCompiler"
   ],
   "IntegrityMarker": ".nexus-editor-complete"
 }

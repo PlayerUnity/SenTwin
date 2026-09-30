@@ -34,6 +34,7 @@ public:
     void draw(
         const LocateAssetCallback& locate_asset,
         const LocateObjectCallback& locate_object);
+    bool error_pause_enabled() const noexcept { return error_pause_; }
 
 private:
     EditorConsoleModel model_;

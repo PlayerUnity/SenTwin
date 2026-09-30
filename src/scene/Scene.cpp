@@ -88,6 +88,10 @@ nlohmann::json behavior_property_to_json(
             result["value"] = nlohmann::json::array({value.x, value.y});
         } else if constexpr (std::is_same_v<T, glm::vec3>) {
             result["value_type"] = "vec3"; result["value"] = vec3_to_json(value);
+        } else if constexpr (std::is_same_v<T, glm::vec4>) {
+            result["value_type"] = "vec4";
+            result["value"] = nlohmann::json::array(
+                {value.x, value.y, value.z, value.w});
         } else if constexpr (std::is_same_v<T, std::string>) {
             result["value_type"] = "string"; result["value"] = value;
         } else if constexpr (std::is_same_v<T, GameObjectId>) {
@@ -117,6 +121,9 @@ behavior_property_from_json(const nlohmann::json& source) {
         result.value = glm::vec2(value[0].get<float>(), value[1].get<float>());
     else if (type == "vec3" && value.is_array() && value.size() == 3)
         result.value = json_to_vec3(value, {});
+    else if (type == "vec4" && value.is_array() && value.size() == 4)
+        result.value = glm::vec4(value[0].get<float>(), value[1].get<float>(),
+            value[2].get<float>(), value[3].get<float>());
     else if (type == "string" && value.is_string()) result.value = value.get<std::string>();
     else if (type == "game_object_id" && value.is_string())
         result.value = GameObjectId::from_string(value.get<std::string>());
@@ -1325,6 +1332,21 @@ bool Scene::game_object_active_in_hierarchy(
 const std::vector<std::unique_ptr<GameObject>>&
 Scene::game_objects() const {
     return game_objects_.objects();
+}
+
+std::size_t Scene::mark_script_asset_missing(
+    const std::string& script_asset_uuid, std::string diagnostic) {
+    if (script_asset_uuid.empty()) return 0;
+    std::size_t affected = 0;
+    for (const auto& object : game_objects_.objects()) {
+        auto* script = object->component<nexus::scene::ScriptComponent>();
+        if (!script || script->script_asset_uuid() != script_asset_uuid)
+            continue;
+        script->set_runtime_status(
+            nexus::scene::ScriptRuntimeState::Missing, diagnostic);
+        ++affected;
+    }
+    return affected;
 }
 
 const SceneRenderData& Scene::extract_render_data() const {

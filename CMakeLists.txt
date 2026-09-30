@@ -14,6 +14,177 @@ include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 include(CTest)
 
+# Managed projects are intentionally isolated from the native default build.
+# Build them explicitly with --target NexusManaged; dotnet/MSBuild then performs
+# project-level incremental evaluation, so native source edits do not rebuild C#.
+set(NEXUS_MANAGED_SOLUTION
+    "${CMAKE_CURRENT_SOURCE_DIR}/managed/Nexus.Managed.slnx")
+set(NEXUS_MANAGED_TEST_PROJECT
+    "${CMAKE_CURRENT_SOURCE_DIR}/managed/Nexus.ScriptTests/Nexus.ScriptTests.csproj")
+find_program(NEXUS_DOTNET_EXECUTABLE NAMES dotnet)
+if(NEXUS_DOTNET_EXECUTABLE)
+    get_filename_component(NEXUS_DEVELOPMENT_DOTNET_ROOT
+        "${NEXUS_DOTNET_EXECUTABLE}" DIRECTORY)
+    file(TO_CMAKE_PATH "${NEXUS_DEVELOPMENT_DOTNET_ROOT}"
+        NEXUS_DEVELOPMENT_DOTNET_ROOT)
+endif()
+
+if(WIN32)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
+        set(NEXUS_DOTNET_HOST_RID "win-arm64")
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(NEXUS_DOTNET_HOST_RID "win-x64")
+    else()
+        set(NEXUS_DOTNET_HOST_RID "win-x86")
+    endif()
+    set(NEXUS_HOSTFXR_FILENAME "hostfxr.dll")
+    # Use the DLL import library. The static libnethost archive is built with
+    # the release CRT and is therefore not ABI-compatible with MSVC Debug.
+    set(NEXUS_NETHOST_LIBRARY_FILENAME "nethost.lib")
+    set(NEXUS_NETHOST_RUNTIME_FILENAME "nethost.dll")
+elseif(APPLE)
+    set(NEXUS_DOTNET_HOST_RID "osx-x64")
+    set(NEXUS_HOSTFXR_FILENAME "libhostfxr.dylib")
+    set(NEXUS_NETHOST_LIBRARY_FILENAME "libnethost.a")
+else()
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
+        set(NEXUS_DOTNET_HOST_RID "linux-arm64")
+    else()
+        set(NEXUS_DOTNET_HOST_RID "linux-x64")
+    endif()
+    set(NEXUS_HOSTFXR_FILENAME "libhostfxr.so")
+    set(NEXUS_NETHOST_LIBRARY_FILENAME "libnethost.a")
+endif()
+
+if(NEXUS_DOTNET_EXECUTABLE)
+    file(GLOB NEXUS_DOTNET_HOST_PACKS LIST_DIRECTORIES true
+        "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/packs/Microsoft.NETCore.App.Host.${NEXUS_DOTNET_HOST_RID}/*")
+    list(SORT NEXUS_DOTNET_HOST_PACKS COMPARE NATURAL ORDER DESCENDING)
+    foreach(NEXUS_DOTNET_HOST_PACK IN LISTS NEXUS_DOTNET_HOST_PACKS)
+        set(NEXUS_DOTNET_HOST_NATIVE_DIR
+            "${NEXUS_DOTNET_HOST_PACK}/runtimes/${NEXUS_DOTNET_HOST_RID}/native")
+        if(EXISTS "${NEXUS_DOTNET_HOST_NATIVE_DIR}/nethost.h" AND
+           EXISTS "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_LIBRARY_FILENAME}")
+            break()
+        endif()
+        unset(NEXUS_DOTNET_HOST_NATIVE_DIR)
+    endforeach()
+    file(GLOB NEXUS_DEVELOPMENT_HOSTFXR_CANDIDATES
+        "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/host/fxr/*/${NEXUS_HOSTFXR_FILENAME}")
+    list(SORT NEXUS_DEVELOPMENT_HOSTFXR_CANDIDATES
+        COMPARE NATURAL ORDER DESCENDING)
+endif()
+
+if(NOT NEXUS_DOTNET_HOST_NATIVE_DIR OR
+   NOT NEXUS_DEVELOPMENT_HOSTFXR_CANDIDATES)
+    message(FATAL_ERROR
+        ".NET 10 Hosting Pack with nethost and hostfxr is required to build Nexus DotNetHost")
+endif()
+list(GET NEXUS_DEVELOPMENT_HOSTFXR_CANDIDATES 0
+    NEXUS_DEVELOPMENT_HOSTFXR_PATH)
+
+set(NEXUS_SCRIPT_API_VERSION "1.0.0" CACHE STRING
+    "Public Nexus.ScriptCore API version recorded in EditorManifest")
+set(NEXUS_DOTNET_RUNTIME_VERSION "" CACHE STRING
+    "Private Microsoft.NETCore.App 10 runtime version packaged with NexusEditor")
+if(NOT NEXUS_DOTNET_RUNTIME_VERSION)
+    file(GLOB NEXUS_DOTNET_10_RUNTIME_CANDIDATES LIST_DIRECTORIES true
+        "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/shared/Microsoft.NETCore.App/10.*")
+    list(SORT NEXUS_DOTNET_10_RUNTIME_CANDIDATES
+        COMPARE NATURAL ORDER DESCENDING)
+    if(NOT NEXUS_DOTNET_10_RUNTIME_CANDIDATES)
+        message(FATAL_ERROR
+            ".NET 10 Microsoft.NETCore.App runtime is required to package NexusEditor")
+    endif()
+    list(GET NEXUS_DOTNET_10_RUNTIME_CANDIDATES 0
+        NEXUS_DOTNET_RUNTIME_SOURCE_DIR)
+    get_filename_component(NEXUS_DOTNET_RUNTIME_VERSION
+        "${NEXUS_DOTNET_RUNTIME_SOURCE_DIR}" NAME)
+else()
+    set(NEXUS_DOTNET_RUNTIME_SOURCE_DIR
+        "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/shared/Microsoft.NETCore.App/${NEXUS_DOTNET_RUNTIME_VERSION}")
+endif()
+set(NEXUS_DOTNET_HOSTFXR_SOURCE_DIR
+    "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/host/fxr/${NEXUS_DOTNET_RUNTIME_VERSION}")
+if(NOT EXISTS "${NEXUS_DOTNET_RUNTIME_SOURCE_DIR}" OR
+   NOT EXISTS "${NEXUS_DOTNET_HOSTFXR_SOURCE_DIR}/${NEXUS_HOSTFXR_FILENAME}")
+    message(FATAL_ERROR
+        "Private .NET runtime ${NEXUS_DOTNET_RUNTIME_VERSION} must contain matching Microsoft.NETCore.App and hostfxr")
+endif()
+
+file(GLOB_RECURSE NEXUS_MANAGED_INPUTS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/managed/*.cs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/managed/*.csproj"
+    "${CMAKE_CURRENT_SOURCE_DIR}/managed/*.props"
+    "${CMAKE_CURRENT_SOURCE_DIR}/managed/*.slnx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/Nexus.ScriptCompiler/*.cs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/Nexus.ScriptCompiler/*.csproj")
+
+if(NEXUS_DOTNET_EXECUTABLE)
+    add_custom_target(NexusManaged
+        COMMAND "${NEXUS_DOTNET_EXECUTABLE}" build
+            "${NEXUS_MANAGED_SOLUTION}"
+            --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Debug>"
+            --nologo
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        SOURCES ${NEXUS_MANAGED_INPUTS}
+        COMMENT "Building Nexus managed projects (incremental)"
+        VERBATIM)
+
+    add_custom_target(NexusManagedTests
+        COMMAND "${NEXUS_DOTNET_EXECUTABLE}" run
+            --project "${NEXUS_MANAGED_TEST_PROJECT}"
+            --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Debug>"
+            --no-build
+            --nologo
+        DEPENDS NexusManaged
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Running Nexus managed tests"
+        VERBATIM)
+
+    # This staging target is intentionally not part of the default native build.
+    # It is invoked by the formal Editor package target, and dotnet publish keeps
+    # its own project-level incremental state between package builds.
+    set(NEXUS_MANAGED_PACKAGE_ROOT
+        "${CMAKE_CURRENT_BINARY_DIR}/managed-package/$<CONFIG>")
+    add_custom_target(NexusManagedDistribution
+        COMMAND "${CMAKE_COMMAND}" -E make_directory
+            "${NEXUS_MANAGED_PACKAGE_ROOT}/Managed"
+            "${NEXUS_MANAGED_PACKAGE_ROOT}/Tools/Nexus.ScriptCompiler"
+        COMMAND "${NEXUS_DOTNET_EXECUTABLE}" publish
+            "${CMAKE_CURRENT_SOURCE_DIR}/managed/Nexus.ScriptHost/Nexus.ScriptHost.csproj"
+            --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>"
+            --no-self-contained
+            --output "${NEXUS_MANAGED_PACKAGE_ROOT}/Managed"
+            --nologo
+        COMMAND "${NEXUS_DOTNET_EXECUTABLE}" publish
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.csproj"
+            --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>"
+            --no-self-contained
+            --output "${NEXUS_MANAGED_PACKAGE_ROOT}/Tools/Nexus.ScriptCompiler"
+            --nologo
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        SOURCES ${NEXUS_MANAGED_INPUTS}
+        COMMENT "Staging managed Editor distribution (incremental)"
+        VERBATIM)
+
+    if(BUILD_TESTING)
+        add_test(NAME NexusManagedTests
+            COMMAND "${NEXUS_DOTNET_EXECUTABLE}" run
+                --project "${NEXUS_MANAGED_TEST_PROJECT}"
+                --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Debug>"
+                --nologo)
+        set_tests_properties(NexusManagedTests PROPERTIES LABELS Managed)
+    endif()
+else()
+    add_custom_target(NexusManaged
+        COMMAND "${CMAKE_COMMAND}" -E echo
+            "dotnet was not found; install the .NET 10 SDK to build NexusManaged"
+        COMMAND "${CMAKE_COMMAND}" -E false
+        VERBATIM)
+    add_custom_target(NexusManagedDistribution DEPENDS NexusManaged)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -22,6 +193,24 @@ if(MSVC)
     # target's program database to avoid intermittent C1041 failures.
     add_compile_options(/utf-8 /FS)
 endif()
+
+add_library(NexusDotNetHost STATIC
+    src/runtime/DotNetHost.h
+    src/runtime/DotNetHost.cpp
+    src/runtime/NativeManagedBridge.h
+    src/runtime/NativeManagedBridge.cpp
+    src/input/InputActionSnapshot.cpp
+    src/input/InputActionRuntime.cpp
+    src/input/InputDeviceState.cpp)
+target_include_directories(NexusDotNetHost
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    PRIVATE "${NEXUS_DOTNET_HOST_NATIVE_DIR}")
+if(NOT WIN32)
+    target_compile_definitions(NexusDotNetHost PRIVATE NETHOST_USE_AS_STATIC)
+endif()
+target_link_libraries(NexusDotNetHost PRIVATE
+    "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_LIBRARY_FILENAME}"
+    ${CMAKE_DL_LIBS})
 
 find_package(Vulkan REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
@@ -36,6 +225,11 @@ find_package(meshoptimizer CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenGL REQUIRED)
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED)
+
+# The managed host adapter translates callback-scoped RuntimeBehavior values
+# and transform mutations, but remains renderer/Vulkan independent.
+target_link_libraries(NexusDotNetHost PRIVATE
+    glm::glm nlohmann_json::nlohmann_json)
 
 find_program(GLSLANG_VALIDATOR
     NAMES glslangValidator
@@ -119,6 +313,8 @@ set(NEXUS_CORE_SOURCES
 )
 
 set(NEXUS_EDITOR_SOURCES
+    src/core/PlatformShell.h
+    src/core/PlatformShell.cpp
     src/editor/preview/AssetPreviewTypes.h
     src/editor/preview/IAssetPreviewProvider.h
     src/editor/preview/AssetPreviewRegistry.h
@@ -141,6 +337,8 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/preview/ModelPreviewProvider.cpp
     src/editor/EditorProjectLifecycle.h
     src/editor/EditorProjectLifecycle.cpp
+    src/editor/EditorProjectScriptServices.h
+    src/editor/EditorProjectScriptServices.cpp
     src/editor/EditorSelection.h
     src/editor/EditorSelection.cpp
     src/editor/EditorCamera.h
@@ -154,10 +352,18 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/PrefabSourceLinkService.h
     src/editor/PrefabSourceLinkService.cpp
     src/editor/HierarchyPrefabSavePolicy.h
+    src/editor/ProjectPrefabDropPolicy.h
     src/editor/ModelImportJob.h
     src/editor/ModelImportJob.cpp
     src/editor/ModelDeleteJob.h
     src/editor/ModelDeleteJob.cpp
+    src/editor/ScriptCompileJob.h
+    src/editor/ScriptCompileJob.cpp
+    src/editor/ScriptCompilationQuery.h
+    src/editor/ScriptCompilationService.h
+    src/editor/ScriptCompilationService.cpp
+    src/editor/ScriptInspectorModel.h
+    src/editor/ScriptInspectorModel.cpp
     src/editor/EditorLayer.h
     src/editor/EditorLayer.cpp
     src/editor/EditorInspectorModel.h
@@ -181,6 +387,7 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorPlaySessionSnapshot.h
     src/runtime/RuntimeBehavior.h
     src/runtime/RuntimeBehavior.cpp
+    src/runtime/ScriptDiagnostic.h
     src/runtime/RuntimeBehaviorRegistry.h
     src/runtime/RuntimeBehaviorRegistry.cpp
     src/runtime/RuntimeBehaviorWorld.h
@@ -191,6 +398,8 @@ set(NEXUS_EDITOR_SOURCES
     src/runtime/ValidationBehaviors.cpp
     src/runtime/ScriptRuntime.h
     src/runtime/ScriptRuntime.cpp
+    src/runtime/CSharpScriptRuntime.h
+    src/runtime/CSharpScriptRuntime.cpp
     src/scene/ScriptComponent.h
     src/scene/ScriptComponent.cpp
     src/scene/SceneRestoreTransaction.h
@@ -247,7 +456,30 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/ProjectDirectoryCache.cpp
     src/editor/ProjectAssetEventQueue.h
     src/editor/ProjectAssetEventQueue.cpp
+    src/editor/InputActionAssetCreationService.h
+    src/editor/InputActionAssetCreationService.cpp
+    src/editor/InputActionsEditorModel.h
+    src/editor/InputActionsEditorModel.cpp
 )
+
+set(NEXUS_INPUT_SOURCES
+    src/input/InputTypes.h
+    src/input/InputDeviceState.h
+    src/input/InputDeviceState.cpp
+    src/input/PlatformInputBackend.h
+    src/input/InputRouter.h
+    src/input/InputRouter.cpp
+    src/input/InputActionDefinition.h
+    src/input/InputActionRuntime.h
+    src/input/InputActionRuntime.cpp
+    src/input/InputActionSnapshot.h
+    src/input/InputActionSnapshot.cpp
+    src/input/InputSystem.h
+    src/input/InputSystem.cpp
+    src/input/GlfwInputKeyMap.h
+    src/input/GlfwInputKeyMap.cpp
+    src/input/GLFWPlatformInputBackend.h
+    src/input/GLFWPlatformInputBackend.cpp)
 
 set(NEXUS_ASSET_SOURCES
     src/assets/AssetHandle.h
@@ -271,6 +503,8 @@ set(NEXUS_ASSET_SOURCES
     src/assets/registry/AssetRegistryScanner.cpp
     src/assets/prefab/PrefabAssetIdentity.h
     src/assets/prefab/PrefabAssetIdentity.cpp
+    src/assets/input/InputActionAssetIdentity.h
+    src/assets/input/InputActionAssetIdentity.cpp
     src/assets/registry/AssetRegistryDiff.h
     src/assets/registry/AssetRegistryDiff.cpp
     src/assets/registry/ArtifactRegistryScanner.h
@@ -307,6 +541,13 @@ set(NEXUS_ASSET_SOURCES
     src/assets/MaterialAsset.h
     src/assets/MaterialAssetSerializer.h
     src/assets/MaterialAssetSerializer.cpp
+)
+
+set(NEXUS_INPUT_ASSET_SOURCES
+    src/assets/input/InputActionAssetSerializer.h
+    src/assets/input/InputActionAssetSerializer.cpp
+    src/assets/input/InputActionAssetLoadService.h
+    src/assets/input/InputActionAssetLoadService.cpp
 )
 
 set(NEXUS_SCENE_SOURCES
@@ -518,6 +759,8 @@ add_executable(NexusEditor
     src/main.cpp
     ${NEXUS_CORE_SOURCES}
     ${NEXUS_EDITOR_SOURCES}
+    ${NEXUS_INPUT_SOURCES}
+    ${NEXUS_INPUT_ASSET_SOURCES}
     ${NEXUS_ASSET_SOURCES}
     ${NEXUS_SCENE_SOURCES}
     ${NEXUS_VULKAN_SOURCES}
@@ -631,6 +874,7 @@ set_property(TARGET NexusHub PROPERTY WIN32_EXECUTABLE TRUE)
 
 target_link_libraries(NexusEditor
     PRIVATE
+        NexusDotNetHost
         Vulkan::Vulkan
         glfw
         glm::glm
@@ -651,6 +895,9 @@ target_compile_definitions(NexusEditor
     PRIVATE
         $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
         $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_DOTNET_ROOT="${NEXUS_DEVELOPMENT_DOTNET_ROOT}">
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_MANAGED_ASSEMBLIES_DIR="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptHost/bin/$<CONFIG>/net10.0">
+        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_SCRIPT_COMPILER="${CMAKE_SOURCE_DIR}/tools/Nexus.ScriptCompiler/bin/$<CONFIG>/net10.0/Nexus.ScriptCompiler.exe">
         $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_PROJECT_FALLBACK=1>
 )
 
@@ -658,6 +905,14 @@ set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     PROPERTY VS_STARTUP_PROJECT NexusEditor)
 set_property(TARGET NexusEditor
     PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+if(WIN32)
+    add_custom_command(TARGET NexusEditor POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
+            "$<TARGET_FILE_DIR:NexusEditor>"
+        COMMENT "Deploying nethost next to NexusEditor"
+        VERBATIM)
+endif()
 
 # Portable Windows distribution. The installed editor resolves all writable
 # and read-only runtime paths relative to NexusEditor.exe.
@@ -677,6 +932,21 @@ install(CODE [[
 ]])
 
 if(WIN32)
+    set(NEXUS_PACKAGE_PLATFORM "windows")
+    if(NEXUS_DOTNET_HOST_RID STREQUAL "win-arm64")
+        set(NEXUS_PACKAGE_ARCHITECTURE "arm64")
+    elseif(NEXUS_DOTNET_HOST_RID STREQUAL "win-x86")
+        set(NEXUS_PACKAGE_ARCHITECTURE "x86")
+    else()
+        set(NEXUS_PACKAGE_ARCHITECTURE "x64")
+    endif()
+    set(NEXUS_DOTNET_EXECUTABLE_FILENAME "dotnet.exe")
+    set(NEXUS_CORECLR_FILENAME "coreclr.dll")
+    set(NEXUS_HOSTPOLICY_FILENAME "hostpolicy.dll")
+    install(FILES
+        "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
+        DESTINATION "Editors/${PROJECT_VERSION}"
+        COMPONENT Editor)
     install(TARGETS NexusHub
         RUNTIME_DEPENDENCIES
             PRE_EXCLUDE_REGEXES
@@ -698,11 +968,53 @@ if(WIN32)
         COMPONENT Editor
     )
 else()
+    if(APPLE)
+        set(NEXUS_PACKAGE_PLATFORM "macos")
+    else()
+        set(NEXUS_PACKAGE_PLATFORM "linux")
+    endif()
+    if(NEXUS_DOTNET_HOST_RID MATCHES "arm64$")
+        set(NEXUS_PACKAGE_ARCHITECTURE "arm64")
+    else()
+        set(NEXUS_PACKAGE_ARCHITECTURE "x64")
+    endif()
+    set(NEXUS_DOTNET_EXECUTABLE_FILENAME "dotnet")
+    set(NEXUS_CORECLR_FILENAME "libcoreclr.so")
+    set(NEXUS_HOSTPOLICY_FILENAME "libhostpolicy.so")
     install(TARGETS NexusHub RUNTIME DESTINATION Hub COMPONENT Hub)
     install(TARGETS NexusEditor
         RUNTIME DESTINATION "Editors/${PROJECT_VERSION}"
         COMPONENT Editor)
 endif()
+
+# The Editor component owns its private CoreCLR and managed toolchain. The Hub
+# component deliberately has no install rule for Runtime, Managed, or scripts.
+install(FILES
+    "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/${NEXUS_DOTNET_EXECUTABLE_FILENAME}"
+    DESTINATION "Editors/${PROJECT_VERSION}/Runtime/dotnet"
+    COMPONENT Editor)
+install(DIRECTORY "${NEXUS_DOTNET_HOSTFXR_SOURCE_DIR}/"
+    DESTINATION "Editors/${PROJECT_VERSION}/Runtime/dotnet/host/fxr/${NEXUS_DOTNET_RUNTIME_VERSION}"
+    COMPONENT Editor)
+install(DIRECTORY "${NEXUS_DOTNET_RUNTIME_SOURCE_DIR}/"
+    DESTINATION "Editors/${PROJECT_VERSION}/Runtime/dotnet/shared/Microsoft.NETCore.App/${NEXUS_DOTNET_RUNTIME_VERSION}"
+    COMPONENT Editor)
+install(FILES
+    "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
+    DESTINATION "Editors/${PROJECT_VERSION}/Licenses/Managed"
+    RENAME "dotnet-LICENSE.txt"
+    COMPONENT Editor)
+install(FILES
+    "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
+    DESTINATION "Editors/${PROJECT_VERSION}/Licenses/Managed"
+    RENAME "dotnet-ThirdPartyNotices.txt"
+    COMPONENT Editor)
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/managed-package/$<CONFIG>/Managed/"
+    DESTINATION "Editors/${PROJECT_VERSION}/Managed"
+    COMPONENT Editor)
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/managed-package/$<CONFIG>/Tools/Nexus.ScriptCompiler/"
+    DESTINATION "Editors/${PROJECT_VERSION}/Tools/Nexus.ScriptCompiler"
+    COMPONENT Editor)
 install(DIRECTORY "${SHADER_BINARY_DIR}/"
     DESTINATION "Editors/${PROJECT_VERSION}/shaders"
     COMPONENT Editor
@@ -738,9 +1050,16 @@ file(GENERATE
     INPUT "${CMAKE_CURRENT_BINARY_DIR}/EditorManifest.generated.json")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/.nexus-editor-complete"
     "NexusEditor ${PROJECT_VERSION} installation complete\n")
+configure_file(
+    "${CMAKE_SOURCE_DIR}/cmake/ManagedLicenses.json.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/ManagedLicenses.json"
+    @ONLY)
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/EditorManifest.json"
     "${CMAKE_CURRENT_BINARY_DIR}/.nexus-editor-complete"
+    DESTINATION "Editors/${PROJECT_VERSION}"
+    COMPONENT Editor)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/ManagedLicenses.json"
     DESTINATION "Editors/${PROJECT_VERSION}"
     COMPONENT Editor)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/fonts/"
@@ -785,9 +1104,9 @@ set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
 set(CPACK_COMPONENTS_GROUPING IGNORE)
 set(CPACK_COMPONENTS_ALL Hub Editor)
 set(CPACK_ARCHIVE_HUB_FILE_NAME
-    "NexusHub-${CPACK_PACKAGE_VERSION}-windows-x64")
+    "NexusHub-${CPACK_PACKAGE_VERSION}-${NEXUS_PACKAGE_PLATFORM}-${NEXUS_PACKAGE_ARCHITECTURE}")
 set(CPACK_ARCHIVE_EDITOR_FILE_NAME
-    "NexusEditor-${CPACK_PACKAGE_VERSION}-windows-x64")
+    "NexusEditor-${CPACK_PACKAGE_VERSION}-${NEXUS_PACKAGE_PLATFORM}-${NEXUS_PACKAGE_ARCHITECTURE}")
 include(CPack)
 
 configure_file(
@@ -797,11 +1116,61 @@ configure_file(
 add_custom_target(NexusEditorDistributionPackage
     COMMAND "${CMAKE_COMMAND}" -DNEXUS_CONFIG=$<CONFIG>
         -P "${CMAKE_CURRENT_BINARY_DIR}/BuildEditorDistribution.cmake"
-    DEPENDS NexusEditor CompileShaders
+    DEPENDS NexusEditor CompileShaders NexusManagedDistribution
     COMMENT "Building validated Nexus Editor distribution ZIP"
     VERBATIM)
 
 if(BUILD_TESTING)
+    add_executable(NexusInputFoundationTests
+        tests/input/InputFoundationTests.cpp
+        ${NEXUS_INPUT_SOURCES})
+    target_include_directories(NexusInputFoundationTests PRIVATE src)
+    target_link_libraries(NexusInputFoundationTests PRIVATE glfw)
+    add_test(NAME NexusInputFoundationTests COMMAND NexusInputFoundationTests)
+    set_tests_properties(NexusInputFoundationTests PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(NexusInputActionTests
+        tests/input/InputActionTests.cpp
+        ${NEXUS_INPUT_SOURCES})
+    target_include_directories(NexusInputActionTests PRIVATE src)
+    target_link_libraries(NexusInputActionTests PRIVATE glfw)
+    add_test(NAME NexusInputActionTests COMMAND NexusInputActionTests)
+
+    add_executable(NexusInputActionAssetTests
+        tests/input/InputActionAssetTests.cpp
+        src/core/ProjectContext.cpp
+        src/assets/AssetUuid.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/registry/AssetRegistry.cpp
+        src/assets/registry/AssetRegistryScanner.cpp
+        src/assets/prefab/PrefabAssetIdentity.cpp
+        src/assets/input/InputActionAssetIdentity.cpp
+        src/assets/MaterialAssetSerializer.cpp
+        src/assets/input/InputActionAssetSerializer.cpp
+        src/assets/input/InputActionAssetLoadService.cpp
+        src/input/InputDeviceState.cpp
+        src/input/InputActionRuntime.cpp
+        src/editor/ProjectAssetEventQueue.cpp
+        src/editor/InputActionAssetCreationService.cpp)
+    target_include_directories(NexusInputActionAssetTests PRIVATE src)
+    target_link_libraries(NexusInputActionAssetTests PRIVATE
+        nlohmann_json::nlohmann_json glm::glm)
+    add_test(NAME NexusInputActionAssetTests COMMAND NexusInputActionAssetTests)
+
+    add_executable(NexusInputActionsEditorModelTests
+        tests/editor/InputActionsEditorModelTests.cpp
+        src/core/ProjectContext.cpp
+        src/assets/AssetUuid.cpp
+        src/assets/input/InputActionAssetSerializer.cpp
+        src/input/InputDeviceState.cpp
+        src/input/InputActionRuntime.cpp
+        src/editor/InputActionsEditorModel.cpp)
+    target_include_directories(NexusInputActionsEditorModelTests PRIVATE src)
+    target_link_libraries(NexusInputActionsEditorModelTests PRIVATE
+        nlohmann_json::nlohmann_json glm::glm)
+    add_test(NAME NexusInputActionsEditorModelTests
+        COMMAND NexusInputActionsEditorModelTests)
+
     add_test(NAME NexusEditorStartupBindingOrderTests
         COMMAND ${CMAKE_COMMAND} -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
             -P ${CMAKE_SOURCE_DIR}/tests/editor/VerifyEditorStartupBindingOrder.cmake)
@@ -1126,6 +1495,53 @@ if(BUILD_TESTING)
         src/core/EditorRuntimeContext.cpp
         src/core/ProjectContext.cpp)
     add_test(NAME NexusRuntimeContextTests COMMAND NexusRuntimeContextTests)
+
+    add_executable(NexusPlatformShellTests
+        tests/core/PlatformShellTests.cpp
+        src/core/PlatformShell.cpp)
+    if(WIN32)
+        target_link_libraries(NexusPlatformShellTests PRIVATE shell32)
+    endif()
+    add_test(NAME NexusPlatformShellTests COMMAND NexusPlatformShellTests)
+
+    add_executable(NexusDotNetHostTests
+        tests/runtime/DotNetHostTests.cpp)
+    target_link_libraries(NexusDotNetHostTests PRIVATE NexusDotNetHost)
+    if(WIN32)
+        add_custom_command(TARGET NexusDotNetHostTests POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
+                "$<TARGET_FILE_DIR:NexusDotNetHostTests>"
+            COMMENT "Deploying nethost next to NexusDotNetHostTests"
+            VERBATIM)
+    endif()
+    target_compile_definitions(NexusDotNetHostTests PRIVATE
+        NEXUS_TEST_EDITOR_EXECUTABLE="$<TARGET_FILE:NexusEditor>"
+        NEXUS_TEST_DOTNET_ROOT="${NEXUS_DEVELOPMENT_DOTNET_ROOT}"
+        NEXUS_TEST_HOSTFXR_PATH="${NEXUS_DEVELOPMENT_HOSTFXR_PATH}"
+        NEXUS_TEST_MANAGED_ROOT="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptHost/bin/$<CONFIG>/net10.0"
+        NEXUS_TEST_SCRIPT_ASSEMBLY="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptTests/bin/$<CONFIG>/net10.0/Nexus.ScriptTests.dll")
+    target_link_libraries(NexusDotNetHostTests PRIVATE glm::glm)
+    add_test(NAME NexusManagedRuntimeFixture
+        COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
+            --config "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Debug>"
+            --target NexusManaged)
+    set_tests_properties(NexusManagedRuntimeFixture PROPERTIES
+        FIXTURES_SETUP NexusManagedRuntime)
+    add_test(NAME NexusDotNetHostTests COMMAND NexusDotNetHostTests)
+    set_tests_properties(NexusDotNetHostTests PROPERTIES
+        FIXTURES_REQUIRED NexusManagedRuntime)
+    add_test(NAME NexusDotNetHostAbiMismatchTests
+        COMMAND NexusDotNetHostTests --abi-mismatch)
+    set_tests_properties(NexusDotNetHostAbiMismatchTests PROPERTIES
+        FIXTURES_REQUIRED NexusManagedRuntime)
+
+    add_executable(NexusNativeManagedBridgeAbiTests
+        tests/runtime/NativeManagedBridgeAbiTests.cpp)
+    target_link_libraries(NexusNativeManagedBridgeAbiTests
+        PRIVATE NexusDotNetHost)
+    add_test(NAME NexusNativeManagedBridgeAbiTests
+        COMMAND NexusNativeManagedBridgeAbiTests)
 
     add_executable(NexusProjectLoaderTests
         tests/core/ProjectLoaderTests.cpp
@@ -1640,6 +2056,7 @@ if(BUILD_TESTING)
         src/assets/registry/AssetRegistry.cpp
         src/assets/registry/AssetRegistryScanner.cpp
         src/assets/prefab/PrefabAssetIdentity.cpp
+        src/assets/input/InputActionAssetIdentity.cpp
         src/assets/registry/AssetRegistryDiff.cpp
         src/assets/registry/ArtifactRegistryScanner.cpp
         src/assets/artifact/ArtifactHeader.cpp
@@ -1918,6 +2335,34 @@ if(BUILD_TESTING)
         NAME NexusProjectAssetEventQueueTests
         COMMAND NexusProjectAssetEventQueueTests)
 
+    add_executable(NexusScriptCompilationServiceTests
+        tests/editor/ScriptCompilationServiceTests.cpp
+        src/editor/ScriptCompileJob.cpp
+        src/editor/ScriptCompilationService.cpp
+        src/editor/EditorTaskViewModel.cpp
+        src/assets/registry/AssetRegistry.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/core/Log.cpp)
+    target_include_directories(NexusScriptCompilationServiceTests PRIVATE src)
+    target_link_libraries(NexusScriptCompilationServiceTests PRIVATE
+        nlohmann_json::nlohmann_json spdlog::spdlog Threads::Threads)
+    add_test(NAME NexusScriptCompilationServiceTests
+        COMMAND NexusScriptCompilationServiceTests)
+
+    add_executable(NexusScriptCompileJobIntegrationTests
+        tests/editor/ScriptCompileJobIntegrationTests.cpp
+        src/editor/ScriptCompileJob.cpp)
+    target_include_directories(NexusScriptCompileJobIntegrationTests PRIVATE src)
+    target_link_libraries(NexusScriptCompileJobIntegrationTests PRIVATE
+        nlohmann_json::nlohmann_json Threads::Threads)
+    target_compile_definitions(NexusScriptCompileJobIntegrationTests PRIVATE
+        NEXUS_TEST_SCRIPT_CORE="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptCore/bin/$<CONFIG>/net10.0/Nexus.ScriptCore.dll"
+        NEXUS_TEST_SCRIPT_COMPILER="${CMAKE_SOURCE_DIR}/tools/Nexus.ScriptCompiler/bin/$<CONFIG>/net10.0/Nexus.ScriptCompiler.exe")
+    add_test(NAME NexusScriptCompileJobIntegrationTests
+        COMMAND NexusScriptCompileJobIntegrationTests)
+    set_tests_properties(NexusScriptCompileJobIntegrationTests PROPERTIES
+        FIXTURES_REQUIRED NexusManagedRuntime)
+
     add_executable(NexusModelDeleteLifecycleTests
         tests/editor/ModelDeleteLifecycleTests.cpp
         src/editor/ModelDeleteJob.cpp
@@ -1956,6 +2401,7 @@ if(BUILD_TESTING)
         src/editor/EditorCommandStack.cpp
         src/editor/EditorTransaction.cpp
         src/editor/ComponentPropertyCommand.cpp
+        src/editor/ScriptInspectorModel.cpp
         src/editor/SetMaterialReferenceCommand.cpp
         src/editor/SetMeshReferenceCommand.cpp
         src/editor/SetModelReferenceCommand.cpp
@@ -2259,6 +2705,25 @@ if(BUILD_TESTING)
     add_test(NAME NexusScriptRuntimeContractTests
         COMMAND NexusScriptRuntimeContractTests)
 
+    add_executable(NexusCSharpScriptRuntimeTests
+        tests/runtime/CSharpScriptRuntimeTests.cpp
+        src/runtime/CSharpScriptRuntime.cpp
+        src/runtime/ScriptRuntime.cpp
+        src/runtime/RuntimeBehavior.cpp
+        src/scene/ScriptComponent.cpp
+        src/scene/BehaviorComponent.cpp
+        src/scene/ComponentProperty.cpp
+        src/scene/GameObjectId.cpp
+        src/scene/Transform.cpp
+        src/editor/PlayModeIdentity.cpp)
+    target_include_directories(NexusCSharpScriptRuntimeTests PRIVATE src)
+    target_link_libraries(NexusCSharpScriptRuntimeTests PRIVATE
+        glm::glm nlohmann_json::nlohmann_json)
+    add_test(NAME NexusCSharpScriptRuntimeTests
+        COMMAND NexusCSharpScriptRuntimeTests)
+    set_tests_properties(NexusCSharpScriptRuntimeTests PROPERTIES
+        LABELS "Runtime;NoVulkan")
+
     add_executable(NexusDirectionalShadowViewBuilderTests
         tests/scene/DirectionalShadowViewBuilderTests.cpp
         src/scene/DirectionalShadowViewBuilder.cpp
@@ -2358,6 +2823,7 @@ if(BUILD_TESTING)
         src/runtime/RuntimeBehavior.cpp
         src/runtime/RuntimeBehaviorRegistry.cpp
         src/runtime/RuntimeBehaviorWorld.cpp
+        src/runtime/ScriptRuntime.cpp
         src/runtime/RotatorBehavior.cpp
         src/runtime/ValidationBehaviors.cpp
         src/editor/PlayModeIdentity.cpp

@@ -13,6 +13,25 @@
 #include <unordered_set>
 
 namespace nexus::scene {
+
+bool script_snapshot_equal(
+    const ScriptSnapshot& left,
+    const ScriptSnapshot& right) noexcept {
+    if (left.script_asset_uuid != right.script_asset_uuid ||
+        left.script_type_id != right.script_type_id ||
+        left.enabled != right.enabled || left.version != right.version ||
+        left.serialized_properties.size() !=
+            right.serialized_properties.size())
+        return false;
+    for (std::size_t i = 0; i < left.serialized_properties.size(); ++i) {
+        const auto& a = left.serialized_properties[i];
+        const auto& b = right.serialized_properties[i];
+        if (a.property_id != b.property_id ||
+            !behavior_property_value_equal(a.value, b.value))
+            return false;
+    }
+    return true;
+}
 namespace {
 
 template <typename T>
@@ -159,7 +178,8 @@ ComponentSnapshotResult validate_component_snapshot(
                     if constexpr (std::is_same_v<V, float>)
                         return std::isfinite(item);
                     else if constexpr (std::is_same_v<V, glm::vec2> ||
-                                       std::is_same_v<V, glm::vec3>)
+                                       std::is_same_v<V, glm::vec3> ||
+                                       std::is_same_v<V, glm::vec4>)
                         return finite_vector(item);
                     return true;
                 }, property.value);

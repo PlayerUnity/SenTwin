@@ -1,0 +1,10 @@
+E:\Dev\NexusEngine\tests\editor\GameObjectPropertyCommandTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\GameObjectPropertyCommandTests.obj
+E:\Dev\NexusEngine\src\editor\EditorCommandStack.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\EditorCommandStack.obj
+E:\Dev\NexusEngine\src\editor\EditorTransaction.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\EditorTransaction.obj
+E:\Dev\NexusEngine\src\editor\GameObjectPropertyCommands.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\GameObjectPropertyCommands.obj
+E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\GameObjectId.obj
+E:\Dev\NexusEngine\src\scene\GameObject.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\GameObject.obj
+E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\Transform.obj
+E:\Dev\NexusEngine\src\scene\TransformComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\TransformComponent.obj
+E:\Dev\NexusEngine\src\scene\GameObjectHierarchy.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\GameObjectHierarchy.obj
+E:\Dev\NexusEngine\src\scene\GameObjectContainer.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.dir\Debug\GameObjectContainer.obj

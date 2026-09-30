@@ -125,6 +125,32 @@ int main() {
         "Main-thread event budget was not enforced");
     queue.clear();
 
+    queue.submit(event(ProjectAssetEventType::Created,
+        "assets/scripts/创建.cs", "", "script-created"));
+    queue.submit(event(ProjectAssetEventType::Modified,
+        "assets/scripts/修改.cs", "", "script-modified"));
+    queue.submit(event(ProjectAssetEventType::Moved,
+        "assets/scripts/Before.cs", "assets/scripts/After.cs", "script-moved"));
+    queue.submit(event(ProjectAssetEventType::Deleted,
+        "assets/scripts/删除.cs", "", "script-deleted"));
+    queue.submit(event(ProjectAssetEventType::MetaDeleted,
+        "assets/scripts/Metadata.cs.meta", "", "script-meta-deleted"));
+    const auto script_events = queue.drain_ready(
+        32, std::chrono::milliseconds(2), true);
+    bool script_created = false, script_modified = false,
+        script_moved = false, script_deleted = false,
+        script_meta_deleted = false;
+    for (const auto& script_event : script_events) {
+        script_created |= script_event.type == ProjectAssetEventType::Created;
+        script_modified |= script_event.type == ProjectAssetEventType::Modified;
+        script_moved |= script_event.type == ProjectAssetEventType::Moved;
+        script_deleted |= script_event.type == ProjectAssetEventType::Deleted;
+        script_meta_deleted |= script_event.type == ProjectAssetEventType::MetaDeleted;
+    }
+    passed &= require(script_events.size() == 5 && script_created &&
+        script_modified && script_moved && script_deleted && script_meta_deleted,
+        "C# Script Created/Modified/Moved/Deleted/MetaDeleted events did not survive the queue");
+
     std::vector<std::thread> workers;
     for (int worker = 0; worker < 8; ++worker) {
         workers.emplace_back([&queue] {

@@ -1,0 +1,8 @@
+E:\Dev\NexusEngine\tests\runtime\RuntimeBehaviorRegistryTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.dir\Debug\RuntimeBehaviorRegistryTests.obj
+E:\Dev\NexusEngine\src\runtime\RuntimeBehaviorRegistry.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.dir\Debug\RuntimeBehaviorRegistry.obj
+E:\Dev\NexusEngine\src\runtime\RuntimeBehavior.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.dir\Debug\RuntimeBehavior.obj
+E:\Dev\NexusEngine\src\scene\BehaviorComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.dir\Debug\BehaviorComponent.obj
+E:\Dev\NexusEngine\src\scene\ComponentProperty.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.dir\Debug\ComponentProperty.obj
+E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.dir\Debug\GameObjectId.obj
+E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.dir\Debug\Transform.obj
+E:\Dev\NexusEngine\src\editor\PlayModeIdentity.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.dir\Debug\PlayModeIdentity.obj

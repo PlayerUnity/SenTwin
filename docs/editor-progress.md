@@ -415,13 +415,13 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 ## 5. 规划功能
 
-- 用户脚本后端、物理 World、独立 Runtime Player 和 Play Runtime 调试器。
+- 物理 World、独立 Runtime Player 和 Play Runtime/C# 调试器；C# Script MVP 已完成自动化闭环。
 - 未登记的自定义 Component、Descriptor 创建参数 UI 和批量 Add/Remove。
 - Undo/Redo 已支持 Transform、Name、Active、创建 GameObject 和删除完整 GameObject 子树。删除命令恢复稳定 ID、原父级/兄弟顺序与安全选择，并覆盖 Missing Asset、Model RuntimeDetached、异步恢复和历史内存预算。剩余命令为复制、Reparent、组件属性和资源引用。
 - Scene GameObject 删除不会删除磁盘 Model、`.meta` 或 Artifact；Project Asset 删除仍不进入 Scene Undo History。
 - Prefab MVP 已完成；嵌套、Variant、Apply、组件增删和结构覆盖仍在后续规划。
 - 多选和完善的 Snap。
-- 脚本系统与运行时热重载。
+- 运行中无缝脚本热重载；当前只支持 Stop 边界保守重载。
 - 动画播放、Animator 和 GPU Skinning。
 - 阴影、多光源和完整光照体系。
 - 自动化渲染截图对比。
@@ -692,7 +692,7 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
   双 Scene/Game View 不会重复 Tick。
 - Missing Behavior 被保留但不实例化；单个 Behavior 回调错误不会阻止其他实例或导致崩溃。
 
-当前仍不包含用户脚本语言/编译器/热重载/调试器、物理世界、独立 Runtime Player，以及
+当前仍不包含运行中无缝热重载、C# 调试器、物理世界、独立 Runtime Player，以及
 “退出 Play 时应用 Runtime 修改”功能；Stop 始终恢复进入 Play 前的 Authoring 数据。
 ## Script runtime boundary
 
@@ -701,7 +701,8 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
 - Added lifecycle adapter and generation-expiry validation using a Fake Runtime.
 - Script identity/properties participate in Component/Authoring snapshots,
   subtree clone and `.nscene` save/load; Inspector reports Missing/Failed state.
-- Current executable behaviors remain built-in C++ behaviors; no user script compiler or VM is integrated.
+- C# behaviors now use the same RuntimeBehaviorWorld as built-in C++ behaviors; Roslyn compilation,
+  CoreCLR hosting, managed type/instance dispatch and Stop-boundary reload are integrated.
 
 ## Directional shadow data/view foundation
 
@@ -896,3 +897,102 @@ GPU 工作的 Editor Shutdown。自动测试结果不能替代这些手动项目
 
 明确边界：不支持嵌套 Prefab、Variant、Apply To Prefab、组件增删覆盖和节点结构覆盖；
 Project 磁盘 Asset 的创建、删除、移动、改名和 Reimport 不属于 Scene Undo。
+
+## Save As Prefab 闭环验收（2026-09-27）
+
+已接通 Hierarchy 右键“保存为 Prefab”和 Hierarchy GameObject 拖入 Project 有效目录/网格
+空白区域两个入口。二者复用同一 `PrefabCreationService`、原子文件发布、增量 Registry/
+DirectoryCache 提交和源对象关联流程。源子树完整保存稳定 PrefabNodeId、层级、兄弟顺序、
+持久组件与资源 UUID；源对象原地成为第一个实例，不改变 GameObjectId、Parent、Transform、
+Selection 或组件，初始 Override 为空。Project Prefab 拖回 Scene 支持多个独立实例，实例化、
+Revert 和 Unpack 使用现有 Scene 命令历史；创建磁盘 `.nprefab` 本身不属于 Scene Undo。
+
+失败契约经测试覆盖：构建/序列化失败不产生部分结果；临时文件失败或重新加载验证失败不
+发布最终文件；重复 AssetUuid 被拒绝；Registry 提交失败保留已发布文件并给出 Refresh 修复
+路径；源对象关联失败回滚关联状态且不删除文件；损坏映射不会留下半关联实例。中文路径、
+唯一重名、Missing UUID、Scene 保存重开、项目生命周期、Play/Stop 恢复和 Runtime Resource
+生命周期均纳入自动回归。
+
+本次 NexusEditor Debug 构建成功，全量 CTest `119/119` 通过。当前自动化环境无法驱动原生
+Windows 文件选择窗口或真实鼠标拖放，因此右键文件窗口、Hierarchy -> Project、Project ->
+Scene、Inspector Revert/Unpack 的真实点击，以及带在途 GPU 工作的项目切换/Editor Shutdown
+仍标记为 **未手动验证**。自动测试不能替代上述系统 UI 与拖放验收。
+
+明确未实现：Apply To Prefab、Nested Prefab、Prefab Variant、组件增删覆盖和节点结构覆盖。
+
+## C# Script MVP 最终验收（2026-09-29）
+
+已实现：C# 编译、ScriptComponent 绑定、生命周期、Inspector 属性、保守重载、错误诊断。
+自动测试覆盖 DotNetHost、NativeManagedBridge ABI、编译成功/失败、Asset UUID、Script Manifest、
+类型发现、属性序列化、生命周期顺序、Pause/Step/Stop、Runtime Mutation、Missing Script、
+Managed 异常、Generation 过期、collectible AssemblyLoadContext 卸载、Scene/Project 隔离、
+Shutdown 与安装布局。
+
+验收结果：NexusEditor Debug/Release 构建成功；完整 Debug CTest `128/128` 通过；Release Managed
+构建 0 警告/0 错误；正式 ZIP 安装布局校验通过。正式包在非项目工作目录执行 `--help` 成功，
+包内私有 Microsoft.NETCore.App 10.0.9 和 ScriptCompiler 可独立启动。Debug Editor 打开真实项目
+后窗口恢复响应，并通过正常窗口关闭路径安全退出。
+
+本次 Windows 自动化接口没有暴露可控制的原生窗口，因此以下真实 UI 项保持 **未手动验证**：
+Cube 自动旋转、输入移动、Pause、Step、Stop 恢复、Inspector 属性、Undo/Redo、保存重启、编译
+错误定位、Play 中修改脚本、项目切换，以及正式 ZIP 的完整项目脚本 UI 运行。自动测试不能替代
+这些结论。
+
+尚未实现：运行中无缝热重载、C# 调试器、任意 NuGet、Native AOT Player、Python 后端、脚本沙箱。
+## Input Action final acceptance — 2026-09-30
+
+Implemented and connected:
+
+- GLFW Keyboard/Mouse double-buffered input and focus/cursor reset.
+- Central Editor, Scene View, Game View and Runtime routing.
+- Button, Axis1D, Axis2D, Action Map, Action, Binding and 1D/2D Composite runtime.
+- UUID-backed `.ninput` serialization, Registry identity, asynchronous reload and
+  Project isolation.
+- Three-column `.ninput` editor with save/discard/cancel and dirty state.
+- Immutable Native/Managed snapshot plus C# name and UUID-reference queries.
+- Pause/Step edge isolation, Play/Stop generation invalidation, empty-input fallback
+  after asset deletion and rate-limited performance Trace.
+
+The default Gameplay/UI definition is generated only when the user creates an
+Input Action Asset. A pre-authored valid `.ninput` is intentionally not copied into
+the Empty project or Editor package because it would embed a fixed ProjectUuid and
+AssetUuid and pollute every new project. The creation service generates fresh stable
+identities and publishes the normal Project asset event.
+
+Automated acceptance covers 1000 Actions, repeated name queries, Chinese project
+and asset paths, ProjectA/ProjectB isolation, reload/deletion generations,
+Play/Stop loops, Pause/Step routing, focus loss, cursor capture, Native/Managed ABI,
+C# safe defaults and Script assembly lifecycle. Real Play/Pause/Step/Stop and
+Scene/Game View focus behavior must still be confirmed in the live Editor checklist;
+automated tests are not presented as manual UI evidence.
+
+Not implemented: Gamepad, Touch, XR, local multiplayer device pairing, runtime
+rebinding UI, Tap/Hold/MultiTap, input recording/replay, vibration, or a complete
+Unity PlayerInput equivalent.
+
+Final automated run: NexusEditor Debug and Release builds succeeded. The same
+8-test Input/C#/ABI group passed in both configurations (16 configuration-specific
+runs total). It includes the managed Script tests, native/managed ABI, C# Runtime,
+Input Core/Router, Action evaluation, `.ninput` serialization/Registry/Generation,
+and Input Actions editor model. The Release distribution ZIP built successfully;
+its layout verifier found the Editor, private managed runtime, ScriptCore/Host and
+Empty project template resources. `NexusEditor.exe --help` ran from the staged
+package. There is intentionally no static `.ninput` in the package: default content
+is generated with fresh Project/Asset/Map/Action/Binding identities only when the
+user chooses Create Input Actions.
+
+Manual checklist still requiring a controllable Editor window:
+
+1. Enter Play with Game View focused; verify Gameplay actions and no Scene-camera motion.
+2. Focus Scene View; verify camera input and no Runtime action delivery.
+3. Pause while holding an input, release it, resume, and confirm no delayed edge.
+4. From Paused, Step repeatedly and confirm one snapshot/tick per click.
+5. Stop, Play again, and confirm the previous session's held/pressed state is absent.
+6. Hide/collapse Game View and resize it to zero; confirm Runtime receives neutral input.
+7. Lock the Game View cursor, move outside it, then lose window focus; confirm unlock/reset.
+8. Modify/Reimport/delete the active `.ninput`; confirm reload or one empty-input warning.
+9. Open Project A then Project B with similarly named assets; confirm complete isolation.
+10. Close the Project and Editor while input/script work is active; inspect Trace for stale access.
+
+The current automation environment exposed no controllable native Editor window, so
+the ten items above are explicitly **not manually verified** in this run.

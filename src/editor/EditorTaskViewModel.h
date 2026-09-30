@@ -19,6 +19,7 @@ enum class EditorTaskType : uint8_t {
     RuntimeResourceCleanup,
     EditorShutdown,
     AssetPreview,
+    ScriptCompilation,
 };
 
 enum class EditorTaskState : uint8_t {

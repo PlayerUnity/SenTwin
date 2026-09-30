@@ -22,6 +22,9 @@ int main() {
     const auto template_root = root / "EditorRuntime/Templates";
     std::filesystem::create_directories(
         template_root / "Empty/ProjectSettings");
+    std::filesystem::create_directories(
+        template_root / "Empty/Assets/Scripts");
+    std::ofstream(template_root / "Empty/Assets/Scripts/.gitkeep");
     std::ofstream(template_root / "Empty/ProjectSettings/Defaults.json")
         << "{\"format_version\":1}";
     nexus::core::EditorRuntimeContext editor_context;
@@ -48,6 +51,9 @@ int main() {
     require(std::filesystem::is_regular_file(
                 root / "Factory/ProjectSettings/Defaults.json"),
             "Empty Template content was not copied");
+    require(std::filesystem::is_directory(
+                root / "Factory/Assets/Scripts"),
+            "Empty Template did not create Assets/Scripts");
     for (const char* directory :
          {"Assets", "Library", "Logs", "Temp", "ProjectSettings"})
         require(std::filesystem::is_directory(root / "Factory" / directory),

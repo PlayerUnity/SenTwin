@@ -1,0 +1,70 @@
+Start testing: Sep 29 09:22 �й���׼ʱ��
+----------------------------------------------------------
+30/128 Testing: NexusManagedRuntimeFixture
+30/128 Test: NexusManagedRuntimeFixture
+Command: "C:/Program Files/CMake/bin/cmake.exe" "--build" "E:/Dev/NexusEngine/build-codex-vs" "--config" "Debug" "--target" "NexusManaged"
+Directory: E:/Dev/NexusEngine/build-codex-vs
+"NexusManagedRuntimeFixture" start time: Sep 29 09:22 �й���׼ʱ��
+Output:
+----------------------------------------------------------
+适用于 .NET Framework MSBuild 版本 17.14.40+3e7442088
+
+  Checking File Globs
+  Building Nexus managed projects (incremental)
+    姝ｅ湪纭畾瑕佽繕鍘熺殑椤圭洰鈥?
+    鎵€鏈夐」鐩潎鏄渶鏂扮殑锛屾棤娉曡繕鍘熴€?
+    Nexus.ScriptCore -> E:\Dev\NexusEngine\managed\Nexus.ScriptCore\bin\Debug\net10.0\Nexus.ScriptCore.dll
+    Nexus.ScriptCompiler -> E:\Dev\NexusEngine\tools\Nexus.ScriptCompiler\bin\Debug\net10.0\Nexus.ScriptCompiler.dll
+    Nexus.ScriptHost -> E:\Dev\NexusEngine\managed\Nexus.ScriptHost\bin\Debug\net10.0\Nexus.ScriptHost.dll
+    Nexus.ScriptTests -> E:\Dev\NexusEngine\managed\Nexus.ScriptTests\bin\Debug\net10.0\Nexus.ScriptTests.dll
+  
+  宸叉垚鍔熺敓鎴愩€?
+      0 涓鍛?
+      0 涓敊璇?
+  
+  宸茬敤鏃堕棿 00:00:02.61
+<end of output>
+Test time =   4.22 sec
+----------------------------------------------------------
+Test Passed.
+"NexusManagedRuntimeFixture" end time: Sep 29 09:22 �й���׼ʱ��
+"NexusManagedRuntimeFixture" time elapsed: 00:00:04
+----------------------------------------------------------
+
+31/128 Testing: NexusDotNetHostTests
+31/128 Test: NexusDotNetHostTests
+Command: "E:/Dev/NexusEngine/build-codex-vs/Debug/NexusDotNetHostTests.exe"
+Directory: E:/Dev/NexusEngine/build-codex-vs
+"NexusDotNetHostTests" start time: Sep 29 09:22 �й���׼ʱ��
+Output:
+----------------------------------------------------------
+[DotNetHost] missing Runtime
+[DotNetHost] normal startup
+[DotNetHost] repeated initialization
+[DotNetHost] safe shutdown
+[DotNetHost] invalid runtimeconfig
+DotNetHost tests passed
+<end of output>
+Test time =   0.14 sec
+----------------------------------------------------------
+Test Passed.
+"NexusDotNetHostTests" end time: Sep 29 09:22 �й���׼ʱ��
+"NexusDotNetHostTests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+49/128 Testing: NexusEditorProjectLifecycleTests
+49/128 Test: NexusEditorProjectLifecycleTests
+Command: "E:/Dev/NexusEngine/build-codex-vs/Debug/NexusEditorProjectLifecycleTests.exe"
+Directory: E:/Dev/NexusEngine/build-codex-vs
+"NexusEditorProjectLifecycleTests" start time: Sep 29 09:22 �й���׼ʱ��
+Output:
+----------------------------------------------------------
+EditorProjectLifecycle tests passed
+<end of output>
+Test time =   0.19 sec
+----------------------------------------------------------
+Test Passed.
+"NexusEditorProjectLifecycleTests" end time: Sep 29 09:22 �й���׼ʱ��
+"NexusEditorProjectLifecycleTests" time elapsed: 00:00:00
+----------------------------------------------------------
+

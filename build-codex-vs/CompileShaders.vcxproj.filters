@@ -1,0 +1,50 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\asset_preview_model.frag.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\asset_preview_model.vert.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\grid.frag.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\grid.vert.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\hiz_build.comp.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\mesh.frag.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\mesh.vert.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\occlusion_cull.comp.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\procedural_sky.frag.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\procedural_sky.vert.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\5b05751d70751ceb1ee8e4c266790953\shadow_depth.vert.spv.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\359d3db60ca10714ecee901575d19683\CompileShaders.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+    <CustomBuild Include="E:\Dev\NexusEngine\CMakeLists.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\CompileShaders" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{585D876F-9CFA-3138-B383-A882611B14DD}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

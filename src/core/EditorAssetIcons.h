@@ -26,6 +26,7 @@ constexpr EditorAssetIconDescriptor editor_asset_icon(EditorAssetIcon icon) {
 }
 // Extensions are normalized by the caller. This is presentation, not asset registration.
 constexpr EditorAssetIcon editor_asset_icon_for_extension(std::string_view ext) {
+    if (ext == ".cs") return EditorAssetIcon::Script;
     if (ext == ".nmat") return EditorAssetIcon::Material;
     if (ext == ".nscene") return EditorAssetIcon::Scene;
     if (ext == ".nprefab") return EditorAssetIcon::Prefab;

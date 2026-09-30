@@ -61,6 +61,14 @@ AssetPreviewQueryResult AssetPreviewService::query_or_schedule(
             "The preview key or request generation is invalid.");
         return query;
     }
+    if (request.asset_type == assets::AssetType::CSharpScript) {
+        query.state = AssetPreviewState::Failed;
+        query.error = make_error(AssetPreviewErrorType::InvalidRequest,
+            request.key.asset_uuid,
+            "C# Scripts do not have GPU previews.",
+            "CSharpScript requests are rejected before provider dispatch.");
+        return query;
+    }
     if (!accepting_requests_) {
         query.state = AssetPreviewState::Cancelled;
         query.error = make_error(AssetPreviewErrorType::Cancelled,

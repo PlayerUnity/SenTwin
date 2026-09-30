@@ -26,7 +26,7 @@ struct BehaviorAssetUuid {
 };
 
 using BehaviorPropertyValue = std::variant<
-    bool, std::int32_t, float, glm::vec2, glm::vec3, std::string,
+    bool, std::int32_t, float, glm::vec2, glm::vec3, glm::vec4, std::string,
     GameObjectId, BehaviorAssetUuid>;
 
 struct SerializedBehaviorProperty {

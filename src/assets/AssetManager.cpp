@@ -3,6 +3,7 @@
 #include "AssetUuid.h"
 #include "MaterialAssetSerializer.h"
 #include "prefab/PrefabAssetIdentity.h"
+#include "input/InputActionAssetIdentity.h"
 #include "registry/AssetRegistryScanner.h"
 #include "registry/ArtifactRegistryScanner.h"
 #include "../core/Log.h"
@@ -293,15 +294,32 @@ void AssetManager::apply_model_delete_result(
 bool AssetManager::apply_project_asset_created_or_modified(
     const std::filesystem::path& path,
     std::string* error) {
-    if(nexus::assets::asset_type_from_extension(path.extension().string())==nexus::assets::AssetType::Texture &&
-       path.extension()!=".texture" && path.extension()!=".ntexture") {
+    const auto source_type = nexus::assets::asset_type_from_extension(
+        path.extension().string());
+    const bool texture_source =
+        source_type == nexus::assets::AssetType::Texture &&
+        path.extension() != ".texture" && path.extension() != ".ntexture";
+    const bool csharp_source =
+        source_type == nexus::assets::AssetType::CSharpScript;
+    if (texture_source || csharp_source) {
         nexus::assets::AssetRegistryEntry entry;
-        if(!nexus::assets::read_texture_source_entry(path,project_context_.assets_root,entry,error))return false;
-        nexus::assets::AssetRegistryChange change;change.current=entry;
+        const bool read = texture_source
+            ? nexus::assets::read_texture_source_entry(
+                path, project_context_.assets_root, entry, error)
+            : nexus::assets::read_csharp_script_source_entry(
+                path, project_context_.assets_root, entry, error);
+        if (!read) return false;
+        nexus::assets::AssetRegistryChange change;
+        change.current = entry;
         if(const auto* old=asset_registry_.find_by_uuid(entry.handle.uuid)) {
-            change.previous=*old;change.type=nexus::assets::AssetRegistryChangeType::Modified;
+            change.previous = *old;
+            change.type = old->relative_path == entry.relative_path
+                ? nexus::assets::AssetRegistryChangeType::Modified
+                : nexus::assets::AssetRegistryChangeType::Moved;
         } else change.type=nexus::assets::AssetRegistryChangeType::Added;
-        const auto result=asset_registry_.register_asset(entry,error);
+        const auto result = change.type == nexus::assets::AssetRegistryChangeType::Moved
+            ? asset_registry_.apply_moved(entry, error)
+            : asset_registry_.register_asset(entry, error);
         if(result!=nexus::assets::AssetRegistrationResult::Added &&
            result!=nexus::assets::AssetRegistrationResult::Updated &&
            result!=nexus::assets::AssetRegistrationResult::Unchanged)return false;
@@ -334,6 +352,47 @@ bool AssetManager::apply_project_asset_created_or_modified(
         if (registration != nexus::assets::AssetRegistrationResult::Added &&
             registration != nexus::assets::AssetRegistrationResult::Updated &&
             registration != nexus::assets::AssetRegistrationResult::Unchanged) return false;
+        last_asset_registry_changes_ = {std::move(change)};
+        return true;
+    }
+    if (path.extension() == ".ninput") {
+        std::string uuid;
+        if (!nexus::assets::read_input_action_asset_identity(
+                path, project_context_.project_uuid, uuid, error))
+            return false;
+        nexus::assets::AssetRegistryEntry entry;
+        entry.handle.uuid = uuid;
+        entry.type = nexus::assets::AssetType::InputAction;
+        entry.relative_path = relative_to_assets(project_context_, path);
+        std::error_code filesystem_error;
+        entry.file_size = std::filesystem::file_size(path, filesystem_error);
+        if (!filesystem_error)
+            entry.last_write_time =
+                std::filesystem::last_write_time(path, filesystem_error);
+        if (filesystem_error) {
+            if (error) *error = filesystem_error.message();
+            return false;
+        }
+        nexus::assets::AssetRegistryChange change;
+        change.current = entry;
+        if (const auto* old = asset_registry_.find_by_uuid(uuid)) {
+            change.previous = *old;
+            change.type = old->relative_path == entry.relative_path
+                ? nexus::assets::AssetRegistryChangeType::Modified
+                : nexus::assets::AssetRegistryChangeType::Moved;
+        } else {
+            change.type = nexus::assets::AssetRegistryChangeType::Added;
+        }
+        const auto registration =
+            change.type == nexus::assets::AssetRegistryChangeType::Added
+            ? asset_registry_.apply_created(entry, error)
+            : change.type == nexus::assets::AssetRegistryChangeType::Moved
+                ? asset_registry_.apply_moved(entry, error)
+                : asset_registry_.apply_modified(entry, error);
+        if (registration != nexus::assets::AssetRegistrationResult::Added &&
+            registration != nexus::assets::AssetRegistrationResult::Updated &&
+            registration != nexus::assets::AssetRegistrationResult::Unchanged)
+            return false;
         last_asset_registry_changes_ = {std::move(change)};
         return true;
     }
@@ -447,8 +506,23 @@ bool AssetManager::apply_project_asset_moved(
                 return false;
             }
         }
-        if(moved.type==nexus::assets::AssetType::Texture &&
-           source.extension()!=".texture" && source.extension()!=".ntexture") {
+        if (moved.type == nexus::assets::AssetType::InputAction) {
+            std::string destination_uuid;
+            if (!nexus::assets::read_input_action_asset_identity(
+                    destination, project_context_.project_uuid,
+                    destination_uuid, error))
+                return false;
+            if (destination_uuid != moved.handle.uuid) {
+                if (error)
+                    *error = "Input Action move would change its AssetUuid.";
+                return false;
+            }
+        }
+        const bool sidecar_source =
+            (moved.type == nexus::assets::AssetType::Texture &&
+             source.extension() != ".texture" && source.extension() != ".ntexture") ||
+            moved.type == nexus::assets::AssetType::CSharpScript;
+        if (sidecar_source) {
             const std::filesystem::path before_meta=source.string()+".meta";
             const std::filesystem::path after_meta=destination.string()+".meta";
             std::error_code meta_error;
@@ -457,9 +531,14 @@ bool AssetManager::apply_project_asset_moved(
                 if(meta_error) {if(error)*error=meta_error.message();return false;}
             }
             nexus::assets::AssetRegistryEntry identity;
-            if(!nexus::assets::read_texture_source_entry(destination,project_context_.assets_root,identity,error) ||
+            const bool read = moved.type == nexus::assets::AssetType::CSharpScript
+                ? nexus::assets::read_csharp_script_source_entry(
+                    destination, project_context_.assets_root, identity, error)
+                : nexus::assets::read_texture_source_entry(
+                    destination, project_context_.assets_root, identity, error);
+            if(!read ||
                identity.handle.uuid!=moved.handle.uuid) {
-                if(error && error->empty())*error="Texture move would change its UUID.";return false;
+                if(error && error->empty())*error="Source Asset move would change its UUID.";return false;
             }
         }
         moved.relative_path =
@@ -477,7 +556,8 @@ bool AssetManager::apply_project_asset_moved(
         if (asset_registry_.apply_moved(moved, error) !=
             nexus::assets::AssetRegistrationResult::Updated)
             return false;
-        if (moved.type == nexus::assets::AssetType::Prefab) {
+        if (moved.type == nexus::assets::AssetType::Prefab ||
+            moved.type == nexus::assets::AssetType::InputAction) {
             nexus::assets::AssetRegistryChange change;
             change.type = nexus::assets::AssetRegistryChangeType::Moved;
             change.previous = previous_entry;
@@ -593,6 +673,62 @@ bool AssetManager::apply_model_import_completed(
     return true;
 }
 
+bool AssetManager::apply_script_compilation_completed(
+    const std::string& project_uuid,
+    std::uint64_t compile_generation,
+    const std::filesystem::path& assembly_path,
+    std::string* error) {
+    if (project_uuid.empty() || project_uuid != project_context_.project_uuid) {
+        if (error) *error = "Script assembly belongs to another Project";
+        return false;
+    }
+    const std::filesystem::path expected =
+        (project_context_.library_root / "ScriptAssemblies" /
+         "ProjectScripts.dll").lexically_normal();
+    if (!assembly_path.is_absolute() ||
+        assembly_path.lexically_normal() != expected) {
+        if (error) *error = "Script assembly path is outside the Project ScriptAssemblies output";
+        return false;
+    }
+    std::error_code filesystem_error;
+    nexus::assets::AssetRegistryEntry entry;
+    entry.handle.uuid = "script-assembly:" + project_uuid;
+    entry.type = nexus::assets::AssetType::ScriptAssembly;
+    // ScriptAssembly paths are rooted at Library; other artifact types remain
+    // rooted at Library/Artifacts.
+    entry.relative_path = std::filesystem::path("ScriptAssemblies") /
+        "ProjectScripts.dll";
+    entry.file_size = std::filesystem::file_size(expected, filesystem_error);
+    if (!filesystem_error)
+        entry.last_write_time =
+            std::filesystem::last_write_time(expected, filesystem_error);
+    if (filesystem_error) {
+        if (error) *error = filesystem_error.message();
+        return false;
+    }
+    last_artifact_registry_changes_.clear();
+    nexus::assets::AssetRegistryChange change;
+    if (const auto* previous =
+            artifact_registry_.find_by_uuid(entry.handle.uuid)) {
+        change.previous = *previous;
+        change.type = nexus::assets::AssetRegistryChangeType::Modified;
+    } else {
+        change.type = nexus::assets::AssetRegistryChangeType::Added;
+    }
+    change.current = entry;
+    const auto registration = artifact_registry_.register_asset(entry, error);
+    if (registration != nexus::assets::AssetRegistrationResult::Added &&
+        registration != nexus::assets::AssetRegistrationResult::Updated &&
+        registration != nexus::assets::AssetRegistrationResult::Unchanged)
+        return false;
+    last_artifact_registry_changes_.push_back(std::move(change));
+    artifact_registry_generation_.fetch_add(1);
+    NEXUS_TRACE(
+        "Script assembly ArtifactRegistry updated incrementally: ProjectUuid='{}' CompileGeneration={} Path='{}' Bytes={}",
+        project_uuid, compile_generation, expected.string(), entry.file_size);
+    return true;
+}
+
 nexus::assets::CpuAssetCacheStatistics
 AssetManager::cpu_asset_cache_statistics() const {
     return cpu_asset_cache_.statistics();
@@ -659,7 +795,8 @@ nexus::assets::CpuAssetCache& AssetManager::cpu_asset_cache() {
 
 void AssetManager::refresh_asset_registry(const std::filesystem::path& asset_root) {
     nexus::assets::AssetRegistryScanResult scan =
-        nexus::assets::scan_asset_registry(asset_root);
+        nexus::assets::scan_asset_registry(
+            asset_root, project_context_.project_uuid);
     for (const nexus::assets::AssetRegistryScanIssue& issue : scan.issues) {
         NEXUS_WARN("{} '{}': {}", issue.code, issue.path.string(), issue.message);
     }

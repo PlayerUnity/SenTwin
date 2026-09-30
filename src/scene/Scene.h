@@ -144,6 +144,11 @@ public:
         const nexus::scene::GameObjectReparentPlan& plan);
     bool game_object_active_in_hierarchy(const GameObjectId& id) const;
     const std::vector<std::unique_ptr<GameObject>>& game_objects() const;
+    // Runtime-only reconciliation. It preserves the serialized UUID and does
+    // not create a Scene command/undo entry.
+    std::size_t mark_script_asset_missing(
+        const std::string& script_asset_uuid,
+        std::string diagnostic = "Script Asset was deleted");
     const SceneRenderData& extract_render_data() const;
 
     CameraObject& game_camera();

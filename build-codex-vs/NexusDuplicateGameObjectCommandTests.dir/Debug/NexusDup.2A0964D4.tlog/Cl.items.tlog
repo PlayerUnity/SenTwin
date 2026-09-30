@@ -1,0 +1,14 @@
+E:\Dev\NexusEngine\tests\editor\DuplicateGameObjectCommandTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\DuplicateGameObjectCommandTests.obj
+E:\Dev\NexusEngine\src\editor\EditorCommandStack.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\EditorCommandStack.obj
+E:\Dev\NexusEngine\src\editor\DuplicateGameObjectCommand.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\DuplicateGameObjectCommand.obj
+E:\Dev\NexusEngine\src\scene\GameObjectSubtreeSnapshotClone.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\GameObjectSubtreeSnapshotClone.obj
+E:\Dev\NexusEngine\src\scene\ComponentSnapshot.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\ComponentSnapshot.obj
+E:\Dev\NexusEngine\src\scene\BehaviorComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\BehaviorComponent.obj
+E:\Dev\NexusEngine\src\scene\CameraComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\CameraComponent.obj
+E:\Dev\NexusEngine\src\scene\DirectionalLightComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\DirectionalLightComponent.obj
+E:\Dev\NexusEngine\src\scene\MeshRendererComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\MeshRendererComponent.obj
+E:\Dev\NexusEngine\src\scene\ModelComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\ModelComponent.obj
+E:\Dev\NexusEngine\src\scene\TransformComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\TransformComponent.obj
+E:\Dev\NexusEngine\src\scene\ModelRuntimeResourceReferences.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\ModelRuntimeResourceReferences.obj
+E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\GameObjectId.obj
+E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.dir\Debug\Transform.obj

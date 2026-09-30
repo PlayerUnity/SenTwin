@@ -3,6 +3,7 @@
 #include <cstdint>
 
 struct GLFWwindow;
+namespace nexus::input { class IPlatformInputBackend; }
 
 struct WindowDesc {
     const char* title = "Nexus Engine";
@@ -28,6 +29,7 @@ public:
     virtual void wait_events() = 0;
     virtual void framebuffer_size(uint32_t& width, uint32_t& height) const = 0;
     virtual GLFWwindow* native_handle() const = 0;
+    virtual nexus::input::IPlatformInputBackend* input_backend() noexcept = 0;
 
     virtual void set_user_data(void* user_data) = 0;
     virtual void set_resize_callback(ResizeCallback callback) = 0;

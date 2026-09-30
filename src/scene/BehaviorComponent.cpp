@@ -52,7 +52,8 @@ bool behavior_property_value_equal(
         const T* other = std::get_if<T>(&right);
         if (!other) return false;
         if constexpr (std::is_same_v<T, glm::vec2> ||
-                      std::is_same_v<T, glm::vec3>)
+                      std::is_same_v<T, glm::vec3> ||
+                      std::is_same_v<T, glm::vec4>)
             return glm::all(glm::equal(value, *other));
         else
             return value == *other;

@@ -1,36 +1,57 @@
 Nexus Engine @PROJECT_VERSION@ - Windows x64
-================================
+=============================================
 
-鍙戝竷鍖?------
-- NexusHub-@PROJECT_VERSION@-windows-x64.zip锛欻ub 绋嬪簭銆丠ub 渚濊禆鍜?Hub Resources銆?- NexusEditor-@PROJECT_VERSION@-windows-x64.zip锛?.1.0 Editor銆丒ditor 渚濊禆鍜?Editor Resources銆?
-閮ㄧ讲鏂规硶
---------
-1. 灏嗕袱涓?ZIP 瑙ｅ帇鍒板悓涓€涓?NexusEngine 浜у搧鏍圭洰褰曘€?2. Hub 鍖呯敓鎴?Hub/锛孍ditor 鍖呯敓鎴?Editors/@PROJECT_VERSION@/銆?3. 鍙屽嚮 Hub/NexusHub.exe锛岄€氳繃 Hub 鍒涘缓鎴栨墦寮€ .project 椤圭洰銆?4. Hub 浼氫粠鐩搁偦 Editors/@PROJECT_VERSION@ 瀹氫綅褰撳墠 NexusEditor銆?5. 涓嶈鍗曠嫭绉诲姩 EXE銆丏LL銆丷esources銆乤ssets/editor銆乻haders 鎴?Templates銆?
-姝ｅ紡瀹夎缁撴瀯
-------------
-Hub/
-  NexusHub.exe
-  *.dll
-  Resources/
-Editors/
-  @PROJECT_VERSION@/
-    NexusEditor.exe
-    *.dll
-    assets/editor/
-    shaders/
-    Templates/
+发布包
+------
+- NexusHub-@PROJECT_VERSION@-windows-x64.zip：仅包含 Hub、Hub 运行依赖和 Hub Resources。
+- NexusEditor-@PROJECT_VERSION@-windows-x64.zip：包含独立运行的 Editor 及其私有运行时。
 
-鐩綍杈圭晫
+部署
+----
+1. 将两个 ZIP 解压到同一产品根目录。
+2. Hub 位于 Hub/，Editor 位于 Editors/@PROJECT_VERSION@/。
+3. 从 Hub/NexusHub.exe 创建或打开项目。
+4. 不要单独移动 EXE、DLL、Runtime、Managed、Tools、assets、shaders 或 Templates。
+
+Editor 正式布局
+---------------
+Editors/@PROJECT_VERSION@/
+  NexusEditor.exe
+  EditorManifest.json
+  ManagedLicenses.json
+  Runtime/dotnet/                         私有 .NET 10 Runtime
+  Managed/                                Nexus.ScriptCore / Nexus.ScriptHost
+  Tools/Nexus.ScriptCompiler/             编译器及 Roslyn 依赖
+  Licenses/Managed/                       .NET / Managed 第三方声明
+  assets/editor/
+  shaders/
+  Templates/Empty/Assets/Scripts/
+
+运行边界
 --------
-- HubInstallationRoot 鍙繚瀛?Hub 绋嬪簭銆佷緷璧栧拰 Hub Resources銆?- EditorsRoot 鎸夌増鏈繚瀛樼嫭绔?Editor锛屼笉涓?Hub 鍏辩敤杩愯鐩綍銆?- 鐢ㄦ埛椤圭洰鐢?Hub 鍒涘缓鍦ㄧ敤鎴烽€夋嫨鐨勪綅缃紝鍖呭惈 .project銆丄ssets銆丩ibrary銆丩ogs銆乀emp 鍜?ProjectSettings銆?- Editor User Data 浣嶄簬 %LOCALAPPDATA%\NexusEngine\Editor锛屼笉鍐欏叆瀹夎鐩綍銆?- Hub 鍜?Editor 涓嶄細鎶婃寮忓畨瑁呯洰褰曞綋浣滅敤鎴烽」鐩紝涔熶笉渚濊禆婧愮爜鐩綍鎴?E:\Dev\NexusEngine銆?
-褰撳墠鐗堟湰杈圭晫
+- Editor 使用包内 Runtime/dotnet，不读取系统 dotnet、NuGet Cache 或源码目录。
+- Hub 不携带也不初始化项目脚本 Runtime。
+- 用户项目的脚本产物仍写入该项目自己的 Library 和 Temp。
+- EditorManifest 记录 DotNetRuntimeVersion 与 ScriptApiVersion。
+- 当前正式产物为 Windows x64；构建系统保留 linux-x64 与 linux-arm64 RID。
+- 托管边界使用 hostfxr/nethost 的 C ABI，不使用 C++/CLI 或 Win32 专属 ABI。
+
+验证
+----
+发布目标会验证 hostfxr、CoreCLR、ScriptHost、ScriptCore、runtimeconfig/deps、
+ScriptCompiler、Roslyn、Managed License 清单和 Empty/Scripts 模板。正式包不得包含
+SDK、源码、测试、build、NuGet Cache、Library、Logs、Temp 或开发机器绝对路径。
+
+最低运行要求
 ------------
-- 褰撳墠鍙彂鐜伴殢瀹夎鎻愪緵鐨?Editors/@PROJECT_VERSION@锛涘鐗堟湰 Registry 灏嗗湪涓嬩竴闃舵鎺ュ叆銆?- Hub 浣跨敤缁濆 --project 鍙傛暟鍚姩鐗堟湰鐩綍涓殑 NexusEditor銆?- Editor Version Manager銆佽处鍙枫€佷簯鏈嶅姟銆佷簯鍚屾鍜屾彃浠跺競鍦哄皻鏈疄鐜般€?
-鍖呭唴瀹归檺鍒?----------
-- Hub 鍖呬笉寰楀寘鍚?Editor銆佺敤鎴烽」鐩€佹簮鐮併€佹祴璇曘€佹瀯寤虹紦瀛樻垨瀵煎叆璧勪骇銆?- Editor 鍖呬笉寰楀寘鍚?Hub銆佺敤鎴烽」鐩€佹簮鐮併€佹祴璇曘€佹瀯寤虹紦瀛樻垨瀵煎叆璧勪骇銆?- build銆乢CPack_Packages銆丩ibrary銆丩ogs銆乀emp銆丳rojectSettings銆佹祴璇?FBX 鍜屾祴璇?Scene 鍧囦笉灞炰簬鍙戝竷鍖呫€?
-杩愯瑕佹眰
---------
-- 64 浣?Windows 10 鎴?Windows 11銆?- 鏀寔 Vulkan 鐨勬樉鍗″拰鍘傚晢椹卞姩銆?
-鏁呴殰鎺掓煡
---------
-- 濡傛灉鎻愮ず Hub Resources 缂哄け锛岃纭 Hub/Resources 瀹屾暣瀛樺湪銆?- 濡傛灉鎻愮ず NexusEditor 缂哄け锛岃纭 Editors/@PROJECT_VERSION@/NexusEditor.exe 瀹屾暣瀛樺湪銆?- 鐢ㄦ埛椤圭洰鐨?Library 鍜?Temp 鍙互閲嶅缓锛汚ssets 鍜?.project 涓嶈兘闅忔剰鍒犻櫎銆?
+- 64 位 Windows 10/11。
+- 支持 Vulkan 的显卡和驱动。
+
+C# Script MVP 状态
+-------------------
+已实现：C# 编译、ScriptComponent 绑定、生命周期、Inspector 属性、Stop 边界保守重载和错误诊断。
+尚未实现：运行中无缝热重载、C# 调试器、任意 NuGet、Native AOT Player、Python 后端和脚本沙箱。
+
+自动验收：NexusEditor Debug/Release 构建成功，完整 Debug CTest 128/128 通过，正式 ZIP 布局和
+包内 .NET 10 Runtime/ScriptCompiler 独立启动通过。Cube、输入、Pause/Step/Stop、Inspector、
+Undo/Redo、保存重启、错误定位、Play 中改脚本、项目切换和完整正式包 UI 流程仍必须人工验证。

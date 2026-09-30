@@ -14,16 +14,41 @@ enum class ScriptResultStatus : std::uint8_t {
     Unsupported,
     AssetMissing,
     CompileFailed,
+    Pending,
     LoadFailed,
     TypeMissing,
     GenerationExpired,
     InstanceFailed,
 };
 
+inline ScriptDiagnosticCategory script_diagnostic_category(
+    ScriptResultStatus status) noexcept {
+    switch (status) {
+    case ScriptResultStatus::AssetMissing:
+    case ScriptResultStatus::TypeMissing:
+        return ScriptDiagnosticCategory::TypeMissing;
+    case ScriptResultStatus::CompileFailed:
+        return ScriptDiagnosticCategory::CompileError;
+    case ScriptResultStatus::LoadFailed:
+        return ScriptDiagnosticCategory::AssemblyLoadFailed;
+    case ScriptResultStatus::GenerationExpired:
+        return ScriptDiagnosticCategory::GenerationExpired;
+    case ScriptResultStatus::InstanceFailed:
+        return ScriptDiagnosticCategory::InstanceCreateFailed;
+    case ScriptResultStatus::Pending:
+        return ScriptDiagnosticCategory::Cancelled;
+    case ScriptResultStatus::Success:
+    case ScriptResultStatus::Unsupported:
+        return ScriptDiagnosticCategory::ApiMisuse;
+    }
+    return ScriptDiagnosticCategory::ApiMisuse;
+}
+
 struct ScriptCompileResult {
     ScriptResultStatus status = ScriptResultStatus::Unsupported;
     std::uint64_t generation = 0;
     std::string diagnostic;
+    std::optional<ScriptDiagnostic> script_diagnostic;
     bool success() const noexcept { return status == ScriptResultStatus::Success; }
 };
 
@@ -43,6 +68,7 @@ struct ScriptInstanceResult {
     ScriptResultStatus status = ScriptResultStatus::Success;
     ScriptInstanceHandle handle;
     std::string diagnostic;
+    std::optional<ScriptDiagnostic> script_diagnostic;
     bool success() const noexcept { return status == ScriptResultStatus::Success; }
 };
 
@@ -51,7 +77,8 @@ public:
     virtual ~IScriptBehaviorFactory() = default;
     virtual ScriptInstanceResult create_instance(
         const nexus::scene::ScriptComponent& component,
-        std::uint64_t module_generation) = 0;
+        std::uint64_t module_generation,
+        RuntimeBehaviorContext& context) = 0;
     virtual RuntimeBehaviorResult invoke(
         ScriptInstanceHandle handle, ScriptLifecycleCallback callback,
         RuntimeBehaviorContext& context) = 0;
@@ -72,6 +99,7 @@ struct ScriptLoadResult {
     std::uint64_t request_generation = 0;
     std::shared_ptr<IScriptModule> module;
     std::string diagnostic;
+    std::optional<ScriptDiagnostic> script_diagnostic;
     bool success() const noexcept {
         return status == ScriptResultStatus::Success && module != nullptr;
     }
@@ -87,6 +115,16 @@ public:
         const std::string& script_asset_uuid,
         const std::string& script_type_id,
         std::uint64_t request_generation) = 0;
+    // Play lifecycle hooks are intentionally separate from compile/load. They
+    // let runtimes pin one module generation for a complete Play Session.
+    virtual RuntimeBehaviorResult begin_play(
+        std::uint64_t) { return RuntimeBehaviorResult::ok(); }
+    virtual RuntimeBehaviorResult end_play() noexcept {
+        return RuntimeBehaviorResult::ok();
+    }
+    virtual RuntimeBehaviorResult shutdown() noexcept {
+        return RuntimeBehaviorResult::ok();
+    }
 };
 
 std::unique_ptr<IRuntimeBehavior> create_script_behavior_adapter(

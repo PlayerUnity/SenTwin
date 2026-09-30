@@ -67,10 +67,15 @@ void GlfwWindow::create(const WindowDesc& desc) {
     glfwSetWindowUserPointer(window_, this);
     glfwSetFramebufferSizeCallback(window_, GlfwWindow::glfw_framebuffer_size_callback);
     glfwSetWindowRefreshCallback(window_, GlfwWindow::glfw_window_refresh_callback);
+    // ImGui initializes later and chains these callbacks instead of replacing
+    // input collection or requiring a second event loop.
+    input_backend_ =
+        std::make_unique<nexus::input::GLFWPlatformInputBackend>(window_);
 }
 
 void GlfwWindow::destroy() {
     if (window_ != nullptr) {
+        input_backend_.reset();
         glfwDestroyWindow(window_);
         window_ = nullptr;
     }
@@ -79,7 +84,8 @@ void GlfwWindow::destroy() {
 }
 
 void GlfwWindow::poll_events() {
-    glfwPollEvents();
+    if (input_backend_) input_backend_->poll_platform_input();
+    else glfwPollEvents();
 }
 
 bool GlfwWindow::should_close() const {

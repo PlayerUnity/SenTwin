@@ -4,6 +4,7 @@
 #include "VulkanBufferUtils.h"
 #include "PrimitiveMeshFactory.h"
 #include "editor/EditorSceneSession.h"
+#include "editor/EditorProjectScriptServices.h"
 #include "assets/artifact/ModelArtifact.h"
 #include "assets/import/ModelSourceMeta.h"
 #include "core/Log.h"
@@ -358,6 +359,32 @@ void VulkanRenderer::init(
     scene_.initialize_artifact_registry();
     advance_project_stage(
         nexus::editor::EditorProjectInitializationStage::ArtifactRegistry);
+    if (project_lifecycle != nullptr) {
+        auto* dotnet_host = project_lifecycle->editor_dotnet_host();
+        if (dotnet_host == nullptr)
+            throw std::runtime_error(
+                "Editor DotNetHost is not bound to Project lifecycle");
+        std::string script_error;
+        auto script_services =
+            nexus::editor::EditorProjectScriptServices::create(
+                editor_runtime_context_, project_context_,
+                project_lifecycle->operation_token(), *dotnet_host,
+                [manager = &scene_.asset_manager()](
+                    const nexus::editor::ScriptCompileResult& result,
+                    std::string* error) {
+                    return manager &&
+                        manager->apply_script_compilation_completed(
+                            result.project_uuid,
+                            result.compile_generation,
+                            result.assembly_path, error);
+                }, {}, &script_error);
+        if (!script_services ||
+            !project_lifecycle->install_script_services(
+                std::move(script_services), &script_error))
+            throw std::runtime_error(script_error.empty()
+                ? "Cannot initialize Project Script services"
+                : script_error);
+    }
     scene_.create_default_scene(
         context_->physical_device(), context_->device());
     std::string texture_system_error;
@@ -1075,6 +1102,29 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
                 result.fps,
                 result.frame_milliseconds,
                 result.draw_calls);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
             samples = {};
             if (hi_z_off_result_ && hi_z_on_result_) {
                 const double fps_change =

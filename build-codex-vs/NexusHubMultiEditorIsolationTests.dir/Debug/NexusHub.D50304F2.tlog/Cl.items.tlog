@@ -1,0 +1,15 @@
+E:\Dev\NexusEngine\tests\hub\HubMultiEditorIsolationTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\HubMultiEditorIsolationTests.obj
+E:\Dev\NexusEngine\src\hub\EditorInstallation.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorInstallation.obj
+E:\Dev\NexusEngine\src\hub\EditorInstallationRegistry.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorInstallationRegistry.obj
+E:\Dev\NexusEngine\src\hub\EditorInstallationScanner.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorInstallationScanner.obj
+E:\Dev\NexusEngine\src\hub\EditorManifest.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorManifest.obj
+E:\Dev\NexusEngine\src\hub\EditorVersionResolver.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorVersionResolver.obj
+E:\Dev\NexusEngine\src\hub\EditorLaunchService.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorLaunchService.obj
+E:\Dev\NexusEngine\src\hub\EditorUninstallService.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorUninstallService.obj
+E:\Dev\NexusEngine\src\core\EditorRuntimeContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorRuntimeContext.obj
+E:\Dev\NexusEngine\src\core\EditorUserDataContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\EditorUserDataContext.obj
+E:\Dev\NexusEngine\src\core\HubUserDataContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\HubUserDataContext.obj
+E:\Dev\NexusEngine\src\core\ProjectContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\ProjectContext.obj
+E:\Dev\NexusEngine\src\core\ProjectDescriptor.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\ProjectDescriptor.obj
+E:\Dev\NexusEngine\src\core\ProjectLoader.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\ProjectLoader.obj
+E:\Dev\NexusEngine\src\core\Log.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.dir\Debug\Log.obj

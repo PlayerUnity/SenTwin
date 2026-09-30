@@ -3,6 +3,7 @@
 #include "platform/window/GlfwWindow.h"
 #include "rhi/null/NullRhiRenderer.h"
 #include "rhi/vulkan/VulkanRhiRenderer.h"
+#include "input/PlatformInputBackend.h"
 
 #include <cstdlib>
 #include <string>
@@ -70,8 +71,10 @@ void VulkanApp::init_vulkan() {
 
 void VulkanApp::main_loop() {
     while (!window_->should_close()) {
+        if (auto* input = window_->input_backend()) input->begin_frame();
         window_->poll_events();
         draw_frame();
+        if (auto* input = window_->input_backend()) input->end_frame();
     }
 
     if (project_lifecycle_ != nullptr) {

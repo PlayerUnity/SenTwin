@@ -2,6 +2,7 @@
 #include "editor/EditorSelection.h"
 #include "editor/ProjectPanelLayout.h"
 #include "editor/ProjectAssetInteractionController.h"
+#include "editor/ProjectPrefabDropPolicy.h"
 #include <iostream>
 
 int main() {
@@ -103,6 +104,30 @@ int main() {
     check(state.selected_assets.empty() && !state.primary_asset && !state.selection_anchor, "Blank click failed to clear asset selection");
     check(objects.primary_id()==object, "Interactions changed GameObject selection");
     state.reset("project-C",root); interactions.reset();
+    const auto valid_prefab_drop =
+        nexus::editor::validate_project_prefab_drop_target(
+            root, root / "prefabs", true, true);
+    check(valid_prefab_drop.allowed, "Valid Assets directory rejected Prefab drop");
+    check(!nexus::editor::validate_project_prefab_drop_target(
+            root, root / "readme.txt", false, true).allowed,
+        "Ordinary file accepted Prefab drop");
+    check(!nexus::editor::validate_project_prefab_drop_target(
+            root, root / "readonly", true, false).allowed,
+        "Read-only directory accepted Prefab drop");
+    check(!nexus::editor::validate_project_prefab_drop_target(
+            root, root / "../outside", true, true).allowed,
+        "Directory outside Assets accepted Prefab drop");
+    check(!nexus::editor::validate_project_prefab_drop_target(
+            root, root / "search-result", true, true, true).allowed,
+        "Virtual search result accepted Prefab drop");
+    check(!nexus::editor::should_dispatch_project_prefab_drop(
+            false, true, 10, -1),
+        "Cancelled drag dispatched a Prefab creation task");
+    check(nexus::editor::should_dispatch_project_prefab_drop(
+            true, true, 10, -1) &&
+        !nexus::editor::should_dispatch_project_prefab_drop(
+            true, true, 10, 10),
+        "One drag delivery did not dispatch exactly once");
     check(interactions.click(state,entries,b,false,false,true,101)==ProjectAssetInteractionController::OpenAction::Asset,
         "Project reset retained old double click token");
     using Operation = ProjectAssetInteractionController::Operation;

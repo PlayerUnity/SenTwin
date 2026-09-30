@@ -4,10 +4,13 @@
 #include "../scene/ComponentProperty.h"
 #include "../scene/GameObjectId.h"
 #include "../scene/Transform.h"
+#include "../input/InputActionSnapshot.h"
+#include "ScriptDiagnostic.h"
 
 #include <cstdint>
 #include <string>
 #include <optional>
+#include <memory>
 #include <utility>
 #include <variant>
 
@@ -25,6 +28,10 @@ enum class RuntimeBehaviorStatus : std::uint8_t {
 struct RuntimeBehaviorResult {
     RuntimeBehaviorStatus status = RuntimeBehaviorStatus::Success;
     std::string diagnostic;
+    std::string managed_stack;
+    std::uint64_t interop_calls = 0;
+    std::uint64_t managed_alloc_bytes = 0;
+    std::optional<ScriptDiagnostic> script_diagnostic;
 
     bool success() const noexcept {
         return status == RuntimeBehaviorStatus::Success ||
@@ -80,18 +87,14 @@ struct RuntimeGameObjectCreateResult {
     GameObjectId game_object_id;
 };
 
-// One frame-stable, backend-neutral sample. This deliberately remains much
-// smaller than a general Input Action System.
-struct RuntimeInputSnapshot {
-    bool game_view_focused = false;
-    glm::vec2 move_axis{0.0f};
-    std::uint64_t sequence = 0;
-};
+using InputActionSnapshot = nexus::input::InputActionSnapshot;
+using RuntimeInputSnapshot [[deprecated(
+    "Use immutable InputActionSnapshot")]] = InputActionSnapshot;
 
 class IRuntimeInputProvider {
 public:
     virtual ~IRuntimeInputProvider() = default;
-    virtual RuntimeInputSnapshot capture_runtime_input() = 0;
+    virtual bool capture_runtime_input(InputActionSnapshot& output) = 0;
 };
 
 class IRuntimeMutation {
@@ -119,7 +122,7 @@ struct RuntimeBehaviorContext {
     GameObjectId game_object_id;
     float delta_time = 0.0f;
     float fixed_delta_time = 0.0f;
-    RuntimeInputSnapshot input;
+    std::shared_ptr<const InputActionSnapshot> input;
     IRuntimeMutation* runtime_mutation = nullptr;
 
     bool valid() const noexcept {

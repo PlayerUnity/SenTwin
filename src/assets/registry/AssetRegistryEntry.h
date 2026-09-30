@@ -19,6 +19,9 @@ enum class AssetType : uint8_t {
     Animation,
     Scene,
     Prefab,
+    CSharpScript,
+    ScriptAssembly,
+    InputAction,
 };
 
 struct AssetRegistryEntry {

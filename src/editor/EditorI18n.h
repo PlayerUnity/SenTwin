@@ -32,6 +32,7 @@ inline const char* text(const char* key) {
         {"Untitled", "未命名"}, {"Play", "运行"},
         {"Pause", "暂停"}, {"Step", "单步"},
         {"Create", "创建"}, {"Material", "材质"},
+        {"C# Script", "C# 脚本"},
         {"Create Child", "创建子对象"},
         {"Import Model...", "导入模型..."},
         {"Clean Unused Artifacts", "清理未使用的构建产物"},

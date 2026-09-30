@@ -4,6 +4,7 @@
 
 #include "../core/Log.h"
 #include "../scene/Scene.h"
+#include "../input/GLFWPlatformInputBackend.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -68,6 +69,8 @@ void ImGuiLayer::init(
     const float editor_font_size = 15.5f * dpi_scale;
     editor_layer_.set_contexts(
         editor_context, project_context, project_lifecycle);
+    editor_layer_.set_input_backend(
+        nexus::input::GLFWPlatformInputBackend::from_window(window_));
     const std::filesystem::path font_directory = editor_context.font_root;
     const std::filesystem::path regular_path =
         font_directory / "Inter-Regular.otf";

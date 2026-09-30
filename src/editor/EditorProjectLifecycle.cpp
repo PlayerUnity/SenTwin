@@ -10,9 +10,24 @@ constexpr std::array kInitializationOrder{
     EditorProjectInitializationStage::AssetManager,
     EditorProjectInitializationStage::AssetRegistry,
     EditorProjectInitializationStage::ArtifactRegistry,
+    EditorProjectInitializationStage::ScriptCompilationService,
+    EditorProjectInitializationStage::DotNetHost,
+    EditorProjectInitializationStage::CSharpScriptRuntime,
     EditorProjectInitializationStage::SceneSession,
     EditorProjectInitializationStage::Renderer,
 };
+}
+
+EditorProjectLifecycle::~EditorProjectLifecycle() {
+    if (!script_services_) return;
+    script_services_->begin_close();
+    const auto closed = script_services_->close(std::chrono::milliseconds{0});
+    if (closed.success)
+        script_services_.reset();
+    else
+        // A still-running Managed call owns its state. Deliberately retain it
+        // until process teardown instead of destructing live interop objects.
+        (void)script_services_.release();
 }
 
 EditorProjectLifecycleResult EditorProjectLifecycle::load(
@@ -142,12 +157,102 @@ bool EditorProjectLifecycle::complete_close(std::string* error) {
         if (error) *error = "Project is not in Closing state";
         return false;
     }
+    if (script_services_) {
+        if (error) *error =
+            "Project Script services must be released before ProjectContext";
+        return false;
+    }
     initialized_stages_.clear();
     project_context_.reset();
     cancel_requested_ = false;
     state_ = EditorProjectState::Closed;
     ++operation_token_;
     return true;
+}
+
+void EditorProjectLifecycle::bind_editor_dotnet_host(
+    nexus::runtime::DotNetHost* host) noexcept {
+    std::lock_guard lock(mutex_);
+    dotnet_host_ = host;
+}
+
+nexus::runtime::DotNetHost*
+EditorProjectLifecycle::editor_dotnet_host() const noexcept {
+    std::lock_guard lock(mutex_);
+    return dotnet_host_;
+}
+
+bool EditorProjectLifecycle::install_script_services(
+    std::unique_ptr<IEditorProjectScriptServices> services,
+    std::string* error) {
+    std::lock_guard lock(mutex_);
+    if (state_ != EditorProjectState::Loading || !project_context_) {
+        if (error) *error = "Project is not accepting Script services";
+        return false;
+    }
+    if (!services || services->project_uuid() != project_context_->project_uuid) {
+        if (error) *error =
+            "Project Script services belong to a different Project";
+        return false;
+    }
+    if (script_services_) {
+        if (error) *error = "Project Script services are already installed";
+        return false;
+    }
+    const std::size_t expected = initialized_stages_.size();
+    if (expected >= kInitializationOrder.size() ||
+        kInitializationOrder[expected] !=
+            EditorProjectInitializationStage::ScriptCompilationService) {
+        if (error) *error = "Project Script services are out of order";
+        return false;
+    }
+    initialized_stages_.push_back(
+        EditorProjectInitializationStage::ScriptCompilationService);
+    initialized_stages_.push_back(
+        EditorProjectInitializationStage::DotNetHost);
+    initialized_stages_.push_back(
+        EditorProjectInitializationStage::CSharpScriptRuntime);
+    script_services_ = std::move(services);
+    return true;
+}
+
+void EditorProjectLifecycle::begin_script_close() noexcept {
+    std::lock_guard lock(mutex_);
+    if (script_services_) script_services_->begin_close();
+}
+
+EditorProjectScriptCloseResult
+EditorProjectLifecycle::release_script_services(
+    std::chrono::milliseconds timeout) noexcept {
+    std::unique_lock lock(mutex_);
+    if (!script_services_) return {};
+    IEditorProjectScriptServices* services = script_services_.get();
+    lock.unlock();
+    services->begin_close();
+    auto result = services->close(timeout);
+    lock.lock();
+    if (result.success && script_services_.get() == services)
+        script_services_.reset();
+    else if (!result.success)
+        last_error_ = result.diagnostic;
+    return result;
+}
+
+ScriptCompilationService*
+EditorProjectLifecycle::script_compilation_service() const noexcept {
+    std::lock_guard lock(mutex_);
+    return script_services_ ? script_services_->compilation_service() : nullptr;
+}
+
+nexus::runtime::IScriptRuntime*
+EditorProjectLifecycle::script_runtime() const noexcept {
+    std::lock_guard lock(mutex_);
+    return script_services_ ? script_services_->script_runtime() : nullptr;
+}
+
+std::uint64_t EditorProjectLifecycle::script_module_generation() const noexcept {
+    std::lock_guard lock(mutex_);
+    return script_services_ ? script_services_->loaded_generation() : 0;
 }
 
 EditorProjectState EditorProjectLifecycle::state() const {
@@ -198,6 +303,11 @@ const char* editor_project_stage_name(
     case EditorProjectInitializationStage::AssetRegistry: return "AssetRegistry";
     case EditorProjectInitializationStage::ArtifactRegistry:
         return "ArtifactRegistry";
+    case EditorProjectInitializationStage::ScriptCompilationService:
+        return "ScriptCompilationService";
+    case EditorProjectInitializationStage::DotNetHost: return "DotNetHost";
+    case EditorProjectInitializationStage::CSharpScriptRuntime:
+        return "CSharpScriptRuntime";
     case EditorProjectInitializationStage::SceneSession: return "SceneSession";
     case EditorProjectInitializationStage::Renderer: return "Renderer";
     }

@@ -41,11 +41,15 @@ public:
     RuntimeBehaviorResult on_awake(RuntimeBehaviorContext& context) override {
         if (module_->generation() != expected_generation_)
             return expired();
-        auto created = factory_->create_instance(component_, expected_generation_);
+        auto created = factory_->create_instance(
+            component_, expected_generation_, context);
         if (!created.success() || !created.handle.valid())
             return RuntimeBehaviorResult::failed(
                 created.diagnostic.empty() ? "Script instance creation failed"
-                                           : created.diagnostic);
+                                           : created.diagnostic,
+                created.status == ScriptResultStatus::GenerationExpired
+                    ? RuntimeBehaviorStatus::AsyncResultExpired
+                    : RuntimeBehaviorStatus::CallbackFailed);
         handle_ = created.handle;
         return invoke(ScriptLifecycleCallback::Awake, context);
     }

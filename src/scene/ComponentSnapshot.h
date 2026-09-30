@@ -97,5 +97,8 @@ ComponentSnapshotResult validate_component_snapshot(
     const ComponentSnapshot& snapshot);
 std::size_t estimate_memory_bytes(
     const ComponentSnapshot& snapshot) noexcept;
+bool script_snapshot_equal(
+    const ScriptSnapshot& left,
+    const ScriptSnapshot& right) noexcept;
 
 } // namespace nexus::scene

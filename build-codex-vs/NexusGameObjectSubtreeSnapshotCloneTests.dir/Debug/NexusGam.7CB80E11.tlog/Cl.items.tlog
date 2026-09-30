@@ -1,0 +1,12 @@
+E:\Dev\NexusEngine\tests\scene\GameObjectSubtreeSnapshotCloneTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\GameObjectSubtreeSnapshotCloneTests.obj
+E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\GameObjectId.obj
+E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\Transform.obj
+E:\Dev\NexusEngine\src\scene\GameObjectSubtreeSnapshotClone.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\GameObjectSubtreeSnapshotClone.obj
+E:\Dev\NexusEngine\src\scene\ComponentSnapshot.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\ComponentSnapshot.obj
+E:\Dev\NexusEngine\src\scene\BehaviorComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\BehaviorComponent.obj
+E:\Dev\NexusEngine\src\scene\ScriptComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\ScriptComponent.obj
+E:\Dev\NexusEngine\src\scene\CameraComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\CameraComponent.obj
+E:\Dev\NexusEngine\src\scene\DirectionalLightComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\DirectionalLightComponent.obj
+E:\Dev\NexusEngine\src\scene\MeshRendererComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\MeshRendererComponent.obj
+E:\Dev\NexusEngine\src\scene\ModelComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\ModelComponent.obj
+E:\Dev\NexusEngine\src\scene\TransformComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.dir\Debug\TransformComponent.obj

@@ -91,6 +91,20 @@ std::vector<AssetPreviewCpuResult> wait_for_gpu(
     return results;
 }
 
+void test_csharp_script_never_enters_preview_pipeline() {
+    auto provider = std::make_shared<CountingProvider>();
+    AssetPreviewService service(registry_with(provider));
+    service.activate_project("project-a", 9);
+    auto request = request_for("script-asset");
+    request.asset_type = nexus::assets::AssetType::CSharpScript;
+    request.resolved_input_path = "Assets/Scripts/Player.cs";
+    const auto result = service.query_or_schedule(std::move(request));
+    assert(result.state == AssetPreviewState::Failed);
+    assert(result.error.type == AssetPreviewErrorType::InvalidRequest);
+    assert(provider->calls == 0);
+    assert(service.stats().queued == 0);
+}
+
 void test_request_merging_and_non_blocking_query() {
     auto provider = std::make_shared<CountingProvider>();
     provider->blocked = true;
@@ -425,5 +439,6 @@ int main() {
     test_lru_capacity_and_task_summary();
     test_worker_metadata_is_available_to_inspector_query();
     test_priority_frame_budgets_and_retirement();
+    test_csharp_script_never_enters_preview_pipeline();
     return 0;
 }

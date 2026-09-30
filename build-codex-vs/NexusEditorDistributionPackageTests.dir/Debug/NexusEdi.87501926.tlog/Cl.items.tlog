@@ -1,0 +1,10 @@
+E:\Dev\NexusEngine\tests\hub\EditorDistributionPackageTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\EditorDistributionPackageTests.obj
+E:\Dev\NexusEngine\src\hub\EditorDistributionPackage.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\EditorDistributionPackage.obj
+E:\Dev\NexusEngine\src\hub\EditorInstallationService.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\EditorInstallationService.obj
+E:\Dev\NexusEngine\src\hub\EditorInstallationRegistry.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\EditorInstallationRegistry.obj
+E:\Dev\NexusEngine\src\hub\EditorManifest.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\EditorManifest.obj
+E:\Dev\NexusEngine\src\hub\EditorInstallation.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\EditorInstallation.obj
+E:\Dev\NexusEngine\src\core\HubUserDataContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\HubUserDataContext.obj
+E:\Dev\NexusEngine\src\core\EditorUserDataContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\EditorUserDataContext.obj
+E:\Dev\NexusEngine\src\core\EditorRuntimeContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\EditorRuntimeContext.obj
+E:\Dev\NexusEngine\src\core\ProjectContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.dir\Debug\ProjectContext.obj

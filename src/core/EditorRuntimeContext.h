@@ -15,11 +15,20 @@ struct EditorRuntimeContext {
     std::filesystem::path theme_resource_root;
     std::filesystem::path builtin_resource_root;
     std::filesystem::path template_root;
+    std::filesystem::path dotnet_root;
+    std::filesystem::path hostfxr_path;
+    std::filesystem::path managed_assemblies_root;
+    std::filesystem::path script_host_assembly;
+    std::filesystem::path script_host_runtime_config;
+    std::filesystem::path script_compiler_executable;
 
     static EditorRuntimeContext discover(
         const std::filesystem::path& executable_path,
         const std::filesystem::path& development_root = {},
-        const std::filesystem::path& development_shader_root = {});
+        const std::filesystem::path& development_shader_root = {},
+        const std::filesystem::path& development_dotnet_root = {},
+        const std::filesystem::path& development_managed_assemblies_root = {},
+        const std::filesystem::path& development_script_compiler = {});
 
     bool valid(std::string* error = nullptr) const;
     // Candidate only: unapproved/missing PNGs remain text placeholders. No UI file I/O.

@@ -1,5 +1,6 @@
 #include "ComponentPropertyCommand.h"
 
+#include <functional>
 #include <utility>
 
 namespace nexus::editor {
@@ -28,6 +29,30 @@ ComponentPropertyCommand::ComponentPropertyCommand(
     metadata_.timestamp = timestamp;
 }
 
+ComponentPropertyCommand::ComponentPropertyCommand(
+    std::string project_uuid,
+    std::string scene_id,
+    std::uint64_t scene_generation,
+    GameObjectId game_object_id,
+    std::string script_property_id,
+    nexus::scene::ScriptSnapshot before,
+    nexus::scene::ScriptSnapshot after,
+    std::string merge_key,
+    EditorCommandClock::time_point timestamp)
+    : project_uuid_(std::move(project_uuid)),
+      scene_generation_(scene_generation),
+      game_object_id_(std::move(game_object_id)),
+      component_type_(ComponentType::Script),
+      property_id_(nexus::scene::ComponentPropertyId::BehaviorEnabled),
+      before_(false), after_(false), script_mode_(true),
+      script_property_id_(std::move(script_property_id)),
+      script_before_(std::move(before)), script_after_(std::move(after)) {
+    metadata_.name = "Change Script Property";
+    metadata_.target_scene_id = std::move(scene_id);
+    metadata_.merge_key = std::move(merge_key);
+    metadata_.timestamp = timestamp;
+}
+
 EditorCommandResult ComponentPropertyCommand::execute(
     EditorCommandContext& context) {
     if (auto scope = validate_scope(context); !scope.success) return scope;
@@ -36,6 +61,17 @@ EditorCommandResult ComponentPropertyCommand::execute(
         return EditorCommandResult::failed(
             "Component property command resolver is unavailable",
             EditorCommandError::InternalError);
+    if (script_mode_) {
+        if (auto validation = target->validate_script_component_snapshot(
+                game_object_id_, script_before_); !validation.success)
+            return validation;
+        if (auto validation = target->validate_script_component_snapshot(
+                game_object_id_, script_after_); !validation.success)
+            return validation;
+        if (!has_effect()) return EditorCommandResult::ok();
+        return target->write_script_component_snapshot(
+            game_object_id_, script_after_);
+    }
     if (auto before_validation = target->validate_component_property(
             game_object_id_, component_type_, property_id_, before_);
         !before_validation.success) return before_validation;
@@ -66,7 +102,14 @@ bool ComponentPropertyCommand::try_merge(const IEditorCommand& newer) {
         property->scene_generation_ != scene_generation_ ||
         property->game_object_id_ != game_object_id_ ||
         property->component_type_ != component_type_ ||
-        property->property_id_ != property_id_) return false;
+        property->property_id_ != property_id_ ||
+        property->script_mode_ != script_mode_ ||
+        property->script_property_id_ != script_property_id_) return false;
+    if (script_mode_) {
+        script_after_ = property->script_after_;
+        metadata_.timestamp = property->metadata_.timestamp;
+        return true;
+    }
     after_ = property->after_;
     metadata_.timestamp = property->metadata_.timestamp;
     return true;
@@ -84,7 +127,10 @@ ComponentPropertyCommand::merge_identity() const {
     identity.scene_generation = scene_generation_;
     identity.game_object_id = game_object_id_.value();
     identity.component_type = static_cast<uint16_t>(component_type_);
-    identity.property_id = static_cast<uint32_t>(property_id_);
+    identity.property_id = script_mode_
+        ? static_cast<std::uint32_t>(std::hash<std::string>{}(
+              script_property_id_))
+        : static_cast<uint32_t>(property_id_);
     identity.merge_key = metadata_.merge_key;
     identity.source = EditorCommandMergeSource::Discrete;
     return identity.valid()
@@ -93,6 +139,9 @@ ComponentPropertyCommand::merge_identity() const {
 }
 
 bool ComponentPropertyCommand::has_effect() const noexcept {
+    if (script_mode_)
+        return !nexus::scene::script_snapshot_equal(
+            script_before_, script_after_);
     return !nexus::scene::component_property_values_equal(before_, after_);
 }
 
@@ -105,7 +154,10 @@ std::size_t ComponentPropertyCommand::estimated_memory_bytes() const noexcept {
     return sizeof(*this) + project_uuid_.capacity() +
         metadata_.name.capacity() + metadata_.target_scene_id.capacity() +
         metadata_.merge_key.capacity() + game_object_id_.value().capacity() +
-        value_bytes(before_) + value_bytes(after_);
+        value_bytes(before_) + value_bytes(after_) +
+        script_property_id_.capacity() +
+        nexus::scene::estimate_memory_bytes(script_before_) +
+        nexus::scene::estimate_memory_bytes(script_after_);
 }
 
 EditorCommandResult ComponentPropertyCommand::validate_scope(
@@ -128,6 +180,13 @@ EditorCommandResult ComponentPropertyCommand::validate_and_apply(
     if (target == nullptr)
         return EditorCommandResult::failed(
             "Component property command resolver is unavailable");
+    if (script_mode_) {
+        const auto& snapshot = &value == &before_ ? script_before_ : script_after_;
+        if (auto validation = target->validate_script_component_snapshot(
+                game_object_id_, snapshot); !validation.success)
+            return validation;
+        return target->write_script_component_snapshot(game_object_id_, snapshot);
+    }
     if (auto validation = target->validate_component_property(
             game_object_id_, component_type_, property_id_, value);
         !validation.success) return validation;

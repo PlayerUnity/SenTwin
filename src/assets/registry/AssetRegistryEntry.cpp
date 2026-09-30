@@ -73,6 +73,9 @@ const char* asset_type_name(AssetType type) {
     case AssetType::Animation: return "Animation";
     case AssetType::Scene: return "Scene";
     case AssetType::Prefab: return "Prefab";
+    case AssetType::CSharpScript: return "CSharpScript";
+    case AssetType::ScriptAssembly: return "ScriptAssembly";
+    case AssetType::InputAction: return "InputAction";
     case AssetType::Unknown: return "Unknown";
     }
     return "Unknown";
@@ -91,6 +94,9 @@ AssetType asset_type_from_extension(std::string_view extension) {
     if (value == ".animation" || value == ".nanimation") return AssetType::Animation;
     if (value == ".scene" || value == ".nscene") return AssetType::Scene;
     if (value == ".nprefab") return AssetType::Prefab;
+    if (value == ".cs") return AssetType::CSharpScript;
+    if (value == ".dll") return AssetType::ScriptAssembly;
+    if (value == ".ninput") return AssetType::InputAction;
     return AssetType::Unknown;
 }
 

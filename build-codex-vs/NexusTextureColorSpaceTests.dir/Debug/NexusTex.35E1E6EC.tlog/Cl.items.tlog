@@ -1,0 +1,9 @@
+E:\Dev\NexusEngine\tests\assets\TextureColorSpaceTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\TextureColorSpaceTests.obj
+E:\Dev\NexusEngine\src\assets\texture\TextureAsset.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\TextureAsset.obj
+E:\Dev\NexusEngine\src\assets\texture\DefaultTextureAssets.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\DefaultTextureAssets.obj
+E:\Dev\NexusEngine\src\assets\texture\TextureMipGenerator.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\TextureMipGenerator.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\GpuTexture.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\GpuTexture.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\GpuUploadQueue.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\GpuUploadQueue.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\StagingBufferPool.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\StagingBufferPool.obj
+E:\Dev\NexusEngine\src\VulkanBufferUtils.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\VulkanBufferUtils.obj
+E:\Dev\NexusEngine\src\core\Log.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.dir\Debug\Log.obj

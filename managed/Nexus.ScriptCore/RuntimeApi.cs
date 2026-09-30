@@ -1,0 +1,269 @@
+namespace Nexus.ScriptCore;
+
+public class NexusApiException(string message) : InvalidOperationException(message);
+
+public sealed class InvalidGameObjectHandleException(string message)
+    : NexusApiException(message);
+
+public sealed class RuntimeApiUnavailableException(string message)
+    : NexusApiException(message);
+
+public sealed class StaleInputSnapshotException(string message)
+    : NexusApiException(message);
+
+public sealed class InvalidInputActionReferenceException(string message)
+    : NexusApiException(message);
+
+internal readonly record struct RuntimeApiResult(bool Success, string Error)
+{
+    internal static RuntimeApiResult Ok => new(true, string.Empty);
+    internal static RuntimeApiResult Fail(string error) => new(false, error);
+}
+
+internal readonly record struct TransformSnapshot(
+    Vector3 Position,
+    Quaternion Rotation,
+    Vector3 Scale)
+{
+    internal static TransformSnapshot Identity =>
+        new(Vector3.Zero, Quaternion.Identity, Vector3.One);
+}
+
+internal readonly record struct TransformMutation(
+    Vector3? Position = null,
+    Quaternion? Rotation = null,
+    Vector3? Scale = null);
+
+internal readonly record struct RuntimeTickSnapshot(
+    float DeltaTime,
+    float FixedDeltaTime,
+    double ElapsedTime,
+    ulong Tick);
+
+[Flags]
+internal enum InputActionStateFlags : byte
+{
+    Pressed = 1 << 0,
+    PressedThisFrame = 1 << 1,
+    ReleasedThisFrame = 1 << 2,
+}
+
+internal struct InputActionStateSnapshot
+{
+    internal uint RuntimeIndex;
+    internal byte ValueType;
+    internal byte RuntimeState;
+    internal InputActionStateFlags Flags;
+    internal byte Reserved;
+    internal ulong ActionUuidHash;
+    internal ulong ActionNameHash;
+    internal float ValueX;
+    internal float ValueY;
+}
+
+internal readonly unsafe struct RuntimeInputSnapshot
+{
+    private readonly InputActionStateSnapshot* _states;
+
+    internal RuntimeInputSnapshot(
+        ulong projectUuidHash,
+        ulong playSessionGeneration,
+        ulong inputGeneration,
+        ulong frameSequence,
+        ulong actionAssetGeneration,
+        InputActionStateSnapshot* states,
+        uint stateCount,
+        bool gameViewFocused,
+        Vector2 legacyMoveAxis)
+    {
+        ProjectUuidHash = projectUuidHash;
+        PlaySessionGeneration = playSessionGeneration;
+        InputGeneration = inputGeneration;
+        FrameSequence = frameSequence;
+        ActionAssetGeneration = actionAssetGeneration;
+        _states = states;
+        StateCount = stateCount;
+        GameViewFocused = gameViewFocused;
+        MoveAxis = legacyMoveAxis;
+    }
+
+    internal ulong ProjectUuidHash { get; }
+    internal ulong PlaySessionGeneration { get; }
+    internal ulong InputGeneration { get; }
+    internal ulong FrameSequence { get; }
+    internal ulong ActionAssetGeneration { get; }
+    internal uint StateCount { get; }
+    internal bool GameViewFocused { get; }
+    internal Vector2 MoveAxis { get; }
+    internal ulong Sequence => FrameSequence;
+    internal bool IsValidFor(ulong playSession) =>
+        ProjectUuidHash != 0 && PlaySessionGeneration == playSession &&
+        InputGeneration != 0 && ActionAssetGeneration != 0 &&
+        (StateCount == 0 || _states != null);
+
+    internal bool TryFind(ulong hash, bool byUuid,
+        out InputActionStateSnapshot state)
+    {
+        for (uint index = 0; index < StateCount; ++index)
+        {
+            ref readonly var candidate = ref _states[index];
+            if ((byUuid ? candidate.ActionUuidHash : candidate.ActionNameHash) == hash)
+            {
+                state = candidate;
+                return true;
+            }
+        }
+        state = default;
+        return false;
+    }
+}
+
+internal enum ScriptLogLevel : uint
+{
+    Info = 1,
+    Warning = 2,
+    Error = 3,
+}
+
+internal interface IScriptRuntimeBridge
+{
+    bool IsHandleValid(in GameObjectHandle handle);
+    RuntimeApiResult ReadLocalTransform(
+        in GameObjectHandle handle,
+        out TransformSnapshot transform);
+    RuntimeApiResult SubmitTransformMutation(
+        in GameObjectHandle handle,
+        in TransformMutation mutation);
+    RuntimeApiResult EnqueueConsoleMessage(
+        in GameObjectHandle handle,
+        ScriptLogLevel level,
+        string message);
+}
+
+internal static class ScriptRuntimeApi
+{
+    [ThreadStatic]
+    private static InvocationScope? s_scope;
+    private static IScriptRuntimeBridge? s_bridge;
+    private static readonly HashSet<ulong> s_missingInputWarnings = [];
+    private static readonly object s_missingInputWarningLock = new();
+    private static ulong s_missingInputWarningPlaySession;
+
+    internal static IDisposable InstallBridge(IScriptRuntimeBridge bridge)
+    {
+        ArgumentNullException.ThrowIfNull(bridge);
+        var previous = Interlocked.Exchange(ref s_bridge, bridge);
+        return new RestoreBridge(previous);
+    }
+
+    internal static IDisposable EnterInvocation(
+        GameObjectHandle gameObject,
+        RuntimeTickSnapshot time,
+        RuntimeInputSnapshot input)
+    {
+        if (!input.IsValidFor(gameObject.PlaySession))
+        {
+            throw new StaleInputSnapshotException(
+                "Input Action Snapshot is missing or belongs to an expired Play Session.");
+        }
+        var previous = s_scope;
+        lock (s_missingInputWarningLock)
+        {
+            if (s_missingInputWarningPlaySession != gameObject.PlaySession)
+            {
+                s_missingInputWarnings.Clear();
+                s_missingInputWarningPlaySession = gameObject.PlaySession;
+            }
+        }
+        s_scope = new InvocationScope(gameObject, time, input);
+        return new RestoreScope(previous);
+    }
+
+    internal static IScriptRuntimeBridge Bridge => s_bridge ??
+        throw new RuntimeApiUnavailableException(
+            "The Nexus Script Runtime bridge is not available.");
+
+    internal static InvocationScope Current
+    {
+        get
+        {
+            var scope = s_scope ?? throw new RuntimeApiUnavailableException(
+                "This API is only available during a NexusBehaviour callback.");
+            EnsureValid(scope.GameObject);
+            return scope;
+        }
+    }
+
+    internal static bool IsValid(in GameObjectHandle handle) =>
+        handle.HasIdentity && s_bridge?.IsHandleValid(handle) == true;
+
+    internal static void EnsureValid(in GameObjectHandle handle)
+    {
+        if (!handle.HasIdentity)
+        {
+            throw new InvalidGameObjectHandleException(
+                "GameObjectHandle has no stable GameObjectId, PlaySession, or Generation.");
+        }
+        if (!Bridge.IsHandleValid(handle))
+        {
+            throw new InvalidGameObjectHandleException(
+                $"GameObject '{handle.GameObjectId}' is no longer valid for " +
+                $"PlaySession {handle.PlaySession}, Generation {handle.Generation}.");
+        }
+    }
+
+    internal static void ThrowIfFailed(RuntimeApiResult result, string operation)
+    {
+        if (!result.Success)
+        {
+            throw new NexusApiException(string.IsNullOrWhiteSpace(result.Error)
+                ? $"Nexus Runtime operation '{operation}' failed."
+                : result.Error);
+        }
+    }
+
+    internal static void ReportMissingInputAction(ulong hash, string identity)
+    {
+        var scope = Current;
+        lock (s_missingInputWarningLock)
+        {
+            if (!s_missingInputWarnings.Add(hash)) return;
+        }
+        _ = Bridge.EnqueueConsoleMessage(scope.GameObject, ScriptLogLevel.Warning,
+            $"Input Action '{identity}' does not exist in the active .ninput asset. " +
+            "The query returned a safe default value.");
+    }
+
+    internal sealed record InvocationScope(
+        GameObjectHandle GameObject,
+        RuntimeTickSnapshot Time,
+        RuntimeInputSnapshot Input);
+
+    private sealed class RestoreBridge(IScriptRuntimeBridge? previous) : IDisposable
+    {
+        private IScriptRuntimeBridge? _previous = previous;
+        private readonly bool _restoreNull = previous is null;
+        private bool _disposed;
+        public void Dispose()
+        {
+            if (_disposed) return;
+            Interlocked.Exchange(ref s_bridge,
+                _restoreNull ? null : _previous);
+            _previous = null;
+            _disposed = true;
+        }
+    }
+
+    private sealed class RestoreScope(InvocationScope? previous) : IDisposable
+    {
+        private InvocationScope? _previous = previous;
+        private bool _disposed;
+        public void Dispose()
+        {
+            if (_disposed) return;
+            s_scope = _previous;
+            _previous = null;
+            _disposed = true;
+        }
+    }
+}

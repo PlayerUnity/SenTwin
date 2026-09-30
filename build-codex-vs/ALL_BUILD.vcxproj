@@ -1,0 +1,709 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+  </PropertyGroup>
+  <PropertyGroup>
+    <ResolveNugetPackages>false</ResolveNugetPackages>
+  </PropertyGroup>
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="MinSizeRel|x64">
+      <Configuration>MinSizeRel</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="RelWithDebInfo|x64">
+      <Configuration>RelWithDebInfo</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{945F30B8-F546-314E-9ED2-3A9E8A42AD71}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <Platform>x64</Platform>
+    <ProjectName>ALL_BUILD</ProjectName>
+    <VCProjectUpgraderObjectName>NoUpgrade</VCProjectUpgraderObjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Utility</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Utility</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'" Label="Configuration">
+    <ConfigurationType>Utility</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'" Label="Configuration">
+    <ConfigurationType>Utility</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Midl>
+      <AdditionalIncludeDirectories>E:\Dev\NexusEngine\build-codex-vs\generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Midl>
+      <AdditionalIncludeDirectories>E:\Dev\NexusEngine\build-codex-vs\generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">
+    <Midl>
+      <AdditionalIncludeDirectories>E:\Dev\NexusEngine\build-codex-vs\generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
+    <Midl>
+      <AdditionalIncludeDirectories>E:\Dev\NexusEngine\build-codex-vs\generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <CustomBuild Include="E:\Dev\NexusEngine\CMakeLists.txt">
+      <UseUtf8Encoding>Always</UseUtf8Encoding>
+      <Message Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Building Custom Rule E:/Dev/NexusEngine/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SE:/Dev/NexusEngine -BE:/Dev/NexusEngine/build-codex-vs --check-stamp-file E:/Dev/NexusEngine/build-codex-vs/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeCXXInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeCommonLanguageInclude.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeDependentOption.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeFindDependencyMacro.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeGenericSystem.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeInitializeConfigs.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeLanguageInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeRCInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeSystemSpecificInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeSystemSpecificInitialize.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CPack.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CPackComponent.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTest.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTestTargets.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTestUseLaunchers.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckCXXSourceCompiles.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckIncludeFileCXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckLibraryExists.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\CMakeCommonCompilerMacros.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\DartConfiguration.tcl.in;C:\Program Files\CMake\share\cmake-4.4\Modules\FindOpenGL.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindPackageHandleStandardArgs.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindPackageMessage.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindThreads.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindVulkan.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\InstallRequiredSystemLibraries.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CMakeCXXLinkerInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CMakeCommonLinkerInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CheckSourceCompiles.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Linker\MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Linker\MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Linker\Windows-MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Linker\Windows-MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-Initialize.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\WindowsPaths.cmake;C:\Program Files\CMake\share\cmake-4.4\Templates\CPackConfig.cmake.in;C:\Program Files\CMake\share\cmake-4.4\Templates\CTestScript.cmake.in;C:\vcpkg\installed\x64-windows\share\assimp\assimpConfig.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-config-version.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-config.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets-release.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Config.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3ConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets-release.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig-debug.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig-release.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-config.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets-release.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config-debug.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config-release.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerConfig.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared-debug.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared-release.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizipConfig.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizipConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonConfig.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonTargets.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfig.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared-debug.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared-release.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIBConfig.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIBConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\zlib\vcpkg-cmake-wrapper.cmake;C:\vcpkg\scripts\buildsystems\vcpkg.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeCXXCompiler.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeRCCompiler.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeSystem.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\cmake.verify_globs;E:\Dev\NexusEngine\build-codex-vs\EditorManifest.generated.json;E:\Dev\NexusEngine\cmake\BuildEditorDistribution.cmake.in;E:\Dev\NexusEngine\cmake\BuildVersion.h.in;E:\Dev\NexusEngine\cmake\EditorManifest.json.in;E:\Dev\NexusEngine\cmake\ManagedLicenses.json.in;E:\Dev\NexusEngine\cmake\VerifyEditorPackage.cmake.in;E:\Dev\NexusEngine\cmake\VerifyHubPackage.cmake.in;E:\Dev\NexusEngine\packaging\README-Windows.txt;E:\Dev\NexusEngine\src\platform\window\NexusEditor.rc.in;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Building Custom Rule E:/Dev/NexusEngine/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SE:/Dev/NexusEngine -BE:/Dev/NexusEngine/build-codex-vs --check-stamp-file E:/Dev/NexusEngine/build-codex-vs/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeCXXInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeCommonLanguageInclude.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeDependentOption.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeFindDependencyMacro.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeGenericSystem.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeInitializeConfigs.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeLanguageInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeRCInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeSystemSpecificInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeSystemSpecificInitialize.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CPack.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CPackComponent.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTest.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTestTargets.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTestUseLaunchers.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckCXXSourceCompiles.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckIncludeFileCXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckLibraryExists.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\CMakeCommonCompilerMacros.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\DartConfiguration.tcl.in;C:\Program Files\CMake\share\cmake-4.4\Modules\FindOpenGL.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindPackageHandleStandardArgs.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindPackageMessage.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindThreads.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindVulkan.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\InstallRequiredSystemLibraries.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CMakeCXXLinkerInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CMakeCommonLinkerInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CheckSourceCompiles.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Linker\MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Linker\MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Linker\Windows-MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Linker\Windows-MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-Initialize.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\WindowsPaths.cmake;C:\Program Files\CMake\share\cmake-4.4\Templates\CPackConfig.cmake.in;C:\Program Files\CMake\share\cmake-4.4\Templates\CTestScript.cmake.in;C:\vcpkg\installed\x64-windows\share\assimp\assimpConfig.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-config-version.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-config.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets-release.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Config.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3ConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets-release.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig-debug.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig-release.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-config.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets-release.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config-debug.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config-release.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerConfig.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared-debug.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared-release.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizipConfig.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizipConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonConfig.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonTargets.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfig.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared-debug.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared-release.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIBConfig.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIBConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\zlib\vcpkg-cmake-wrapper.cmake;C:\vcpkg\scripts\buildsystems\vcpkg.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeCXXCompiler.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeRCCompiler.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeSystem.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\cmake.verify_globs;E:\Dev\NexusEngine\build-codex-vs\EditorManifest.generated.json;E:\Dev\NexusEngine\cmake\BuildEditorDistribution.cmake.in;E:\Dev\NexusEngine\cmake\BuildVersion.h.in;E:\Dev\NexusEngine\cmake\EditorManifest.json.in;E:\Dev\NexusEngine\cmake\ManagedLicenses.json.in;E:\Dev\NexusEngine\cmake\VerifyEditorPackage.cmake.in;E:\Dev\NexusEngine\cmake\VerifyHubPackage.cmake.in;E:\Dev\NexusEngine\packaging\README-Windows.txt;E:\Dev\NexusEngine\src\platform\window\NexusEditor.rc.in;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">Building Custom Rule E:/Dev/NexusEngine/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SE:/Dev/NexusEngine -BE:/Dev/NexusEngine/build-codex-vs --check-stamp-file E:/Dev/NexusEngine/build-codex-vs/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeCXXInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeCommonLanguageInclude.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeDependentOption.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeFindDependencyMacro.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeGenericSystem.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeInitializeConfigs.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeLanguageInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeRCInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeSystemSpecificInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeSystemSpecificInitialize.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CPack.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CPackComponent.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTest.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTestTargets.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTestUseLaunchers.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckCXXSourceCompiles.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckIncludeFileCXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckLibraryExists.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\CMakeCommonCompilerMacros.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\DartConfiguration.tcl.in;C:\Program Files\CMake\share\cmake-4.4\Modules\FindOpenGL.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindPackageHandleStandardArgs.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindPackageMessage.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindThreads.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindVulkan.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\InstallRequiredSystemLibraries.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CMakeCXXLinkerInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CMakeCommonLinkerInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CheckSourceCompiles.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Linker\MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Linker\MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Linker\Windows-MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Linker\Windows-MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-Initialize.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\WindowsPaths.cmake;C:\Program Files\CMake\share\cmake-4.4\Templates\CPackConfig.cmake.in;C:\Program Files\CMake\share\cmake-4.4\Templates\CTestScript.cmake.in;C:\vcpkg\installed\x64-windows\share\assimp\assimpConfig.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-config-version.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-config.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets-release.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Config.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3ConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets-release.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig-debug.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig-release.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-config.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets-release.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config-debug.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config-release.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerConfig.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared-debug.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared-release.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizipConfig.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizipConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonConfig.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonTargets.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfig.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared-debug.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared-release.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIBConfig.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIBConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\zlib\vcpkg-cmake-wrapper.cmake;C:\vcpkg\scripts\buildsystems\vcpkg.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeCXXCompiler.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeRCCompiler.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeSystem.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\cmake.verify_globs;E:\Dev\NexusEngine\build-codex-vs\EditorManifest.generated.json;E:\Dev\NexusEngine\cmake\BuildEditorDistribution.cmake.in;E:\Dev\NexusEngine\cmake\BuildVersion.h.in;E:\Dev\NexusEngine\cmake\EditorManifest.json.in;E:\Dev\NexusEngine\cmake\ManagedLicenses.json.in;E:\Dev\NexusEngine\cmake\VerifyEditorPackage.cmake.in;E:\Dev\NexusEngine\cmake\VerifyHubPackage.cmake.in;E:\Dev\NexusEngine\packaging\README-Windows.txt;E:\Dev\NexusEngine\src\platform\window\NexusEditor.rc.in;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">Building Custom Rule E:/Dev/NexusEngine/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SE:/Dev/NexusEngine -BE:/Dev/NexusEngine/build-codex-vs --check-stamp-file E:/Dev/NexusEngine/build-codex-vs/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeCXXInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeCommonLanguageInclude.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeDependentOption.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeFindDependencyMacro.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeGenericSystem.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeInitializeConfigs.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeLanguageInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeRCInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeSystemSpecificInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CMakeSystemSpecificInitialize.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CPack.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CPackComponent.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTest.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTestTargets.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CTestUseLaunchers.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckCXXSourceCompiles.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckIncludeFileCXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\CheckLibraryExists.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\CMakeCommonCompilerMacros.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Compiler\MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\DartConfiguration.tcl.in;C:\Program Files\CMake\share\cmake-4.4\Modules\FindOpenGL.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindPackageHandleStandardArgs.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindPackageMessage.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindThreads.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\FindVulkan.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\InstallRequiredSystemLibraries.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CMakeCXXLinkerInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CMakeCommonLinkerInformation.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Internal\CheckSourceCompiles.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Linker\MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Linker\MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Linker\Windows-MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Linker\Windows-MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-Initialize.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-MSVC-CXX.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows-MSVC.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\Windows.cmake;C:\Program Files\CMake\share\cmake-4.4\Modules\Platform\WindowsPaths.cmake;C:\Program Files\CMake\share\cmake-4.4\Templates\CPackConfig.cmake.in;C:\Program Files\CMake\share\cmake-4.4\Templates\CTestScript.cmake.in;C:\vcpkg\installed\x64-windows\share\assimp\assimpConfig.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\assimp\assimpTargets.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-config-version.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-config.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets-release.cmake;C:\vcpkg\installed\x64-windows\share\fmt\fmt-targets.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Config.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3ConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets-release.cmake;C:\vcpkg\installed\x64-windows\share\glfw3\glfw3Targets.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig-debug.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig-release.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfig.cmake;C:\vcpkg\installed\x64-windows\share\glm\glmConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-config.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets-debug.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets-release.cmake;C:\vcpkg\installed\x64-windows\share\imgui\imgui-targets.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config-debug.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config-release.cmake;C:\vcpkg\installed\x64-windows\share\imguizmo\imguizmo-config.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerConfig.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\meshoptimizer\meshoptimizerTargets.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared-debug.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared-release.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizip-shared.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizipConfig.cmake;C:\vcpkg\installed\x64-windows\share\minizip\minizipConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonConfig.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\nlohmann_json\nlohmann_jsonTargets.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfig.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets-debug.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets-release.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigTargets.cmake;C:\vcpkg\installed\x64-windows\share\spdlog\spdlogConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared-debug.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared-release.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIB-shared.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIBConfig.cmake;C:\vcpkg\installed\x64-windows\share\zlib\ZLIBConfigVersion.cmake;C:\vcpkg\installed\x64-windows\share\zlib\vcpkg-cmake-wrapper.cmake;C:\vcpkg\scripts\buildsystems\vcpkg.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeCXXCompiler.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeRCCompiler.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\4.4.0-rc3\CMakeSystem.cmake;E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\cmake.verify_globs;E:\Dev\NexusEngine\build-codex-vs\EditorManifest.generated.json;E:\Dev\NexusEngine\cmake\BuildEditorDistribution.cmake.in;E:\Dev\NexusEngine\cmake\BuildVersion.h.in;E:\Dev\NexusEngine\cmake\EditorManifest.json.in;E:\Dev\NexusEngine\cmake\ManagedLicenses.json.in;E:\Dev\NexusEngine\cmake\VerifyEditorPackage.cmake.in;E:\Dev\NexusEngine\cmake\VerifyHubPackage.cmake.in;E:\Dev\NexusEngine\packaging\README-Windows.txt;E:\Dev\NexusEngine\src\platform\window\NexusEditor.rc.in;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">E:\Dev\NexusEngine\build-codex-vs\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">false</LinkObjects>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+  </ItemGroup>
+  <ItemGroup />
+  <ItemGroup>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\ZERO_CHECK.vcxproj">
+      <Project>{F7B4410C-0A3B-3C0F-A0F6-5D5F73F457EF}</Project>
+      <Name>ZERO_CHECK</Name>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAddComponentCommandTests.vcxproj">
+      <Project>{468F3216-2816-348E-9718-978D1074FF20}</Project>
+      <Name>NexusAddComponentCommandTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAssetGridLayoutTests.vcxproj">
+      <Project>{7C6697C7-C5D4-3820-BB73-EDF64EDBBF0E}</Project>
+      <Name>NexusAssetGridLayoutTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.vcxproj">
+      <Project>{209BA1CE-CE26-3282-9ACC-361EA38F00D8}</Project>
+      <Name>NexusAssetImportTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAssetLoadJobTests.vcxproj">
+      <Project>{986707AF-4702-3770-BA2F-1D4EF1D98395}</Project>
+      <Name>NexusAssetLoadJobTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAssetPreviewApplicationSessionTests.vcxproj">
+      <Project>{57BA512A-E8BC-3062-BC6D-ABA48FB94350}</Project>
+      <Name>NexusAssetPreviewApplicationSessionTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAssetPreviewRegistryTests.vcxproj">
+      <Project>{79884B45-DD25-3DC6-B04E-C512E663123F}</Project>
+      <Name>NexusAssetPreviewRegistryTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAssetPreviewServiceTests.vcxproj">
+      <Project>{81E5D3D1-C080-38FC-8AF3-C9B22ACBB27C}</Project>
+      <Name>NexusAssetPreviewServiceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.vcxproj">
+      <Project>{521101C6-2B19-373D-BBDF-23344244BF44}</Project>
+      <Name>NexusAssetRegistryTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusAssimpImporter.vcxproj">
+      <Project>{44261965-E1D9-3324-9F27-2571DD14F00A}</Project>
+      <Name>NexusAssimpImporter</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusBuildVersionTests.vcxproj">
+      <Project>{A6981581-2B0B-354D-9DBF-CCC45838E979}</Project>
+      <Name>NexusBuildVersionTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusBuiltinPrimitiveTests.vcxproj">
+      <Project>{3F82D40C-2D65-38BA-8A96-C281FC1CB217}</Project>
+      <Name>NexusBuiltinPrimitiveTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusCSharpScriptRuntimeTests.vcxproj">
+      <Project>{147CDCD9-67C9-38DD-A134-AC5873D1F313}</Project>
+      <Name>NexusCSharpScriptRuntimeTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusCandidateSceneStateTests.vcxproj">
+      <Project>{3F4B9E1D-1A53-3D92-9E02-FA63420634F0}</Project>
+      <Name>NexusCandidateSceneStateTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusChunkDemandSetTests.vcxproj">
+      <Project>{DE3F143D-3117-3561-844C-2B146A521E02}</Project>
+      <Name>NexusChunkDemandSetTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusChunkGpuUploadSchedulerTests.vcxproj">
+      <Project>{87745AFC-455B-3C14-B003-C55F724176F2}</Project>
+      <Name>NexusChunkGpuUploadSchedulerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusChunkPriorityCalculatorTests.vcxproj">
+      <Project>{F7B951DB-B3E6-3DFA-A0B7-F2B4AE4155C9}</Project>
+      <Name>NexusChunkPriorityCalculatorTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusChunkResidencyManagerTests.vcxproj">
+      <Project>{F47E4FB9-62F0-32A2-9A89-99CE94D079BD}</Project>
+      <Name>NexusChunkResidencyManagerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusComponentDescriptorRegistryTests.vcxproj">
+      <Project>{6F3675F0-7C91-32E2-A1FD-A96922838002}</Project>
+      <Name>NexusComponentDescriptorRegistryTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusComponentPropertyRegistryTests.vcxproj">
+      <Project>{F012B35F-9209-3629-9BD7-7717BFFC382D}</Project>
+      <Name>NexusComponentPropertyRegistryTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusComponentPropertyTests.vcxproj">
+      <Project>{9061B265-E416-3861-88B6-9775D5C1903E}</Project>
+      <Name>NexusComponentPropertyTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusComponentSnapshotTests.vcxproj">
+      <Project>{7F79262B-3119-39C8-96F3-0C72B3627330}</Project>
+      <Name>NexusComponentSnapshotTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusCreateGameObjectCommandTests.vcxproj">
+      <Project>{2B3FD9B9-A74B-3ABD-9F1F-3C4D9880EA8F}</Project>
+      <Name>NexusCreateGameObjectCommandTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusDeleteGameObjectCommandTests.vcxproj">
+      <Project>{FAA3D244-5C0D-3990-B274-47CB5120E166}</Project>
+      <Name>NexusDeleteGameObjectCommandTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowMaterialTests.vcxproj">
+      <Project>{FDC34F12-4ED0-39FA-B8AE-E30583123263}</Project>
+      <Name>NexusDirectionalShadowMaterialTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowViewBuilderTests.vcxproj">
+      <Project>{41C02D3A-705E-30BC-86EE-26791583D8E8}</Project>
+      <Name>NexusDirectionalShadowViewBuilderTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusDotNetHost.vcxproj">
+      <Project>{521544EC-9F4C-35C0-87DE-3CF2909C8671}</Project>
+      <Name>NexusDotNetHost</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusDotNetHostTests.vcxproj">
+      <Project>{BC9BA72C-7026-3F67-B197-5F5C8525AAA8}</Project>
+      <Name>NexusDotNetHostTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusDuplicateGameObjectCommandTests.vcxproj">
+      <Project>{2A0964D4-8F33-3E61-B310-43D1EA62962A}</Project>
+      <Name>NexusDuplicateGameObjectCommandTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditor.vcxproj">
+      <Project>{2F636311-9C27-354F-BC98-80E30526376A}</Project>
+      <Name>NexusEditor</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorCommandLineTests.vcxproj">
+      <Project>{1308E5BB-B129-3616-9D8F-1F7D2F1F2A45}</Project>
+      <Name>NexusEditorCommandLineTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorCommandStackTests.vcxproj">
+      <Project>{EB0BBADB-7985-3E2D-B1E4-64FCFF30A1AC}</Project>
+      <Name>NexusEditorCommandStackTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorConsoleTests.vcxproj">
+      <Project>{A9EF271C-29BE-37BE-8061-13EC3CEF6B0D}</Project>
+      <Name>NexusEditorConsoleTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorDistributionPackageTests.vcxproj">
+      <Project>{87501926-C01A-307E-A23B-C0CCE30EDFF3}</Project>
+      <Name>NexusEditorDistributionPackageTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorHierarchyFilterTests.vcxproj">
+      <Project>{002EF4E3-0D2E-3160-B7F4-F72F99095770}</Project>
+      <Name>NexusEditorHierarchyFilterTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorInspectorModelTests.vcxproj">
+      <Project>{896D2B66-F58C-3C56-A176-8837A331DFE2}</Project>
+      <Name>NexusEditorInspectorModelTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorInstallationRegistryTests.vcxproj">
+      <Project>{74F7D645-3185-3ED6-8B14-526BFF0A094F}</Project>
+      <Name>NexusEditorInstallationRegistryTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorInstallationScannerTests.vcxproj">
+      <Project>{ECD60B8D-403E-3DA2-B5FA-46D5BAE25116}</Project>
+      <Name>NexusEditorInstallationScannerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorInstallationTests.vcxproj">
+      <Project>{084145F1-9D67-3CDE-A0DA-F2FDACFDB72C}</Project>
+      <Name>NexusEditorInstallationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorLaunchServiceTests.vcxproj">
+      <Project>{821AC792-A68F-33C1-8414-976F62C01219}</Project>
+      <Name>NexusEditorLaunchServiceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorManifestTests.vcxproj">
+      <Project>{9132C8B0-A5BF-3ABD-890B-A7E67BE30AB6}</Project>
+      <Name>NexusEditorManifestTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorPlayModeControllerTests.vcxproj">
+      <Project>{06E75E9F-11CD-3A08-AAB8-66AA310249FB}</Project>
+      <Name>NexusEditorPlayModeControllerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorProjectLifecycleTests.vcxproj">
+      <Project>{C7097075-1FEA-3804-A277-DF34D16B0F5C}</Project>
+      <Name>NexusEditorProjectLifecycleTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorSceneManagementTests.vcxproj">
+      <Project>{3068DB16-82FE-3F3E-8E14-BB12D8DAC608}</Project>
+      <Name>NexusEditorSceneManagementTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorSelectionTests.vcxproj">
+      <Project>{11E04189-38B8-323B-99E6-C9EB742559F9}</Project>
+      <Name>NexusEditorSelectionTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorStartupProjectSelectorTests.vcxproj">
+      <Project>{DC3EDEC8-EE48-3986-9B75-07DFF8FF71B0}</Project>
+      <Name>NexusEditorStartupProjectSelectorTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorStartupValidatorTests.vcxproj">
+      <Project>{924AE96C-F4FC-38F6-9356-257BA4AB9A03}</Project>
+      <Name>NexusEditorStartupValidatorTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorTaskViewModelTests.vcxproj">
+      <Project>{8E7709FE-4694-3EDB-82E6-89A5A452DA49}</Project>
+      <Name>NexusEditorTaskViewModelTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorTransformEditTransactionTests.vcxproj">
+      <Project>{9252BDC7-4DDE-31D7-881D-56B68F20A694}</Project>
+      <Name>NexusEditorTransformEditTransactionTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorUninstallServiceTests.vcxproj">
+      <Project>{116C5361-4DEF-313E-A383-A680116DEF60}</Project>
+      <Name>NexusEditorUninstallServiceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorUserDataContextTests.vcxproj">
+      <Project>{F356DF8E-81F9-3C39-95CD-1C3380E7EA9D}</Project>
+      <Name>NexusEditorUserDataContextTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusEditorVersionResolverTests.vcxproj">
+      <Project>{D6B96DAB-0661-3525-A302-4C4CEDB26B8A}</Project>
+      <Name>NexusEditorVersionResolverTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusFormalInstallationLayoutEndToEndTests.vcxproj">
+      <Project>{10BB7FAB-735D-31E5-A6B3-5BDD515ADEA9}</Project>
+      <Name>NexusFormalInstallationLayoutEndToEndTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectContainerTests.vcxproj">
+      <Project>{D0CE986E-E5CB-3557-9E8A-A11768748969}</Project>
+      <Name>NexusGameObjectContainerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectPropertyCommandTests.vcxproj">
+      <Project>{0D10598F-566E-340B-84F4-9DADF782A896}</Project>
+      <Name>NexusGameObjectPropertyCommandTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectSubtreeSnapshotCloneTests.vcxproj">
+      <Project>{7CB80E11-BBAC-3C4D-8846-8CE394ACEDBD}</Project>
+      <Name>NexusGameObjectSubtreeSnapshotCloneTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusGameObjectTests.vcxproj">
+      <Project>{E386917F-407D-336F-893E-F6E0638CFE1B}</Project>
+      <Name>NexusGameObjectTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusGpuMeshResidencyTests.vcxproj">
+      <Project>{F65B6613-3918-37C0-8E1E-9279ABF3319F}</Project>
+      <Name>NexusGpuMeshResidencyTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusGpuPageAllocatorTests.vcxproj">
+      <Project>{D56D9BC8-637C-3E07-9A2D-97CA8B409FA7}</Project>
+      <Name>NexusGpuPageAllocatorTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusGpuUploadQueueShutdownTests.vcxproj">
+      <Project>{992223EE-78B7-37F7-A6F1-3115922A031C}</Project>
+      <Name>NexusGpuUploadQueueShutdownTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHiZOcclusionControllerTests.vcxproj">
+      <Project>{EB223634-A7B7-344F-86C3-5ADE0FDFF5C2}</Project>
+      <Name>NexusHiZOcclusionControllerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHub.vcxproj">
+      <Project>{FF10D8D1-6D05-31C9-ACAB-E9295DC317B1}</Project>
+      <Name>NexusHub</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubApplicationTests.vcxproj">
+      <Project>{215C0F7E-007E-3E17-95FF-12F3C94CC343}</Project>
+      <Name>NexusHubApplicationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubEndToEndTests.vcxproj">
+      <Project>{76E17FE9-120C-3D64-84AC-EFF94E304001}</Project>
+      <Name>NexusHubEndToEndTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubErrorPresenterTests.vcxproj">
+      <Project>{F17C3911-97BD-3390-BACE-437B140A3E74}</Project>
+      <Name>NexusHubErrorPresenterTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubLocalizationTests.vcxproj">
+      <Project>{CE87F433-8EF9-38E2-B321-C6AA062175F2}</Project>
+      <Name>NexusHubLocalizationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubMultiEditorIsolationTests.vcxproj">
+      <Project>{D50304F2-B0EC-3076-806A-95682770A4A8}</Project>
+      <Name>NexusHubMultiEditorIsolationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubPlatformShellTests.vcxproj">
+      <Project>{2EF92F34-C6A5-37FB-B5B7-6981343751E1}</Project>
+      <Name>NexusHubPlatformShellTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.vcxproj">
+      <Project>{583C6DDD-C1DD-36F4-84A0-EADD69555081}</Project>
+      <Name>NexusHubProjectControllerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectCreationJobTests.vcxproj">
+      <Project>{5523F133-60FF-30D9-81EA-BFB2ECAF7E7B}</Project>
+      <Name>NexusHubProjectCreationJobTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectViewModelTests.vcxproj">
+      <Project>{F5BFEDD4-E983-30AF-B7E6-1960BEAD74E2}</Project>
+      <Name>NexusHubProjectViewModelTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubRuntimeContextTests.vcxproj">
+      <Project>{5E6EED29-6B0D-33BD-B2F1-53A1687BDF90}</Project>
+      <Name>NexusHubRuntimeContextTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubTaskQueueTests.vcxproj">
+      <Project>{A2605196-DC8A-39FF-93DE-2873AEAD2453}</Project>
+      <Name>NexusHubTaskQueueTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusHubUserDataContextTests.vcxproj">
+      <Project>{FC0C3263-3E4F-3745-B335-DE937D046A73}</Project>
+      <Name>NexusHubUserDataContextTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusInputActionAssetTests.vcxproj">
+      <Project>{46EC7E50-7036-3220-9911-6EA1DB64127F}</Project>
+      <Name>NexusInputActionAssetTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.vcxproj">
+      <Project>{8D666495-C5CB-3DFD-BC84-341F8B4BAFD2}</Project>
+      <Name>NexusInputActionTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusInputActionsEditorModelTests.vcxproj">
+      <Project>{85ECCED4-C774-3DCF-B969-2F07174180DB}</Project>
+      <Name>NexusInputActionsEditorModelTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusInputFoundationTests.vcxproj">
+      <Project>{7DE5FF5F-49D1-3169-83E7-674F6BA7757A}</Project>
+      <Name>NexusInputFoundationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusInspectorComponentMenuTests.vcxproj">
+      <Project>{6E33C687-F302-3346-83BC-CA8D2AF06F38}</Project>
+      <Name>NexusInspectorComponentMenuTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusLodResidencyControllerTests.vcxproj">
+      <Project>{13B7B31F-18E7-38F6-9759-8A764727519E}</Project>
+      <Name>NexusLodResidencyControllerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusMaterialPreviewProviderTests.vcxproj">
+      <Project>{DAB5AD1F-61B1-3BBA-A191-125789224996}</Project>
+      <Name>NexusMaterialPreviewProviderTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusMeshletVisibilityTests.vcxproj">
+      <Project>{4320B73F-1611-3535-BF6B-0AAFE5C9DE91}</Project>
+      <Name>NexusMeshletVisibilityTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusModelArtifactTests.vcxproj">
+      <Project>{FB0ABE38-BAAE-3146-985F-2DEF38FD7B07}</Project>
+      <Name>NexusModelArtifactTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusModelDeleteLifecycleTests.vcxproj">
+      <Project>{00CB9259-074F-3789-AA90-87467D9F4B83}</Project>
+      <Name>NexusModelDeleteLifecycleTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusModelInitialCoverageTests.vcxproj">
+      <Project>{CAB0DB5A-F070-3DF3-B603-C69782D423BD}</Project>
+      <Name>NexusModelInitialCoverageTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusModelInstanceTests.vcxproj">
+      <Project>{0D0622A0-EFAE-3392-B90E-F45BB4D26CE4}</Project>
+      <Name>NexusModelInstanceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewProviderTests.vcxproj">
+      <Project>{B99DDCD3-56D0-3959-A35C-85E29B6475E9}</Project>
+      <Name>NexusModelPreviewProviderTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.vcxproj">
+      <Project>{FA0A6B94-5E3F-36FE-B375-59DA312D49B5}</Project>
+      <Name>NexusModelPreviewValidationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusModelRuntimeResourceReferenceTests.vcxproj">
+      <Project>{6A7F655F-63D9-3B85-B9A4-04508BC3BC5F}</Project>
+      <Name>NexusModelRuntimeResourceReferenceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusNativeManagedBridgeAbiTests.vcxproj">
+      <Project>{C64C3519-C13D-3311-8533-0B67EE9AB0E1}</Project>
+      <Name>NexusNativeManagedBridgeAbiTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusOpenExistingProjectJobTests.vcxproj">
+      <Project>{E92ECC1F-4552-3F8A-91FD-DBBC7397E1CD}</Project>
+      <Name>NexusOpenExistingProjectJobTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusPlatformShellTests.vcxproj">
+      <Project>{935D9342-04B7-3200-B923-569845817799}</Project>
+      <Name>NexusPlatformShellTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusPlayEnterPreflightTests.vcxproj">
+      <Project>{FAFF884A-7230-36C3-94F2-78AC824E1A8E}</Project>
+      <Name>NexusPlayEnterPreflightTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusPlayModeIdentityTests.vcxproj">
+      <Project>{83A4BFE9-4D34-3A67-91CF-E3C78AA06EF8}</Project>
+      <Name>NexusPlayModeIdentityTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusPrefabDataTests.vcxproj">
+      <Project>{823DCA47-8D6B-322D-95EE-0A1E463D6A2D}</Project>
+      <Name>NexusPrefabDataTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectAssetEventQueueTests.vcxproj">
+      <Project>{C186E36F-C1FA-3DAD-8487-BC97DC1AA226}</Project>
+      <Name>NexusProjectAssetEventQueueTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectCreationServiceTests.vcxproj">
+      <Project>{E0595EB9-AC98-36F4-9B7A-7E0995891934}</Project>
+      <Name>NexusProjectCreationServiceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectDirectoryCacheTests.vcxproj">
+      <Project>{B69D0A77-7FC0-3CB2-A2E0-510146FC920A}</Project>
+      <Name>NexusProjectDirectoryCacheTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectDirectoryDisplayListTests.vcxproj">
+      <Project>{D802CABB-B774-382E-9065-22DCA9EED5B1}</Project>
+      <Name>NexusProjectDirectoryDisplayListTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectIsolationTests.vcxproj">
+      <Project>{A3A34D90-3187-343A-AF17-E2238CECD2C7}</Project>
+      <Name>NexusProjectIsolationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectLoaderTests.vcxproj">
+      <Project>{00E299FB-9512-394B-B954-ED2755DA7D05}</Project>
+      <Name>NexusProjectLoaderTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectPanelStateTests.vcxproj">
+      <Project>{29C1608D-9D78-36F7-BBA7-0FEC7A6C8B67}</Project>
+      <Name>NexusProjectPanelStateTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectSettingsServiceTests.vcxproj">
+      <Project>{EF6E6771-7852-3528-95E9-71A8D33ABDFC}</Project>
+      <Name>NexusProjectSettingsServiceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.vcxproj">
+      <Project>{2E715697-5081-3BD8-B20C-D9725355BEB8}</Project>
+      <Name>NexusProjectStartupEndToEndTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectTemplateCatalogTests.vcxproj">
+      <Project>{654BC9F7-266B-3AA0-A0B0-AAE4993D97CD}</Project>
+      <Name>NexusProjectTemplateCatalogTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusProjectValidationJobTests.vcxproj">
+      <Project>{1134066E-DFA7-3268-9D97-97255346C15A}</Project>
+      <Name>NexusProjectValidationJobTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusRecentProjectsStoreTests.vcxproj">
+      <Project>{919111C4-ECF6-3759-A532-D20AC1DCC2D7}</Project>
+      <Name>NexusRecentProjectsStoreTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusRemoveComponentCommandTests.vcxproj">
+      <Project>{9137B48E-8197-3B38-BF2C-972303A2397A}</Project>
+      <Name>NexusRemoveComponentCommandTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.vcxproj">
+      <Project>{2EAA6925-5185-381B-BDB0-1D51DF3BE498}</Project>
+      <Name>NexusReparentGameObjectCommandTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorRegistryTests.vcxproj">
+      <Project>{0C3AEAAF-C69D-3B08-99B8-3E31E51F3085}</Project>
+      <Name>NexusRuntimeBehaviorRegistryTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorTests.vcxproj">
+      <Project>{9A27F707-A9DE-308D-B3B7-B726C21E03DE}</Project>
+      <Name>NexusRuntimeBehaviorTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeBehaviorWorldTests.vcxproj">
+      <Project>{3A263EED-1780-311C-B1EF-9DFE175C78C0}</Project>
+      <Name>NexusRuntimeBehaviorWorldTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusRuntimeContextTests.vcxproj">
+      <Project>{1AAAE212-0CA0-3C8B-BF06-17B576F347F7}</Project>
+      <Name>NexusRuntimeContextTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusSceneAuthoringSnapshotTests.vcxproj">
+      <Project>{851FAD03-ED3A-3F5B-87B4-94852F841646}</Project>
+      <Name>NexusSceneAuthoringSnapshotTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusSceneComponentMutationTests.vcxproj">
+      <Project>{6E3AD1A6-5A32-3EC0-9009-F71C9EEB9755}</Project>
+      <Name>NexusSceneComponentMutationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusScenePickingPolicyTests.vcxproj">
+      <Project>{EA56E9AA-A96D-3647-AC06-780583F46AC0}</Project>
+      <Name>NexusScenePickingPolicyTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusSceneRestoreTransactionTests.vcxproj">
+      <Project>{917744D3-6518-3ABB-85D3-5CDE8A644B62}</Project>
+      <Name>NexusSceneRestoreTransactionTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusScriptCompilationServiceTests.vcxproj">
+      <Project>{D9F14EE5-B8A9-3BB2-87AA-6B916ED2A936}</Project>
+      <Name>NexusScriptCompilationServiceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusScriptCompileJobIntegrationTests.vcxproj">
+      <Project>{E961242E-3555-3E85-9D06-93406B17B2BC}</Project>
+      <Name>NexusScriptCompileJobIntegrationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.vcxproj">
+      <Project>{FCDD2496-71E5-31EE-B19A-FE9DA1043C19}</Project>
+      <Name>NexusScriptRuntimeContractTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusShadowCasterCollectorTests.vcxproj">
+      <Project>{DDB2493B-8CA3-32AA-A204-B10EA32A0143}</Project>
+      <Name>NexusShadowCasterCollectorTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusStagingBufferPoolTests.vcxproj">
+      <Project>{68152AD6-BD3E-321A-BB97-3D7A8ED9A48E}</Project>
+      <Name>NexusStagingBufferPoolTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusTextureColorSpaceTests.vcxproj">
+      <Project>{35E1E6EC-8E65-392B-AD25-A751BE28FFF4}</Project>
+      <Name>NexusTextureColorSpaceTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusTexturePreviewGpuBridgeTests.vcxproj">
+      <Project>{E7859417-D7EA-32C5-8310-4CD713897169}</Project>
+      <Name>NexusTexturePreviewGpuBridgeTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusTexturePreviewProviderTests.vcxproj">
+      <Project>{0BB1DEFF-A675-39AE-B466-89C1F3CF9516}</Project>
+      <Name>NexusTexturePreviewProviderTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusTexturePreviewValidationTests.vcxproj">
+      <Project>{9E4B3115-C8D5-3B57-BA3C-D6475538C7C1}</Project>
+      <Name>NexusTexturePreviewValidationTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusTextureResidencyManagerTests.vcxproj">
+      <Project>{E4487F7C-C67D-30DC-A31B-F9FE7EC50B9F}</Project>
+      <Name>NexusTextureResidencyManagerTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusTransformHierarchyTests.vcxproj">
+      <Project>{8509583B-E356-32F0-8EC5-0D0524F9C911}</Project>
+      <Name>NexusTransformHierarchyTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusTransformInspectorCommandTests.vcxproj">
+      <Project>{424947C0-F63A-335E-9E9F-99DFA68A730B}</Project>
+      <Name>NexusTransformInspectorCommandTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusViewRenderPolicyTests.vcxproj">
+      <Project>{441DFF47-77B6-3A05-B5E4-430C92B58D79}</Project>
+      <Name>NexusViewRenderPolicyTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusVulkanAssetPreviewRendererTests.vcxproj">
+      <Project>{CB926401-4993-3BB1-8BB8-9E761A096513}</Project>
+      <Name>NexusVulkanAssetPreviewRendererTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusVulkanBufferPagePoolTests.vcxproj">
+      <Project>{8A19FB0D-5FE2-3DCA-9654-7A48B118AA52}</Project>
+      <Name>NexusVulkanBufferPagePoolTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="E:\Dev\NexusEngine\build-codex-vs\NexusVulkanDirectionalShadowSystemTests.vcxproj">
+      <Project>{3498B719-F543-3675-81C3-D3CB0DF9014B}</Project>
+      <Name>NexusVulkanDirectionalShadowSystemTests</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

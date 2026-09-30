@@ -1,9 +1,11 @@
 #pragma once
 
 #include "RuntimeBehaviorRegistry.h"
+#include "ScriptRuntime.h"
 #include "../editor/PlayModeIdentity.h"
 
 #include <cstddef>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -49,6 +51,10 @@ struct RuntimeBehaviorWorldStatistics {
     std::uint64_t queued_mutations = 0;
     std::uint64_t applied_mutations = 0;
     std::uint64_t rejected_expired_requests = 0;
+    std::size_t active_scripts = 0;
+    std::uint64_t script_update_count = 0;
+    std::uint64_t script_exception_count = 0;
+    double script_callback_milliseconds = 0.0;
 };
 
 struct RuntimeBehaviorError {
@@ -58,6 +64,7 @@ struct RuntimeBehaviorError {
     std::string callback;
     std::string message;
     std::uint64_t repeat_count = 1;
+    ScriptDiagnostic diagnostic;
 };
 
 struct RuntimeBehaviorFrameStatistics {
@@ -66,7 +73,20 @@ struct RuntimeBehaviorFrameStatistics {
     std::size_t update_count = 0;
     std::size_t mutation_count = 0;
     double cpu_behavior_milliseconds = 0.0;
+    std::size_t active_scripts = 0;
+    std::size_t script_update_count = 0;
+    std::size_t script_exception_count = 0;
+    double script_callback_milliseconds = 0.0;
     bool budget_exceeded = false;
+};
+
+struct RuntimeScriptBinding {
+    IScriptRuntime* runtime = nullptr;
+    std::uint64_t generation = 0;
+
+    bool valid() const noexcept {
+        return runtime != nullptr && generation != 0;
+    }
 };
 
 enum class RuntimeBehaviorWorldStatus : std::uint8_t {
@@ -123,7 +143,8 @@ public:
         const RuntimeBehaviorRegistry& registry,
         RuntimeBehaviorWorldIdentity identity,
         IRuntimeMutation& mutation_sink,
-        RuntimeBehaviorTraceSink trace_sink = {});
+        RuntimeBehaviorTraceSink trace_sink = {},
+        RuntimeScriptBinding script_binding = {});
     void set_input_provider(IRuntimeInputProvider* provider) noexcept {
         input_provider_ = provider;
     }
@@ -189,6 +210,7 @@ private:
 
     RuntimeBehaviorWorldResult synchronize_instances(
         Scene& scene, const RuntimeBehaviorRegistry& registry);
+    RuntimeBehaviorWorldResult capture_input_snapshot();
     RuntimeBehaviorWorldResult flush_mutations();
     RuntimeBehaviorWorldResult dispatch_fixed(float delta_time);
     RuntimeBehaviorWorldResult dispatch_update(float delta_time, bool late);
@@ -205,6 +227,10 @@ private:
         InstanceEntry& entry, const RuntimeBehaviorInstanceId& id,
         std::string_view callback, const RuntimeBehaviorResult& result);
     void disable_failed_instances();
+    void refresh_active_script_count() noexcept;
+    void record_script_callback_time(
+        const InstanceEntry& entry,
+        std::chrono::steady_clock::time_point started_at) noexcept;
 
     RuntimeBehaviorWorldIdentity identity_;
     InstanceTable instances_;
@@ -213,7 +239,8 @@ private:
     RuntimeBehaviorTraceSink trace_sink_;
     RuntimeBehaviorErrorSink error_sink_;
     IRuntimeInputProvider* input_provider_ = nullptr;
-    RuntimeInputSnapshot frame_input_;
+    RuntimeScriptBinding script_binding_;
+    std::shared_ptr<const InputActionSnapshot> frame_input_;
     RuntimeBehaviorWorldStatistics statistics_;
     RuntimeBehaviorFrameStatistics frame_statistics_;
     std::map<std::string, RuntimeBehaviorError> errors_;
@@ -225,6 +252,9 @@ private:
     double cpu_budget_milliseconds_ = 2.0;
     bool error_pause_enabled_ = false;
     bool error_pause_requested_ = false;
+    bool frame_open_ = false;
+    bool update_dispatched_ = false;
+    bool late_update_dispatched_ = false;
 };
 
 } // namespace nexus::runtime

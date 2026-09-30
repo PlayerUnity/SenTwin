@@ -1,0 +1,6 @@
+E:\Dev\NexusEngine\tests\scene\TransformHierarchyTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformHierarchyTests.dir\Debug\TransformHierarchyTests.obj
+E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformHierarchyTests.dir\Debug\GameObjectId.obj
+E:\Dev\NexusEngine\src\scene\GameObject.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformHierarchyTests.dir\Debug\GameObject.obj
+E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformHierarchyTests.dir\Debug\Transform.obj
+E:\Dev\NexusEngine\src\scene\TransformComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformHierarchyTests.dir\Debug\TransformComponent.obj
+E:\Dev\NexusEngine\src\scene\GameObjectHierarchy.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformHierarchyTests.dir\Debug\GameObjectHierarchy.obj

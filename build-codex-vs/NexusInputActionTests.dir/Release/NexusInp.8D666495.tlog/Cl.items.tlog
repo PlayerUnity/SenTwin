@@ -1,0 +1,8 @@
+E:\Dev\NexusEngine\tests\input\InputActionTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.dir\Release\InputActionTests.obj
+E:\Dev\NexusEngine\src\input\InputDeviceState.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.dir\Release\InputDeviceState.obj
+E:\Dev\NexusEngine\src\input\InputRouter.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.dir\Release\InputRouter.obj
+E:\Dev\NexusEngine\src\input\InputActionRuntime.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.dir\Release\InputActionRuntime.obj
+E:\Dev\NexusEngine\src\input\InputActionSnapshot.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.dir\Release\InputActionSnapshot.obj
+E:\Dev\NexusEngine\src\input\InputSystem.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.dir\Release\InputSystem.obj
+E:\Dev\NexusEngine\src\input\GlfwInputKeyMap.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.dir\Release\GlfwInputKeyMap.obj
+E:\Dev\NexusEngine\src\input\GLFWPlatformInputBackend.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusInputActionTests.dir\Release\GLFWPlatformInputBackend.obj

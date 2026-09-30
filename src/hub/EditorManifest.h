@@ -19,6 +19,8 @@ struct EditorManifest {
     std::string build_type;
     std::string build_commit;
     std::string minimum_hub_version;
+    std::string dotnet_runtime_version;
+    std::string script_api_version;
     std::vector<std::filesystem::path> required_directories;
     std::filesystem::path integrity_marker;
 };

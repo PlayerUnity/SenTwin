@@ -1,0 +1,33 @@
+#pragma once
+
+#include "InputActionRuntime.h"
+#include "InputRouter.h"
+#include "PlatformInputBackend.h"
+
+namespace nexus::input {
+
+// Foundation coordinator. It is intentionally not installed into EditorLayer yet.
+class InputSystem {
+public:
+    explicit InputSystem(IPlatformInputBackend& backend) : backend_(backend) {}
+
+    void begin_input_frame();
+    void poll_platform_input();
+    void publish_device_snapshot();
+    void evaluate_actions(InputRoutingContext context);
+    void end_input_frame();
+    void reset();
+
+    [[nodiscard]] const InputDeviceState& device_snapshot() const noexcept { return snapshot_; }
+    [[nodiscard]] InputRouter& router() noexcept { return router_; }
+    [[nodiscard]] InputActionRuntime& actions() noexcept { return actions_; }
+
+private:
+    IPlatformInputBackend& backend_;
+    InputDeviceState snapshot_;
+    InputRouter router_;
+    InputActionRuntime actions_;
+    bool frame_open_ = false;
+};
+
+} // namespace nexus::input

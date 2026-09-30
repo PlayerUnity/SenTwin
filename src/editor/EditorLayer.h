@@ -2,6 +2,9 @@
 
 #include "EditorConsole.h"
 #include "EditorProjectPanel.h"
+#include "InputActionsEditorModel.h"
+#include "../assets/input/InputActionAssetLoadService.h"
+#include "ScriptInspectorModel.h"
 #include "EditorSelection.h"
 #include "EditorCommandStack.h"
 #include "EditorTransaction.h"
@@ -39,11 +42,14 @@
 #include "../scene/SceneRestoreTransaction.h"
 #include "../runtime/RuntimeBehaviorRegistry.h"
 #include "../runtime/RuntimeBehaviorWorld.h"
+#include "../input/InputRouter.h"
+#include "../input/PlatformInputBackend.h"
 
 #include <glm/glm.hpp>
 #include <imgui.h>
 #include <ImGuizmo.h>
 #include <array>
+#include <future>
 #include <optional>
 #include <atomic>
 #include <mutex>
@@ -94,6 +100,7 @@ public:
         const std::filesystem::path& current_scene_path = {});
     void set_scene_texture(ImTextureID texture_id);
     void set_game_texture(ImTextureID texture_id);
+    void set_input_backend(nexus::input::IPlatformInputBackend* backend) noexcept;
     void set_scene_camera_matrices(const glm::mat4& view, const glm::mat4& projection);
     void draw();
     bool update_play_runtime(float delta_time);
@@ -112,7 +119,7 @@ public:
             game_viewport_size_.x > 1.0f &&
             game_viewport_size_.y > 1.0f;
     }
-    bool is_scene_viewport_hovered() const { return scene_viewport_hovered_; }
+    bool is_scene_viewport_hovered() const { return routed_input_.scene_camera_allowed; }
     bool is_scene_camera_input_blocked() const { return scene_camera_input_blocked_; }
     bool is_scene_hand_tool_active() const { return scene_hand_tool_active_; }
     bool hi_z_occlusion_enabled() const { return hi_z_occlusion_enabled_; }
@@ -151,7 +158,14 @@ public:
         nexus::editor::EditorSessionState& state) const;
 
 private:
-    nexus::runtime::RuntimeInputSnapshot capture_runtime_input() override;
+    bool capture_runtime_input(
+        nexus::runtime::InputActionSnapshot& output) override;
+    void refresh_input_routing();
+    void invalidate_runtime_input(nexus::input::RuntimeInputInvalidationReason reason);
+    void request_runtime_input_asset_load(const std::string& asset_uuid);
+    void select_project_runtime_input_asset();
+    void pump_runtime_input_asset_loads();
+    void use_empty_runtime_input_asset(std::string_view reason);
     void draw_main_menu_bar();
     void process_scene_shortcuts();
     void draw_dockspace();
@@ -221,6 +235,21 @@ private:
     void draw_directional_light_component(
         GameObject& object,
         DirectionalLightComponent& component);
+    void draw_script_component(
+        GameObject& object,
+        nexus::scene::ScriptComponent& component,
+        bool read_only);
+    void execute_script_snapshot_command(
+        GameObject& object,
+        std::string property_id,
+        const nexus::scene::ScriptSnapshot& before,
+        const nexus::scene::ScriptSnapshot& after);
+    void process_script_property_item(
+        GameObject& object,
+        std::string_view property_id,
+        const nexus::scene::ScriptSnapshot& before_frame,
+        const nexus::scene::ScriptSnapshot& candidate,
+        bool value_changed);
     void draw_missing_asset_warning(
         const char* asset_type,
         const std::string& uuid,
@@ -310,6 +339,12 @@ private:
         ComponentType component_type,
         nexus::scene::ComponentPropertyId property_id,
         const nexus::scene::ComponentPropertyValue& value) override;
+    nexus::editor::EditorCommandResult validate_script_component_snapshot(
+        const GameObjectId& object_id,
+        const nexus::scene::ScriptSnapshot& snapshot) const override;
+    nexus::editor::EditorCommandResult write_script_component_snapshot(
+        const GameObjectId& object_id,
+        const nexus::scene::ScriptSnapshot& snapshot) override;
     nexus::editor::EditorCommandResult add_component_for_command(
         const GameObjectId& object_id,
         ComponentType component_type,
@@ -450,6 +485,8 @@ private:
     void draw_project();
     void draw_console();
     void draw_project_diagnostics();
+    void draw_input_actions_editor();
+    void request_close_input_actions_editor();
     void open_project_directory(const std::filesystem::path& path) const;
     std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
     void open_trace_log_directory() const;
@@ -470,6 +507,10 @@ private:
         bool child_menu);
     void save_hierarchy_object_as_prefab(
         const nexus::editor::HierarchyPrefabSaveRequest& request);
+    bool create_prefab_from_game_object(
+        const nexus::editor::HierarchyPrefabSaveRequest& request,
+        const std::filesystem::path& target,
+        std::string* error = nullptr);
     void create_hierarchy_game_object(
         GameObjectSnapshotKind kind,
         const nexus::editor::HierarchyCreateTarget& target,
@@ -537,6 +578,17 @@ private:
     nexus::editor::EditorStatusMetrics status_metrics_;
     bool background_tasks_open_ = false;
     bool project_diagnostics_open_ = false;
+    bool input_actions_editor_open_ = false;
+    bool input_actions_editor_focused_ = false;
+    bool input_actions_close_requested_ = false;
+    bool input_actions_close_for_editor_ = false;
+    std::optional<std::filesystem::path> pending_input_actions_asset_open_;
+    nexus::editor::InputActionsEditorModel input_actions_editor_;
+    std::size_t input_actions_selected_map_ = 0;
+    std::size_t input_actions_selected_action_ = 0;
+    std::size_t input_actions_selected_binding_ = 0;
+    std::array<char, 128> input_actions_search_{};
+    std::string input_actions_editor_error_;
     std::string project_diagnostics_status_;
     EditorProjectPanel project_panel_;
     nexus::editor::preview::AssetPreviewApplicationSession asset_preview_session_;
@@ -565,7 +617,30 @@ private:
     bool scene_view_visible_ = false;
     bool game_view_visible_ = false;
     nexus::runtime::RuntimeInputSnapshot game_view_input_;
+    nexus::input::IPlatformInputBackend* input_backend_ = nullptr;
+    nexus::input::InputRouter input_router_;
+    nexus::input::InputActionRuntime runtime_input_actions_;
+    std::uint64_t runtime_input_action_asset_generation_ = 1;
+    std::shared_ptr<nexus::assets::InputActionAssetLoadService>
+        runtime_input_asset_loader_;
+    struct PendingRuntimeInputAssetLoad {
+        std::shared_ptr<nexus::assets::InputActionAssetLoadService> loader;
+        std::future<nexus::assets::InputActionAssetLoadResult> future;
+    };
+    std::vector<PendingRuntimeInputAssetLoad> pending_runtime_input_asset_loads_;
+    std::string runtime_input_asset_uuid_;
+    std::filesystem::path runtime_input_asset_path_;
+    bool runtime_input_missing_warning_emitted_ = false;
+    double input_route_milliseconds_ = 0.0;
+    double input_action_resolve_milliseconds_ = 0.0;
+    std::size_t input_snapshot_bytes_ = 0;
+    std::uint64_t input_trace_frame_ = 0;
+    std::uint64_t dropped_expired_input_snapshots_ = 0;
+    nexus::input::RoutedInputFrame routed_input_;
     bool scene_viewport_hovered_ = false;
+    bool scene_viewport_focused_ = false;
+    bool scene_camera_captured_ = false;
+    bool game_view_focused_ = false;
     bool scene_camera_input_blocked_ = false;
     bool scene_hand_tool_active_ = false;
     bool hi_z_occlusion_enabled_ = true;
@@ -630,6 +705,12 @@ private:
     nexus::scene::ComponentPropertyValue inspector_component_property_before_ =
         false;
     bool inspector_component_property_changed_ = false;
+    std::string inspector_script_property_id_;
+    nexus::scene::ScriptSnapshot inspector_script_property_before_;
+    nexus::editor::ScriptInspectorManifest script_inspector_manifest_;
+    std::uint64_t script_inspector_manifest_generation_ = 0;
+    std::filesystem::path script_inspector_manifest_path_;
+    std::string script_inspector_manifest_error_;
     std::optional<ComponentType> inspector_remove_component_request_;
     bool inspector_add_component_popup_open_ = false;
     GameObjectId inspector_add_component_object_id_;

@@ -18,7 +18,9 @@ void write_manifest(const std::filesystem::path& root,
         "\"Platform\":\"" << platform <<
         "\",\"Architecture\":\"x64\",\"Executable\":\"" << executable <<
         "\",\"BuildType\":\"Release\",\"BuildCommit\":\"abc123\"," 
-        "\"MinimumHubVersion\":\"0.1.0\"}";
+        "\"MinimumHubVersion\":\"0.1.0\","
+        "\"DotNetRuntimeVersion\":\"10.0.9\","
+        "\"ScriptApiVersion\":\"1.0.0\"}";
 }
 
 } // namespace
@@ -36,6 +38,8 @@ int main() {
     assert(valid.manifest.editor_version == "0.1.0");
     assert(valid.manifest.build_type == "Release");
     assert(valid.manifest.build_commit == "abc123");
+    assert(valid.manifest.dotnet_runtime_version == "10.0.9");
+    assert(valid.manifest.script_api_version == "1.0.0");
     assert(valid.resolved_executable ==
         std::filesystem::absolute(root / "NexusEditor.exe").lexically_normal());
 

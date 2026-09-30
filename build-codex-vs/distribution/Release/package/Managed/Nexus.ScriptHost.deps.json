@@ -1,0 +1,39 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v10.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {
+      "Nexus.ScriptHost/1.0.0": {
+        "dependencies": {
+          "Nexus.ScriptCore": "1.0.0"
+        },
+        "runtime": {
+          "Nexus.ScriptHost.dll": {}
+        }
+      },
+      "Nexus.ScriptCore/1.0.0": {
+        "runtime": {
+          "Nexus.ScriptCore.dll": {
+            "assemblyVersion": "1.0.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "Nexus.ScriptHost/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "Nexus.ScriptCore/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    }
+  }
+}

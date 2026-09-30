@@ -18,7 +18,8 @@ public:
 class FakeFactory final : public nexus::runtime::IScriptBehaviorFactory {
 public:
     nexus::runtime::ScriptInstanceResult create_instance(
-        const nexus::scene::ScriptComponent&, std::uint64_t generation) override {
+        const nexus::scene::ScriptComponent&, std::uint64_t generation,
+        nexus::runtime::RuntimeBehaviorContext&) override {
         return {nexus::runtime::ScriptResultStatus::Success, {42, generation}, {}};
     }
     nexus::runtime::RuntimeBehaviorResult invoke(

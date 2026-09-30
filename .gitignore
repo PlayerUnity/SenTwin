@@ -33,6 +33,10 @@ cmake-build-*/
 *.ilk
 *.exp
 
+# Managed build outputs
+**/bin/
+**/obj/
+
 # vcpkg generated dependencies
 /vcpkg_installed/
 

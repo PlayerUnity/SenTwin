@@ -1,0 +1,11 @@
+E:\Dev\NexusEngine\tests\assets\AssetRegistryTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\AssetRegistryTests.obj
+E:\Dev\NexusEngine\src\assets\AssetUuid.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\AssetUuid.obj
+E:\Dev\NexusEngine\src\assets\registry\AssetRegistryEntry.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\AssetRegistryEntry.obj
+E:\Dev\NexusEngine\src\assets\registry\AssetRegistry.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\AssetRegistry.obj
+E:\Dev\NexusEngine\src\assets\registry\AssetRegistryScanner.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\AssetRegistryScanner.obj
+E:\Dev\NexusEngine\src\assets\prefab\PrefabAssetIdentity.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\PrefabAssetIdentity.obj
+E:\Dev\NexusEngine\src\assets\input\InputActionAssetIdentity.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\InputActionAssetIdentity.obj
+E:\Dev\NexusEngine\src\assets\registry\AssetRegistryDiff.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\AssetRegistryDiff.obj
+E:\Dev\NexusEngine\src\assets\registry\ArtifactRegistryScanner.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\ArtifactRegistryScanner.obj
+E:\Dev\NexusEngine\src\assets\artifact\ArtifactHeader.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\ArtifactHeader.obj
+E:\Dev\NexusEngine\src\assets\MaterialAssetSerializer.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetRegistryTests.dir\Debug\MaterialAssetSerializer.obj

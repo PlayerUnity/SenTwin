@@ -25,6 +25,7 @@ void make_editor(const std::filesystem::path& root, std::string id,
         "\",\"Platform\":\"windows\",\"Architecture\":\"x64\"," 
         "\"Executable\":\"NexusEditor.exe\",\"BuildType\":\"Debug\","
         "\"BuildCommit\":\"test\",\"MinimumHubVersion\":\"0.1.0\","
+        "\"DotNetRuntimeVersion\":\"10.0.9\",\"ScriptApiVersion\":\"1.0.0\","
         "\"RequiredDirectories\":["
         "\"assets/editor\",\"shaders\",\"Templates\"],"
         "\"IntegrityMarker\":\".nexus-editor-complete\"}";

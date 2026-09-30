@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nexus::assets {
@@ -26,9 +27,15 @@ struct AssetRegistryScanResult {
 };
 
 AssetRegistryScanResult scan_asset_registry(
-    const std::filesystem::path& asset_root);
+    const std::filesystem::path& asset_root,
+    std::string_view expected_project_uuid = {});
 // Source UUID is persisted in a small .meta sidecar; image bytes are never read here.
 bool read_texture_source_entry(const std::filesystem::path& source,
+    const std::filesystem::path& asset_root, AssetRegistryEntry& entry,
+    std::string* error = nullptr);
+// C# source identity is metadata-only. Source contents are never read or compiled
+// while the Asset Registry is scanned.
+bool read_csharp_script_source_entry(const std::filesystem::path& source,
     const std::filesystem::path& asset_root, AssetRegistryEntry& entry,
     std::string* error = nullptr);
 

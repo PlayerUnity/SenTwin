@@ -9,6 +9,24 @@ namespace {
 void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
+void touch(const std::filesystem::path& path) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary).put('\0');
+}
+void managed_runtime(const std::filesystem::path& root) {
+#ifdef _WIN32
+    touch(root / "Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll");
+    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe");
+#elif defined(__APPLE__)
+    touch(root / "Runtime/dotnet/host/fxr/10.0.9/libhostfxr.dylib");
+    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler");
+#else
+    touch(root / "Runtime/dotnet/host/fxr/10.0.9/libhostfxr.so");
+    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler");
+#endif
+    touch(root / "Managed/Nexus.ScriptHost.dll");
+    touch(root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
+}
 }
 
 int main() {
@@ -32,9 +50,15 @@ int main() {
              "hiz_build.comp.spv", "occlusion_cull.comp.spv"})
         std::ofstream(root / "Editor/shaders" / shader).put('\0');
     std::ofstream(root / "Editor/Templates/Empty/Template.json") << "{}";
+    managed_runtime(root / "Editor");
 
+    const auto original_working_directory = std::filesystem::current_path();
+    const auto unrelated_working_directory = root / u8"任意工作目录";
+    std::filesystem::create_directories(unrelated_working_directory);
+    std::filesystem::current_path(unrelated_working_directory);
     const auto editor = nexus::core::EditorRuntimeContext::discover(
         root / "Editor/NexusEditor.exe");
+    std::filesystem::current_path(original_working_directory);
     require(editor.valid(), "portable editor context must be valid");
     require(editor.required_resources_available(),
         "complete portable editor resources were not recognized");
@@ -48,6 +72,8 @@ int main() {
         editor.icon_root / "asset-preview/folder.png", "icon must be installation relative");
     require(nexus::core::editor_asset_icon_for_extension(".nmat") ==
         nexus::core::EditorAssetIcon::Material, "material icon mapping");
+    require(nexus::core::editor_asset_icon_for_extension(".cs") ==
+        nexus::core::EditorAssetIcon::Script, "C# Script icon mapping");
     require(nexus::core::editor_asset_icon(nexus::core::EditorAssetIcon::Loading).placeholder ==
         "Loading", "missing artwork must have a text fallback");
     require(editor.icon_root == root / "Editor/assets/editor/icons" &&
@@ -57,6 +83,33 @@ int main() {
                 root / "Editor/assets/editor/builtin" &&
             editor.template_root == root / "Editor/Templates",
         "all editor resource roots must come from EditorRuntimeContext");
+    require(editor.dotnet_root == root / "Editor/Runtime/dotnet" &&
+            editor.managed_assemblies_root == root / "Editor/Managed" &&
+            editor.script_host_assembly ==
+                root / "Editor/Managed/Nexus.ScriptHost.dll" &&
+            editor.script_host_runtime_config ==
+                root / "Editor/Managed/Nexus.ScriptHost.runtimeconfig.json",
+        "managed runtime roots must be installation relative");
+#ifdef _WIN32
+    require(editor.hostfxr_path ==
+                root / "Editor/Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll" &&
+            editor.script_compiler_executable ==
+                root / "Editor/Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe",
+        "managed runtime files must be installation relative");
+#endif
+    require(editor.installation_root.is_absolute() &&
+            editor.dotnet_root.is_absolute() &&
+            editor.hostfxr_path.is_absolute() &&
+            editor.managed_assemblies_root.is_absolute() &&
+            editor.script_host_assembly.is_absolute() &&
+            editor.script_host_runtime_config.is_absolute() &&
+            editor.script_compiler_executable.is_absolute(),
+        "all managed runtime paths must be absolute");
+    std::filesystem::remove(editor.script_host_assembly);
+    require(editor.valid(), "missing managed file must not invalidate directory layout");
+    require(!editor.required_resources_available(),
+        "missing Script Host assembly was not detected");
+    touch(editor.script_host_assembly);
 
     const auto packaged_missing =
         nexus::core::EditorRuntimeContext::discover(
@@ -67,6 +120,67 @@ int main() {
             packaged_missing.template_root == root / "Packaged/Templates" &&
             !packaged_missing.valid(),
         "packaged runtime must not fall back to the current working directory");
+
+    const auto development = root / u8"开发兼容 输出";
+    std::filesystem::create_directories(development / "assets/editor/fonts");
+    std::filesystem::create_directories(development / "assets/editor/icons");
+    touch(development / "assets/editor/fonts/Inter-Regular.otf");
+    touch(development / "assets/editor/icons/nexus.ico");
+    touch(development / "Templates/Empty/Template.json");
+    const auto development_shader_root = development / "build/shaders";
+    for (const auto* shader : {"mesh.vert.spv", "mesh.frag.spv",
+             "hiz_build.comp.spv", "occlusion_cull.comp.spv"})
+        touch(development_shader_root / shader);
+    const auto development_dotnet_root = development / "sdk/dotnet";
+#ifdef _WIN32
+    touch(development_dotnet_root / "host/fxr/10.0.1/hostfxr.dll");
+    touch(development_dotnet_root / "host/fxr/10.0.10/hostfxr.dll");
+#elif defined(__APPLE__)
+    touch(development_dotnet_root / "host/fxr/10.0.10/libhostfxr.dylib");
+#else
+    touch(development_dotnet_root / "host/fxr/10.0.10/libhostfxr.so");
+#endif
+    const auto development_managed_root = development /
+        "managed/Nexus.ScriptHost/bin/Debug/net10.0";
+    touch(development_managed_root / "Nexus.ScriptHost.dll");
+    touch(development_managed_root / "Nexus.ScriptHost.runtimeconfig.json");
+#ifdef _WIN32
+    const auto development_compiler = development /
+        "tools/Nexus.ScriptCompiler/bin/Debug/net10.0/Nexus.ScriptCompiler.exe";
+#else
+    const auto development_compiler = development /
+        "tools/Nexus.ScriptCompiler/bin/Debug/net10.0/Nexus.ScriptCompiler";
+#endif
+    touch(development_compiler);
+    const auto development_context =
+        nexus::core::EditorRuntimeContext::discover(
+            root / "LooseEditor/NexusEditor.exe", development,
+            development_shader_root, development_dotnet_root,
+            development_managed_root, development_compiler);
+    require(development_context.dotnet_root == development_dotnet_root &&
+            development_context.managed_assemblies_root ==
+                development_managed_root &&
+            development_context.script_compiler_executable ==
+                development_compiler,
+        "development managed output injection was not preserved");
+    require(development_context.valid() &&
+            development_context.required_resources_available(),
+        "complete development compatibility paths were not accepted");
+#ifdef _WIN32
+    require(development_context.hostfxr_path ==
+            development_dotnet_root / "host/fxr/10.0.10/hostfxr.dll",
+        "highest available hostfxr version was not selected");
+#endif
+
+    const auto missing_directory = editor;
+    std::filesystem::remove_all(missing_directory.dotnet_root);
+    require(!missing_directory.valid(),
+        "missing .NET root directory was not detected");
+    const auto relative_context =
+        nexus::core::EditorRuntimeContext::discover("NexusEditor.exe");
+    require(!relative_context.valid() &&
+            relative_context.installation_root.empty(),
+        "relative executable path must not be resolved through current working directory");
 
     const auto project = nexus::core::ProjectContext::legacy_development(
         root / std::filesystem::path(u8"\u9879\u76ee\u7532"),
@@ -80,6 +194,9 @@ int main() {
             "artifact directory must be created");
     require(project.editor_session_path().parent_path() == project.library_root,
             "session must belong to project library");
+    require(project.library_root == project.project_root / "Library" &&
+            project.temp_root == project.project_root / "Temp",
+        "script output and intermediates must remain project scoped");
 
     auto invalid = project;
     invalid.logs_root = root / "outside";

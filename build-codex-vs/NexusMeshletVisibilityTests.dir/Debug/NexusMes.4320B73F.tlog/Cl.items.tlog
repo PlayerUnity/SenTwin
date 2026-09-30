@@ -1,0 +1,4 @@
+E:\Dev\NexusEngine\tests\rhi\MeshletVisibilityTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusMeshletVisibilityTests.dir\Debug\MeshletVisibilityTests.obj
+E:\Dev\NexusEngine\src\assets\core\AssetBounds.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusMeshletVisibilityTests.dir\Debug\AssetBounds.obj
+E:\Dev\NexusEngine\src\scene\Frustum.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusMeshletVisibilityTests.dir\Debug\Frustum.obj
+E:\Dev\NexusEngine\src\rhi\vulkan\MeshletVisibility.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusMeshletVisibilityTests.dir\Debug\MeshletVisibility.obj

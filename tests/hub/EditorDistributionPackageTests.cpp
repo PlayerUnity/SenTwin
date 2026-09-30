@@ -61,6 +61,7 @@ std::filesystem::path make_package(const std::filesystem::path& root,
 "FormatVersion":1,"EditorId":"editor-0.1.0","EditorVersion":"0.1.0",
 "Platform":"windows","Architecture":"x64","Executable":"NexusEditor.exe",
 "BuildType":"Release","BuildCommit":"test","MinimumHubVersion":"0.1.0",
+"DotNetRuntimeVersion":"10.0.9","ScriptApiVersion":"1.0.0",
 "RequiredDirectories":["assets/editor","shaders","Templates"],
 "IntegrityMarker":".nexus-editor-complete"})";
     // The package validator requires exact hashes. Keep most fixture files empty.

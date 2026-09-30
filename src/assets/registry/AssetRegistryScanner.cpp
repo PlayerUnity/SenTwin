@@ -3,6 +3,7 @@
 #include "../MaterialAssetSerializer.h"
 #include "../AssetUuid.h"
 #include "../prefab/PrefabAssetIdentity.h"
+#include "../input/InputActionAssetIdentity.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 
@@ -12,53 +13,95 @@
 
 namespace nexus::assets {
 
+namespace {
+
+bool read_sidecar_source_entry(const std::filesystem::path& path,
+    const std::filesystem::path& root, AssetType type,
+    std::string_view metadata_type, AssetRegistryEntry& entry,
+    std::string* error) {
+    entry = {};
+    std::error_code ec;
+    entry.relative_path = std::filesystem::relative(path, root, ec);
+    entry.type = type;
+    if (ec || entry.relative_path.empty() || entry.relative_path.is_absolute()) {
+        if (error) *error = "Source asset is outside AssetsRoot.";
+        return false;
+    }
+    for (const auto& part : entry.relative_path) {
+        if (part == "..") {
+            if (error) *error = "Source asset is outside AssetsRoot.";
+            return false;
+        }
+    }
+    if (asset_type_from_extension(path.extension().string()) != type) {
+        if (error) *error = "Source extension does not match its Asset type.";
+        return false;
+    }
+    const std::filesystem::path meta = path.string() + ".meta";
+    try {
+        if (!std::filesystem::exists(meta)) {
+            const auto uuid = generate_asset_uuid();
+            const std::filesystem::path temporary =
+                meta.string() + "." + uuid + ".tmp";
+            {
+                std::ofstream output(temporary, std::ios::binary);
+                output << nlohmann::json{{"version", 1},
+                    {"assetType", metadata_type}, {"uuid", uuid}}.dump(2);
+                output.flush();
+                if (!output) {
+                    std::filesystem::remove(temporary, ec);
+                    throw std::runtime_error("Cannot persist source Asset UUID metadata.");
+                }
+            }
+            std::filesystem::rename(temporary, meta, ec);
+            if (ec) {
+                std::filesystem::remove(temporary);
+                if (!std::filesystem::exists(meta))
+                    throw std::runtime_error("Cannot commit source Asset UUID metadata.");
+            }
+        }
+        if (std::filesystem::file_size(meta) > 64 * 1024)
+            throw std::runtime_error("Source Asset metadata exceeds 64 KiB.");
+        std::ifstream input(meta, std::ios::binary);
+        nlohmann::json data;
+        input >> data;
+        if (data.value("version", 0) != 1 ||
+            data.value("assetType", std::string{}) != metadata_type)
+            throw std::runtime_error(
+                "Unsupported source Asset metadata; existing metadata was not overwritten.");
+        entry.handle.uuid = data.at("uuid").get<std::string>();
+        entry.file_size = std::filesystem::file_size(path);
+        entry.last_write_time = std::filesystem::last_write_time(path);
+        return entry.validate(error);
+    } catch (const std::exception& exception) {
+        if (error) *error = exception.what();
+        return false;
+    }
+}
+
+} // namespace
+
 bool read_texture_source_entry(const std::filesystem::path& path,
     const std::filesystem::path& root, AssetRegistryEntry& entry,std::string* error) {
-    entry={};std::error_code ec;
-    entry.relative_path=std::filesystem::relative(path,root,ec);
-    entry.type=AssetType::Texture;
-    if(ec || entry.relative_path.empty() || entry.relative_path.is_absolute()) {
-        if(error)*error="Texture source is outside AssetsRoot.";return false;
-    }
-    for(const auto& part:entry.relative_path) if(part=="..") {
-        if(error)*error="Texture source is outside AssetsRoot.";return false;
-    }
     const auto extension=path.extension().string();
     if(asset_type_from_extension(extension)!=AssetType::Texture ||
        extension==".texture" || extension==".ntexture") {
         if(error)*error="Not a supported source image.";return false;
     }
-    const std::filesystem::path meta=path.string()+".meta";
-    try {
-        if(!std::filesystem::exists(meta)) {
-            const auto uuid=generate_asset_uuid();
-            const std::filesystem::path temporary=meta.string()+"."+uuid+".tmp";
-            {
-                std::ofstream output(temporary,std::ios::binary);
-                output<<nlohmann::json{{"version",1},{"assetType","Texture"},{"uuid",uuid}}.dump(2);
-                output.flush();
-                if(!output) {std::filesystem::remove(temporary,ec);throw std::runtime_error("Cannot persist Texture UUID metadata.");}
-            }
-            std::filesystem::rename(temporary,meta,ec);
-            if(ec) {
-                std::filesystem::remove(temporary);
-                if(!std::filesystem::exists(meta)) throw std::runtime_error("Cannot commit Texture UUID metadata.");
-            }
-        }
-        if(std::filesystem::file_size(meta)>64*1024)throw std::runtime_error("Texture source metadata exceeds 64 KiB.");
-        std::ifstream input(meta,std::ios::binary);
-        nlohmann::json data;input>>data;
-        if(data.value("version",0)!=1 || data.value("assetType",std::string{})!="Texture")
-            throw std::runtime_error("Unsupported Texture source metadata; existing metadata was not overwritten.");
-        entry.handle.uuid=data.at("uuid").get<std::string>();
-        entry.file_size=std::filesystem::file_size(path);
-        entry.last_write_time=std::filesystem::last_write_time(path);
-        return entry.validate(error);
-    } catch(const std::exception& exception) {if(error)*error=exception.what();return false;}
+    return read_sidecar_source_entry(path, root, AssetType::Texture,
+        "Texture", entry, error);
+}
+
+bool read_csharp_script_source_entry(const std::filesystem::path& path,
+    const std::filesystem::path& root, AssetRegistryEntry& entry,
+    std::string* error) {
+    return read_sidecar_source_entry(path, root, AssetType::CSharpScript,
+        "CSharpScript", entry, error);
 }
 
 AssetRegistryScanResult scan_asset_registry(
-    const std::filesystem::path& asset_root) {
+    const std::filesystem::path& asset_root,
+    std::string_view expected_project_uuid) {
     AssetRegistryScanResult result;
     std::error_code error;
     if (!std::filesystem::exists(asset_root, error)) {
@@ -94,6 +137,8 @@ AssetRegistryScanResult scan_asset_registry(
             const auto type=asset_type_from_extension(entry.path().extension().string());
             if (entry.path().extension() == MaterialAssetSerializer::kFileExtension ||
                 type == AssetType::Prefab ||
+                type == AssetType::InputAction ||
+                type == AssetType::CSharpScript ||
                 (type==AssetType::Texture && entry.path().extension()!=".texture" && entry.path().extension()!=".ntexture")) {
                 candidates.push_back(entry.path());
             }
@@ -121,6 +166,26 @@ AssetRegistryScanResult scan_asset_registry(
     result.candidate_asset_count = candidates.size();
 
     for (const std::filesystem::path& path : candidates) {
+        if (asset_type_from_extension(path.extension().string()) ==
+            AssetType::CSharpScript) {
+            AssetRegistryEntry script;
+            std::string issue;
+            const bool read = read_csharp_script_source_entry(
+                path, asset_root, script, &issue);
+            const auto registration = read
+                ? result.registry.register_asset(std::move(script), &issue)
+                : AssetRegistrationResult::InvalidEntry;
+            if (!read || registration != AssetRegistrationResult::Added) {
+                result.issues.push_back({path,
+                    registration == AssetRegistrationResult::DuplicateUuid
+                        ? "AssetRegistry.DuplicateUuid"
+                        : "AssetRegistry.InvalidCSharpScript",
+                    issue});
+            } else {
+                ++result.registered_asset_count;
+            }
+            continue;
+        }
         if(asset_type_from_extension(path.extension().string())==AssetType::Texture) {
             AssetRegistryEntry texture;std::string issue;
             if(!read_texture_source_entry(path,asset_root,texture,&issue) ||
@@ -150,6 +215,44 @@ AssetRegistryScanResult scan_asset_registry(
             if (result.registry.register_asset(std::move(entry), &issue) != AssetRegistrationResult::Added)
                 result.issues.push_back({path, "AssetRegistry.InvalidPrefab", issue});
             else ++result.registered_asset_count;
+            continue;
+        }
+        if (path.extension() == ".ninput") {
+            std::string uuid;
+            std::string issue;
+            if (!read_input_action_asset_identity(
+                    path, expected_project_uuid, uuid, &issue)) {
+                result.issues.push_back(
+                    {path, "AssetRegistry.InvalidInputAction", issue});
+                continue;
+            }
+            AssetRegistryEntry entry;
+            entry.handle.uuid = std::move(uuid);
+            entry.type = AssetType::InputAction;
+            entry.relative_path =
+                std::filesystem::relative(path, asset_root, error);
+            if (!error)
+                entry.file_size = std::filesystem::file_size(path, error);
+            if (!error)
+                entry.last_write_time =
+                    std::filesystem::last_write_time(path, error);
+            if (error) {
+                result.issues.push_back(
+                    {path, "AssetRegistry.InvalidInputAction", error.message()});
+                error.clear();
+                continue;
+            }
+            const auto registration =
+                result.registry.register_asset(std::move(entry), &issue);
+            if (registration != AssetRegistrationResult::Added) {
+                result.issues.push_back({path,
+                    registration == AssetRegistrationResult::DuplicateUuid
+                        ? "AssetRegistry.DuplicateUuid"
+                        : "AssetRegistry.InvalidInputAction",
+                    issue});
+            } else {
+                ++result.registered_asset_count;
+            }
             continue;
         }
         MaterialAsset material;

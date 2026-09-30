@@ -1,0 +1,18 @@
+{
+  "FormatVersion": 1,
+  "DotNetRuntimeVersion": "@NEXUS_DOTNET_RUNTIME_VERSION@",
+  "ScriptApiVersion": "@NEXUS_SCRIPT_API_VERSION@",
+  "Components": [
+    {
+      "Name": "Microsoft .NET Runtime",
+      "Version": "@NEXUS_DOTNET_RUNTIME_VERSION@",
+      "License": "Licenses/Managed/dotnet-LICENSE.txt",
+      "Notices": "Licenses/Managed/dotnet-ThirdPartyNotices.txt"
+    },
+    {
+      "Name": "Microsoft.CodeAnalysis (Roslyn)",
+      "VersionSource": "Tools/Nexus.ScriptCompiler/Microsoft.CodeAnalysis.dll",
+      "Notices": "Licenses/Managed/dotnet-ThirdPartyNotices.txt"
+    }
+  ]
+}

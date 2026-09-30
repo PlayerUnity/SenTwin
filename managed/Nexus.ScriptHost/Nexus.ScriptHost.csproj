@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Nexus.ScriptHost</AssemblyName>
+    <RootNamespace>Nexus.ScriptHost</RootNamespace>
+    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Nexus.ScriptCore/Nexus.ScriptCore.csproj" />
+  </ItemGroup>
+</Project>

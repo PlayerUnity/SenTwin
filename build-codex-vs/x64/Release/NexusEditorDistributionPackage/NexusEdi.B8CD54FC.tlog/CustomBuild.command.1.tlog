@@ -1,0 +1,20 @@
+^E:\DEV\NEXUSENGINE\BUILD-CODEX-VS\CMAKEFILES\359D3DB60CA10714ECEE901575D19683\NEXUSEDITORDISTRIBUTIONPACKAGE.RULE
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -DNEXUS_CONFIG=Release -P E:/Dev/NexusEngine/build-codex-vs/BuildEditorDistribution.cmake
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd
+^E:\DEV\NEXUSENGINE\CMAKELISTS.TXT
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SE:/Dev/NexusEngine -BE:/Dev/NexusEngine/build-codex-vs --check-stamp-file E:/Dev/NexusEngine/build-codex-vs/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

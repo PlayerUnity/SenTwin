@@ -119,6 +119,10 @@ NexusEngine Installation
 └── Editors/<version>
     ├── EditorManifest.json
     ├── NexusEditor.exe
+    ├── Runtime/dotnet
+    ├── Managed
+    ├── Tools/Nexus.ScriptCompiler
+    ├── ManagedLicenses.json
     ├── assets/editor
     ├── shaders
     └── Templates
@@ -200,7 +204,8 @@ User Project
 
 - `HubRuntimeContext` 保存 Hub Installation、Hub Resources、EditorsRoot、Hub Settings、Hub Logs、InstalledEditors Registry 和 Template Catalog 路径，不再持有单一 Editor 路径假设。
 - `HubUserDataContext` 将 HubSettings、InstalledEditors、RecentProjects 和 Hub Logs 隔离到 `%LOCALAPPDATA%/NexusEngine/Hub`；`EditorUserDataContext` 只保留 Editor 设置、日志和按 ProjectUuid 隔离的会话。
-- `EditorManifest` 标识每个 Editor 安装的版本、平台、架构、可执行文件、BuildType/Commit、MinimumHubVersion 与必需资源，并检查格式、路径越界和平台/架构。
+- `EditorManifest` 标识每个 Editor 安装的版本、平台、架构、可执行文件、BuildType/Commit、MinimumHubVersion、DotNetRuntimeVersion、ScriptApiVersion 与必需资源，并检查格式、路径越界和平台/架构。
+- 正式 Editor 包携带私有 .NET 10 Runtime、hostfxr/nethost、ScriptCore/ScriptHost、ScriptCompiler/Roslyn 和 Managed License 清单；它不依赖系统 dotnet、源码目录、NuGet Cache 或开发机绝对路径。Hub 包不携带且不初始化项目脚本 Runtime。Windows x64 为当前发布目标，CMake RID 选择为麒麟 Linux 预留 linux-x64 与 linux-arm64；Native/Managed 边界不使用 C++/CLI 或 Win32 专属 ABI。
 - `EditorInstallationRegistry` 持久化多个本地 Editor，支持 ID/版本/路径查询、去重、校验、默认版本和失效记录；`EditorInstallationScanner` 只扫描受管 EditorsRoot 中带 Manifest 的直接子目录。
 - `EditorVersionResolver` 按项目 EngineVersion 返回 ExactMatch、CompatibleMatch、VersionMissing、InstallationMissing、InstallationDamaged 或 Incompatible；既有项目不会静默改用默认 Editor。
 - Hub 安装页由 Registry 驱动，支持导入本地 Manifest、设置默认 Editor、重新校验和移除记录。Create Project 使用明确 EditorVersion 并写入 `.project`。
@@ -341,8 +346,8 @@ SceneRenderData
 
 **部分实现**
 
-- Play/Pause/Step/Stop 与内置 Runtime Behavior 已形成可运行闭环；用户脚本后端、物理和独立 Runtime Player 尚未实现。
-- 通用 Add/Remove Component 与 Prefab MVP 已接入；多选组件编辑和完整用户脚本工作流尚未形成。
+- Play/Pause/Step/Stop、内置 Runtime Behavior 与 C# Script MVP 已形成同一 `RuntimeBehaviorWorld` 生命周期闭环；物理和独立 Runtime Player 尚未实现。
+- 通用 Add/Remove Component、Prefab MVP 与 ScriptComponent Inspector 已接入；多选组件编辑仍未形成。
 - Project Asset 文件删除（包括 `.meta` 与 Artifact）不属于 Scene Undo/Redo；当前删除历史只覆盖 Scene GameObject。
 - 场景资源管理仍以默认场景和打开/保存操作为主，不是完整的多场景工作流。
 
@@ -893,6 +898,21 @@ Project 拖入通过单条实例化命令恢复完整子树，Redo 复用首次�
 其他实例或磁盘 Prefab。Scene 保存实例关联、节点映射、Prefab 源基线和当前实例值，
 所以 Missing Prefab 时仍保留可恢复 Scene 数据，不伪造磁盘资产。
 
+Authoring 对象可通过 Hierarchy 对象行的“保存为 Prefab”，或把 Hierarchy
+`NEXUS_GAME_OBJECT` 拖到 Project 的有效 Assets 目录/当前网格空白区域创建 `.nprefab`。
+两个入口共享 `PrefabCreationService`：完整捕获子树、写临时文件、重新加载验证、原子发布，
+随后通过 `ProjectAssetEventQueue` 增量提交 AssetRegistry 和 ProjectDirectoryCache；不执行
+全量资产扫描。发布和 Registry 提交成功后，源对象使用构建阶段产生的
+`GameObjectId -> PrefabNodeId` 映射原地关联为第一个实例，不删除或重新创建 Scene 对象，
+初始 Override 集合为空。磁盘 Prefab 创建不是 Scene Undo；源对象关联是独立的 Scene
+Mutation，并推进 Scene Revision。文件发布后若 Registry 或关联失败，文件保留用于 Refresh
+修复，源对象保持普通对象，禁止留下半关联身份。
+
+Project 中的 `.nprefab` 拖回 Scene/Hierarchy 仍走 `InstantiatePrefabCommand`：每个实例生成
+独立 GameObjectId，单次创建形成一条 Scene Undo/Redo，Redo 复用首次 ID。Prefab 创建会
+规范化 Windows 文件名并生成唯一文件名；同一个对象进行两次独立拖放会有意创建两个
+Prefab Asset（例如 `Cube.nprefab`、`Cube (1).nprefab`），而一次 Drop Delivery 只提交一次。
+
 Prefab 更新使用源基线、当前实例值和新 Prefab 的三方同步。Name、Active、Camera、
 DirectionalLight、Behavior 标量属性及 ModelRef、MeshRef、MaterialRef 按
 `PrefabNodeId + ComponentPropertyId` 独立判断；实例已覆盖的字段优先，未覆盖字段继续
@@ -907,6 +927,8 @@ RuntimeDetach、Warm/Retired 与 Fence/Timeline 生命周期。Project 文件创
 
 明确不支持：嵌套 Prefab、Variant、Apply To Prefab、组件增删覆盖和节点结构覆盖。
 Play Mode 的 Runtime 修改由 Authoring Snapshot 在 Stop 时恢复，不写回 Prefab 或 Edit Scene。
+原生系统文件选择窗口、真实鼠标拖放和完整 Editor Shutdown 仍必须做人工验收；自动测试只
+验证服务、命令、数据和生命周期契约，不能替代这些操作。
 
 ## 23. Editor Play Mode Snapshot 与异步生命周期
 
@@ -955,19 +977,101 @@ Hi-Z 或 GPU Cache 策略，GPU 使用中的资源继续走既有 Timeline/Fence
 
 ## Language-neutral Script runtime boundary
 
-Nexus currently executes only registered built-in C++ Runtime Behaviors. The
-`IScriptRuntime`, `IScriptModule`, and `IScriptBehaviorFactory` contracts reserve
-a language-neutral adapter boundary for a future user Script Component. Runtime
-instances cross that boundary only as `ScriptInstanceHandle` values qualified by
-a module generation; VM objects and language-specific ownership never enter the
-Scene or RuntimeBehaviorWorld. Script assets are identified by UUID, not path.
-This is an interface contract and Fake Runtime test seam, not a compiler, hot
-reload implementation, VM integration, or complete user scripting system.
+Nexus executes registered built-in C++ Runtime Behaviors and project C#
+behaviors through the same `RuntimeBehaviorWorld`. The `IScriptRuntime`,
+`IScriptModule`, and `IScriptBehaviorFactory` contracts remain the
+language-neutral adapter boundary, while `CSharpScriptRuntime` is the first
+production backend. Runtime instances cross that boundary only as
+`ScriptInstanceHandle` values qualified by a module generation; VM objects and
+language-specific ownership never enter the Scene or RuntimeBehaviorWorld.
+Script assets are identified by UUID, not path. The Fake Runtime remains a
+contract-regression seam; the integrated C# path deliberately promises only
+conservative Stop-boundary reload, not in-Play seamless hot reload.
 `ScriptComponent` persists only Script Asset UUID, stable Script Type ID,
 Enabled and typed serialized properties. Component/Authoring snapshots,
 subtree cloning and `.nscene` save/load include those values; runtime handles,
 diagnostics and module state are excluded. Load results map to Ready, Missing,
 Failed or Expired by request generation, and Inspector can report that state.
+
+### C# 用户脚本第一版技术决策
+
+C# 是 Nexus 第一版用户脚本语言，目标框架固定为 `.NET 10 LTS`。Editor 与开发期
+Player 使用 CoreCLR JIT；原生 C++ 侧只通过 .NET 官方 Hosting API（`nethost` 定位
+`hostfxr`，再由 `hostfxr` 初始化并托管 Runtime）进入托管世界。平台边界不得依赖
+仅限 Windows 的 C++/CLI。第一版不使用 Native AOT，也不把 Native AOT 作为编辑器脚本
+编译、加载或换代路径的兼容目标。
+
+项目脚本的编译和装载单元是整个项目，而不是单个源文件：一个项目的所有 `.cs` 最终生成
+一个 `ProjectScripts.dll`。Script Asset UUID 继续标识项目内脚本资产，稳定 Script TypeId
+标识该程序集内可实例化的脚本类型；二者不等价于 DLL 路径或托管对象地址。第一版由 Nexus
+生成并控制脚本项目与引用集合，只允许 .NET 基础类库和 Nexus 明确提供的托管 API/SDK，
+不解析、恢复或加载用户任意 NuGet 包。
+
+`IScriptRuntime`、`IScriptModule` 和 `IScriptBehaviorFactory` 保持 C++ 与具体托管后端之间的
+语言无关边界。当前 CoreCLR 后端通过这些接口接入，但不得让托管对象、`GCHandle`、
+`AssemblyLoadContext`、CoreCLR/hostfxr handle 或其他 Runtime Handle 穿过 Authoring/Scene
+持久化边界。`ScriptBehaviorAdapter` 是 C# 实例接入既有 `IRuntimeBehavior` 生命周期的唯一
+适配方向；Awake、Enable、Start、FixedUpdate、Update、LateUpdate、Disable、Destroy 仍由
+单一 `RuntimeBehaviorWorld` 排序和调度，不建立第二套 Managed Tick、定时器或生命周期系统。
+
+第一版程序集更新采用 Stop 边界换代，不做运行中无缝热重载。开发期可以在编辑或 Play
+期间发现变更并编译候选 `ProjectScripts.dll`，但新程序集只有在 Play 完全停止、
+`RuntimeBehaviorWorld` 已执行 Disable/Destroy、全部脚本实例句柄已释放后才能应用；下一次
+Play 使用新的程序集代际。运行中的 Scene、托管实例和旧代际不得被就地迁移。编译失败保留
+最后一次可用程序集和诊断，不改变当前 Play Session。
+
+Scene 的 Script 数据严格限定为 Script Asset UUID、Script TypeId、Enabled 和类型化序列化
+属性。`ScriptComponent` 的 Runtime State/Diagnostic 仅是瞬态编辑器反馈；Managed Object、
+`GCHandle`、`AssemblyLoadContext`、模块代际和 Runtime Handle 都不得写入 `.nscene`、Prefab、
+Component Snapshot 或 Undo/Redo。现有 generation-qualified `ScriptInstanceHandle` 只用于
+运行期适配与过期结果隔离。
+
+路径和所有权沿用现有上下文边界：`EditorRuntimeContext` 只定位随 Editor Installation
+部署的 .NET Host、Runtime 和 Nexus 托管 SDK 等只读依赖；脚本源码、项目编译中间产物、
+`ProjectScripts.dll`、诊断与缓存只能位于当前 `ProjectContext` 的 Assets/Library/Temp/Logs
+边界内，不依赖 Current Working Directory，也不得写回 Editor Installation。
+`EditorProjectLifecycle` 负责在 Project Closing 时停止接受脚本编译/装载请求，使结果代际
+失效，并在销毁 `ProjectContext` 前等待脚本任务与托管运行时引用收敛。目录布局、编译服务、
+CoreCLR Host、AssemblyLoadContext 卸载策略和关闭路径均已按这些所有权边界实现并纳入回归测试。
+
+C# API 第一版只暴露 Nexus 明确设计的、句柄化且可校验代际的高层 Scene/Entity/Component、
+输入、日志和 Runtime Mutation 能力。用户 C# 不得直接访问 Vulkan、Renderer、GpuMesh、
+Chunk Cache、原生对象裸指针或可绕过 RuntimeBehaviorWorld/Mutation Queue 的线程与资源
+所有权入口。渲染和流式资源仍完全遵循现有 C++ Renderer、Timeline/Fence 和 Cache 生命周期。
+
+### NativeManagedBridge ABI v1
+
+原生与托管边界固定为版本化 C ABI。所有跨边界结构以 `Size` 和 `AbiVersion` 开头，只使用
+固定宽度整数、UTF-8 byte view、POD 数据和显式 C 调用约定函数指针；`std::string`、
+`std::vector`、C++ 类、异常和 STL 容器不得跨越 ABI。错误使用固定容量 UTF-8 缓冲区返回，
+不把托管内存或临时字符串地址交给 C++ 保存。
+
+原生对象身份只通过 `NexusNativeHandle { Value, Generation }` 传递。C# 不保存 GameObject、
+Scene、Component、Asset 或其他原生对象地址。v1 原生回调表固定预留 Log、对象 Handle/Generation
+验证和 Runtime Mutation 提交入口；Runtime Mutation 已连接现有 `RuntimeBehaviorWorld` Mutation
+Queue。托管导出使用 `UnmanagedCallersOnly` 静态入口，所有
+Managed 异常必须在该边界内转换为 `NexusManagedBridgeError`，不得展开至 C++。
+
+加载时双方同时验证结构大小和 ABI 版本。任一版本、大小、必需入口或回调不兼容都会终止
+Bridge 加载，不能降级后继续调用。`DotNetHost` 负责单次 CoreCLR 初始化；项目级 collectible
+`AssemblyLoadContext` 由 `CSharpScriptRuntime` 管理，加载 `ProjectScripts.dll`、发现类型、创建
+稳定 Handle+Generation 实例，并通过唯一的 `RuntimeBehaviorWorld` 执行用户生命周期。
+
+### C# Script MVP 验收边界（2026-09-29）
+
+已实现：C# 项目级确定性编译、Script Asset UUID 与 ScriptComponent 绑定、类型发现、生命周期、
+Inspector 序列化属性及 Undo/Redo、Stop 边界保守重载、统一 ScriptDiagnostic 与项目隔离。
+Play 中编译成功只进入 PendingReload，当前 Play Session 不替换程序集；Stop 完成 Disable/Destroy、
+实例释放和 collectible LoadContext 回收后才应用新代际。单实例异常、Missing/CompileFailed/
+TypeMissing 和过期 Generation 不停止其他 Runtime Behavior。
+
+自动化覆盖 DotNetHost、ABI、编译成功/失败、Asset UUID、Manifest、类型/属性、生命周期、
+Pause/Step/Stop、Runtime Mutation、Missing Script、托管异常、Generation 过期、LoadContext 卸载、
+Scene/Project 隔离、Shutdown 与正式安装布局。Debug 全量 CTest 为 `128/128` 通过。
+
+尚未实现：运行中无缝热重载、C# 调试器、任意 NuGet、Native AOT Player、Python 后端和脚本沙箱。
+由于本次自动化环境未暴露原生窗口输入，Cube 自动旋转、输入移动、Inspector 实际点击、Undo/Redo、
+保存重启、错误定位、Play 中改脚本和项目切换仍需人工 UI 验证；不得由自动测试结论替代。
 
 ## Directional shadow CPU data foundation
 
@@ -1180,3 +1284,35 @@ centralized text placeholders and its licensed Inter font. Independent model
 Mesh/Material subasset enumeration/expansion is a future data-model task.
 Nexus does not claim Infernux's complete asset creation, clipboard, prefab or
 subasset workflow.
+## Input Action system final boundary — 2026-09-30
+
+The platform layer keeps current/previous Keyboard and Mouse state in fixed-size
+storage. `InputRouter` is the single Editor/Scene View/Game View ownership decision;
+the Action runtime consumes the routed immutable device snapshot and evaluates
+precompiled bindings. Control paths and qualified Action-name hashes are resolved
+when an asset is loaded, not rebuilt each frame.
+
+Runtime publication uses one immutable `InputActionSnapshot` per host frame. It
+contains Project UUID, Play Session, input generation, frame sequence and Action
+Asset generation. `RuntimeBehaviorWorld` and all C# behaviors share that snapshot;
+the Native/Managed boundary exposes only a callback-scoped POD array, never Scene,
+GameObject, Component, managed-object or platform-window pointers.
+
+`.ninput` reads run asynchronously and publish only after Project/asset/request
+generation validation. Move/rename resolves through Asset UUID. Delete selects an
+empty runtime asset and reports once. Project close invalidates outstanding results
+before ProjectContext release. Stop, Scene/Project changes and focus loss invalidate
+the routed snapshot and release cursor capture. Script assembly reload cannot retain
+the callback-scoped input view.
+
+Input traces are rate-limited and include InputDevicePollMs, InputRouteMs,
+InputActionResolveMs, ActiveActionMapCount, ActiveActionCount,
+ResolvedBindingCount, SnapshotBytes and DroppedExpiredSnapshotCount. The normal
+Action-evaluation/snapshot path reuses compiled bindings and preallocated snapshot
+storage; the 1000-Action regression verifies stable capacity and resolution state.
+
+Implemented: Keyboard/Mouse, Button/Axis1D/Axis2D, Action Maps, Actions, Bindings,
+1D/2D composites, Press interaction, Game View routing, `.ninput` editor and C#
+queries. Not implemented: Gamepad, Touch/XR, local-player device pairing, runtime
+rebind UI, Tap/Hold/MultiTap, recording/replay, vibration or a complete Unity
+PlayerInput equivalent. See `csharp-input-api.md` for script-facing behavior.

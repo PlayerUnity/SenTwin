@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Nexus.ScriptTests</AssemblyName>
+    <RootNamespace>Nexus.ScriptTests</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Nexus.ScriptCore/Nexus.ScriptCore.csproj" />
+    <ProjectReference Include="../Nexus.ScriptHost/Nexus.ScriptHost.csproj" />
+    <ProjectReference Include="../../tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.csproj" />
+  </ItemGroup>
+</Project>

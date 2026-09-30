@@ -6,6 +6,7 @@
 #include "../../src/scene/MeshRendererComponent.h"
 #include "../../src/scene/ModelComponent.h"
 #include "../../src/scene/Scene.h"
+#include "../../src/scene/ScriptComponent.h"
 #include "../../src/core/Log.h"
 #include "../../src/editor/ComponentPropertyCommand.h"
 #include "../../src/editor/SetMaterialReferenceCommand.h"
@@ -14,6 +15,7 @@
 #include "../../src/editor/AssetReferenceDropRouting.h"
 #include "../../src/editor/EditorCommandStack.h"
 #include "../../src/editor/EditorTransaction.h"
+#include "../../src/editor/ScriptInspectorModel.h"
 
 #include <filesystem>
 #include <fstream>
@@ -47,6 +49,37 @@ public:
         const nexus::scene::ComponentPropertyValue& value) override {
         return convert(nexus::scene::write_property(
             scene_, object_id, component_type, property_id, value));
+    }
+
+    nexus::editor::EditorCommandResult validate_script_component_snapshot(
+        const GameObjectId& object_id,
+        const nexus::scene::ScriptSnapshot& snapshot) const override {
+        const auto* object = scene_.game_object(object_id);
+        if (!object)
+            return nexus::editor::EditorCommandResult::failed(
+                "missing object", nexus::editor::EditorCommandError::TargetMissing);
+        if (!object->component<nexus::scene::ScriptComponent>())
+            return nexus::editor::EditorCommandResult::failed(
+                "missing script", nexus::editor::EditorCommandError::ComponentMissing);
+        const auto checked = nexus::scene::validate_component_snapshot(snapshot);
+        return checked.success ? nexus::editor::EditorCommandResult::ok()
+            : nexus::editor::EditorCommandResult::failed(
+                  checked.error, nexus::editor::EditorCommandError::InvalidProperty);
+    }
+
+    nexus::editor::EditorCommandResult write_script_component_snapshot(
+        const GameObjectId& object_id,
+        const nexus::scene::ScriptSnapshot& snapshot) override {
+        if (auto checked = validate_script_component_snapshot(
+                object_id, snapshot); !checked.success) return checked;
+        auto* component = scene_.game_object(object_id)
+            ->component<nexus::scene::ScriptComponent>();
+        const auto restored = nexus::scene::restore_component_snapshot(
+            *component, snapshot);
+        if (!restored.success)
+            return nexus::editor::EditorCommandResult::failed(restored.error);
+        scene_.notify_game_object_changed(object_id);
+        return nexus::editor::EditorCommandResult::ok();
     }
 
 private:
@@ -534,6 +567,161 @@ int main() {
     EditorCommandStack stack;
     stack.set_scope("project", "scene");
     const auto command_time = EditorCommandClock::now();
+
+    const auto manifest_path = std::filesystem::temp_directory_path() /
+        "NexusScriptInspectorManifest.json";
+    {
+        nlohmann::json player = {
+            {"typeId", "game.Player"}, {"typeName", "Game.Player"},
+            {"sourceAssetUuids", nlohmann::json::array({"script-player"})}};
+        player["properties"] = nlohmann::json::array();
+        player["properties"].push_back({
+            {"propertyId", "speed-id"}, {"name", "Speed"},
+            {"displayName", "Speed"}, {"type", "float"},
+            {"defaultValue", 2.5f}, {"tooltip", "Movement speed"}});
+        player["properties"].push_back({
+            {"propertyId", "tint-id"}, {"name", "Tint"},
+            {"displayName", "Tint"}, {"type", "Color"},
+            {"defaultValue", {{"r", 1.0f}, {"g", 0.5f},
+                {"b", 0.25f}, {"a", 1.0f}}}});
+        nlohmann::json enemy = {
+            {"typeId", "game.Enemy"}, {"typeName", "Game.Enemy"},
+            {"sourceAssetUuids", nlohmann::json::array({"script-enemy"})},
+            {"properties", nlohmann::json::array()}};
+        nlohmann::json manifest;
+        manifest["types"] = nlohmann::json::array({player, enemy});
+        std::ofstream output(manifest_path);
+        output << manifest.dump(2);
+    }
+    nexus::editor::ScriptInspectorManifest inspector_manifest;
+    std::string manifest_error;
+    nexus::assets::AssetRegistry script_registry;
+    nexus::assets::AssetRegistryEntry player_source;
+    player_source.handle.uuid = "script-player";
+    player_source.type = nexus::assets::AssetType::CSharpScript;
+    player_source.relative_path = std::filesystem::path(u8"脚本/Player.cs");
+    script_registry.apply_created(player_source);
+    passed &= require(inspector_manifest.load(manifest_path, &manifest_error) &&
+        inspector_manifest.available_types(script_registry).size() == 1,
+        "Script selector exposed unavailable or missing script types");
+    const auto* player_type = inspector_manifest.find(
+        "script-player", "game.Player");
+    nexus::scene::ScriptSnapshot missing_script{
+        "missing-script", "game.Missing", true,
+        {{"orphan-id", std::string("preserve me")}}};
+    auto bound_script = player_type
+        ? nexus::editor::bind_script_type(
+              missing_script, *player_type, "script-player")
+        : missing_script;
+    nexus::assets::AssetRegistryEntry enemy_source;
+    enemy_source.handle.uuid = "script-enemy";
+    enemy_source.type = nexus::assets::AssetType::CSharpScript;
+    enemy_source.relative_path = "Scripts/Enemy.cs";
+    script_registry.apply_created(enemy_source);
+    const auto* enemy_type = inspector_manifest.find(
+        "script-enemy", "game.Enemy");
+    const auto replaced_script = enemy_type
+        ? nexus::editor::bind_script_type(
+              bound_script, *enemy_type, "script-enemy")
+        : bound_script;
+    auto cleared_script = nexus::editor::clear_script_binding(bound_script);
+    passed &= require(player_type &&
+        bound_script.script_asset_uuid == "script-player" &&
+        bound_script.script_type_id == "game.Player" &&
+        bound_script.serialized_properties.size() == 3 &&
+        enemy_type && replaced_script.script_asset_uuid == "script-enemy" &&
+        replaced_script.script_type_id == "game.Enemy" &&
+        replaced_script.serialized_properties.size() == 3 &&
+        inspector_manifest.available_types(script_registry).size() == 2 &&
+        cleared_script.script_asset_uuid.empty() &&
+        cleared_script.script_type_id.empty() &&
+        cleared_script.serialized_properties.size() == 3,
+        "Script binding, replacement, clear, or Missing data preservation failed");
+
+    GameObject& script_object = scene.create_game_object("Script Inspector");
+    script_object.add_component<nexus::scene::ScriptComponent>(
+        missing_script.script_asset_uuid, missing_script.script_type_id,
+        missing_script.enabled, missing_script.serialized_properties);
+    EditorCommandStack script_stack;
+    script_stack.set_scope("project", "scene");
+    passed &= require(
+        script_stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(),
+            script_object.id(), "binding", missing_script, bound_script,
+            "script-binding"), context).success &&
+        script_object.component<nexus::scene::ScriptComponent>()
+                ->script_asset_uuid() == "script-player" &&
+        script_stack.undo(context).success &&
+        script_object.component<nexus::scene::ScriptComponent>()
+                ->script_asset_uuid() == "missing-script" &&
+        script_object.component<nexus::scene::ScriptComponent>()
+                ->serialized_properties().size() == 1 &&
+        script_stack.redo(context).success &&
+        script_object.component<nexus::scene::ScriptComponent>()
+                ->script_type_id() == "game.Player",
+        "Script binding command Undo/Redo did not restore the full snapshot");
+    passed &= require(
+        script_stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(),
+            script_object.id(), "clear", bound_script, cleared_script,
+            "script-clear"), context).success &&
+        script_object.component<nexus::scene::ScriptComponent>()
+                ->script_asset_uuid().empty() &&
+        script_object.component<nexus::scene::ScriptComponent>()
+                ->serialized_properties().size() == 3 &&
+        script_stack.undo(context).success &&
+        script_object.component<nexus::scene::ScriptComponent>()
+                ->script_asset_uuid() == "script-player",
+        "Clearing and undoing a Script binding lost identity or properties");
+
+    auto dragged_once = bound_script;
+    auto dragged_final = bound_script;
+    std::get<float>(dragged_once.serialized_properties[1].value) = 4.0f;
+    std::get<float>(dragged_final.serialized_properties[1].value) = 7.0f;
+    nexus::editor::EditorTransaction script_drag;
+    EditorCommandStack script_drag_stack;
+    script_drag_stack.set_scope("project", "scene");
+    passed &= require(
+        script_drag.begin(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(),
+            script_object.id(), "speed-id", bound_script, bound_script,
+            "script-speed-drag"), context).success &&
+        script_drag.update(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(),
+            script_object.id(), "speed-id", bound_script, dragged_once,
+            "script-speed-drag"), context).success &&
+        script_drag.update(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(),
+            script_object.id(), "speed-id", bound_script, dragged_final,
+            "script-speed-drag"), context).success &&
+        script_drag.commit(script_drag_stack, context).success &&
+        script_drag_stack.undo_count() == 1 &&
+        script_drag_stack.undo(context).success,
+        "Continuous Script value drag did not create exactly one command");
+
+    const auto script_scene_path = std::filesystem::temp_directory_path() /
+        "NexusScriptInspectorSaveLoad.scene";
+    passed &= require(scene.save_to_file(script_scene_path),
+        "Script Inspector Scene could not be saved");
+    Scene reopened_script_scene;
+    passed &= require(reopened_script_scene.load_from_file(script_scene_path),
+        "Script Inspector Scene could not be loaded");
+    const auto* reopened_script_object = reopened_script_scene.game_object(
+        script_object.id());
+    const auto* reopened_script = reopened_script_object
+        ? reopened_script_object->component<nexus::scene::ScriptComponent>()
+        : nullptr;
+    passed &= require(reopened_script &&
+        reopened_script->script_asset_uuid() == "script-player" &&
+        reopened_script->script_type_id() == "game.Player" &&
+        reopened_script->serialized_properties().size() == 3 &&
+        std::holds_alternative<glm::vec4>(
+            reopened_script->serialized_properties()[2].value),
+        "Script binding or Quaternion/Color data did not survive save/load");
+    std::error_code script_test_remove_error;
+    std::filesystem::remove(manifest_path, script_test_remove_error);
+    std::filesystem::remove(script_scene_path, script_test_remove_error);
+
     passed &= require(
         stack.execute(std::make_unique<ComponentPropertyCommand>(
             "project", "scene", scene.lifetime_generation(), camera_id,

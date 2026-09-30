@@ -1,0 +1,9 @@
+E:\Dev\NexusEngine\tests\editor\ReparentGameObjectCommandTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\ReparentGameObjectCommandTests.obj
+E:\Dev\NexusEngine\src\editor\EditorCommandStack.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\EditorCommandStack.obj
+E:\Dev\NexusEngine\src\editor\ReparentGameObjectCommand.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\ReparentGameObjectCommand.obj
+E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\GameObjectId.obj
+E:\Dev\NexusEngine\src\scene\GameObject.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\GameObject.obj
+E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\Transform.obj
+E:\Dev\NexusEngine\src\scene\TransformComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\TransformComponent.obj
+E:\Dev\NexusEngine\src\scene\GameObjectHierarchy.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\GameObjectHierarchy.obj
+E:\Dev\NexusEngine\src\scene\GameObjectContainer.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusReparentGameObjectCommandTests.dir\Debug\GameObjectContainer.obj

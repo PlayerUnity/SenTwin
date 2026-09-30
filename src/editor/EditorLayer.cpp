@@ -22,6 +22,7 @@
 #include "../scene/Scene.h"
 #include "../scene/ComponentPropertyRegistry.h"
 #include "../scene/ScriptComponent.h"
+#include "../runtime/CSharpScriptRuntime.h"
 #include "../assets/texture/DefaultTextureAssets.h"
 #include "../assets/import/ModelSourceMeta.h"
 #include "../runtime/RotatorBehavior.h"
@@ -328,20 +329,102 @@ bool intersect_ray_aabb(
     return far_distance >= 0.0f;
 }
 
+nexus::input::InputActionAsset runtime_compatibility_input_asset() {
+    using namespace nexus::input;
+    const auto binding = [](std::string uuid, std::string path,
+                            InputCompositeType composite = InputCompositeType::None,
+                            InputCompositePart part = InputCompositePart::None) {
+        InputBindingDefinition value;
+        value.uuid = std::move(uuid);
+        value.control_path = std::move(path);
+        value.composite_type = composite;
+        value.composite_part = part;
+        return value;
+    };
+    const auto action = [](std::string uuid, std::string name,
+                           InputValueType value_type,
+                           InputExpectedControlType expected) {
+        InputActionDefinition value;
+        value.uuid = std::move(uuid);
+        value.name = std::move(name);
+        value.value_type = value_type;
+        value.expected_control_type = expected;
+        return value;
+    };
+
+    InputActionAsset asset;
+    asset.uuid = "nexus:runtime-input-compatibility";
+    asset.name = "Runtime Input Compatibility";
+    InputActionMapDefinition gameplay;
+    gameplay.uuid = "nexus:runtime-input-compatibility:gameplay";
+    gameplay.name = "Gameplay";
+    auto move = action("nexus:runtime-action:move", "Move",
+        InputValueType::Axis2D, InputExpectedControlType::Vector2);
+    move.bindings = {
+        binding("nexus:runtime-binding:move-up", "<Keyboard>/w",
+            InputCompositeType::Vector2D, InputCompositePart::Up),
+        binding("nexus:runtime-binding:move-down", "<Keyboard>/s",
+            InputCompositeType::Vector2D, InputCompositePart::Down),
+        binding("nexus:runtime-binding:move-left", "<Keyboard>/a",
+            InputCompositeType::Vector2D, InputCompositePart::Left),
+        binding("nexus:runtime-binding:move-right", "<Keyboard>/d",
+            InputCompositeType::Vector2D, InputCompositePart::Right)};
+    auto look = action("nexus:runtime-action:look", "Look",
+        InputValueType::Axis2D, InputExpectedControlType::Vector2);
+    look.bindings = {binding("nexus:runtime-binding:look", "<Mouse>/delta")};
+    auto jump = action("nexus:runtime-action:jump", "Jump",
+        InputValueType::Button, InputExpectedControlType::Button);
+    jump.bindings = {binding("nexus:runtime-binding:jump", "<Keyboard>/space")};
+    auto interact = action("nexus:runtime-action:interact", "Interact",
+        InputValueType::Button, InputExpectedControlType::Button);
+    interact.bindings = {binding("nexus:runtime-binding:interact", "<Keyboard>/e")};
+    gameplay.actions = {
+        std::move(move), std::move(look), std::move(jump), std::move(interact)};
+    asset.maps.push_back(std::move(gameplay));
+    return asset;
+}
+
 } // namespace
 
 EditorLayer::EditorLayer() {
+    std::string input_error;
+    if (!runtime_input_actions_.set_asset(
+            runtime_compatibility_input_asset(), {}, &input_error))
+        NEXUS_ERROR("Cannot initialize Runtime Input compatibility actions: {}",
+            input_error);
     const auto result = nexus::runtime::register_builtin_runtime_behaviors(
         runtime_behavior_registry_);
     if (!result.success())
         NEXUS_ERROR("Cannot register built-in Runtime Behaviors: {}",
             result.diagnostic);
+    project_panel_.set_game_object_prefab_drop_handler(
+        [this](const GameObjectId& object_id,
+               const std::filesystem::path& directory) {
+            std::string error;
+            const bool success = create_prefab_from_game_object(
+                nexus::editor::hierarchy_prefab_save_request(
+                    current_command_scope(), object_id),
+                directory, &error);
+            return EditorProjectPanel::GameObjectPrefabDropResult{
+                success, std::move(error)};
+        });
 }
 
 void EditorLayer::set_contexts(
     const nexus::core::EditorRuntimeContext& editor_context,
     const nexus::core::ProjectContext& project_context,
     nexus::editor::EditorProjectLifecycle* project_lifecycle) {
+    invalidate_runtime_input(nexus::input::RuntimeInputInvalidationReason::ProjectChanged);
+    // Project close/switch confirmation is handled before this commit point.
+    // Never carry an asset editor cache into a different Project identity.
+    input_actions_editor_.project_closed();
+    input_actions_editor_open_ = input_actions_close_requested_ = false;
+    input_actions_close_for_editor_ = false;
+    pending_input_actions_asset_open_.reset();
+    if (runtime_behavior_world_) {
+        if (scene_) (void)runtime_behavior_world_->stop(*scene_);
+        runtime_behavior_world_.reset();
+    }
     asset_preview_session_.close();
     asset_preview_gpu_consumer_ = {};
     asset_preview_texture_resolver_ = {};
@@ -351,6 +434,7 @@ void EditorLayer::set_contexts(
     play_mode_controller_.reset_for_lifecycle();
     play_session_snapshot_.reset();
     pending_scene_restore_notification_.reset();
+    pending_prefab_source_links_.clear();
     play_mode_active_ = false;
     play_mode_paused_ = false;
     scene_load_requests_.invalidate();
@@ -366,23 +450,54 @@ void EditorLayer::set_contexts(
         if (inspector_component_property_transaction_.active())
             inspector_component_property_transaction_.cancel(context);
     }
+    if (runtime_input_asset_loader_)
+        runtime_input_asset_loader_->invalidate_project();
     editor_context_ = editor_context;
     project_context_ = project_context;
+    runtime_input_asset_loader_ = project_context_.valid()
+        ? std::make_shared<nexus::assets::InputActionAssetLoadService>(project_context_)
+        : nullptr;
+    runtime_input_asset_uuid_.clear();
+    runtime_input_asset_path_.clear();
+    runtime_input_missing_warning_emitted_ = false;
+    std::string input_error;
+    if (runtime_input_actions_.set_asset(
+            runtime_compatibility_input_asset(), {}, &input_error)) {
+        ++runtime_input_action_asset_generation_;
+        if (runtime_input_action_asset_generation_ == 0)
+            runtime_input_action_asset_generation_ = 1;
+    } else {
+        NEXUS_ERROR("Cannot reset Runtime Input actions for Project switch: {}",
+            input_error);
+    }
     project_lifecycle_ = project_lifecycle;
     command_scene_identity_.clear();
     command_scene_generation_ = 0;
     project_panel_.set_project_context(project_context_);
+    auto* lifecycle_compilation = project_lifecycle_
+        ? project_lifecycle_->script_compilation_service() : nullptr;
+    project_panel_.set_script_compilation_service(lifecycle_compilation);
+    if (!lifecycle_compilation)
+        project_panel_.set_script_compilation_context(
+            editor_context_, project_lifecycle_
+                ? project_lifecycle_->operation_token() : 1);
     reset_command_scope();
 }
 
 void EditorLayer::set_scene(
     Scene* scene,
     const std::filesystem::path& current_scene_path) {
+    invalidate_runtime_input(nexus::input::RuntimeInputInvalidationReason::SceneChanged);
+    if (runtime_behavior_world_) {
+        if (scene_) (void)runtime_behavior_world_->stop(*scene_);
+        runtime_behavior_world_.reset();
+    }
     if (play_identities_.play_session_active())
         play_identities_.abandon_runtime_session();
     play_mode_controller_.reset_for_lifecycle();
     play_session_snapshot_.reset();
     pending_scene_restore_notification_.reset();
+    pending_prefab_source_links_.clear();
     play_mode_active_ = false;
     play_mode_paused_ = false;
     scene_load_requests_.invalidate();
@@ -411,6 +526,7 @@ void EditorLayer::set_scene(
     const bool requires_save_migration =
         scene_ != nullptr && scene_->requires_save_migration();
     project_panel_.set_asset_manager(scene_ ? &scene_->asset_manager() : nullptr);
+    if (scene_) select_project_runtime_input_asset();
     selection_.clear();
     if (scene_ != nullptr) {
         for (const std::unique_ptr<GameObject>& object :
@@ -966,6 +1082,47 @@ nexus::editor::EditorCommandResult EditorLayer::write_component_property(
     else if (result.error_code == AccessError::ComponentMissing)
         category = CommandError::ComponentMissing;
     return nexus::editor::EditorCommandResult::failed(result.error, category);
+}
+
+nexus::editor::EditorCommandResult
+EditorLayer::validate_script_component_snapshot(
+    const GameObjectId& object_id,
+    const nexus::scene::ScriptSnapshot& snapshot) const {
+    using namespace nexus::editor;
+    if (!scene_)
+        return EditorCommandResult::failed(
+            "Scene is unavailable", EditorCommandError::SceneMismatch);
+    const GameObject* object = scene_->game_object(object_id);
+    if (!object)
+        return EditorCommandResult::failed(
+            "Script target GameObject no longer exists",
+            EditorCommandError::TargetMissing);
+    if (!object->component<nexus::scene::ScriptComponent>())
+        return EditorCommandResult::failed(
+            "ScriptComponent no longer exists",
+            EditorCommandError::ComponentMissing);
+    const auto validation = nexus::scene::validate_component_snapshot(snapshot);
+    return validation.success ? EditorCommandResult::ok()
+        : EditorCommandResult::failed(
+              validation.error, EditorCommandError::InvalidProperty);
+}
+
+nexus::editor::EditorCommandResult
+EditorLayer::write_script_component_snapshot(
+    const GameObjectId& object_id,
+    const nexus::scene::ScriptSnapshot& snapshot) {
+    if (auto validation = validate_script_component_snapshot(
+            object_id, snapshot); !validation.success)
+        return validation;
+    auto* object = scene_->game_object(object_id);
+    auto* component = object->component<nexus::scene::ScriptComponent>();
+    const auto restored = nexus::scene::restore_component_snapshot(
+        *component, snapshot);
+    if (!restored.success)
+        return nexus::editor::EditorCommandResult::failed(
+            restored.error, nexus::editor::EditorCommandError::InvalidProperty);
+    scene_->notify_game_object_changed(object_id);
+    return nexus::editor::EditorCommandResult::ok();
 }
 
 nexus::editor::EditorCommandResult EditorLayer::add_component_for_command(
@@ -1743,6 +1900,157 @@ void EditorLayer::set_game_texture(ImTextureID texture_id) {
     game_texture_id_ = texture_id;
 }
 
+void EditorLayer::set_input_backend(
+    nexus::input::IPlatformInputBackend* backend) noexcept {
+    input_backend_ = backend;
+    input_router_.reset();
+    routed_input_ = input_router_.last_frame();
+}
+
+void EditorLayer::invalidate_runtime_input(
+    nexus::input::RuntimeInputInvalidationReason reason) {
+    if (game_view_input_.input_generation != 0)
+        ++dropped_expired_input_snapshots_;
+    input_router_.invalidate_runtime(reason);
+    routed_input_ = input_router_.last_frame();
+    game_view_input_ = {};
+    if (input_backend_) {
+        (void)input_backend_->set_cursor_locked(false);
+        (void)input_backend_->set_editor_mouse_capture(false);
+    }
+}
+
+void EditorLayer::use_empty_runtime_input_asset(std::string_view reason) {
+    nexus::input::InputActionAsset empty;
+    empty.uuid = runtime_input_asset_uuid_.empty()
+        ? "runtime-empty-input" : runtime_input_asset_uuid_;
+    empty.name = "Missing Input Actions";
+    std::string error;
+    (void)runtime_input_actions_.set_asset(std::move(empty), {}, &error);
+    ++runtime_input_action_asset_generation_;
+    if (runtime_input_action_asset_generation_ == 0)
+        runtime_input_action_asset_generation_ = 1;
+    invalidate_runtime_input(
+        nexus::input::RuntimeInputInvalidationReason::ProjectChanged);
+    if (!runtime_input_missing_warning_emitted_) {
+        runtime_input_missing_warning_emitted_ = true;
+        NEXUS_WARN("Active Input Action Asset is unavailable; Runtime uses empty input. {}",
+            reason);
+    }
+}
+
+void EditorLayer::request_runtime_input_asset_load(
+    const std::string& asset_uuid) {
+    if (!scene_ || !runtime_input_asset_loader_ || asset_uuid.empty()) return;
+    nexus::assets::InputActionAssetResult error;
+    auto request = runtime_input_asset_loader_->begin_load(
+        asset_uuid, scene_->asset_manager().asset_registry(), &error);
+    if (!request) {
+        runtime_input_asset_uuid_ = asset_uuid;
+        use_empty_runtime_input_asset(error.message);
+        return;
+    }
+    runtime_input_asset_uuid_ = request->asset_uuid;
+    runtime_input_asset_path_ = project_context_.assets_root / request->relative_path;
+    auto loader = runtime_input_asset_loader_;
+    pending_runtime_input_asset_loads_.push_back({loader,
+        std::async(std::launch::async,
+            [loader, request = std::move(*request)]() mutable {
+                return loader->load(request);
+            })});
+}
+
+void EditorLayer::select_project_runtime_input_asset() {
+    if (!scene_ || !runtime_input_asset_loader_) return;
+    std::vector<nexus::assets::AssetRegistryEntry> candidates;
+    for (const auto& entry : scene_->asset_manager().asset_registry().entries())
+        if (entry.type == nexus::assets::AssetType::InputAction && !entry.missing)
+            candidates.push_back(entry);
+    if (candidates.empty()) {
+        // Projects without .ninput retain the compatibility mapping until the
+        // user explicitly creates/selects an Input Action Asset.
+        return;
+    }
+    std::sort(candidates.begin(), candidates.end(),
+        [](const auto& left, const auto& right) {
+            return left.relative_path.generic_string() <
+                right.relative_path.generic_string();
+        });
+    request_runtime_input_asset_load(candidates.front().handle.uuid);
+}
+
+void EditorLayer::pump_runtime_input_asset_loads() {
+    for (auto iterator = pending_runtime_input_asset_loads_.begin();
+         iterator != pending_runtime_input_asset_loads_.end();) {
+        if (iterator->future.wait_for(std::chrono::seconds(0)) !=
+            std::future_status::ready) { ++iterator; continue; }
+        auto result = iterator->future.get();
+        auto loader = iterator->loader;
+        iterator = pending_runtime_input_asset_loads_.erase(iterator);
+        if (!loader || result.request.project_uuid != project_context_.project_uuid ||
+            result.request.asset_uuid != runtime_input_asset_uuid_) {
+            ++dropped_expired_input_snapshots_;
+            continue;
+        }
+        const auto published = loader->publish(
+            std::move(result), runtime_input_actions_);
+        if (!published.success()) {
+            if (published.error == nexus::assets::InputActionAssetError::AsyncResultExpired) {
+                ++dropped_expired_input_snapshots_;
+                continue;
+            }
+            use_empty_runtime_input_asset(published.message);
+            continue;
+        }
+        ++runtime_input_action_asset_generation_;
+        if (runtime_input_action_asset_generation_ == 0)
+            runtime_input_action_asset_generation_ = 1;
+        runtime_input_missing_warning_emitted_ = false;
+        invalidate_runtime_input(
+            nexus::input::RuntimeInputInvalidationReason::ProjectChanged);
+        NEXUS_TRACE("Input Action Asset published Project={} Asset={} Generation={} Maps={} Actions={} Bindings={}",
+            project_context_.project_uuid, runtime_input_asset_uuid_,
+            runtime_input_action_asset_generation_,
+            runtime_input_actions_.active_map_count(),
+            runtime_input_actions_.action_count(),
+            runtime_input_actions_.resolved_binding_count());
+    }
+}
+
+void EditorLayer::refresh_input_routing() {
+    if (!input_backend_) {
+        routed_input_ = {};
+        routed_input_.input_generation = input_router_.input_generation();
+        return;
+    }
+    const auto route_begin = std::chrono::steady_clock::now();
+    const auto source = input_backend_->snapshot();
+    nexus::input::InputRoutingFrameContext context;
+    context.editor_window_valid = ImGui::GetCurrentContext() != nullptr;
+    context.imgui_text_input_active = context.editor_window_valid &&
+        ImGui::GetIO().WantTextInput;
+    context.scene_view_visible = scene_view_visible_ &&
+        scene_viewport_size_.x > 1.0f && scene_viewport_size_.y > 1.0f;
+    context.scene_view_hovered = scene_viewport_hovered_;
+    context.scene_view_focused = scene_viewport_focused_;
+    context.scene_camera_captured = scene_camera_captured_;
+    context.game_view_visible = game_view_visible_;
+    context.game_view_focused = game_view_focused_;
+    context.game_view_size_valid =
+        game_viewport_size_.x > 1.0f && game_viewport_size_.y > 1.0f;
+    context.play_active = play_mode_controller_.is_playing();
+    context.paused = play_mode_controller_.state() ==
+        nexus::editor::EditorPlayState::Paused;
+    context.stepping = play_mode_controller_.state() ==
+        nexus::editor::EditorPlayState::Stepping && runtime_step_requested_;
+    context.cursor_locked = input_backend_->cursor_locked();
+    context.play_session_generation = play_identities_.play_session_active()
+        ? play_identities_.play_session_generation().value() : 0;
+    routed_input_ = input_router_.route_frame(source, context);
+    input_route_milliseconds_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - route_begin).count();
+}
+
 void EditorLayer::set_scene_camera_matrices(
     const glm::mat4& view,
     const glm::mat4& projection) {
@@ -1833,7 +2141,22 @@ void EditorLayer::synchronize_asset_preview_session() {
 }
 
 void EditorLayer::draw() {
+    pump_runtime_input_asset_loads();
     synchronize_asset_preview_session();
+    ++input_trace_frame_;
+    if (input_trace_frame_ % 120 == 0) {
+        NEXUS_TRACE(
+            "InputStats InputDevicePollMs={} InputRouteMs={} "
+            "InputActionResolveMs={} ActiveActionMapCount={} "
+            "ActiveActionCount={} ResolvedBindingCount={} SnapshotBytes={} "
+            "DroppedExpiredSnapshotCount={}",
+            input_backend_ ? input_backend_->last_poll_milliseconds() : 0.0,
+            input_route_milliseconds_, input_action_resolve_milliseconds_,
+            runtime_input_actions_.active_map_count(),
+            runtime_input_actions_.action_count(),
+            runtime_input_actions_.resolved_binding_count(),
+            input_snapshot_bytes_, dropped_expired_input_snapshots_);
+    }
     process_deferred_play_restore();
     ++command_history_trace_frame_;
     const auto history = command_stack_.statistics();
@@ -1849,6 +2172,7 @@ void EditorLayer::draw() {
     synchronize_project_lifecycle();
     pump_scene_load_request();
     reconcile_active_edit_session();
+    refresh_input_routing();
     process_scene_shortcuts();
     draw_main_menu_bar();
     draw_new_scene_dialog();
@@ -1857,9 +2181,11 @@ void EditorLayer::draw() {
     draw_toolbar();
     draw_viewport();
     draw_game_view();
+    refresh_input_routing();
     draw_hierarchy();
     draw_inspector();
     draw_project();
+    draw_input_actions_editor();
     if(auto* service=asset_preview_session_.service();service && asset_preview_gpu_consumer_)
         for(auto& result:service->take_ready_for_gpu(64))asset_preview_gpu_consumer_(std::move(result));
     draw_console();
@@ -1894,6 +2220,9 @@ bool EditorLayer::update_play_runtime(float delta_time) {
         state != EditorPlayState::Stepping) return false;
     if (state == EditorPlayState::Stepping && !runtime_step_requested_)
         return false;
+
+    runtime_behavior_world_->set_error_pause_enabled(
+        console_.error_pause_enabled());
 
     const float fixed_delta = runtime_fixed_clock_.fixed_delta();
     const auto play = play_identities_.play_session_generation();
@@ -2086,6 +2415,12 @@ void EditorLayer::handle_project_scene_event(
 }
 
 bool EditorLayer::request_close() {
+    if (input_actions_editor_.dirty()) {
+        input_actions_close_requested_ = true;
+        input_actions_editor_open_ = true;
+        input_actions_close_for_editor_ = true;
+        return false;
+    }
     if (project_lifecycle_ != nullptr) {
         std::string error;
         if (!project_lifecycle_->begin_close(&error)) {
@@ -2104,6 +2439,13 @@ bool EditorLayer::take_close_confirmed() {
 }
 
 void EditorLayer::begin_project_close() {
+    invalidate_runtime_input(nexus::input::RuntimeInputInvalidationReason::ProjectChanged);
+    if (runtime_input_asset_loader_)
+        runtime_input_asset_loader_->invalidate_project();
+    runtime_input_asset_uuid_.clear();
+    runtime_input_asset_path_.clear();
+    if (project_lifecycle_) project_lifecycle_->begin_script_close();
+    project_panel_.begin_project_close();
     hide_inspector_asset_preview();
     asset_preview_project_closing_ = true;
     asset_preview_session_.close();
@@ -2113,6 +2455,10 @@ void EditorLayer::begin_project_close() {
     if (play_mode_controller_.state() ==
         nexus::editor::EditorPlayState::ExitingPlay)
         process_deferred_play_restore();
+    if (runtime_behavior_world_) {
+        if (scene_) (void)runtime_behavior_world_->stop(*scene_);
+        runtime_behavior_world_.reset();
+    }
     if (edit_session_.active()) {
         auto context = command_context();
         const auto result = edit_session_.cancel_edit(context);
@@ -2139,44 +2485,73 @@ void EditorLayer::begin_project_close() {
         nexus::editor::EditorPlayModeController::state_name(
             play_mode_controller_.state()),
         released_play_snapshot_bytes, scene_load_requests_.generation());
-    project_panel_.begin_project_close();
+    if (project_lifecycle_) {
+        const auto released = project_lifecycle_->release_script_services();
+        project_panel_.detach_script_compilation_service_after_close(
+            released.success, released.diagnostic);
+        if (!released.success)
+            NEXUS_ERROR(
+                "Project Script shutdown retained safe state: {}",
+                released.diagnostic);
+    }
 }
 
 void EditorLayer::process_scene_shortcuts() {
-    const ImGuiIO& io = ImGui::GetIO();
     if (!authoring_edits_allowed()) return;
+    const auto& editor_input = routed_input_.editor;
+    const bool control =
+        editor_input.key_down(nexus::input::NexusKey::LeftControl) ||
+        editor_input.key_down(nexus::input::NexusKey::RightControl);
+    const bool shift =
+        editor_input.key_down(nexus::input::NexusKey::LeftShift) ||
+        editor_input.key_down(nexus::input::NexusKey::RightShift);
+    const auto pressed = [&editor_input](nexus::input::NexusKey key) {
+        return editor_input.key_phase(key) == nexus::input::InputButtonPhase::Pressed;
+    };
+    if (input_actions_editor_focused_) {
+        if (control && pressed(nexus::input::NexusKey::S) &&
+            input_actions_editor_.open()) {
+            std::string error;
+            if (!input_actions_editor_.save(&error))
+                input_actions_editor_error_ = std::move(error);
+        }
+        // Input Asset edits are an independent disk transaction. Scene
+        // Undo/Redo and Scene file shortcuts never consume its focused keys.
+        return;
+    }
     const bool text_session_active = edit_session_.active() &&
         edit_session_.descriptor().before_value.type() == typeid(std::string);
-    if (!nexus::editor::should_route_scene_shortcuts(
-            io.KeyCtrl, io.WantTextInput, text_session_active,
+    if (!routed_input_.editor_shortcuts_allowed ||
+        !nexus::editor::should_route_scene_shortcuts(
+            control, false, text_session_active,
             inspector_add_component_popup_open_)) return;
 
-    if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-        if (io.KeyShift)
+    if (pressed(nexus::input::NexusKey::Z)) {
+        if (shift)
             redo_editor_command();
         else
             undo_editor_command();
         return;
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+    if (pressed(nexus::input::NexusKey::Y)) {
         redo_editor_command();
         return;
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+    if (pressed(nexus::input::NexusKey::D)) {
         duplicate_selected_object();
         return;
     }
 
-    if (ImGui::IsKeyPressed(ImGuiKey_N, false)) {
+    if (pressed(nexus::input::NexusKey::N)) {
         request_new_scene();
         return;
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+    if (pressed(nexus::input::NexusKey::O)) {
         open_scene_dialog();
         return;
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-        if (io.KeyShift)
+    if (pressed(nexus::input::NexusKey::S)) {
+        if (shift)
             save_scene_as();
         else
             save_current_scene();
@@ -2627,6 +3002,8 @@ bool EditorLayer::enter_play_mode() {
     const auto identity = play_identities_.begin_play_session();
     if (!identity.success())
         return fail_enter("Could not create PlaySessionGeneration");
+    invalidate_runtime_input(
+        nexus::input::RuntimeInputInvalidationReason::PlaySessionChanged);
 
     scene_->begin_play_runtime(
         play_identities_.runtime_epoch().value(),
@@ -2635,21 +3012,54 @@ bool EditorLayer::enter_play_mode() {
         std::make_unique<nexus::runtime::RuntimeBehaviorWorld>();
     runtime_behavior_world_->set_error_sink(
         [](const nexus::runtime::RuntimeBehaviorError& error) {
-            NEXUS_ERROR(
-                "Runtime Behavior disabled after {} failed: object={} type={} ({})",
-                error.callback, error.game_object_id.value(),
-                error.behavior_type_id.value, error.message);
+            if (!error.diagnostic.runtime.script_asset_uuid.empty()) {
+                NEXUS_ERROR(
+                    "ScriptDiagnostic {}: disabled after {} failed; uuid='{}' GameObjectId='{}' TypeId='{}' ({})",
+                    nexus::runtime::script_diagnostic_category_name(
+                        error.diagnostic.category),
+                    error.callback,
+                    error.diagnostic.runtime.script_asset_uuid,
+                    error.game_object_id.value(),
+                    error.behavior_type_id.value, error.message);
+            } else {
+                NEXUS_ERROR(
+                    "Runtime Behavior disabled after {} failed; GameObjectId='{}' TypeId='{}' ({})",
+                    error.callback, error.game_object_id.value(),
+                    error.behavior_type_id.value, error.message);
+            }
         });
+    nexus::runtime::RuntimeScriptBinding script_binding;
+    if (project_lifecycle_) {
+        const auto snapshot = project_panel_.script_compilation_snapshot();
+        if (snapshot.available) {
+            if (auto* runtime = project_lifecycle_->script_runtime()) {
+                if (auto* csharp = dynamic_cast<
+                        nexus::runtime::CSharpScriptRuntime*>(runtime)) {
+                    const auto synchronized = csharp->synchronize_compilation();
+                    if (!synchronized.success())
+                        NEXUS_WARN("C# Script module is unavailable for Play: {}",
+                            synchronized.diagnostic);
+                }
+                const auto generation =
+                    project_lifecycle_->script_module_generation();
+                if (generation != 0)
+                    script_binding = {runtime, generation};
+            }
+        }
+    }
+    // Awake/OnEnable are dispatched by initialize(), so the provider must be
+    // installed first to give managed callbacks a valid initial Action snapshot.
+    runtime_behavior_world_->set_input_provider(this);
     const auto behavior_result = runtime_behavior_world_->initialize(
         *scene_, runtime_behavior_registry_,
         {project_context_.project_uuid, play_identities_.scene_identity(),
          play_identities_.play_session_generation(),
          play_identities_.runtime_epoch()},
-        *this, [](std::string_view message) { NEXUS_TRACE("{}", message); });
+        *this, [](std::string_view message) { NEXUS_TRACE("{}", message); },
+        script_binding);
     if (!behavior_result.success())
         return fail_enter("Runtime Behavior World initialization failed: " +
             behavior_result.diagnostic);
-    runtime_behavior_world_->set_input_provider(this);
     runtime_fixed_clock_.reset();
     runtime_step_requested_ = false;
     play_session_snapshot_ = std::move(session);
@@ -2672,6 +3082,8 @@ bool EditorLayer::enter_play_mode() {
 bool EditorLayer::begin_stop_play_mode() {
     using namespace nexus::editor;
     if (!scene_ || !play_mode_controller_.is_playing()) return false;
+
+    invalidate_runtime_input(nexus::input::RuntimeInputInvalidationReason::Stop);
 
     const auto controller_result = play_mode_controller_.request_exit();
     if (!controller_result.success()) return false;
@@ -2823,20 +3235,29 @@ void EditorLayer::draw_viewport() {
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     scene_view_visible_ = false;
+    scene_viewport_focused_ = false;
     scene_viewport_size_ = ImVec2(0.0f, 0.0f);
     const bool scene_contents_visible = ImGui::Begin(nexus::editor::i18n::window("Scene"));
     ImGui::PopStyleVar();
     if (!scene_contents_visible) {
+        scene_camera_captured_ = false;
+        if (input_backend_)
+            (void)input_backend_->set_editor_mouse_capture(false);
         ImGui::End();
         return;
     }
     scene_view_visible_ = true;
+    scene_viewport_focused_ =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 
     ImVec2 available = ImGui::GetContentRegionAvail();
     scene_viewport_size_ = available;
     scene_viewport_hovered_ = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 
     if (available.x <= 1.0f || available.y <= 1.0f) {
+        scene_camera_captured_ = false;
+        if (input_backend_)
+            (void)input_backend_->set_editor_mouse_capture(false);
         ImGui::End();
         return;
     }
@@ -2851,6 +3272,15 @@ void EditorLayer::draw_viewport() {
     scene_viewport_min_ = ImGui::GetItemRectMin();
     scene_viewport_hovered_ =
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const bool scene_capture_button_down =
+        ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+    if (scene_viewport_hovered_ && scene_capture_button_down)
+        scene_camera_captured_ = true;
+    else if (!scene_capture_button_down)
+        scene_camera_captured_ = false;
+    if (input_backend_)
+        (void)input_backend_->set_editor_mouse_capture(scene_camera_captured_);
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                 EditorProjectPanel::kMaterialDragPayload)) {
@@ -2893,32 +3323,36 @@ void EditorLayer::draw_viewport() {
         mouse_position.y >= scene_toolbar_min_.y &&
         mouse_position.y <= scene_toolbar_max_.y;
     scene_camera_input_blocked_ = ImGuizmo::IsUsingAny() || transform_toolbar_hovered;
-    const bool scene_keyboard_active = scene_viewport_hovered_ ||
-        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    refresh_input_routing();
+    const bool scene_keyboard_active = routed_input_.scene_camera_allowed;
     if (scene_keyboard_active && !scene_camera_input_blocked_) {
-        ImGuiIO& io = ImGui::GetIO();
+        const auto& scene_input = routed_input_.scene_view;
+        const auto pressed = [&scene_input](nexus::input::NexusKey key) {
+            return scene_input.key_phase(key) ==
+                nexus::input::InputButtonPhase::Pressed;
+        };
         if (scene_viewport_hovered_)
-            scene_viewport_mouse_wheel_delta_ = io.MouseWheel;
-        if (ImGui::IsKeyPressed(ImGuiKey_F, false))
+            scene_viewport_mouse_wheel_delta_ = scene_input.scroll_delta().y;
+        if (pressed(nexus::input::NexusKey::F))
             scene_focus_requested_ = true;
-        if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) {
+        if (pressed(nexus::input::NexusKey::Home)) {
             scene_focus_requested_ = true;
             scene_frame_all_requested_ = true;
         }
 
-        if (!io.WantTextInput && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
-            if (ImGui::IsKeyPressed(ImGuiKey_Q, false)) {
+        if (!scene_input.mouse_button_down(nexus::input::NexusMouseButton::Right)) {
+            if (pressed(nexus::input::NexusKey::Q)) {
                 scene_hand_tool_active_ = true;
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_W, false)) {
+            if (pressed(nexus::input::NexusKey::W)) {
                 scene_hand_tool_active_ = false;
                 gizmo_operation_ = ImGuizmo::TRANSLATE;
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_E, false)) {
+            if (pressed(nexus::input::NexusKey::E)) {
                 scene_hand_tool_active_ = false;
                 gizmo_operation_ = ImGuizmo::ROTATE;
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
+            if (pressed(nexus::input::NexusKey::R)) {
                 scene_hand_tool_active_ = false;
                 gizmo_operation_ = ImGuizmo::SCALE;
             }
@@ -3154,25 +3588,18 @@ EditorLayer::take_pending_model_drop() {
 
 void EditorLayer::draw_game_view() {
     game_view_visible_ = false;
+    game_view_focused_ = false;
     game_viewport_size_ = ImVec2(0.0f, 0.0f);
     const bool game_contents_visible = ImGui::Begin(nexus::editor::i18n::window("Game"));
     if (!game_contents_visible) {
+        if (input_backend_)
+            (void)input_backend_->set_cursor_locked(false);
         ImGui::End();
         return;
     }
     game_view_visible_ = true;
-    game_view_input_.game_view_focused =
+    game_view_focused_ =
         ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    game_view_input_.move_axis = glm::vec2(0.0f);
-    if (game_view_input_.game_view_focused && !ImGui::GetIO().WantTextInput) {
-        game_view_input_.move_axis.x =
-            (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) -
-            (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
-        game_view_input_.move_axis.y =
-            (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) -
-            (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
-    }
-    ++game_view_input_.sequence;
     ImGui::TextUnformatted("Game");
     ImGui::Separator();
 
@@ -3180,6 +3607,8 @@ void EditorLayer::draw_game_view() {
     game_viewport_size_ = available;
 
     if (available.x <= 1.0f || available.y <= 1.0f) {
+        if (input_backend_)
+            (void)input_backend_->set_cursor_locked(false);
         ImGui::End();
         return;
     }
@@ -3194,13 +3623,34 @@ void EditorLayer::draw_game_view() {
     ImGui::End();
 }
 
-nexus::runtime::RuntimeInputSnapshot EditorLayer::capture_runtime_input() {
-    nexus::runtime::RuntimeInputSnapshot result = game_view_input_;
-    if (!game_view_visible_) {
-        result.game_view_focused = false;
-        result.move_axis = glm::vec2(0.0f);
+bool EditorLayer::capture_runtime_input(
+    nexus::runtime::InputActionSnapshot& result) {
+    refresh_input_routing();
+    const std::uint64_t play_generation = play_identities_.play_session_active()
+        ? play_identities_.play_session_generation().value() : 0;
+    const auto frame = input_router_.consume_runtime_frame(play_generation);
+    const auto resolve_begin = std::chrono::steady_clock::now();
+    nexus::input::RoutedInputFrame neutral_frame;
+    if (!frame) {
+        neutral_frame.input_generation = input_router_.input_generation();
+        neutral_frame.play_session_generation = play_generation;
+        neutral_frame.source_frame_sequence = routed_input_.source_frame_sequence;
     }
-    return result;
+    const auto& input_frame = frame ? *frame : neutral_frame;
+    runtime_input_actions_.evaluate(input_frame.runtime);
+    nexus::input::build_input_action_snapshot_into(
+        result, project_context_.project_uuid, input_frame.play_session_generation,
+        input_frame.input_generation, input_frame.source_frame_sequence,
+        runtime_input_action_asset_generation_, runtime_input_actions_,
+        input_frame.runtime_allowed);
+    game_view_input_ = result;
+    input_action_resolve_milliseconds_ =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - resolve_begin).count();
+    input_snapshot_bytes_ = sizeof(result) +
+        result.project_uuid.capacity() +
+        result.actions.capacity() * sizeof(nexus::input::InputActionStateSnapshot);
+    return true;
 }
 
 void EditorLayer::draw_model_instance_node(
@@ -3788,9 +4238,10 @@ void EditorLayer::draw_hierarchy() {
     const bool hierarchy_popup_open =
         ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
     const bool hierarchy_keyboard_active =
-        hierarchy_has_keyboard_context && !ImGui::GetIO().WantTextInput &&
+        hierarchy_has_keyboard_context &&
+        routed_input_.editor_shortcuts_allowed &&
         !hierarchy_popup_open;
-    if (hierarchy_has_keyboard_context && !hierarchy_popup_open &&
+    if (hierarchy_keyboard_active &&
         authoring_edits_allowed() &&
         ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
         if (GameObject* object = scene_->game_object(selection_.primary_id()))
@@ -5270,6 +5721,325 @@ void EditorLayer::process_component_property_item(
     inspector_component_property_object_id_ = {};
 }
 
+void EditorLayer::execute_script_snapshot_command(
+    GameObject& object,
+    std::string property_id,
+    const nexus::scene::ScriptSnapshot& before,
+    const nexus::scene::ScriptSnapshot& after) {
+    if (nexus::scene::script_snapshot_equal(before, after)) return;
+    auto context = command_context();
+    finish_active_edit_session_before_begin(context);
+    const std::string merge_key = "script-property:" + object.id().value() +
+        ":" + property_id;
+    const auto result = command_stack_.execute(
+        std::make_unique<nexus::editor::ComponentPropertyCommand>(
+            context.project_id, context.scene_id, context.scene_generation,
+            object.id(), std::move(property_id), before, after, merge_key),
+        context);
+    if (!result.success && !result.reported)
+        NEXUS_ERROR("Cannot change Script property: {}", result.error);
+}
+
+void EditorLayer::process_script_property_item(
+    GameObject& object,
+    std::string_view property_id,
+    const nexus::scene::ScriptSnapshot& before_frame,
+    const nexus::scene::ScriptSnapshot& candidate,
+    bool value_changed) {
+    const bool activated = ImGui::IsItemActivated();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const bool enter = ImGui::IsItemActive() &&
+        (ImGui::IsKeyPressed(ImGuiKey_Enter) ||
+         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter));
+    const bool escape = ImGui::IsItemActive() &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape);
+    auto context = command_context();
+    const std::string id(property_id);
+    const std::string merge_key = "script-property:" + object.id().value() +
+        ":" + id;
+    if (activated) {
+        finish_active_edit_session_before_begin(context);
+        inspector_component_property_object_id_ = object.id();
+        inspector_component_property_component_type_ = ComponentType::Script;
+        inspector_script_property_id_ = id;
+        inspector_script_property_before_ = before_frame;
+        inspector_component_property_changed_ = false;
+        const auto result = inspector_component_property_transaction_.begin_edit(
+            nexus::editor::EditorEditDescriptor{
+                .project_uuid = context.project_id,
+                .scene_id = context.scene_id,
+                .scene_generation = context.scene_generation,
+                .game_object_id = object.id(),
+                .component_type = ComponentType::Script,
+                .merge_key = merge_key,
+                .source = nexus::editor::EditorEditSource::Inspector,
+                .before_value = before_frame},
+            std::make_unique<nexus::editor::ComponentPropertyCommand>(
+                context.project_id, context.scene_id,
+                context.scene_generation, object.id(), id,
+                before_frame, before_frame, merge_key), context);
+        if (!result.success && !result.reported)
+            NEXUS_ERROR("Cannot begin Script property edit: {}", result.error);
+    }
+    const bool owns = inspector_component_property_transaction_.active() &&
+        inspector_component_property_object_id_ == object.id() &&
+        inspector_component_property_component_type_ == ComponentType::Script &&
+        inspector_script_property_id_ == id;
+    if (escape && owns) {
+        const auto result = inspector_component_property_transaction_.cancel(context);
+        if (!result.success) NEXUS_ERROR("Cannot cancel Script edit: {}", result.error);
+        inspector_component_property_changed_ = false;
+        inspector_component_property_object_id_ = {};
+        inspector_script_property_id_.clear();
+        return;
+    }
+    if (value_changed && owns) {
+        const auto result = inspector_component_property_transaction_.preview_update(
+            candidate,
+            std::make_unique<nexus::editor::ComponentPropertyCommand>(
+                context.project_id, context.scene_id,
+                context.scene_generation, object.id(), id,
+                inspector_script_property_before_, candidate, merge_key), context);
+        if (result.success) inspector_component_property_changed_ = true;
+        else {
+            NEXUS_ERROR("Cannot preview Script property edit: {}", result.error);
+            inspector_component_property_transaction_.cancel(context);
+            inspector_component_property_changed_ = false;
+            inspector_component_property_object_id_ = {};
+            inspector_script_property_id_.clear();
+            return;
+        }
+    }
+    if (!owns || (!deactivated && !enter)) return;
+    const auto* component = object.component<nexus::scene::ScriptComponent>();
+    std::string capture_error;
+    const auto current = component
+        ? nexus::scene::capture_component_snapshot(*component, &capture_error)
+        : std::nullopt;
+    const auto* script_current = current
+        ? std::get_if<nexus::scene::ScriptSnapshot>(&*current) : nullptr;
+    const bool changed = inspector_component_property_changed_ && script_current &&
+        !nexus::scene::script_snapshot_equal(
+            inspector_script_property_before_, *script_current);
+    const auto result = changed
+        ? inspector_component_property_transaction_.commit(command_stack_, context)
+        : inspector_component_property_transaction_.cancel(context);
+    if (!result.success && !result.reported)
+        NEXUS_ERROR("Cannot finish Script property edit: {}", result.error);
+    inspector_component_property_changed_ = false;
+    inspector_component_property_object_id_ = {};
+    inspector_script_property_id_.clear();
+}
+
+void EditorLayer::draw_script_component(
+    GameObject& object,
+    nexus::scene::ScriptComponent& component,
+    bool read_only) {
+    const bool expanded = read_only
+        ? ImGui::CollapsingHeader("Script", ImGuiTreeNodeFlags_DefaultOpen)
+        : draw_component_header(object, ComponentType::Script, "Script", true);
+    if (!expanded)
+        return;
+    const auto compilation = project_panel_.script_compilation_snapshot();
+    if (compilation.compile_generation != script_inspector_manifest_generation_ ||
+        compilation.manifest_path != script_inspector_manifest_path_) {
+        script_inspector_manifest_generation_ = compilation.compile_generation;
+        script_inspector_manifest_path_ = compilation.manifest_path;
+        script_inspector_manifest_error_.clear();
+        if (compilation.available) {
+            if (!script_inspector_manifest_.load(
+                    compilation.manifest_path,
+                    &script_inspector_manifest_error_))
+                script_inspector_manifest_.clear();
+        } else {
+            script_inspector_manifest_.clear();
+        }
+    }
+    std::string capture_error;
+    const auto captured = nexus::scene::capture_component_snapshot(
+        component, &capture_error);
+    if (!captured) {
+        ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Warning),
+            "Failed to inspect ScriptComponent: %s", capture_error.c_str());
+        return;
+    }
+    const auto before = std::get<nexus::scene::ScriptSnapshot>(*captured);
+    const auto* registry = project_panel_.asset_registry();
+    const auto* selected_type = script_inspector_manifest_.find(
+        component.script_asset_uuid(), component.script_type_id());
+    const auto compile_state = project_panel_.script_compile_state();
+    const bool compiling =
+        compile_state == nexus::editor::ScriptCompileJobState::Queued ||
+        compile_state == nexus::editor::ScriptCompileJobState::CollectingSources ||
+        compile_state == nexus::editor::ScriptCompileJobState::Compiling ||
+        compile_state == nexus::editor::ScriptCompileJobState::Publishing;
+    const char* selection_label = selected_type
+        ? selected_type->type_name.c_str()
+        : component.script_type_id().empty()
+            ? compiling ? "Compiling..."
+                : compilation.latest_failed ? "Compile Failed"
+                : "None"
+            : component.script_type_id().c_str();
+    if (read_only) ImGui::BeginDisabled();
+    if (ImGui::BeginCombo("Script", selection_label)) {
+        if (ImGui::Selectable("None", component.script_type_id().empty()))
+            execute_script_snapshot_command(object, "binding", before,
+                nexus::editor::clear_script_binding(before));
+        if (registry) {
+            for (const auto* type :
+                 script_inspector_manifest_.available_types(*registry)) {
+                const auto source = std::find_if(type->source_asset_uuids.begin(),
+                    type->source_asset_uuids.end(), [&](const auto& uuid) {
+                        const auto* entry = registry->find_by_uuid(uuid);
+                        return entry && !entry->missing && entry->type ==
+                            nexus::assets::AssetType::CSharpScript;
+                    });
+                if (source == type->source_asset_uuids.end()) continue;
+                const bool selected = component.script_type_id() == type->type_id &&
+                    component.script_asset_uuid() == *source;
+                if (ImGui::Selectable(type->type_name.c_str(), selected))
+                    execute_script_snapshot_command(object, "binding", before,
+                        nexus::editor::bind_script_type(before, *type, *source));
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (compiling)
+        ImGui::TextDisabled(
+            "Compiling scripts. New types appear after a successful build.");
+    else if (compilation.latest_failed && component.script_type_id().empty())
+        ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Warning),
+            "Script compilation failed. Fix the diagnostics below before selecting the new type.");
+    ImGui::TextDisabled("Asset UUID: %s",
+        component.script_asset_uuid().empty() ? "Unassigned" :
+            component.script_asset_uuid().c_str());
+    ImGui::TextDisabled("Script Type: %s",
+        component.script_type_id().empty() ? "Unassigned" :
+            component.script_type_id().c_str());
+    bool enabled = component.enabled();
+    const bool enabled_changed = ImGui::Checkbox("Enabled", &enabled);
+    if (enabled_changed) {
+        auto after = before; after.enabled = enabled;
+        execute_script_snapshot_command(object, "enabled", before, after);
+    }
+    if (read_only) ImGui::EndDisabled();
+
+    ImGui::Text("Compile State: %s", nexus::editor::script_compile_job_state_name(
+        project_panel_.script_compile_state()));
+    ImGui::Text("Runtime State: %s",
+        nexus::scene::script_runtime_state_name(component.runtime_state()));
+
+    const auto* asset_entry = registry && !component.script_asset_uuid().empty()
+        ? registry->find_by_uuid(component.script_asset_uuid()) : nullptr;
+    const bool missing = !component.script_asset_uuid().empty() &&
+        (!asset_entry || asset_entry->missing || !selected_type);
+    if (missing)
+        ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Warning),
+            "Missing Script. The UUID and serialized data are preserved.");
+    if (compilation.latest_failed ||
+        component.runtime_state() == nexus::scene::ScriptRuntimeState::Failed) {
+        ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Warning),
+            "Script compile or runtime failed.");
+        const std::string diagnostic = !component.runtime_diagnostic().empty()
+            ? component.runtime_diagnostic() : compilation.latest_diagnostic;
+        if (!diagnostic.empty()) ImGui::TextWrapped("%s", diagnostic.c_str());
+    }
+    if (!script_inspector_manifest_error_.empty())
+        ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Warning),
+            "Manifest: %s", script_inspector_manifest_error_.c_str());
+
+    for (const auto& diagnostic : project_panel_.script_compile_diagnostics()) {
+        if (!component.script_asset_uuid().empty() &&
+            diagnostic.asset_uuid != component.script_asset_uuid()) continue;
+        ImGui::PushID((diagnostic.error_code + diagnostic.path.string()).c_str());
+        ImGui::TextWrapped("%s(%d,%d) %s: %s",
+            diagnostic.path.string().c_str(), diagnostic.line,
+            diagnostic.column, diagnostic.error_code.c_str(),
+            diagnostic.message.c_str());
+        if (ImGui::Button("Open Source"))
+            project_panel_.open_script_source(
+                diagnostic.asset_uuid, diagnostic.path);
+        ImGui::SameLine();
+        if (ImGui::Button("Copy Error")) {
+            const std::string text = diagnostic.error_code + ": " +
+                diagnostic.message;
+            ImGui::SetClipboardText(text.c_str());
+        }
+        ImGui::PopID();
+    }
+
+    if (!selected_type) return;
+    ImGui::SeparatorText("Serialized Properties");
+    for (const auto& declared : selected_type->properties) {
+        const auto stored = std::find_if(before.serialized_properties.begin(),
+            before.serialized_properties.end(), [&](const auto& property) {
+                return property.property_id == declared.property_id;
+            });
+        const auto& value = stored == before.serialized_properties.end()
+            ? declared.default_value : stored->value;
+        if (value.index() != declared.default_value.index()) {
+            ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Warning),
+                "%s: type changed; old value retained",
+                declared.display_name.c_str());
+            continue;
+        }
+        auto after = before;
+        auto target = std::find_if(after.serialized_properties.begin(),
+            after.serialized_properties.end(), [&](const auto& property) {
+                return property.property_id == declared.property_id;
+            });
+        if (target == after.serialized_properties.end()) {
+            after.serialized_properties.push_back(
+                {declared.property_id, declared.default_value});
+            target = std::prev(after.serialized_properties.end());
+        }
+        bool changed = false;
+        if (read_only) ImGui::BeginDisabled();
+        if (auto* item = std::get_if<bool>(&target->value))
+            changed = ImGui::Checkbox(declared.display_name.c_str(), item);
+        else if (auto* item = std::get_if<std::int32_t>(&target->value))
+            changed = ImGui::DragInt(declared.display_name.c_str(), item, 1.0f);
+        else if (auto* item = std::get_if<float>(&target->value))
+            changed = ImGui::DragFloat(declared.display_name.c_str(), item, 0.05f);
+        else if (auto* item = std::get_if<glm::vec2>(&target->value))
+            changed = ImGui::DragFloat2(declared.display_name.c_str(), &item->x, 0.05f);
+        else if (auto* item = std::get_if<glm::vec3>(&target->value))
+            changed = ImGui::DragFloat3(declared.display_name.c_str(), &item->x, 0.05f);
+        else if (auto* item = std::get_if<glm::vec4>(&target->value)) {
+            changed = declared.type == nexus::editor::ScriptInspectorPropertyType::Color
+                ? ImGui::ColorEdit4(declared.display_name.c_str(), &item->x)
+                : ImGui::DragFloat4(declared.display_name.c_str(), &item->x, 0.05f);
+        } else {
+            std::string text;
+            if (const auto* item = std::get_if<std::string>(&target->value)) text = *item;
+            else if (const auto* item = std::get_if<GameObjectId>(&target->value))
+                text = item->value();
+            else if (const auto* item =
+                         std::get_if<nexus::scene::BehaviorAssetUuid>(&target->value))
+                text = item->value;
+            std::array<char, 512> buffer{};
+            std::snprintf(buffer.data(), buffer.size(), "%s", text.c_str());
+            changed = ImGui::InputText(declared.display_name.c_str(),
+                buffer.data(), buffer.size());
+            if (changed) {
+                if (std::holds_alternative<std::string>(target->value))
+                    target->value = std::string(buffer.data());
+                else if (std::holds_alternative<GameObjectId>(target->value))
+                    target->value = GameObjectId::from_string(buffer.data());
+                else target->value = nexus::scene::BehaviorAssetUuid{buffer.data()};
+            }
+        }
+        process_script_property_item(object, declared.property_id, before,
+            after, changed && !read_only);
+        if (read_only) ImGui::EndDisabled();
+        if (!declared.tooltip.empty() && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", declared.tooltip.c_str());
+    }
+    for (const auto& warning : selected_type->warnings)
+        ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Warning),
+            "%s", warning.c_str());
+}
+
 void EditorLayer::hide_inspector_asset_preview() {
     // Suspend pending draws as well as future UI requests at this visibility boundary.
     if(auto* service=asset_preview_session_.service();service && inspector_preview_binding_.key())
@@ -5441,11 +6211,16 @@ void EditorLayer::draw_inspector() {
 
     if (!authoring_edits_allowed()) {
         ImGui::TextDisabled("Play Mode: persistent Inspector editing is locked");
-        if (const GameObject* object = selected_game_object()) {
+        if (GameObject* object = selected_game_object()) {
             ImGui::Separator();
             ImGui::Text("Selected: %s", object->name().c_str());
             ImGui::TextDisabled(
                 "GameObjectId: %s", object->id().value().c_str());
+            if (auto* script =
+                    object->component<nexus::scene::ScriptComponent>()) {
+                ImGui::Separator();
+                draw_script_component(*object, *script, true);
+            }
         }
         ImGui::End();
         return;
@@ -5535,9 +6310,34 @@ void EditorLayer::draw_inspector() {
                     for (const auto& entry : state->entries)
                         ImGui::BulletText("Override: %s [%s]", entry.display_name.c_str(), entry.property_id.c_str());
                     if (!state->entries.empty() && ImGui::Button("Revert Prefab Overrides")) {
-                        std::string error; auto before=nexus::scene::capture_subtree(*scene_,component_object->id(),&error);
-                        auto after=nexus::scene::build_revert_all_prefab_snapshot(*scene_,*state,&error);
-                        if(before&&after){auto context=command_context();command_stack_.execute(std::make_unique<nexus::editor::PrefabInstanceCommand>(context.command_scope(),std::move(*before),std::move(after),state->identity,state->baseline,state->generation,nexus::editor::PrefabInstanceCommand::Action::RevertAll),context);}
+                        std::string error;
+                        auto before = nexus::scene::capture_subtree(
+                            *scene_, component_object->id(), &error);
+                        auto after = nexus::scene::build_revert_all_prefab_snapshot(
+                            *scene_, *state, &error);
+                        if (before && after) {
+                            auto context = command_context();
+                            const auto result = command_stack_.execute(
+                                std::make_unique<nexus::editor::PrefabInstanceCommand>(
+                                    context.command_scope(), std::move(*before),
+                                    std::move(after), state->identity,
+                                    state->baseline, state->generation,
+                                    nexus::editor::PrefabInstanceCommand::Action::RevertAll),
+                                context);
+                            if (!result.success) {
+                                if (!result.reported)
+                                    NEXUS_ERROR("Revert Prefab Overrides failed: {}",
+                                        result.error);
+                            }
+                            // Revert may replace the subtree even when a later
+                            // validation step fails. Do not let the remainder of
+                            // this Inspector frame dereference old object/component
+                            // addresses; reacquire everything next frame.
+                            ImGui::End();
+                            return;
+                        } else {
+                            NEXUS_ERROR("Revert Prefab Overrides failed: {}", error);
+                        }
                     }
                     ImGui::SameLine();
                     if (ImGui::Button("Unpack Prefab")) {
@@ -5760,22 +6560,9 @@ void EditorLayer::draw_inspector() {
             if (play_mode_controller_.is_playing()) ImGui::EndDisabled();
         }
     }
-    if (const nexus::scene::ScriptComponent* script =
+    if (nexus::scene::ScriptComponent* script =
             component_object->component<nexus::scene::ScriptComponent>()) {
-        if (ImGui::CollapsingHeader("Script", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::TextDisabled("Asset UUID: %s",
-                script->script_asset_uuid().empty()
-                    ? "Unassigned" : script->script_asset_uuid().c_str());
-            ImGui::TextDisabled("Type ID: %s",
-                script->script_type_id().empty()
-                    ? "Unassigned" : script->script_type_id().c_str());
-            ImGui::Text("Status: %s",
-                nexus::scene::script_runtime_state_name(script->runtime_state()));
-            if (!script->runtime_diagnostic().empty())
-                ImGui::TextWrapped("%s", script->runtime_diagnostic().c_str());
-            ImGui::TextDisabled(
-                "Script runtime backend is not installed; built-in C++ Behaviors only.");
-        }
+        draw_script_component(*component_object, *script, false);
     }
     draw_add_component_popup(*component_object);
     submit_inspector_component_commands(*component_object);
@@ -6241,6 +7028,26 @@ void EditorLayer::draw_view_gizmo() {
 
 void EditorLayer::draw_project() {
     const bool refreshed = project_panel_.draw();
+    if (const auto request = project_panel_.take_input_actions_open_request()) {
+        if (input_actions_editor_.dirty()) {
+            pending_input_actions_asset_open_ = *request;
+            input_actions_close_requested_ = true;
+            input_actions_editor_error_ =
+                "Save or discard the current Input Action Asset before opening another.";
+        } else {
+            std::string error;
+            if (input_actions_editor_.open(project_context_, *request, &error)) {
+                input_actions_editor_open_ = true;
+                input_actions_selected_map_ = input_actions_selected_action_ =
+                    input_actions_selected_binding_ = 0;
+                input_actions_editor_error_.clear();
+            } else {
+                input_actions_editor_error_ = error;
+                NEXUS_ERROR("Cannot open Input Action Asset '{}': {}",
+                    request->string(), error);
+            }
+        }
+    }
     for (auto& creation : project_panel_.take_prefab_creation_results()) {
         const auto key = creation.final_path.lexically_normal().generic_string();
         const auto pending = pending_prefab_source_links_.find(key);
@@ -6281,6 +7088,46 @@ void EditorLayer::draw_project() {
         asset_preview_session_.replace_registry(nexus::editor::preview::create_project_preview_registry(scene_->asset_manager()));
     for (const ProjectAssetEvent& event :
          project_panel_.take_processed_asset_events()) {
+        const auto input_event_path = event.type == ProjectAssetEventType::Moved
+            ? event.destination : event.path;
+        const bool input_action_event =
+            input_event_path.extension() == ".ninput" ||
+            (!event.guid_hint.empty() &&
+             event.guid_hint == runtime_input_asset_uuid_);
+        if (input_action_event && runtime_input_asset_loader_) {
+            const std::string affected_uuid = !event.guid_hint.empty()
+                ? event.guid_hint : runtime_input_asset_uuid_;
+            if (!affected_uuid.empty())
+                runtime_input_asset_loader_->invalidate_asset(affected_uuid);
+            if ((event.type == ProjectAssetEventType::Deleted ||
+                 event.type == ProjectAssetEventType::DeleteCompleted ||
+                 event.type == ProjectAssetEventType::MetaDeleted) &&
+                affected_uuid == runtime_input_asset_uuid_) {
+                use_empty_runtime_input_asset("The active .ninput asset was deleted.");
+            } else if (affected_uuid.empty() && runtime_input_asset_uuid_.empty()) {
+                select_project_runtime_input_asset();
+            } else if (!affected_uuid.empty() &&
+                (runtime_input_asset_uuid_.empty() ||
+                 affected_uuid == runtime_input_asset_uuid_)) {
+                request_runtime_input_asset_load(affected_uuid);
+            }
+        }
+        if (event.type == ProjectAssetEventType::Deleted ||
+            event.type == ProjectAssetEventType::DeleteCompleted)
+            input_actions_editor_.asset_deleted(event.path);
+        if (scene_ && !event.guid_hint.empty() &&
+            (event.type == ProjectAssetEventType::Deleted ||
+             event.type == ProjectAssetEventType::MetaDeleted)) {
+            const std::size_t affected = scene_->mark_script_asset_missing(
+                event.guid_hint,
+                event.type == ProjectAssetEventType::MetaDeleted
+                    ? "C# Script metadata was deleted"
+                    : "C# Script source was deleted");
+            if (affected > 0) {
+                NEXUS_WARN("Marked {} ScriptComponent(s) Missing Script for Asset uuid='{}'",
+                    affected, event.guid_hint);
+            }
+        }
         const auto prefab_path = event.type == ProjectAssetEventType::Moved
             ? event.destination : event.path;
         if (scene_ && authoring_edits_allowed() &&
@@ -6495,6 +7342,193 @@ void EditorLayer::draw_project_diagnostics() {
     ImGui::End();
 }
 
+void EditorLayer::request_close_input_actions_editor() {
+    if (!input_actions_editor_.open()) return;
+    if (input_actions_editor_.dirty()) {
+        input_actions_close_requested_ = true;
+        ImGui::OpenPopup("Unsaved Input Actions");
+    } else {
+        input_actions_editor_.close(
+            nexus::editor::InputActionsCloseDecision::Discard);
+        input_actions_editor_open_ = false;
+    }
+}
+
+void EditorLayer::draw_input_actions_editor() {
+    using namespace nexus::input;
+    using nexus::editor::InputActionsCloseDecision;
+    if (!input_actions_editor_.open()) return;
+
+    bool window_open = input_actions_editor_open_;
+    std::string title = "Input Actions - " +
+        nexus::core::path_to_utf8(input_actions_editor_.path().filename());
+    if (input_actions_editor_.dirty()) title += " *";
+    title += "###NexusInputActionsEditor";
+    const bool began_window = window_open;
+    const bool show_contents = began_window
+        ? ImGui::Begin(title.c_str(), &window_open) : false;
+    input_actions_editor_focused_ = began_window &&
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (show_contents) {
+        if (ImGui::Button("Save")) {
+            std::string error;
+            if (!input_actions_editor_.save(&error)) input_actions_editor_error_ = error;
+            else input_actions_editor_error_.clear();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard")) input_actions_editor_.discard();
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(EditorTheme::px(220.0f));
+        ImGui::InputTextWithHint("##InputActionSearch", "Search Actions",
+            input_actions_search_.data(), input_actions_search_.size());
+        if (input_actions_editor_.missing())
+            ImGui::TextColored(ImVec4(1.f,.55f,.2f,1.f),
+                "Asset was deleted. Save is disabled; use Discard/Close.");
+        if (!input_actions_editor_error_.empty())
+            ImGui::TextColored(ImVec4(1.f,.35f,.35f,1.f), "%s",
+                input_actions_editor_error_.c_str());
+
+        auto& asset = input_actions_editor_.asset();
+        if (input_actions_selected_map_ >= asset.maps.size())
+            input_actions_selected_map_ = asset.maps.empty() ? 0 : asset.maps.size()-1;
+        if (ImGui::BeginTable("InputActionsColumns", 3,
+                ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
+                ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Action Maps", ImGuiTableColumnFlags_WidthStretch, .8f);
+            ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthStretch, 1.f);
+            ImGui::TableSetupColumn("Bindings & Properties", ImGuiTableColumnFlags_WidthStretch, 1.7f);
+            ImGui::TableHeadersRow();
+            ImGui::TableNextRow();
+
+            ImGui::TableSetColumnIndex(0);
+            if (ImGui::Button("+ Map"))
+                input_actions_selected_map_ = input_actions_editor_.add_map();
+            ImGui::SameLine();
+            if (ImGui::Button("- Map") && !asset.maps.empty())
+                input_actions_editor_.remove_map(input_actions_selected_map_);
+            for (std::size_t i=0;i<asset.maps.size();++i) {
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(asset.maps[i].name.c_str(), i==input_actions_selected_map_)) {
+                    input_actions_selected_map_=i; input_actions_selected_action_=0;
+                    input_actions_selected_binding_=0;
+                }
+                if (i==input_actions_selected_map_) {
+                    char name[128]{}; std::snprintf(name,sizeof(name),"%s",asset.maps[i].name.c_str());
+                    if (ImGui::InputText("Name",name,sizeof(name)))
+                        input_actions_editor_.rename_map(i,name);
+                    if (ImGui::SmallButton("Up") && i>0) {
+                        input_actions_editor_.move_map(i,i-1); --input_actions_selected_map_;
+                    } ImGui::SameLine();
+                    if (ImGui::SmallButton("Down") && i+1<asset.maps.size()) {
+                        input_actions_editor_.move_map(i,i+1); ++input_actions_selected_map_;
+                    }
+                }
+                ImGui::PopID();
+            }
+
+            ImGui::TableSetColumnIndex(1);
+            if(input_actions_selected_map_>=asset.maps.size())
+                input_actions_selected_map_=asset.maps.empty()?0:asset.maps.size()-1;
+            InputActionMapDefinition* map = asset.maps.empty()?nullptr:&asset.maps[input_actions_selected_map_];
+            if (ImGui::Button("+ Action") && map)
+                input_actions_selected_action_=input_actions_editor_.add_action(input_actions_selected_map_);
+            ImGui::SameLine();
+            if (ImGui::Button("- Action") && map && !map->actions.empty())
+                input_actions_editor_.remove_action(input_actions_selected_map_,input_actions_selected_action_);
+            if (map) {
+                if(input_actions_selected_action_>=map->actions.size()) input_actions_selected_action_=map->actions.empty()?0:map->actions.size()-1;
+                std::string filter=input_actions_search_.data();
+                std::transform(filter.begin(),filter.end(),filter.begin(),[](unsigned char c){return char(std::tolower(c));});
+                for(std::size_t i=0;i<map->actions.size();++i){
+                    std::string searchable=map->actions[i].name;
+                    std::transform(searchable.begin(),searchable.end(),searchable.begin(),[](unsigned char c){return char(std::tolower(c));});
+                    if(!filter.empty() && searchable.find(filter)==std::string::npos)continue;
+                    ImGui::PushID(static_cast<int>(i));
+                    if(ImGui::Selectable(map->actions[i].name.c_str(),i==input_actions_selected_action_)){input_actions_selected_action_=i;input_actions_selected_binding_=0;}
+                    if(i==input_actions_selected_action_){
+                        char name[128]{};std::snprintf(name,sizeof(name),"%s",map->actions[i].name.c_str());
+                        if(ImGui::InputText("Name",name,sizeof(name)))input_actions_editor_.rename_action(input_actions_selected_map_,i,name);
+                        if(ImGui::SmallButton("Up")&&i>0){input_actions_editor_.move_action(input_actions_selected_map_,i,i-1);--input_actions_selected_action_;}ImGui::SameLine();
+                        if(ImGui::SmallButton("Down")&&i+1<map->actions.size()){input_actions_editor_.move_action(input_actions_selected_map_,i,i+1);++input_actions_selected_action_;}
+                    }
+                    ImGui::PopID();
+                }
+            }
+
+            ImGui::TableSetColumnIndex(2);
+            InputActionDefinition* action=map&& !map->actions.empty()?&map->actions[input_actions_selected_action_]:nullptr;
+            if(action){
+                const char* types[]={"Button","Axis1D","Axis2D"}; int type=int(action->value_type);
+                if(ImGui::Combo("Action Type",&type,types,3))input_actions_editor_.set_action_type(input_actions_selected_map_,input_actions_selected_action_,InputValueType(type));
+                if(ImGui::Button("+ Binding"))ImGui::OpenPopup("Control Picker");ImGui::SameLine();
+                if(ImGui::Button("+ 1D Composite"))input_actions_editor_.add_composite(input_actions_selected_map_,input_actions_selected_action_,InputCompositeType::Axis1D);ImGui::SameLine();
+                if(ImGui::Button("+ 2D Composite"))input_actions_editor_.add_composite(input_actions_selected_map_,input_actions_selected_action_,InputCompositeType::Vector2D);
+                if(ImGui::BeginPopup("Control Picker")){
+                    constexpr const char* paths[]={"<Keyboard>/w","<Keyboard>/a","<Keyboard>/s","<Keyboard>/d","<Keyboard>/space","<Keyboard>/enter","<Keyboard>/escape","<Keyboard>/leftShift","<Mouse>/leftButton","<Mouse>/rightButton","<Mouse>/position","<Mouse>/delta","<Mouse>/scroll"};
+                    for(const char* path:paths)if(ImGui::MenuItem(path)){input_actions_selected_binding_=input_actions_editor_.add_binding(input_actions_selected_map_,input_actions_selected_action_,path);}
+                    ImGui::EndPopup();
+                }
+                if(input_actions_selected_binding_>=action->bindings.size())input_actions_selected_binding_=action->bindings.empty()?0:action->bindings.size()-1;
+                for(std::size_t i=0;i<action->bindings.size();++i){
+                    auto& binding=action->bindings[i];ImGui::PushID(static_cast<int>(i));
+                    std::string label=binding.control_path;
+                    if(binding.composite_part!=InputCompositePart::None)label="  "+label;
+                    if(ImGui::Selectable(label.c_str(),i==input_actions_selected_binding_))input_actions_selected_binding_=i;
+                    ImGui::PopID();
+                }
+                if(!action->bindings.empty()){
+                    const auto binding=action->bindings[input_actions_selected_binding_];
+                    char path[160]{};std::snprintf(path,sizeof(path),"%s",binding.control_path.c_str());float scale=binding.scale;bool invert=binding.invert;
+                    bool changed=ImGui::InputText("Control Path",path,sizeof(path));
+                    changed=ImGui::DragFloat("Scale",&scale,.05f,-10.f,10.f)||changed;
+                    changed=ImGui::Checkbox("Invert",&invert)||changed;
+                    if(changed)input_actions_editor_.set_binding(input_actions_selected_map_,input_actions_selected_action_,input_actions_selected_binding_,path,scale,invert);
+                    if(ImGui::Button("Remove Binding"))input_actions_editor_.remove_binding(input_actions_selected_map_,input_actions_selected_action_,input_actions_selected_binding_);
+                    ImGui::SameLine();if(ImGui::Button("Up##Binding")&&input_actions_selected_binding_>0){input_actions_editor_.move_binding(input_actions_selected_map_,input_actions_selected_action_,input_actions_selected_binding_,input_actions_selected_binding_-1);--input_actions_selected_binding_;}
+                    ImGui::SameLine();if(ImGui::Button("Down##Binding")&&input_actions_selected_binding_+1<action->bindings.size()){input_actions_editor_.move_binding(input_actions_selected_map_,input_actions_selected_action_,input_actions_selected_binding_,input_actions_selected_binding_+1);++input_actions_selected_binding_;}
+                }
+                if(ImGui::CollapsingHeader("Advanced")){
+                    ImGui::TextWrapped("Action UUID: %s",action->uuid.c_str());
+                    ImGui::TextWrapped("Map UUID: %s",map->uuid.c_str());
+                    ImGui::TextWrapped("Asset UUID: %s",asset.uuid.c_str());
+                }
+            }
+            ImGui::EndTable();
+        }
+        for(const auto& warning:input_actions_editor_.validate())
+            ImGui::TextColored(ImVec4(1.f,.7f,.2f,1.f),"Warning: %s",warning.message.c_str());
+    }
+    if (began_window) ImGui::End();
+    if (!window_open && input_actions_editor_open_) request_close_input_actions_editor();
+    input_actions_editor_open_ = window_open || input_actions_close_requested_;
+
+    if (input_actions_close_requested_) ImGui::OpenPopup("Unsaved Input Actions");
+    if (ImGui::BeginPopupModal("Unsaved Input Actions",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("This Input Action Asset has unsaved changes.");
+        const auto continue_after_close = [this] {
+            if (pending_input_actions_asset_open_) {
+                const auto path = std::exchange(
+                    pending_input_actions_asset_open_, std::nullopt);
+                std::string error;
+                if (input_actions_editor_.open(project_context_, *path, &error)) {
+                    input_actions_editor_open_ = true;
+                    input_actions_selected_map_ = input_actions_selected_action_ =
+                        input_actions_selected_binding_ = 0;
+                } else input_actions_editor_error_ = std::move(error);
+            } else if (input_actions_close_for_editor_) {
+                input_actions_close_for_editor_ = false;
+                if (request_close()) close_confirmed_ = true;
+            }
+        };
+        if(ImGui::Button("Save")){
+            std::string error;if(input_actions_editor_.close(InputActionsCloseDecision::Save,&error)){input_actions_close_requested_=false;input_actions_editor_open_=false;ImGui::CloseCurrentPopup();continue_after_close();}else input_actions_editor_error_=error;
+        }ImGui::SameLine();
+        if(ImGui::Button("Discard")){input_actions_editor_.close(InputActionsCloseDecision::Discard);input_actions_close_requested_=false;input_actions_editor_open_=false;ImGui::CloseCurrentPopup();continue_after_close();}ImGui::SameLine();
+        if(ImGui::Button("Cancel")){input_actions_close_requested_=false;input_actions_close_for_editor_=false;pending_input_actions_asset_open_.reset();input_actions_editor_open_=true;ImGui::CloseCurrentPopup();}
+        ImGui::EndPopup();
+    }
+}
+
 void EditorLayer::draw_console() {
     console_.draw(
         [this](const std::string& uuid) { project_panel_.locate_asset(uuid); },
@@ -6693,18 +7727,32 @@ void EditorLayer::save_hierarchy_object_as_prefab(
     const auto chosen = choose_prefab_file(initial_directory, object->name());
     if (!chosen) return; // Native dialog cancellation is intentionally silent.
 
-    validation = validate();
+    std::string error;
+    if (!create_prefab_from_game_object(request, *chosen, &error))
+        NEXUS_ERROR("Save as Prefab failed: {}", error);
+}
+
+bool EditorLayer::create_prefab_from_game_object(
+    const nexus::editor::HierarchyPrefabSaveRequest& request,
+    const std::filesystem::path& target,
+    std::string* error) {
+    const auto validation = nexus::editor::validate_hierarchy_prefab_save_request(
+        request, current_command_scope(), authoring_edits_allowed(),
+        [this](const GameObjectId& id) {
+            return scene_ && scene_->game_object(id) != nullptr;
+        });
     if (!validation.success ||
         validation.category == nexus::editor::EditorCommandStatus::Cancelled) {
-        NEXUS_WARN("Save as Prefab target expired: {}", validation.error);
-        return;
+        if (error) *error = validation.error.empty()
+            ? "当前状态不允许创建 Prefab" : validation.error;
+        return false;
     }
     auto result = project_panel_.create_prefab_asset(
-        *scene_, request.object_id, *chosen);
+        *scene_, request.object_id, target);
     if (!result.file_saved()) {
-        NEXUS_ERROR("Save as Prefab failed: {} ({})",
-            result.user_error, result.diagnostic);
-        return;
+        if (error) *error = result.user_error +
+            (result.diagnostic.empty() ? std::string{} : " (" + result.diagnostic + ")");
+        return false;
     }
     pending_prefab_source_links_[
         result.final_path.lexically_normal().generic_string()] = request;
@@ -6714,6 +7762,7 @@ void EditorLayer::save_hierarchy_object_as_prefab(
         result.final_path.string(),
         result.prefab_data ? result.prefab_data->nodes.size() : 0,
         static_cast<unsigned>(result.status));
+    return true;
 }
 
 void EditorLayer::draw_hierarchy_create_menu(

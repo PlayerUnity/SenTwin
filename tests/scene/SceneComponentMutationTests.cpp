@@ -4,6 +4,7 @@
 #include "../../src/scene/MeshRendererComponent.h"
 #include "../../src/scene/ModelComponent.h"
 #include "../../src/scene/Scene.h"
+#include "../../src/scene/ScriptComponent.h"
 #include "../../src/scene/TransformComponent.h"
 
 #include <filesystem>
@@ -377,6 +378,18 @@ int main() {
         "Scene reopen did not restore the real component set and UUID state");
     std::error_code remove_error;
     std::filesystem::remove(scene_path, remove_error);
+
+    GameObject& script_owner = scene.create_game_object("Script Owner");
+    auto* script_component = script_owner.add_component<ScriptComponent>(
+        "script-asset-uuid", "Example.PlayerBehavior", true);
+    const std::size_t missing_count = scene.mark_script_asset_missing(
+        "script-asset-uuid", "C# Script source was deleted");
+    passed &= require(missing_count == 1 && script_component &&
+        script_component->script_asset_uuid() == "script-asset-uuid" &&
+        script_component->runtime_state() == ScriptRuntimeState::Missing &&
+        std::string(script_runtime_state_name(script_component->runtime_state())) ==
+            "Missing Script",
+        "Deleting a C# Script did not preserve its UUID and enter Missing Script");
 
     scene.cleanup();
     Log::shutdown();

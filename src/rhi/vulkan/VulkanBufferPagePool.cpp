@@ -328,6 +328,21 @@ bool VulkanBufferPagePool::release_gpu_use(GpuPageId id) {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 size_t VulkanBufferPagePool::trim_empty_pages() {
     std::scoped_lock lock(mutex_);
     size_t removed = 0;

@@ -108,8 +108,8 @@ Hub 本地项目管理和本地多 Editor 版本管理已经达到 MVP 水平；
 
 - Hub 网络下载、在线更新、账号、云服务和插件市场。
 - 完整 Editor Version Manager 在线服务；当前仅为本地版本管理 MVP。
-- 脚本语言、脚本热重载和用户运行时代码体系。
-- Prefab、用户脚本后端、物理、动画系统和 GPU Skinning。
+- 运行中无缝热重载、C# 调试器、任意 NuGet、Native AOT Player、Python 后端和脚本沙箱。
+- Prefab 嵌套/Variant/Apply、物理、动画系统和 GPU Skinning。
 - 未登记的自定义 Component、批量 Add/Remove 与完整多选编辑。
 - BC 离线纹理压缩和任意数量 UV Set，除非真实数字孪生资产明确需要。
 - Mesh Shader 专用路径；必须继续保留普通 Indexed Draw 兼容路径。
@@ -239,6 +239,9 @@ MVP，不含嵌套、Variant、Apply、组件增删和结构覆盖；完整多�
 
 - `.nprefab` 使用稳定 AssetUuid 和 PrefabNodeId，支持原子保存、Registry 移动/改名识别、
   损坏数据拒绝及 Missing 资源 UUID 保留。
+- Hierarchy 右键 Save As Prefab 与 Hierarchy GameObject 拖入 Project 目录/网格空白均已接入；
+  两者共享创建、增量 Registry 提交和源对象原地关联流程。文件创建是 Project 磁盘操作，
+  不进入 Scene Undo；源对象关联通过 Scene Mutation 标记 Revision。
 - Project 拖入、多个独立实例、单命令 Undo/Redo、Scene 保存重开和 Missing Prefab 保留已接入。
 - Prefab 更新按节点及稳定 PropertyId 做三方合并；实例根 Transform、Name、Active、已登记
   标量属性和 Model/Mesh/Material UUID 覆盖优先，未覆盖字段继续同步。
@@ -249,6 +252,8 @@ MVP，不含嵌套、Variant、Apply、组件增删和结构覆盖；完整多�
 - Play/Stop 通过 Authoring Snapshot 隔离运行态修改，不写回 Prefab 或 Edit Scene。
 
 未实现：嵌套 Prefab、Variant、Apply To Prefab、组件增删覆盖和节点结构覆盖。
+当前验收：NexusEditor Debug 构建及全量 CTest `119/119` 通过；原生保存窗口、真实双向拖放、
+Revert/Unpack 点击、项目切换和带 GPU 工作的 Shutdown 仍需人工验证，不能由自动测试替代。
 
 ## 已完成：Play Mode 核心与生命周期
 
@@ -267,20 +272,49 @@ MVP，不含嵌套、Variant、Apply、组件增删和结构覆盖；完整多�
 - Pause 仅停止 Runtime Tick；Step 每次推进一个固定 Tick；UI、GPU Timeline、异步收尾和缓存
   生命周期继续运行。
 
-下一阶段：选择用户脚本语言与后端、物理 World、Play Runtime 调试面板，以及独立
-Runtime Application。上述阶段开始前继续进行真实 GPU、Loading 中 Stop、连续 Play/Stop、
-大型模型和 Shutdown 压力测试。
-## Future user scripting
+下一阶段不再是建立 C# 后端：C# Script MVP 已完成自动化闭环。后续重点转为真实 UI 人工验收、
+物理 World、Play Runtime 调试面板和独立 Runtime Application，并继续进行真实 GPU、Loading
+中 Stop、连续 Play/Stop、大型模型和 Shutdown 压力测试。
 
-The backend-neutral contract is established, but user scripting remains future
-work. A later phase must select and integrate a language backend, asset importer,
-compiler/load pipeline, diagnostics UI, serialization migration, and hot reload
-policy. The present interface and Fake Runtime must not be presented as a
-complete Script system.
-The persistence and diagnostics boundary is complete: Script Asset UUID,
-stable type identity and typed properties survive Scene save/restore, while VM
-instances, runtime handles and diagnostics remain transient. Script creation,
-compilation, backend selection and hot reload remain future work.
+## C# 用户脚本第一版边界与 Host/ABI 基础
+
+- 语言与执行环境固定为 C#、`.NET 10 LTS`、CoreCLR JIT；Editor 和开发期 Player 都使用
+  C++ `nethost`/`hostfxr` Hosting API。禁止 C++/CLI，第一版不使用 Native AOT。
+- 每个 Nexus 项目统一编译为一个 `ProjectScripts.dll`，不为每个 `.cs` 生成独立 DLL。
+  第一版引用集合由 Nexus 控制，不支持任意 NuGet 包恢复或加载。
+- 第一版只在 Stop Play 后应用新程序集：先由 `RuntimeBehaviorWorld` 完成 Disable/Destroy 并
+  释放脚本实例，再切换程序集代际；不承诺运行中无缝热重载或托管对象状态迁移。
+- Scene 只持久化 Script Asset UUID、稳定 Script TypeId、Enabled 和类型化序列化属性。
+  Managed Object、GCHandle、AssemblyLoadContext、模块代际、Runtime Handle 与诊断保持瞬态。
+- C# 生命周期通过 `ScriptBehaviorAdapter` 复用唯一的 `RuntimeBehaviorWorld` Tick 与 Mutation
+  边界，不建立第二套 Managed Tick 系统。
+- `EditorRuntimeContext` 只提供安装侧 .NET Host/Runtime/SDK 依赖；脚本源码、编译产物、诊断
+  与缓存受当前 `ProjectContext` 隔离。项目关闭由 `EditorProjectLifecycle` 负责拒绝新工作、
+  使旧结果过期，并在释放 ProjectContext 前收敛脚本任务与托管引用。
+- C# 只能使用 Nexus 提供的高层、句柄化托管 API；不得直接访问 Vulkan、Renderer、GpuMesh、
+  Chunk Cache 或任何原生裸指针。
+
+`DotNetHost`、`NativeManagedBridge ABI v1`、Roslyn `ScriptCompiler`、CSharpScriptRuntime、
+ScriptCompilationService、ScriptComponent Inspector、RuntimeBehaviorWorld 生命周期、Runtime
+Mutation、结构化诊断和 Stop 边界换代均已落地。项目统一生成 `ProjectScripts.dll`；Play 中只
+标记 PendingReload，Stop 后释放实例并回收 collectible AssemblyLoadContext，再加载新代际。
+
+### C# Script MVP 最终验收（2026-09-29）
+
+已实现：C# 编译、ScriptComponent 绑定、生命周期、Inspector 属性、保守重载、错误诊断。
+
+自动测试覆盖 DotNetHost、ABI 版本、编译成功/失败、Asset UUID、Script Manifest、类型发现、
+属性序列化、生命周期顺序、Pause/Step/Stop、Runtime Mutation、Missing Script、Managed 异常、
+Generation 过期、AssemblyLoadContext 卸载、Scene/Project 隔离、Shutdown 和安装布局。NexusEditor
+Debug/Release 构建成功；Debug 完整 CTest `128/128` 通过；Release 正式 ZIP 布局校验通过。
+
+尚未实现：运行中无缝热重载、C# 调试器、任意 NuGet、Native AOT Player、Python 后端、脚本沙箱。
+
+手动 UI 验收尚未完成：Cube 自动旋转、输入移动、Pause、Step、Stop 恢复、Inspector 属性、
+Undo/Redo、保存重启、编译错误定位、Play 中修改脚本和项目切换。本次环境的 Windows 原生窗口
+自动化接口未提供可控制窗口，不能把单元测试替代为手动结论。已验证 Debug Editor 能打开真实
+项目并通过正常窗口关闭退出；正式 ZIP 可在无关工作目录运行 `--help`，其私有 .NET 10 Runtime
+和 ScriptCompiler 可独立启动，但正式 ZIP 的完整脚本 UI 流程仍需人工确认。
 
 ## Directional shadow roadmap
 
@@ -306,3 +340,17 @@ handles, and retire evicted handles before Vulkan device teardown.
 Do not add new preview types during this milestone. Asset dependency graphs,
 animation, audio, Shader and Scene thumbnails remain later work. The current
 infrastructure must not be presented as a production Asset Browser.
+## Input Action status and next stage — 2026-09-30
+
+The Keyboard/Mouse Input Action MVP is complete: Button, Axis1D, Axis2D, stable
+Action Maps/Actions/Bindings, 1D/2D composites, `.ninput` asset/editor, Game View
+routing and C# query APIs are connected. Runtime snapshots are generation-scoped
+and shared without exposing native ownership across the managed boundary.
+
+Deferred deliberately: Gamepad, Touch/XR, local multiplayer device pairing,
+runtime rebinding UI, Tap/Hold/MultiTap, input recording/replay, vibration and full
+Unity PlayerInput parity.
+
+Recommended next stage: add an Input diagnostics panel showing the active `.ninput`,
+routing owner, current Action values and generations. This improves debugging of
+focus/binding problems without broadening the supported device or interaction set.

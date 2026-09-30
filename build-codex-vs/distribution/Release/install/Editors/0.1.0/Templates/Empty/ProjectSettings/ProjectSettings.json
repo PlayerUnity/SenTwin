@@ -1,0 +1,24 @@
+{
+  "format_version": 1,
+  "default_scene": "",
+  "rendering": {
+    "vsync": true,
+    "msaa_samples": 1,
+    "automatic_lod": true,
+    "meshlet_culling": true,
+    "hi_z_occlusion": true
+  },
+  "color_space": "Linear",
+  "import_defaults": {
+    "preserve_node_hierarchy": true,
+    "generate_missing_normals": true,
+    "generate_missing_tangents": true,
+    "import_materials": true,
+    "import_textures": true,
+    "generate_mesh_chunks": true,
+    "max_triangles_per_chunk": 16384,
+    "generate_lods": true,
+    "lod_count": 4
+  },
+  "project_unit": "Meters"
+}

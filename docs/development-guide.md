@@ -179,12 +179,17 @@ NexusEngine/
     └── <version>/
         ├── NexusEditor.exe
         ├── EditorManifest.json
+        ├── ManagedLicenses.json
+        ├── Runtime/dotnet/          # 私有 .NET 10 Runtime + hostfxr
+        ├── Managed/                 # ScriptCore / ScriptHost + deps/runtimeconfig
+        ├── Tools/Nexus.ScriptCompiler/ # ScriptCompiler + Roslyn
+        ├── Licenses/Managed/
         ├── assets/editor/
         ├── shaders/
         └── Templates/
 ```
 
-发布包不得包含源码、测试项目、`build/`、`Library/`、`Logs/`、`Temp/`、`_CPack_Packages/` 或开发资产。打包后必须在独立解压目录、非仓库工作目录中启动验证。
+发布包不得包含源码、测试项目、SDK、NuGet Cache、`build/`、`Library/`、`Logs/`、`Temp/`、`_CPack_Packages/` 或开发资产。Editor 使用包内固定版本的 .NET 10 Runtime；Hub 不包含或初始化脚本 Runtime。完整边界见 [packaging.md](packaging.md)。打包后必须在独立解压目录、非仓库工作目录中启动验证。
 
 ## 9. 日志与诊断
 
@@ -209,4 +214,3 @@ ctest --test-dir build -C Debug --output-on-failure
 - `_CPack_Packages/`、发布 ZIP、DLL、EXE、PDB。
 - `imgui.ini`、个人 `.user` 文件和临时工具目录。
 - 只属于本机测试的 FBX、Scene 和导入 Artifact。
-

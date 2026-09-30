@@ -72,6 +72,11 @@ public:
     bool apply_model_import_completed(
         const nexus::assets::ModelSourceMeta& source_meta,
         std::string* error = nullptr);
+    bool apply_script_compilation_completed(
+        const std::string& project_uuid,
+        std::uint64_t compile_generation,
+        const std::filesystem::path& assembly_path,
+        std::string* error = nullptr);
     nexus::assets::CpuAssetCacheStatistics cpu_asset_cache_statistics() const;
     bool cpu_artifact_key(
         const std::filesystem::path& artifact_path,

@@ -2,6 +2,7 @@
 
 #include "IEditorCommand.h"
 #include "../scene/ComponentProperty.h"
+#include "../scene/ComponentSnapshot.h"
 #include "../scene/GameObjectId.h"
 
 namespace nexus::editor {
@@ -19,6 +20,20 @@ public:
         ComponentType component_type,
         nexus::scene::ComponentPropertyId property_id,
         const nexus::scene::ComponentPropertyValue& value) = 0;
+    virtual EditorCommandResult validate_script_component_snapshot(
+        const GameObjectId&,
+        const nexus::scene::ScriptSnapshot&) const {
+        return EditorCommandResult::failed(
+            "Script component snapshots are unsupported by this resolver",
+            EditorCommandError::InternalError);
+    }
+    virtual EditorCommandResult write_script_component_snapshot(
+        const GameObjectId&,
+        const nexus::scene::ScriptSnapshot&) {
+        return EditorCommandResult::failed(
+            "Script component snapshots are unsupported by this resolver",
+            EditorCommandError::InternalError);
+    }
 };
 
 class ComponentPropertyCommand final : public IEditorCommand {
@@ -32,6 +47,16 @@ public:
         nexus::scene::ComponentPropertyId property_id,
         nexus::scene::ComponentPropertyValue before,
         nexus::scene::ComponentPropertyValue after,
+        std::string merge_key = {},
+        EditorCommandClock::time_point timestamp = EditorCommandClock::now());
+    ComponentPropertyCommand(
+        std::string project_uuid,
+        std::string scene_id,
+        std::uint64_t scene_generation,
+        GameObjectId game_object_id,
+        std::string script_property_id,
+        nexus::scene::ScriptSnapshot before,
+        nexus::scene::ScriptSnapshot after,
         std::string merge_key = {},
         EditorCommandClock::time_point timestamp = EditorCommandClock::now());
 
@@ -53,6 +78,12 @@ public:
     const nexus::scene::ComponentPropertyValue& after() const noexcept {
         return after_;
     }
+    const nexus::scene::ScriptSnapshot* script_before() const noexcept {
+        return script_mode_ ? &script_before_ : nullptr;
+    }
+    const nexus::scene::ScriptSnapshot* script_after() const noexcept {
+        return script_mode_ ? &script_after_ : nullptr;
+    }
 
 private:
     EditorCommandResult validate_scope(
@@ -71,6 +102,10 @@ private:
     nexus::scene::ComponentPropertyId property_id_;
     nexus::scene::ComponentPropertyValue before_;
     nexus::scene::ComponentPropertyValue after_;
+    bool script_mode_ = false;
+    std::string script_property_id_;
+    nexus::scene::ScriptSnapshot script_before_;
+    nexus::scene::ScriptSnapshot script_after_;
 };
 
 } // namespace nexus::editor

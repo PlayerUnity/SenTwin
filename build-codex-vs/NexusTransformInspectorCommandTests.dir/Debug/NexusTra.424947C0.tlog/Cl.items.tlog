@@ -1,0 +1,6 @@
+E:\Dev\NexusEngine\tests\editor\TransformInspectorCommandTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformInspectorCommandTests.dir\Debug\TransformInspectorCommandTests.obj
+E:\Dev\NexusEngine\src\editor\EditorCommandStack.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformInspectorCommandTests.dir\Debug\EditorCommandStack.obj
+E:\Dev\NexusEngine\src\editor\EditorTransaction.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformInspectorCommandTests.dir\Debug\EditorTransaction.obj
+E:\Dev\NexusEngine\src\editor\TransformCommand.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformInspectorCommandTests.dir\Debug\TransformCommand.obj
+E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformInspectorCommandTests.dir\Debug\GameObjectId.obj
+E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusTransformInspectorCommandTests.dir\Debug\Transform.obj

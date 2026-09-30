@@ -92,6 +92,27 @@ int main() {
         dirty_completed && external_found,
         "Dirty directory was not refreshed in the background");
 
+    const std::filesystem::path scripts = root / std::filesystem::path(L"脚本");
+    std::filesystem::create_directories(scripts);
+    const std::filesystem::path chinese_script =
+        scripts / std::filesystem::path(L"玩家控制器.cs");
+    std::ofstream(chinese_script).put('x');
+    cache.insert(scripts);
+    cache.insert(chinese_script);
+    passed &= require(contains(cache, root, scripts) &&
+        contains(cache, scripts, chinese_script),
+        "Project directory cache did not preserve a Chinese C# Script path");
+    const std::filesystem::path renamed_script = scripts / "PlayerController.cs";
+    std::filesystem::rename(chinese_script, renamed_script);
+    cache.move(chinese_script, renamed_script);
+    passed &= require(!contains(cache, scripts, chinese_script) &&
+        contains(cache, scripts, renamed_script),
+        "C# Script rename did not update the Project directory cache");
+    std::filesystem::remove(renamed_script);
+    cache.remove(renamed_script);
+    passed &= require(!contains(cache, scripts, renamed_script),
+        "Deleted C# Script remained in the Project directory cache");
+
     std::error_code error;
     std::filesystem::remove_all(root, error);
     return passed ? 0 : 1;

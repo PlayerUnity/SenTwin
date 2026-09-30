@@ -27,8 +27,8 @@ int main() {
     static_assert(static_cast<std::uint32_t>(
         ComponentStableTypeId::Camera) == 0x00040001);
 
-    passed &= require(component_descriptors().size() == 6,
-        "Registry must contain the registered component set including Behavior");
+    passed &= require(component_descriptors().size() == 7,
+        "Registry must contain the registered component set including Script");
     const ComponentDescriptor* camera =
         find_component_descriptor(ComponentType::Camera);
     passed &= require(camera && camera->display_name == "Camera" &&
@@ -38,8 +38,12 @@ int main() {
     passed &= require(camera && camera->dependencies.size() == 1 &&
         camera->dependencies.front() == ComponentType::Transform,
         "Camera Transform dependency is missing");
-    passed &= require(find_component_descriptor(ComponentType::Script) == nullptr,
-        "Unimplemented Script component was registered");
+    const ComponentDescriptor* script =
+        find_component_descriptor(ComponentType::Script);
+    passed &= require(script && script->stable_type_id ==
+            ComponentStableTypeId::Script && script->category == "Scripting" &&
+            script->addable && script->removable && !script->allow_multiple,
+        "Script descriptor metadata is invalid");
     const ComponentDescriptor* behavior =
         find_component_descriptor(ComponentType::Behavior);
     passed &= require(behavior && behavior->stable_type_id ==
@@ -93,11 +97,11 @@ int main() {
         contains(addable, ComponentType::DirectionalLight) &&
         contains(addable, ComponentType::MeshRenderer) &&
         contains(addable, ComponentType::Model) &&
-        contains(addable, ComponentType::Behavior),
+        contains(addable, ComponentType::Behavior) &&
+        contains(addable, ComponentType::Script),
         "Addable component enumeration is incorrect");
     passed &= require(can_add_component(
-        only_transform, ComponentType::Script).code ==
-            ComponentConstraintCode::NotRegistered,
-        "Unknown descriptor was not rejected");
+        only_transform, ComponentType::Script).allowed(),
+        "Script descriptor was not addable");
     return passed ? 0 : 1;
 }
