@@ -124,16 +124,25 @@ int main() {
         nexus::editor::RuntimeEpoch{4}, GameObjectId::generate(),
         0.016f, 0.02f, {}, &mutation};
     RuntimeBehaviorLifecycle lifecycle(*behavior);
+    nexus::physics::PhysicsContactEvent contact;
+    contact.scope = {context.project_uuid, context.scene_identity,
+        context.play_session_generation, context.runtime_epoch};
+    contact.physics_generation = {5};
+    contact.game_object_a = context.game_object_id;
+    contact.game_object_b = GameObjectId::generate();
+    contact.collider_a = {1}; contact.collider_b = {2};
     passed &= require(lifecycle.synchronize_enabled(context, true, true).success() &&
             lifecycle.fixed_update(context).success() &&
             lifecycle.update(context).success() &&
             lifecycle.late_update(context).success() &&
+            lifecycle.physics_event(context, contact).success() &&
             lifecycle.destroy(context).success(),
         "Script lifecycle adapter mapping failed");
     passed &= require(factory->calls == std::vector<ScriptLifecycleCallback>{
             ScriptLifecycleCallback::Awake, ScriptLifecycleCallback::Enable,
             ScriptLifecycleCallback::Start, ScriptLifecycleCallback::FixedUpdate,
             ScriptLifecycleCallback::Update, ScriptLifecycleCallback::LateUpdate,
+            ScriptLifecycleCallback::CollisionEnter,
             ScriptLifecycleCallback::Disable, ScriptLifecycleCallback::Destroy} &&
             factory->released == 1,
         "Script callbacks were not mapped in Runtime Behavior order");

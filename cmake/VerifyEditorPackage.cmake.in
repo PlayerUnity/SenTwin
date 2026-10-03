@@ -35,6 +35,7 @@ set(_required
     "${_editor}/ManagedLicenses.json"
     "${_editor}/Licenses/Managed/dotnet-LICENSE.txt"
     "${_editor}/Licenses/Managed/dotnet-ThirdPartyNotices.txt")
+list(APPEND _required "${_editor}/Licenses/Physics/Jolt-MIT.txt")
 foreach(_file IN LISTS _required)
     if(NOT EXISTS "${_root}/${_file}")
         message(FATAL_ERROR "NexusEditor package is incomplete: missing ${_file}")

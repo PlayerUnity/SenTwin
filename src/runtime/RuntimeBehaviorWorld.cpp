@@ -1,6 +1,7 @@
 #include "RuntimeBehaviorWorld.h"
 
 #include "../scene/BehaviorComponent.h"
+#include "../scene/ColliderComponent.h"
 #include "../scene/GameObject.h"
 #include "../scene/Scene.h"
 #include "../scene/ScriptComponent.h"
@@ -25,8 +26,10 @@ std::uint32_t RuntimeFixedStepClock::consume_frame(float delta_time) noexcept {
         accumulator_ -= fixed_delta_;
         ++steps;
     }
-    if (steps == maximum_steps_)
-        accumulator_ = std::min(accumulator_, static_cast<double>(fixed_delta_));
+    if (steps == maximum_steps_ && accumulator_ > fixed_delta_) {
+        dropped_seconds_ += accumulator_ - fixed_delta_;
+        accumulator_ = fixed_delta_;
+    }
     return steps;
 }
 
@@ -360,6 +363,55 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::late_update(
     return dispatch_update(delta_time, true);
 }
 
+RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_physics_events(
+    Scene& scene, std::span<const nexus::physics::PhysicsContactEvent> events,
+    nexus::physics::PhysicsGeneration expected_generation) {
+    if (!initialized_ || !frame_open_ || !expected_generation.valid())
+        return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
+            "Physics events have no active Runtime frame or PhysicsGeneration");
+    std::size_t delivered = 0, failures = 0;
+    dispatching_ = true;
+    const auto order = execution_order();
+    for (const auto& event : events) {
+        if (event.scope.project_uuid != identity_.project_uuid ||
+            event.scope.scene_identity != identity_.scene_identity ||
+            event.scope.play_session_generation != identity_.play_session_generation ||
+            event.scope.runtime_epoch != identity_.runtime_epoch ||
+            event.physics_generation != expected_generation ||
+            !scene.game_object(event.game_object_a) ||
+            !scene.game_object(event.game_object_b)) continue;
+        for (const auto& id : order) {
+            if (id.game_object_id != event.game_object_a &&
+                id.game_object_id != event.game_object_b) continue;
+            const GameObject* target = scene.game_object(id.game_object_id);
+            const auto* box = target ? target->component<BoxColliderComponent>() : nullptr;
+            const auto* sphere = target ? target->component<SphereColliderComponent>() : nullptr;
+            const ColliderComponent* collider = box ? static_cast<const ColliderComponent*>(box)
+                : static_cast<const ColliderComponent*>(sphere);
+            if (!collider || !collider->contact_enabled()) continue;
+            auto found = instances_.find(id);
+            if (found == instances_.end() || found->second->failed ||
+                !found->second->lifecycle.state().enabled) continue;
+            InstanceEntry& entry = *found->second;
+            auto context = callback_context(id, 0.0f, 0.0f);
+            const bool was_started = entry.lifecycle.state().start_called;
+            const auto started_at = std::chrono::steady_clock::now();
+            const auto result = entry.lifecycle.physics_event(context, event);
+            record_script_callback_time(entry, started_at);
+            if (!was_started && entry.lifecycle.state().start_called)
+                ++statistics_.start_calls;
+            ++delivered;
+            if (!result.success()) {
+                ++failures;
+                record_callback_error(entry, id, "PhysicsContact", result);
+            }
+        }
+    }
+    dispatching_ = false;
+    disable_failed_instances();
+    return {RuntimeBehaviorWorldStatus::Success, delivered, failures};
+}
+
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::end_frame(
     Scene& scene,
     const RuntimeBehaviorRegistry& registry) {
@@ -476,9 +528,11 @@ RuntimeBehaviorContext RuntimeBehaviorWorld::callback_context(
     const RuntimeBehaviorInstanceId& id,
     float delta_time,
     float fixed_delta_time) {
-    return {identity_.project_uuid, identity_.scene_identity,
+    RuntimeBehaviorContext context{identity_.project_uuid, identity_.scene_identity,
         identity_.play_session_generation, identity_.runtime_epoch,
         id.game_object_id, delta_time, fixed_delta_time, frame_input_, this};
+    context.runtime_physics = physics_provider_;
+    return context;
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_fixed(

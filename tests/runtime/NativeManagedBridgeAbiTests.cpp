@@ -44,7 +44,16 @@ int main() {
             offsetof(NexusInputActionSnapshotView, States) == 48 &&
             offsetof(NexusInputActionSnapshotView, StateCount) == 56,
         "input action snapshot view ABI layout changed");
-    require(NEXUS_MANAGED_BRIDGE_ABI_VERSION == 2,
+    require(sizeof(NexusManagedRigidbodySnapshot) == 56 &&
+            sizeof(NexusManagedPhysicsCommand) == 48 &&
+            sizeof(NexusManagedRaycastQuery) == 48 &&
+            sizeof(NexusManagedRaycastHit) == 80 &&
+            sizeof(NexusManagedContactSnapshot) == 120,
+        "Physics ABI value layout changed");
+    require(std::is_trivially_copyable_v<NexusManagedContactSnapshot> &&
+            std::is_trivially_copyable_v<NexusManagedRaycastHit>,
+        "Physics ABI values contain unsafe ownership");
+    require(NEXUS_MANAGED_BRIDGE_ABI_VERSION == 3,
         "NativeManagedBridge ABI version changed unexpectedly");
     std::cout << "NativeManagedBridge ABI layout tests passed\n";
     return 0;

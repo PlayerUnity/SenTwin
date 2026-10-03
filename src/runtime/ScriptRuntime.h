@@ -62,6 +62,8 @@ struct ScriptInstanceHandle {
 
 enum class ScriptLifecycleCallback : std::uint8_t {
     Awake, Enable, Start, FixedUpdate, Update, LateUpdate, Disable, Destroy,
+    CollisionEnter, CollisionStay, CollisionExit,
+    TriggerEnter, TriggerStay, TriggerExit,
 };
 
 struct ScriptInstanceResult {

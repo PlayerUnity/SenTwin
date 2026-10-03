@@ -11,7 +11,7 @@
 
 extern "C" {
 
-static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ABI_VERSION = 2;
+static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ABI_VERSION = 3;
 static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ERROR_CAPACITY = 512;
 
 enum NexusManagedBridgeStatus : std::int32_t {
@@ -87,6 +87,63 @@ struct NexusManagedTransformSnapshot {
     float ScaleZ;
 };
 
+struct NexusManagedRigidbodySnapshot {
+    std::uint32_t Size;
+    std::uint32_t AbiVersion;
+    std::uint64_t PhysicsGeneration;
+    std::uint64_t ColliderId;
+    float Mass;
+    std::uint32_t Flags; // bit 0 gravity, bit 1 kinematic
+    float LinearX, LinearY, LinearZ;
+    float AngularX, AngularY, AngularZ;
+};
+
+struct NexusManagedPhysicsCommand {
+    std::uint32_t Size;
+    std::uint32_t AbiVersion;
+    std::uint64_t PhysicsGeneration;
+    std::uint32_t Kind;
+    std::uint32_t ForceMode;
+    float X, Y, Z, W;
+    float Scalar;
+    std::uint32_t Flag;
+};
+
+struct NexusManagedRaycastQuery {
+    std::uint32_t Size;
+    std::uint32_t AbiVersion;
+    std::uint64_t PhysicsGeneration;
+    float OriginX, OriginY, OriginZ;
+    float DirectionX, DirectionY, DirectionZ;
+    float MaxDistance;
+};
+
+struct NexusManagedRaycastHit {
+    std::uint32_t Size;
+    std::uint32_t AbiVersion;
+    std::uint64_t PhysicsGeneration;
+    std::uint64_t ColliderId;
+    NexusUtf8StringView GameObjectId;
+    float PointX, PointY, PointZ;
+    float NormalX, NormalY, NormalZ;
+    float Distance;
+    std::uint32_t Hit;
+};
+
+struct NexusManagedContactSnapshot {
+    std::uint32_t Size;
+    std::uint32_t AbiVersion;
+    std::uint64_t PhysicsGeneration;
+    NexusUtf8StringView GameObjectA;
+    NexusUtf8StringView GameObjectB;
+    std::uint64_t ColliderA;
+    std::uint64_t ColliderB;
+    float PointX, PointY, PointZ;
+    float NormalX, NormalY, NormalZ;
+    float RelativeX, RelativeY, RelativeZ;
+    std::uint32_t IsTrigger;
+};
+
 enum NexusInputActionSnapshotFlags : std::uint32_t {
     NexusInputActionSnapshotFlag_GameViewFocused = 1u << 0,
 };
@@ -136,6 +193,18 @@ using NexusReadLocalTransformCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
     const NexusNativeHandle* object_handle,
     NexusManagedTransformSnapshot* transform,
     NexusManagedBridgeError* error);
+using NexusReadRigidbodyCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
+    const NexusNativeHandle*, const NexusNativeHandle*,
+    NexusManagedRigidbodySnapshot*, NexusManagedBridgeError*);
+using NexusSubmitPhysicsCommandCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
+    const NexusNativeHandle*, const NexusNativeHandle*,
+    const NexusManagedPhysicsCommand*, NexusManagedBridgeError*);
+using NexusPhysicsRaycastCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
+    const NexusNativeHandle*, const NexusManagedRaycastQuery*,
+    NexusManagedRaycastHit*, NexusManagedBridgeError*);
+using NexusValidatePhysicsObjectCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
+    const NexusNativeHandle*, const NexusUtf8StringView*,
+    std::uint64_t, std::uint64_t, NexusManagedBridgeError*);
 
 struct NexusNativeCallbackTable {
     std::uint32_t Size;
@@ -145,9 +214,10 @@ struct NexusNativeCallbackTable {
     NexusValidateObjectCallback ValidateObject;
     NexusSubmitRuntimeMutationCallback SubmitRuntimeMutation;
     NexusReadLocalTransformCallback ReadLocalTransform;
-    void (NEXUS_MANAGED_ABI_CALL* Reserved1)();
-    void (NEXUS_MANAGED_ABI_CALL* Reserved2)();
-    void (NEXUS_MANAGED_ABI_CALL* Reserved3)();
+    NexusReadRigidbodyCallback ReadRigidbody;
+    NexusSubmitPhysicsCommandCallback SubmitPhysicsCommand;
+    NexusPhysicsRaycastCallback PhysicsRaycast;
+    NexusValidatePhysicsObjectCallback ValidatePhysicsObject;
 };
 
 using NexusManagedProbeUtf8Fn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
@@ -178,6 +248,7 @@ using NexusManagedInvokeFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
     float fixed_delta_time,
     std::uint64_t tick,
     const NexusInputActionSnapshotView* input,
+    const NexusManagedContactSnapshot* contact,
     NexusManagedBridgeError* error);
 using NexusManagedReleaseInstanceFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
     std::uint64_t instance_handle,

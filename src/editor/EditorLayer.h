@@ -42,6 +42,8 @@
 #include "../scene/SceneRestoreTransaction.h"
 #include "../runtime/RuntimeBehaviorRegistry.h"
 #include "../runtime/RuntimeBehaviorWorld.h"
+#include "../physics/PhysicsRuntimeSession.h"
+#include "../physics/PhysicsSceneBridge.h"
 #include "../input/InputRouter.h"
 #include "../input/PlatformInputBackend.h"
 
@@ -66,6 +68,8 @@ class ModelComponent;
 class MeshRendererComponent;
 class CameraComponent;
 class DirectionalLightComponent;
+class ColliderComponent;
+class RigidbodyComponent;
 
 #include "EditorSceneDocumentState.h"
 #include "EditorSceneSession.h"
@@ -235,6 +239,10 @@ private:
     void draw_directional_light_component(
         GameObject& object,
         DirectionalLightComponent& component);
+    void draw_collider_component(GameObject& object,
+        ColliderComponent& component);
+    void draw_rigidbody_component(GameObject& object,
+        RigidbodyComponent& component);
     void draw_script_component(
         GameObject& object,
         nexus::scene::ScriptComponent& component,
@@ -661,7 +669,11 @@ private:
     nexus::runtime::RuntimeBehaviorRegistry runtime_behavior_registry_;
     std::unique_ptr<nexus::runtime::RuntimeBehaviorWorld>
         runtime_behavior_world_;
+    std::unique_ptr<nexus::physics::PhysicsRuntimeSession> physics_runtime_session_;
+    std::unique_ptr<nexus::physics::PhysicsSceneBridge> physics_scene_bridge_;
     nexus::runtime::RuntimeFixedStepClock runtime_fixed_clock_;
+    double physics_dropped_trace_seconds_ = 0.0;
+    std::uint32_t physics_drop_trace_frames_ = 0;
     bool runtime_step_requested_ = false;
     nexus::editor::PlayIdentityModel play_identities_;
     std::optional<nexus::editor::EditorPlaySessionSnapshot>

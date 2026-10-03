@@ -59,6 +59,30 @@ public:
     RuntimeBehaviorResult on_update(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Update, c); }
     RuntimeBehaviorResult on_late_update(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::LateUpdate, c); }
     RuntimeBehaviorResult on_disable(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Disable, c); }
+    RuntimeBehaviorResult on_collision_enter(RuntimeBehaviorContext& c,
+        const nexus::physics::PhysicsContactEvent& e) override {
+        return invoke_contact(ScriptLifecycleCallback::CollisionEnter, c, e);
+    }
+    RuntimeBehaviorResult on_collision_stay(RuntimeBehaviorContext& c,
+        const nexus::physics::PhysicsContactEvent& e) override {
+        return invoke_contact(ScriptLifecycleCallback::CollisionStay, c, e);
+    }
+    RuntimeBehaviorResult on_collision_exit(RuntimeBehaviorContext& c,
+        const nexus::physics::PhysicsContactEvent& e) override {
+        return invoke_contact(ScriptLifecycleCallback::CollisionExit, c, e);
+    }
+    RuntimeBehaviorResult on_trigger_enter(RuntimeBehaviorContext& c,
+        const nexus::physics::PhysicsContactEvent& e) override {
+        return invoke_contact(ScriptLifecycleCallback::TriggerEnter, c, e);
+    }
+    RuntimeBehaviorResult on_trigger_stay(RuntimeBehaviorContext& c,
+        const nexus::physics::PhysicsContactEvent& e) override {
+        return invoke_contact(ScriptLifecycleCallback::TriggerStay, c, e);
+    }
+    RuntimeBehaviorResult on_trigger_exit(RuntimeBehaviorContext& c,
+        const nexus::physics::PhysicsContactEvent& e) override {
+        return invoke_contact(ScriptLifecycleCallback::TriggerExit, c, e);
+    }
     RuntimeBehaviorResult on_destroy(RuntimeBehaviorContext& c) override {
         auto result = invoke(ScriptLifecycleCallback::Destroy, c);
         if (handle_.valid()) {
@@ -69,6 +93,14 @@ public:
     }
 
 private:
+    RuntimeBehaviorResult invoke_contact(ScriptLifecycleCallback callback,
+        RuntimeBehaviorContext& context,
+        const nexus::physics::PhysicsContactEvent& event) {
+        context.physics_contact = &event;
+        auto result = invoke(callback, context);
+        context.physics_contact = nullptr;
+        return result;
+    }
     RuntimeBehaviorResult expired() const {
         return RuntimeBehaviorResult::failed(
             "Script module generation expired",

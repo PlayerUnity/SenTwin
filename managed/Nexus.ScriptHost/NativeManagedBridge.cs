@@ -9,7 +9,7 @@ namespace Nexus.ScriptHost;
 
 internal static unsafe class NativeManagedBridge
 {
-    internal const uint AbiVersion = 2;
+    internal const uint AbiVersion = 3;
     internal const int ErrorCapacity = 512;
 
     internal enum Status : int
@@ -84,6 +84,60 @@ internal static unsafe class NativeManagedBridge
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct ManagedRigidbodySnapshot
+    {
+        internal uint Size, AbiVersion;
+        internal ulong PhysicsGeneration, ColliderId;
+        internal float Mass;
+        internal uint Flags;
+        internal float LinearX, LinearY, LinearZ;
+        internal float AngularX, AngularY, AngularZ;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ManagedPhysicsCommand
+    {
+        internal uint Size, AbiVersion;
+        internal ulong PhysicsGeneration;
+        internal uint Kind, ForceMode;
+        internal float X, Y, Z, W, Scalar;
+        internal uint Flag;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ManagedRaycastQuery
+    {
+        internal uint Size, AbiVersion;
+        internal ulong PhysicsGeneration;
+        internal float OriginX, OriginY, OriginZ;
+        internal float DirectionX, DirectionY, DirectionZ, MaxDistance;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ManagedRaycastHit
+    {
+        internal uint Size, AbiVersion;
+        internal ulong PhysicsGeneration, ColliderId;
+        internal Utf8StringView GameObjectId;
+        internal float PointX, PointY, PointZ;
+        internal float NormalX, NormalY, NormalZ, Distance;
+        internal uint Hit;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ManagedContactSnapshot
+    {
+        internal uint Size, AbiVersion;
+        internal ulong PhysicsGeneration;
+        internal Utf8StringView GameObjectA, GameObjectB;
+        internal ulong ColliderA, ColliderB;
+        internal float PointX, PointY, PointZ;
+        internal float NormalX, NormalY, NormalZ;
+        internal float RelativeX, RelativeY, RelativeZ;
+        internal uint IsTrigger;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct InputActionSnapshotView
     {
         internal uint Size;
@@ -114,9 +168,14 @@ internal static unsafe class NativeManagedBridge
             BridgeError*, int> SubmitRuntimeMutation;
         internal delegate* unmanaged[Cdecl]<NativeHandle*, NativeHandle*,
             ManagedTransformSnapshot*, BridgeError*, int> ReadLocalTransform;
-        internal delegate* unmanaged[Cdecl]<void> Reserved1;
-        internal delegate* unmanaged[Cdecl]<void> Reserved2;
-        internal delegate* unmanaged[Cdecl]<void> Reserved3;
+        internal delegate* unmanaged[Cdecl]<NativeHandle*, NativeHandle*,
+            ManagedRigidbodySnapshot*, BridgeError*, int> ReadRigidbody;
+        internal delegate* unmanaged[Cdecl]<NativeHandle*, NativeHandle*,
+            ManagedPhysicsCommand*, BridgeError*, int> SubmitPhysicsCommand;
+        internal delegate* unmanaged[Cdecl]<NativeHandle*, ManagedRaycastQuery*,
+            ManagedRaycastHit*, BridgeError*, int> PhysicsRaycast;
+        internal delegate* unmanaged[Cdecl]<NativeHandle*, Utf8StringView*,
+            ulong, ulong, BridgeError*, int> ValidatePhysicsObject;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -133,7 +192,8 @@ internal static unsafe class NativeManagedBridge
         internal delegate* unmanaged[Cdecl]<Utf8StringView*, Utf8StringView*,
             ulong, ulong, uint, ulong, ulong*, BridgeError*, int> CreateInstance;
         internal delegate* unmanaged[Cdecl]<ulong, ulong, uint, float, float,
-            ulong, InputActionSnapshotView*, BridgeError*, int> Invoke;
+            ulong, InputActionSnapshotView*, ManagedContactSnapshot*,
+            BridgeError*, int> Invoke;
         internal delegate* unmanaged[Cdecl]<ulong, ulong, BridgeError*, int>
             ReleaseInstance;
         internal delegate* unmanaged[Cdecl]<ulong, uint*, BridgeError*, int>
@@ -182,7 +242,11 @@ internal static unsafe class NativeManagedBridge
             }
             if (callbacks->Log == null || callbacks->ValidateObject == null ||
                 callbacks->SubmitRuntimeMutation == null ||
-                callbacks->ReadLocalTransform == null)
+                callbacks->ReadLocalTransform == null ||
+                callbacks->ReadRigidbody == null ||
+                callbacks->SubmitPhysicsCommand == null ||
+                callbacks->PhysicsRaycast == null ||
+                callbacks->ValidatePhysicsObject == null)
             {
                 return Fail(error, Status.InvalidArgument,
                     "NativeManagedBridge callback table is incomplete.");
@@ -351,6 +415,7 @@ internal static unsafe class NativeManagedBridge
         float fixedDeltaTime,
         ulong tick,
         InputActionSnapshotView* input,
+        ManagedContactSnapshot* contact,
         BridgeError* error)
     {
         try
@@ -358,7 +423,7 @@ internal static unsafe class NativeManagedBridge
             ClearError(error);
             if (!s_instances.TryGetValue(instanceHandle, out var state) ||
                 state.Generation != moduleGeneration ||
-                callback > (uint)ScriptLifecycleCallback.Destroy)
+                callback > (uint)ScriptLifecycleCallback.TriggerExit)
                 return Fail(error, Status.InvalidHandle,
                     "Managed Script instance Handle or Generation is invalid.");
             if (input is null ||
@@ -371,6 +436,31 @@ internal static unsafe class NativeManagedBridge
                 (input->StateCount != 0 && input->States is null))
                 return Fail(error, Status.InvalidArgument,
                     "Input Action Snapshot is missing, malformed, or expired.");
+            Collision? collision = null;
+            Collider? otherCollider = null;
+            if (callback >= (uint)ScriptLifecycleCallback.CollisionEnter)
+            {
+                if (contact is null || contact->Size != (uint)sizeof(ManagedContactSnapshot) ||
+                    contact->AbiVersion != AbiVersion || contact->PhysicsGeneration == 0)
+                    return Fail(error, Status.InvalidArgument,
+                        "Physics contact snapshot is missing or malformed.");
+                string a = ReadUtf8(&contact->GameObjectA);
+                string b = ReadUtf8(&contact->GameObjectB);
+                bool selfA = state.GameObject.GameObjectId == a;
+                if (!selfA && state.GameObject.GameObjectId != b)
+                    return Fail(error, Status.InvalidHandle,
+                        "Contact does not belong to this Script object.");
+                otherCollider = new Collider(selfA ? b : a,
+                    selfA ? contact->ColliderB : contact->ColliderA,
+                    state.GameObject.PlaySession, contact->PhysicsGeneration);
+                var normal = new Vector3(contact->NormalX, contact->NormalY,
+                    contact->NormalZ);
+                if (!selfA) normal *= -1.0f;
+                collision = new Collision(otherCollider.Value,
+                    new Vector3(contact->PointX, contact->PointY, contact->PointZ),
+                    normal, new Vector3(contact->RelativeX,
+                        contact->RelativeY, contact->RelativeZ));
+            }
             ScriptTypeCatalog.InvokeUserApi(
                 state.Instance,
                 (ScriptLifecycleCallback)callback,
@@ -385,7 +475,8 @@ internal static unsafe class NativeManagedBridge
                     input->States,
                     input->StateCount,
                     (input->Flags & 1u) != 0,
-                    new Vector2(input->LegacyMoveX, input->LegacyMoveY)));
+                    new Vector2(input->LegacyMoveX, input->LegacyMoveY)),
+                collision, otherCollider);
             return (int)Status.Success;
         }
         catch (Exception exception) { return ConvertException(error, exception); }
@@ -558,6 +649,103 @@ internal static unsafe class NativeManagedBridge
 
     private sealed class CallbackRuntimeBridge : IScriptRuntimeBridge
     {
+        public bool IsPhysicsObjectValid(string gameObjectId,
+            ulong physicsGeneration, ulong colliderId)
+        {
+            if (!s_initialized || physicsGeneration == 0 ||
+                string.IsNullOrEmpty(gameObjectId)) return false;
+            byte[] utf8 = Encoding.UTF8.GetBytes(gameObjectId);
+            fixed (byte* bytes = utf8)
+            {
+                Utf8StringView view = new()
+                {
+                    Size = (uint)sizeof(Utf8StringView), AbiVersion = AbiVersion,
+                    Data = bytes, Length = (ulong)utf8.Length,
+                };
+                NativeHandle bridge = s_callbacks.BridgeHandle;
+                BridgeError error = default;
+                return s_callbacks.ValidatePhysicsObject(
+                    &bridge, &view, physicsGeneration, colliderId, &error) ==
+                    (int)Status.Success;
+            }
+        }
+
+        public RuntimeApiResult ReadRigidbody(in GameObjectHandle handle,
+            out RigidbodySnapshot value)
+        {
+            value = default;
+            if (!IsHandleValid(handle))
+                return RuntimeApiResult.Fail("Rigidbody GameObject Handle is expired.");
+            NativeHandle bridge = s_callbacks.BridgeHandle;
+            NativeHandle objectHandle = NativeHandleFor(handle);
+            ManagedRigidbodySnapshot snapshot = new()
+            {
+                Size = (uint)sizeof(ManagedRigidbodySnapshot), AbiVersion = AbiVersion,
+            };
+            BridgeError error = default;
+            int status = s_callbacks.ReadRigidbody(
+                &bridge, &objectHandle, &snapshot, &error);
+            if (status != (int)Status.Success) return ResultFrom(status, &error);
+            value = new RigidbodySnapshot(snapshot.PhysicsGeneration,
+                snapshot.ColliderId, snapshot.Mass,
+                (snapshot.Flags & 1u) != 0, (snapshot.Flags & 2u) != 0,
+                new Vector3(snapshot.LinearX, snapshot.LinearY, snapshot.LinearZ),
+                new Vector3(snapshot.AngularX, snapshot.AngularY, snapshot.AngularZ));
+            return RuntimeApiResult.Ok;
+        }
+
+        public RuntimeApiResult SubmitPhysicsCommand(in GameObjectHandle handle,
+            in PhysicsCommand command)
+        {
+            if (!IsHandleValid(handle))
+                return RuntimeApiResult.Fail("Rigidbody GameObject Handle is expired.");
+            NativeHandle bridge = s_callbacks.BridgeHandle;
+            NativeHandle objectHandle = NativeHandleFor(handle);
+            ManagedPhysicsCommand request = new()
+            {
+                Size = (uint)sizeof(ManagedPhysicsCommand), AbiVersion = AbiVersion,
+                PhysicsGeneration = command.PhysicsGeneration,
+                Kind = (uint)command.Kind, ForceMode = (uint)command.ForceMode,
+                X = command.Vector.X, Y = command.Vector.Y, Z = command.Vector.Z,
+                W = command.W, Scalar = command.Scalar, Flag = command.Flag ? 1u : 0u,
+            };
+            BridgeError error = default;
+            return ResultFrom(s_callbacks.SubmitPhysicsCommand(
+                &bridge, &objectHandle, &request, &error), &error);
+        }
+
+        public RuntimeApiResult PhysicsRaycast(in GameObjectHandle handle,
+            ulong physicsGeneration, Vector3 origin, Vector3 direction,
+            float maxDistance, out PhysicsRaycastSnapshot hit)
+        {
+            hit = default;
+            if (!IsHandleValid(handle))
+                return RuntimeApiResult.Fail("Physics query GameObject Handle is expired.");
+            NativeHandle bridge = s_callbacks.BridgeHandle;
+            ManagedRaycastQuery query = new()
+            {
+                Size = (uint)sizeof(ManagedRaycastQuery), AbiVersion = AbiVersion,
+                PhysicsGeneration = physicsGeneration,
+                OriginX = origin.X, OriginY = origin.Y, OriginZ = origin.Z,
+                DirectionX = direction.X, DirectionY = direction.Y, DirectionZ = direction.Z,
+                MaxDistance = maxDistance,
+            };
+            ManagedRaycastHit result = new()
+            {
+                Size = (uint)sizeof(ManagedRaycastHit), AbiVersion = AbiVersion,
+            };
+            BridgeError error = default;
+            int status = s_callbacks.PhysicsRaycast(&bridge, &query, &result, &error);
+            if (status != (int)Status.Success) return ResultFrom(status, &error);
+            if (result.Hit != 0)
+                hit = new PhysicsRaycastSnapshot(ReadUtf8(&result.GameObjectId),
+                    result.ColliderId, result.PhysicsGeneration,
+                    new Vector3(result.PointX, result.PointY, result.PointZ),
+                    new Vector3(result.NormalX, result.NormalY, result.NormalZ),
+                    result.Distance);
+            return RuntimeApiResult.Ok;
+        }
+
         public bool IsHandleValid(in GameObjectHandle handle)
         {
             if (!s_initialized || handle.RuntimeHandle == 0) return false;

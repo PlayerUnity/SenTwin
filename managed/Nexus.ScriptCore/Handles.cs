@@ -31,6 +31,19 @@ public readonly record struct GameObjectHandle
             return new TransformHandle(this);
         }
     }
+
+    public bool TryGetRigidbody(out Rigidbody rigidbody)
+    {
+        rigidbody = default;
+        if (!IsValid) return false;
+        var result = ScriptRuntimeApi.Bridge.ReadRigidbody(this, out var state);
+        if (!result.Success || state.PhysicsGeneration == 0) return false;
+        rigidbody = new Rigidbody(this, state.PhysicsGeneration);
+        return true;
+    }
+
+    public Rigidbody Rigidbody => TryGetRigidbody(out var body) ? body :
+        throw new NexusApiException("GameObject has no active Rigidbody/Collider Body.");
 }
 
 public sealed class TransformHandle

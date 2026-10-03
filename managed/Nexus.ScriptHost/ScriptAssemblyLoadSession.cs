@@ -16,6 +16,8 @@ public enum ScriptLifecycleCallback
     LateUpdate,
     Disable,
     Destroy,
+    CollisionEnter, CollisionStay, CollisionExit,
+    TriggerEnter, TriggerStay, TriggerExit,
 }
 
 public sealed record ScriptTypeDescriptor(string TypeId, string TypeName, Type RuntimeType);
@@ -89,7 +91,9 @@ public static class ScriptTypeCatalog
         ScriptLifecycleCallback callback,
         GameObjectHandle gameObject,
         RuntimeTickSnapshot time,
-        RuntimeInputSnapshot input)
+        RuntimeInputSnapshot input,
+        Collision? collision = null,
+        Collider? otherCollider = null)
     {
         ArgumentNullException.ThrowIfNull(instance);
         using var scope = instance.EnterCallback(gameObject, time, input);
@@ -103,6 +107,18 @@ public static class ScriptTypeCatalog
             case ScriptLifecycleCallback.LateUpdate: instance.LateUpdate(); break;
             case ScriptLifecycleCallback.Disable: instance.OnDisable(); break;
             case ScriptLifecycleCallback.Destroy: instance.OnDestroy(); break;
+            case ScriptLifecycleCallback.CollisionEnter:
+                instance.OnCollisionEnter(collision ?? default); break;
+            case ScriptLifecycleCallback.CollisionStay:
+                instance.OnCollisionStay(collision ?? default); break;
+            case ScriptLifecycleCallback.CollisionExit:
+                instance.OnCollisionExit(collision ?? default); break;
+            case ScriptLifecycleCallback.TriggerEnter:
+                instance.OnTriggerEnter(otherCollider ?? default); break;
+            case ScriptLifecycleCallback.TriggerStay:
+                instance.OnTriggerStay(otherCollider ?? default); break;
+            case ScriptLifecycleCallback.TriggerExit:
+                instance.OnTriggerExit(otherCollider ?? default); break;
             default: throw new ArgumentOutOfRangeException(nameof(callback), callback, null);
         }
     }

@@ -34,6 +34,28 @@ internal readonly record struct TransformMutation(
     Quaternion? Rotation = null,
     Vector3? Scale = null);
 
+internal readonly record struct RigidbodySnapshot(
+    ulong PhysicsGeneration, ulong ColliderId, float Mass,
+    bool UseGravity, bool IsKinematic,
+    Vector3 LinearVelocity, Vector3 AngularVelocity);
+
+internal enum PhysicsCommandKind : uint
+{
+    SetLinearVelocity, SetAngularVelocity, AddForce, AddTorque,
+    MovePosition, MoveRotation, WakeUp, Sleep,
+    SetMass, SetUseGravity, SetKinematic,
+}
+
+internal readonly record struct PhysicsCommand(
+    ulong PhysicsGeneration, PhysicsCommandKind Kind,
+    Vector3 Vector = default, float W = 0,
+    float Scalar = 0, bool Flag = false,
+    ForceMode ForceMode = ForceMode.Force);
+
+internal readonly record struct PhysicsRaycastSnapshot(
+    string GameObjectId, ulong ColliderId, ulong PhysicsGeneration,
+    Vector3 Point, Vector3 Normal, float Distance);
+
 internal readonly record struct RuntimeTickSnapshot(
     float DeltaTime,
     float FixedDeltaTime,
@@ -138,6 +160,24 @@ internal interface IScriptRuntimeBridge
         in GameObjectHandle handle,
         ScriptLogLevel level,
         string message);
+    RuntimeApiResult ReadRigidbody(in GameObjectHandle handle,
+        out RigidbodySnapshot snapshot)
+    {
+        snapshot = default;
+        return RuntimeApiResult.Fail("Physics bridge is unavailable.");
+    }
+    RuntimeApiResult SubmitPhysicsCommand(in GameObjectHandle handle,
+        in PhysicsCommand command) =>
+        RuntimeApiResult.Fail("Physics bridge is unavailable.");
+    RuntimeApiResult PhysicsRaycast(in GameObjectHandle handle,
+        ulong physicsGeneration, Vector3 origin, Vector3 direction,
+        float maxDistance, out PhysicsRaycastSnapshot hit)
+    {
+        hit = default;
+        return RuntimeApiResult.Fail("Physics bridge is unavailable.");
+    }
+    bool IsPhysicsObjectValid(string gameObjectId, ulong physicsGeneration,
+        ulong colliderId) => false;
 }
 
 internal static class ScriptRuntimeApi
@@ -196,6 +236,9 @@ internal static class ScriptRuntimeApi
 
     internal static bool IsValid(in GameObjectHandle handle) =>
         handle.HasIdentity && s_bridge?.IsHandleValid(handle) == true;
+
+    internal static bool IsCurrentPlay(ulong playSession) =>
+        s_scope?.GameObject.PlaySession == playSession;
 
     internal static void EnsureValid(in GameObjectHandle handle)
     {

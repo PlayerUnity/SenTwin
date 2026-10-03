@@ -22,6 +22,12 @@ const char* script_callback_name(ScriptLifecycleCallback callback) noexcept {
     case ScriptLifecycleCallback::LateUpdate: return "LateUpdate";
     case ScriptLifecycleCallback::Disable: return "OnDisable";
     case ScriptLifecycleCallback::Destroy: return "OnDestroy";
+    case ScriptLifecycleCallback::CollisionEnter: return "OnCollisionEnter";
+    case ScriptLifecycleCallback::CollisionStay: return "OnCollisionStay";
+    case ScriptLifecycleCallback::CollisionExit: return "OnCollisionExit";
+    case ScriptLifecycleCallback::TriggerEnter: return "OnTriggerEnter";
+    case ScriptLifecycleCallback::TriggerStay: return "OnTriggerStay";
+    case ScriptLifecycleCallback::TriggerExit: return "OnTriggerExit";
     }
     return "Unknown";
 }

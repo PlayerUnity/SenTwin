@@ -1,5 +1,8 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "EditorLayer.h"
+#include "../scene/ColliderComponent.h"
+#include "../scene/RigidbodyComponent.h"
+#include "../physics/PhysicsScriptAccess.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
 #include "../scene/PrefabInstanceSyncService.h"
 #include "../scene/PrefabOverrideService.h"
@@ -425,6 +428,11 @@ void EditorLayer::set_contexts(
         if (scene_) (void)runtime_behavior_world_->stop(*scene_);
         runtime_behavior_world_.reset();
     }
+    physics_scene_bridge_.reset();
+    if (physics_runtime_session_) {
+        (void)physics_runtime_session_->shutdown();
+        physics_runtime_session_.reset();
+    }
     asset_preview_session_.close();
     asset_preview_gpu_consumer_ = {};
     asset_preview_texture_resolver_ = {};
@@ -491,6 +499,11 @@ void EditorLayer::set_scene(
     if (runtime_behavior_world_) {
         if (scene_) (void)runtime_behavior_world_->stop(*scene_);
         runtime_behavior_world_.reset();
+    }
+    physics_scene_bridge_.reset();
+    if (physics_runtime_session_) {
+        (void)physics_runtime_session_->shutdown();
+        physics_runtime_session_.reset();
     }
     if (play_identities_.play_session_active())
         play_identities_.abandon_runtime_session();
@@ -2208,7 +2221,7 @@ void EditorLayer::draw() {
 
 bool EditorLayer::update_play_runtime(float delta_time) {
     using namespace nexus::editor;
-    if (!scene_ || !runtime_behavior_world_ ||
+    if (!scene_ || !runtime_behavior_world_ || !physics_runtime_session_ ||
         !runtime_behavior_world_->initialized()) return false;
 
     const EditorPlayState state = play_mode_controller_.state();
@@ -2220,6 +2233,16 @@ bool EditorLayer::update_play_runtime(float delta_time) {
         state != EditorPlayState::Stepping) return false;
     if (state == EditorPlayState::Stepping && !runtime_step_requested_)
         return false;
+
+    nexus::physics::PhysicsScriptAccess physics_access(*scene_, *physics_runtime_session_);
+    runtime_behavior_world_->set_physics_provider(&physics_access);
+    struct PhysicsProviderReset {
+        nexus::runtime::RuntimeBehaviorWorld& world;
+        ~PhysicsProviderReset() { world.set_physics_provider(nullptr); }
+    } physics_provider_reset{*runtime_behavior_world_};
+
+    if (physics_scene_bridge_)
+        physics_scene_bridge_->restore_authoritative_render_pose(*scene_);
 
     runtime_behavior_world_->set_error_pause_enabled(
         console_.error_pause_enabled());
@@ -2245,9 +2268,51 @@ bool EditorLayer::update_play_runtime(float delta_time) {
     const std::uint32_t fixed_updates = stepping
         ? runtime_fixed_clock_.consume_step()
         : runtime_fixed_clock_.consume_frame(frame_delta);
-    for (std::uint32_t index = 0; index < fixed_updates; ++index)
+    physics_dropped_trace_seconds_ += runtime_fixed_clock_.take_dropped_seconds();
+    if (++physics_drop_trace_frames_ >= 120) {
+        if (physics_dropped_trace_seconds_ > 0.0)
+            NEXUS_TRACE("Physics fixed-step backlog dropped {:.6f}s over 120 frames",
+                physics_dropped_trace_seconds_);
+        physics_drop_trace_frames_ = 0;
+        physics_dropped_trace_seconds_ = 0.0;
+    }
+    for (std::uint32_t index = 0; index < fixed_updates; ++index) {
+        // begin_frame() submitted last frame's safe Runtime Mutations.
+        // FixedUpdate may enqueue physics commands; session flushes them before Jolt step.
         check(runtime_behavior_world_->fixed_update(
             play, epoch, fixed_delta), "FixedUpdate");
+        if (physics_scene_bridge_) {
+            const auto sync = physics_scene_bridge_->reconcile(
+                *scene_, *physics_runtime_session_);
+            if (!sync.success()) {
+                NEXUS_ERROR("Runtime Physics Scene sync failed: {}", sync.diagnostic);
+                return false;
+            }
+        }
+        const auto physics_result = physics_runtime_session_->fixed_step(
+            physics_runtime_session_->scope(),
+            physics_runtime_session_->generation(), fixed_delta);
+        if (!physics_result.success()) {
+            NEXUS_ERROR("Runtime Physics fixed step failed: {}",
+                physics_result.diagnostic);
+            return false;
+        }
+        if (physics_scene_bridge_) {
+            const auto sync = physics_scene_bridge_->write_back_dynamic(
+                *scene_, *physics_runtime_session_);
+            if (!sync.success()) {
+                NEXUS_ERROR("Runtime Physics pose write-back failed: {}", sync.diagnostic);
+                return false;
+            }
+        }
+        const auto contact_events = physics_runtime_session_->take_contact_events(
+            physics_runtime_session_->scope(), physics_runtime_session_->generation());
+        if (!contact_events.empty()) {
+            check(runtime_behavior_world_->dispatch_physics_events(*scene_,
+                contact_events, physics_runtime_session_->generation()),
+                "PhysicsEvents");
+        }
+    }
     check(runtime_behavior_world_->update(
         play, epoch, frame_delta), "Update");
 
@@ -2260,11 +2325,17 @@ bool EditorLayer::update_play_runtime(float delta_time) {
         play, epoch, frame_delta), "LateUpdate");
     check(runtime_behavior_world_->end_frame(
         *scene_, runtime_behavior_registry_), "EndFrame");
+    if (!stepping && physics_scene_bridge_)
+        physics_scene_bridge_->apply_render_interpolation(*scene_,
+            static_cast<float>(runtime_fixed_clock_.accumulator() / fixed_delta));
     if (runtime_behavior_world_->consume_error_pause_request() &&
         play_mode_controller_.state() == EditorPlayState::Playing &&
         scene_->pause_runtime() &&
         play_mode_controller_.request_pause().success()) {
         play_mode_paused_ = true;
+        runtime_fixed_clock_.reset();
+        if (physics_scene_bridge_)
+            physics_scene_bridge_->restore_authoritative_render_pose(*scene_);
         NEXUS_TRACE("Runtime Error Pause entered after safe frame boundary");
     }
     if (stepping) {
@@ -2458,6 +2529,11 @@ void EditorLayer::begin_project_close() {
     if (runtime_behavior_world_) {
         if (scene_) (void)runtime_behavior_world_->stop(*scene_);
         runtime_behavior_world_.reset();
+    }
+    physics_scene_bridge_.reset();
+    if (physics_runtime_session_) {
+        (void)physics_runtime_session_->shutdown();
+        physics_runtime_session_.reset();
     }
     if (edit_session_.active()) {
         auto context = command_context();
@@ -2804,12 +2880,16 @@ void EditorLayer::draw_toolbar() {
             if (scene_->pause_runtime() &&
                 play_mode_controller_.request_pause().success()) {
                 play_mode_paused_ = true;
+                runtime_fixed_clock_.reset();
+                if (physics_scene_bridge_)
+                    physics_scene_bridge_->restore_authoritative_render_pose(*scene_);
             }
         } else if (scene_ && play_mode_controller_.state() ==
                        nexus::editor::EditorPlayState::Paused) {
             if (scene_->resume_runtime() &&
                 play_mode_controller_.request_resume().success()) {
                 play_mode_paused_ = false;
+                runtime_fixed_clock_.reset();
             }
         }
     }
@@ -2984,6 +3064,11 @@ bool EditorLayer::enter_play_mode() {
         if (runtime_behavior_world_ && scene_)
             (void)runtime_behavior_world_->stop(*scene_);
         runtime_behavior_world_.reset();
+        physics_scene_bridge_.reset();
+        if (physics_runtime_session_) {
+            (void)physics_runtime_session_->shutdown();
+            physics_runtime_session_.reset();
+        }
         runtime_fixed_clock_.reset();
         runtime_step_requested_ = false;
         if (scene_) scene_->cancel_play_runtime_enter();
@@ -3008,6 +3093,21 @@ bool EditorLayer::enter_play_mode() {
     scene_->begin_play_runtime(
         play_identities_.runtime_epoch().value(),
         play_identities_.play_session_generation().value());
+    physics_runtime_session_ = std::make_unique<nexus::physics::PhysicsRuntimeSession>(
+        nexus::physics::PhysicsWorldScope{
+            project_context_.project_uuid, play_identities_.scene_identity(),
+            play_identities_.play_session_generation(),
+            play_identities_.runtime_epoch()});
+    const auto physics_start = physics_runtime_session_->initialize();
+    if (!physics_start.success())
+        return fail_enter("PhysicsWorld initialization failed: " +
+            physics_start.diagnostic);
+    physics_scene_bridge_ = std::make_unique<nexus::physics::PhysicsSceneBridge>();
+    const auto body_start = physics_scene_bridge_->reconcile(
+        *scene_, *physics_runtime_session_);
+    if (!body_start.success())
+        return fail_enter("Physics Scene body creation failed: " +
+            body_start.diagnostic);
     runtime_behavior_world_ =
         std::make_unique<nexus::runtime::RuntimeBehaviorWorld>();
     runtime_behavior_world_->set_error_sink(
@@ -3050,6 +3150,14 @@ bool EditorLayer::enter_play_mode() {
     // Awake/OnEnable are dispatched by initialize(), so the provider must be
     // installed first to give managed callbacks a valid initial Action snapshot.
     runtime_behavior_world_->set_input_provider(this);
+    nexus::physics::PhysicsScriptAccess physics_access(*scene_, *physics_runtime_session_);
+    runtime_behavior_world_->set_physics_provider(&physics_access);
+    struct EnterPhysicsProviderReset {
+        std::unique_ptr<nexus::runtime::RuntimeBehaviorWorld>& world;
+        ~EnterPhysicsProviderReset() {
+            if (world) world->set_physics_provider(nullptr);
+        }
+    } enter_physics_provider_reset{runtime_behavior_world_};
     const auto behavior_result = runtime_behavior_world_->initialize(
         *scene_, runtime_behavior_registry_,
         {project_context_.project_uuid, play_identities_.scene_identity(),
@@ -3057,10 +3165,13 @@ bool EditorLayer::enter_play_mode() {
          play_identities_.runtime_epoch()},
         *this, [](std::string_view message) { NEXUS_TRACE("{}", message); },
         script_binding);
+    runtime_behavior_world_->set_physics_provider(nullptr);
     if (!behavior_result.success())
         return fail_enter("Runtime Behavior World initialization failed: " +
             behavior_result.diagnostic);
     runtime_fixed_clock_.reset();
+    physics_drop_trace_frames_ = 0;
+    physics_dropped_trace_seconds_ = 0.0;
     runtime_step_requested_ = false;
     play_session_snapshot_ = std::move(session);
     if (!play_mode_controller_.complete_enter().success())
@@ -3096,6 +3207,11 @@ bool EditorLayer::begin_stop_play_mode() {
     // This is the synchronous Stop barrier. Snapshot restoration is a later
     // phase; from this point no Runtime Tick or new Runtime request may enter.
     scene_->begin_stop_runtime(play_identities_.runtime_epoch().value());
+    physics_scene_bridge_.reset();
+    if (physics_runtime_session_) {
+        (void)physics_runtime_session_->shutdown();
+        physics_runtime_session_.reset();
+    }
     scene_load_requests_.invalidate();
     pending_scene_load_.reset();
     command_stack_.set_accepting_commands(false);
@@ -5617,6 +5733,165 @@ void EditorLayer::draw_directional_light_component(
         resolution_edited);
 }
 
+void EditorLayer::draw_collider_component(
+    GameObject& object, ColliderComponent& component) {
+    using nexus::scene::ComponentPropertyId;
+    using nexus::scene::ComponentPropertyValue;
+    const bool box = component.type() == ComponentType::BoxCollider;
+    if (!draw_component_header(object, component.type(),
+            box ? "Box Collider" : "Sphere Collider")) return;
+    ImGui::PushID(box ? "BoxCollider" : "SphereCollider");
+    const auto edit_bool = [&](const char* label, ComponentPropertyId id,
+            bool current) {
+        bool candidate = current;
+        const bool edited = ImGui::Checkbox(label, &candidate);
+        process_component_property_item(object, component.type(), id,
+            ComponentPropertyValue{current}, ComponentPropertyValue{candidate}, edited);
+    };
+    const auto edit_vec3 = [&](const char* label, ComponentPropertyId id,
+            const glm::vec3& current, float minimum) {
+        float candidate[3]{current.x, current.y, current.z};
+        const bool edited = ImGui::DragFloat3(label, candidate, 0.01f,
+            minimum, 100000.0f);
+        process_component_property_item(object, component.type(), id,
+            ComponentPropertyValue{current},
+            ComponentPropertyValue{glm::vec3(candidate[0], candidate[1], candidate[2])},
+            edited);
+    };
+    edit_bool("Enabled", box ? ComponentPropertyId::BoxColliderEnabled
+        : ComponentPropertyId::SphereColliderEnabled, component.enabled());
+    edit_vec3("Center (m)", box ? ComponentPropertyId::BoxColliderCenter
+        : ComponentPropertyId::SphereColliderCenter, component.center(), -100000.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Center is expressed in Collider local space.");
+    edit_bool("Is Trigger", box ? ComponentPropertyId::BoxColliderIsTrigger
+        : ComponentPropertyId::SphereColliderIsTrigger, component.is_trigger());
+    std::int32_t layer = static_cast<std::int32_t>(component.layer());
+    const bool layer_edited = ImGui::DragInt("Layer", &layer, 1.0f, 0, 31);
+    process_component_property_item(object, component.type(),
+        box ? ComponentPropertyId::BoxColliderLayer
+            : ComponentPropertyId::SphereColliderLayer,
+        ComponentPropertyValue{component.layer()},
+        ComponentPropertyValue{static_cast<std::uint32_t>(std::clamp(layer, 0, 31))},
+        layer_edited);
+    edit_bool("Contact Enabled", box ? ComponentPropertyId::BoxColliderContactEnabled
+        : ComponentPropertyId::SphereColliderContactEnabled,
+        component.contact_enabled());
+    const auto edit_material_float = [&](const char* label, ComponentPropertyId id,
+            float current) {
+        float candidate = current;
+        const bool edited = ImGui::DragFloat(label, &candidate, 0.01f, 0.0f, 1.0f);
+        process_component_property_item(object, component.type(), id,
+            ComponentPropertyValue{current}, ComponentPropertyValue{candidate}, edited);
+    };
+    edit_material_float("Friction", box ? ComponentPropertyId::BoxColliderFriction
+        : ComponentPropertyId::SphereColliderFriction, component.friction());
+    edit_material_float("Bounciness", box ? ComponentPropertyId::BoxColliderRestitution
+        : ComponentPropertyId::SphereColliderRestitution, component.restitution());
+    if (box) {
+        edit_vec3("Size (m)", ComponentPropertyId::BoxColliderSize,
+            static_cast<BoxColliderComponent&>(component).size(),
+            ColliderComponent::kMinimumExtent);
+    } else {
+        const float current = static_cast<SphereColliderComponent&>(component).radius();
+        float candidate = current;
+        const bool edited = ImGui::DragFloat("Radius (m)", &candidate, 0.01f,
+            ColliderComponent::kMinimumExtent, 100000.0f);
+        process_component_property_item(object, component.type(),
+            ComponentPropertyId::SphereColliderRadius,
+            ComponentPropertyValue{current}, ComponentPropertyValue{candidate}, edited);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Non-uniform scale uses the largest absolute World Scale axis.");
+    }
+    ImGui::TextDisabled("1 Unit = 1 Meter. Collider data only; no body is created in Edit Mode.");
+    ImGui::PopID();
+}
+
+void EditorLayer::draw_rigidbody_component(
+    GameObject& object, RigidbodyComponent& body) {
+    using nexus::scene::ComponentPropertyId;
+    using nexus::scene::ComponentPropertyValue;
+    if (!draw_component_header(object, ComponentType::Rigidbody, "Rigidbody")) return;
+    ImGui::PushID("Rigidbody");
+    const auto edit_bool = [&](const char* label, ComponentPropertyId id, bool current) {
+        bool candidate = current;
+        const bool edited = ImGui::Checkbox(label, &candidate);
+        process_component_property_item(object, ComponentType::Rigidbody, id,
+            ComponentPropertyValue{current}, ComponentPropertyValue{candidate}, edited);
+    };
+    const auto edit_float = [&](const char* label, ComponentPropertyId id,
+            float current, float minimum, float maximum) {
+        float candidate = current;
+        const bool edited = ImGui::DragFloat(label, &candidate, 0.01f, minimum, maximum);
+        process_component_property_item(object, ComponentType::Rigidbody, id,
+            ComponentPropertyValue{current}, ComponentPropertyValue{candidate}, edited);
+    };
+    const auto edit_vec3 = [&](const char* label, ComponentPropertyId id,
+            const glm::vec3& current) {
+        float candidate[3]{current.x, current.y, current.z};
+        const bool edited = ImGui::DragFloat3(label, candidate, 0.01f);
+        process_component_property_item(object, ComponentType::Rigidbody, id,
+            ComponentPropertyValue{current},
+            ComponentPropertyValue{glm::vec3(candidate[0], candidate[1], candidate[2])},
+            edited);
+    };
+    edit_bool("Enabled", ComponentPropertyId::RigidbodyEnabled, body.enabled());
+    const int before_motion = body.motion_type() == RigidbodyMotionType::Kinematic ? 1 : 0;
+    int motion = before_motion;
+    const bool motion_edited = ImGui::Combo("Motion Type", &motion, "Dynamic\0Kinematic\0");
+    process_component_property_item(object, ComponentType::Rigidbody,
+        ComponentPropertyId::RigidbodyMotionType,
+        ComponentPropertyValue{nexus::scene::ComponentPropertyEnumValue{
+            nexus::scene::ComponentPropertyEnumType::RigidbodyMotion, before_motion}},
+        ComponentPropertyValue{nexus::scene::ComponentPropertyEnumValue{
+            nexus::scene::ComponentPropertyEnumType::RigidbodyMotion, motion}}, motion_edited);
+    edit_float("Mass (kg)", ComponentPropertyId::RigidbodyMass,
+        body.mass(), 0.001f, 1000000.0f);
+    edit_bool("Use Gravity", ComponentPropertyId::RigidbodyUseGravity,
+        body.use_gravity());
+    edit_float("Linear Damping", ComponentPropertyId::RigidbodyLinearDamping,
+        body.linear_damping(), 0.0f, 1000.0f);
+    edit_float("Angular Damping", ComponentPropertyId::RigidbodyAngularDamping,
+        body.angular_damping(), 0.0f, 1000.0f);
+    edit_vec3("Initial Linear Velocity (m/s)",
+        ComponentPropertyId::RigidbodyInitialLinearVelocity,
+        body.initial_linear_velocity());
+    edit_vec3("Initial Angular Velocity (rad/s)",
+        ComponentPropertyId::RigidbodyInitialAngularVelocity,
+        body.initial_angular_velocity());
+    edit_bool("Freeze Rotation", ComponentPropertyId::RigidbodyFreezeRotation,
+        body.freeze_rotation());
+    edit_bool("Allow Sleep", ComponentPropertyId::RigidbodyAllowSleep,
+        body.allow_sleep());
+    ImGui::TextDisabled("Is Sleeping: %s", body.is_sleeping() ? "Yes" : "No");
+    const auto edit_enum = [&](const char* label, ComponentPropertyId id,
+            nexus::scene::ComponentPropertyEnumType type, int current,
+            const char* options) {
+        int candidate = current;
+        const bool edited = ImGui::Combo(label, &candidate, options);
+        process_component_property_item(object, ComponentType::Rigidbody, id,
+            ComponentPropertyValue{nexus::scene::ComponentPropertyEnumValue{type, current}},
+            ComponentPropertyValue{nexus::scene::ComponentPropertyEnumValue{type, candidate}},
+            edited);
+    };
+    edit_enum("Interpolation", ComponentPropertyId::RigidbodyInterpolation,
+        nexus::scene::ComponentPropertyEnumType::RigidbodyInterpolation,
+        body.interpolation() == RigidbodyInterpolation::Interpolate ? 1 : 0,
+        "None\0Interpolate\0");
+    edit_enum("Collision Detection", ComponentPropertyId::RigidbodyCollisionDetection,
+        nexus::scene::ComponentPropertyEnumType::RigidbodyCollisionDetection,
+        body.collision_detection() == RigidbodyCollisionDetection::Continuous ? 1 : 0,
+        "Discrete\0Continuous\0");
+    edit_float("Max Linear Velocity (m/s)", ComponentPropertyId::RigidbodyMaxLinearVelocity,
+        body.max_linear_velocity(), 0.001f, 100000.0f);
+    edit_float("Max Angular Velocity (rad/s)", ComponentPropertyId::RigidbodyMaxAngularVelocity,
+        body.max_angular_velocity(), 0.001f, 100000.0f);
+    if (!object.component<BoxColliderComponent>() &&
+        !object.component<SphereColliderComponent>())
+        ImGui::TextDisabled("No Collider: this Rigidbody does not participate in physics yet.");
+    ImGui::PopID();
+}
+
 void EditorLayer::process_component_property_item(
     GameObject& object,
     ComponentType component_type,
@@ -6406,6 +6681,12 @@ void EditorLayer::draw_inspector() {
     if (DirectionalLightComponent* light =
             component_object->component<DirectionalLightComponent>())
         draw_directional_light_component(*component_object, *light);
+    if (auto* collider = component_object->component<BoxColliderComponent>())
+        draw_collider_component(*component_object, *collider);
+    if (auto* collider = component_object->component<SphereColliderComponent>())
+        draw_collider_component(*component_object, *collider);
+    if (auto* body = component_object->component<RigidbodyComponent>())
+        draw_rigidbody_component(*component_object, *body);
     if (nexus::scene::BehaviorComponent* behavior =
             component_object->component<nexus::scene::BehaviorComponent>()) {
         if (draw_component_header(

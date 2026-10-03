@@ -17,6 +17,8 @@ internal static class UserApiManagedTests
         RejectsStaleInputSnapshots();
         InputQueriesUseCompactSnapshotWithoutAllocating();
         MissingActionReturnsSafeValueAndWarnsOnce();
+        RigidbodyCommandsAndExpiredGeneration();
+        PhysicsContactDispatchAndExceptionIsolation();
     }
 
     private static unsafe void LifecycleSurfaceIsVirtualAndEmptyByDefault()
@@ -38,7 +40,8 @@ internal static class UserApiManagedTests
         var handle = new GameObjectHandle("empty", 1, 1);
         var input = new RuntimeInputSnapshot(1, 1, 1, 1, 1,
             null, 0, false, Vector2.Zero);
-        foreach (var callback in Enum.GetValues<ScriptLifecycleCallback>())
+        foreach (var callback in Enum.GetValues<ScriptLifecycleCallback>()
+                     .Where(value => value <= ScriptLifecycleCallback.Destroy))
             ScriptTypeCatalog.InvokeUserApi(behavior, callback, handle,
                 default, input);
     }
@@ -75,7 +78,8 @@ internal static class UserApiManagedTests
             states, 3, true, new Vector2(-1, 0.5f));
         var behaviour = new UserApiProbe();
 
-        foreach (var callback in Enum.GetValues<ScriptLifecycleCallback>())
+        foreach (var callback in Enum.GetValues<ScriptLifecycleCallback>()
+                     .Where(value => value <= ScriptLifecycleCallback.Destroy))
         {
             ScriptTypeCatalog.InvokeUserApi(
                 behaviour, callback, handle, time, input);
@@ -278,6 +282,81 @@ internal static class UserApiManagedTests
         public override void OnDestroy() => Trace.Add("Destroy");
     }
 
+    private static unsafe void RigidbodyCommandsAndExpiredGeneration()
+    {
+        var bridge = new TestRuntimeBridge();
+        using var installed = ScriptRuntimeApi.InstallBridge(bridge);
+        var handle = new GameObjectHandle("physics-object", 42, 7);
+        var behavior = new EmptyBehaviour();
+        var input = new RuntimeInputSnapshot(1, 42, 1, 1, 1,
+            null, 0, false, Vector2.Zero);
+        using (behavior.EnterCallback(handle, default, input))
+        {
+            Require(handle.TryGetRigidbody(out var body) && body.IsValid,
+                "Rigidbody lookup should use the stable GameObject identity.");
+            Require(body.Mass == 2.0f && body.UseGravity,
+                "Rigidbody snapshot was not read.");
+            body.AddForce(new Vector3(1, 2, 3), ForceMode.Impulse);
+            body.AddTorque(Vector3.Up, ForceMode.VelocityChange);
+            body.LinearVelocity = new Vector3(4, 5, 6);
+            body.UseGravity = false;
+            Require(bridge.PhysicsCommands.Count == 4 &&
+                bridge.PhysicsCommands[0].ForceMode == ForceMode.Impulse &&
+                bridge.PhysicsCommands[1].ForceMode == ForceMode.VelocityChange,
+                "ForceMode/velocity/property commands were not forwarded.");
+            Require(Physics.Raycast(Vector3.Zero, Vector3.Forward,
+                out var hit) && hit.Collider.ColliderId == 12,
+                "Physics Raycast did not return a stable Collider identity.");
+            bridge.PhysicsGeneration++;
+            Require(!body.IsValid,
+                "Old Rigidbody remained valid after PhysicsGeneration changed.");
+            RequireThrows<InvalidGameObjectHandleException>(() => body.WakeUp(),
+                "Expired Rigidbody command was not rejected.");
+        }
+        bridge.Valid = false;
+        Require(!handle.IsValid, "Stopped Play handle remained valid.");
+    }
+
+    private static unsafe void PhysicsContactDispatchAndExceptionIsolation()
+    {
+        var bridge = new TestRuntimeBridge();
+        using var installed = ScriptRuntimeApi.InstallBridge(bridge);
+        var handle = new GameObjectHandle("physics-object", 42, 7);
+        var input = new RuntimeInputSnapshot(1, 42, 1, 1, 1,
+            null, 0, false, Vector2.Zero);
+        var other = new Collider("other", 12, 42, bridge.PhysicsGeneration);
+        var collision = new Collision(other, Vector3.Zero,
+            Vector3.Up, Vector3.Forward);
+        var failed = new FailingContactBehaviour();
+        RequireThrows<InvalidOperationException>(() =>
+            ScriptTypeCatalog.InvokeUserApi(failed,
+                ScriptLifecycleCallback.CollisionEnter, handle, default,
+                input, collision, other),
+            "Collision callback exception did not remain isolated at the invocation boundary.");
+        var healthy = new ContactProbeBehaviour();
+        ScriptTypeCatalog.InvokeUserApi(healthy,
+            ScriptLifecycleCallback.CollisionEnter, handle, default,
+            input, collision, other);
+        ScriptTypeCatalog.InvokeUserApi(healthy,
+            ScriptLifecycleCallback.TriggerStay, handle, default,
+            input, collision, other);
+        Require(healthy.CollisionCount == 1 && healthy.TriggerCount == 1,
+            "Healthy Behavior did not receive contact callbacks after another failed.");
+    }
+
+    private sealed class ContactProbeBehaviour : NexusBehaviour
+    {
+        internal int CollisionCount, TriggerCount;
+        public override void OnCollisionEnter(Collision collision) => CollisionCount++;
+        public override void OnTriggerStay(Collider other) => TriggerCount++;
+    }
+
+    private sealed class FailingContactBehaviour : NexusBehaviour
+    {
+        public override void OnCollisionEnter(Collision collision) =>
+            throw new InvalidOperationException("contact probe");
+    }
+
     private sealed class EmptyBehaviour : NexusBehaviour { }
 
     private sealed class AllocationProbe : NexusBehaviour
@@ -311,6 +390,8 @@ internal static class UserApiManagedTests
     private sealed class TestRuntimeBridge : IScriptRuntimeBridge
     {
         internal bool Valid { get; set; } = true;
+        internal ulong PhysicsGeneration { get; set; } = 9;
+        internal List<PhysicsCommand> PhysicsCommands { get; } = [];
         internal TransformSnapshot Transform { get; set; } = TransformSnapshot.Identity;
         internal int MutationCount { get; private set; }
         internal List<(ScriptLogLevel Level, string Message)> Messages { get; } = [];
@@ -318,6 +399,33 @@ internal static class UserApiManagedTests
         public bool IsHandleValid(in GameObjectHandle handle) =>
             Valid && handle.GameObjectId.Length > 0 &&
             handle.PlaySession != 0 && handle.Generation != 0;
+
+        public RuntimeApiResult ReadRigidbody(in GameObjectHandle handle,
+            out RigidbodySnapshot snapshot)
+        {
+            snapshot = new RigidbodySnapshot(PhysicsGeneration, 12, 2.0f,
+                true, false, Vector3.Zero, Vector3.Zero);
+            return Valid ? RuntimeApiResult.Ok : RuntimeApiResult.Fail("expired");
+        }
+        public RuntimeApiResult SubmitPhysicsCommand(in GameObjectHandle handle,
+            in PhysicsCommand command)
+        {
+            if (!Valid || command.PhysicsGeneration != PhysicsGeneration)
+                return RuntimeApiResult.Fail("expired");
+            PhysicsCommands.Add(command);
+            return RuntimeApiResult.Ok;
+        }
+        public RuntimeApiResult PhysicsRaycast(in GameObjectHandle handle,
+            ulong physicsGeneration, Vector3 origin, Vector3 direction,
+            float maxDistance, out PhysicsRaycastSnapshot hit)
+        {
+            hit = new PhysicsRaycastSnapshot("other", 12, PhysicsGeneration,
+                Vector3.Forward, Vector3.Up, 1.0f);
+            return Valid ? RuntimeApiResult.Ok : RuntimeApiResult.Fail("expired");
+        }
+        public bool IsPhysicsObjectValid(string gameObjectId,
+            ulong physicsGeneration, ulong colliderId) => Valid &&
+            physicsGeneration == PhysicsGeneration && colliderId == 12;
 
         public RuntimeApiResult ReadLocalTransform(
             in GameObjectHandle handle,

@@ -1,5 +1,13 @@
 # Nexus Engine 架构说明
 
+## 2026-10-02 Physics 基础（尚未接入场景）
+
+新增独立的值类型 `PhysicsWorld`/`IPhysicsBackend` 边界和 Jolt 首个后端。
+每个未来 Runtime Scene/Play Session 将独立拥有 World；对象映射使用稳定 ID
+及 index+generation+world_id 句柄，不保存 Jolt Body 指针。当前只有无窗口
+后端初始化、Body 基础操作和测试；尚无 Collider/Rigidbody Component、Inspector、
+Scene Tick 或 C# 物理 API。详见 [Physics foundation](physics-foundation.md)。
+
 ## 2026-09-17 Project Model 缩略图闭环
 
 ModelPreviewSource 后台有界读取容器索引、最低完整 LOD 索引和实际引用顶点，

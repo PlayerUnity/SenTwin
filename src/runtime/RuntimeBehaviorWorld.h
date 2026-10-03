@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -121,14 +122,20 @@ public:
         : fixed_delta_(fixed_delta), maximum_steps_(maximum_steps) {}
     std::uint32_t consume_frame(float delta_time) noexcept;
     std::uint32_t consume_step() const noexcept { return 1; }
-    void reset() noexcept { accumulator_ = 0.0; }
+    void reset() noexcept { accumulator_ = 0.0; dropped_seconds_ = 0.0; }
     float fixed_delta() const noexcept { return fixed_delta_; }
     double accumulator() const noexcept { return accumulator_; }
+    double take_dropped_seconds() noexcept {
+        const double value = dropped_seconds_;
+        dropped_seconds_ = 0.0;
+        return value;
+    }
 
 private:
     float fixed_delta_ = 1.0f / 60.0f;
     std::uint32_t maximum_steps_ = 8;
     double accumulator_ = 0.0;
+    double dropped_seconds_ = 0.0;
 };
 
 class RuntimeBehaviorWorld final : public IRuntimeMutation {
@@ -147,6 +154,9 @@ public:
         RuntimeScriptBinding script_binding = {});
     void set_input_provider(IRuntimeInputProvider* provider) noexcept {
         input_provider_ = provider;
+    }
+    void set_physics_provider(nexus::physics::IRuntimePhysics* provider) noexcept {
+        physics_provider_ = provider;
     }
     void set_error_sink(RuntimeBehaviorErrorSink sink) {
         error_sink_ = std::move(sink);
@@ -182,6 +192,9 @@ public:
         nexus::editor::PlaySessionGeneration play_session,
         nexus::editor::RuntimeEpoch runtime_epoch,
         float delta_time);
+    RuntimeBehaviorWorldResult dispatch_physics_events(Scene& scene,
+        std::span<const nexus::physics::PhysicsContactEvent> events,
+        nexus::physics::PhysicsGeneration expected_generation);
     RuntimeBehaviorWorldResult end_frame(
         Scene& scene,
         const RuntimeBehaviorRegistry& registry);
@@ -239,6 +252,7 @@ private:
     RuntimeBehaviorTraceSink trace_sink_;
     RuntimeBehaviorErrorSink error_sink_;
     IRuntimeInputProvider* input_provider_ = nullptr;
+    nexus::physics::IRuntimePhysics* physics_provider_ = nullptr;
     RuntimeScriptBinding script_binding_;
     std::shared_ptr<const InputActionSnapshot> frame_input_;
     RuntimeBehaviorWorldStatistics statistics_;

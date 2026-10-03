@@ -199,6 +199,7 @@ add_library(NexusDotNetHost STATIC
     src/runtime/DotNetHost.cpp
     src/runtime/NativeManagedBridge.h
     src/runtime/NativeManagedBridge.cpp
+    src/scene/GameObjectId.cpp
     src/input/InputActionSnapshot.cpp
     src/input/InputActionRuntime.cpp
     src/input/InputDeviceState.cpp)
@@ -222,6 +223,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(minizip CONFIG REQUIRED)
 find_package(assimp CONFIG REQUIRED)
 find_package(meshoptimizer CONFIG REQUIRED)
+find_package(Jolt CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenGL REQUIRED)
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED)
@@ -313,6 +315,10 @@ set(NEXUS_CORE_SOURCES
 )
 
 set(NEXUS_EDITOR_SOURCES
+    src/physics/PhysicsSceneBridge.h
+    src/physics/PhysicsSceneBridge.cpp
+    src/physics/PhysicsScriptAccess.h
+    src/physics/PhysicsScriptAccess.cpp
     src/core/PlatformShell.h
     src/core/PlatformShell.cpp
     src/editor/preview/AssetPreviewTypes.h
@@ -605,6 +611,8 @@ set(NEXUS_SCENE_SOURCES
     src/scene/MeshRendererComponent.cpp
     src/scene/CameraComponent.h
     src/scene/CameraComponent.cpp
+    src/scene/ColliderComponent.h
+    src/scene/RigidbodyComponent.h
     src/scene/DirectionalLightComponent.h
     src/scene/DirectionalLightComponent.cpp
     src/scene/DirectionalShadowViewBuilder.h
@@ -755,6 +763,29 @@ target_link_libraries(
         meshoptimizer::meshoptimizer
         nlohmann_json::nlohmann_json)
 
+# Runtime-agnostic physics foundation. Jolt symbols stay in the backend TU;
+# neither Scene nor Editor headers include Jolt.
+add_library(NexusPhysics STATIC
+    src/physics/PhysicsTypes.h
+    src/physics/PhysicsTypes.cpp
+    src/physics/PhysicsBodyHandle.h
+    src/physics/PhysicsSettings.h
+    src/physics/IPhysicsBackend.h
+    src/physics/PhysicsScriptApi.h
+    src/physics/PhysicsContactEvent.h
+    src/physics/PhysicsContactTracker.h
+    src/physics/PhysicsContactTracker.cpp
+    src/physics/PhysicsWorld.h
+      src/physics/PhysicsWorld.cpp
+      src/physics/PhysicsRuntimeSession.h
+      src/physics/PhysicsRuntimeSession.cpp
+    src/physics/PhysicsSceneBuilder.h
+    src/physics/PhysicsSceneBuilder.cpp
+    src/physics/jolt/JoltPhysicsBackend.h
+    src/physics/jolt/JoltPhysicsBackend.cpp)
+target_include_directories(NexusPhysics PUBLIC src)
+target_link_libraries(NexusPhysics PRIVATE Jolt::Jolt)
+
 add_executable(NexusEditor
     src/main.cpp
     ${NEXUS_CORE_SOURCES}
@@ -875,6 +906,7 @@ set_property(TARGET NexusHub PROPERTY WIN32_EXECUTABLE TRUE)
 target_link_libraries(NexusEditor
     PRIVATE
         NexusDotNetHost
+        NexusPhysics
         Vulkan::Vulkan
         glfw
         glm::glm
@@ -1008,6 +1040,15 @@ install(FILES
     "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
     DESTINATION "Editors/${PROJECT_VERSION}/Licenses/Managed"
     RENAME "dotnet-ThirdPartyNotices.txt"
+    COMPONENT Editor)
+set(NEXUS_JOLT_LICENSE
+    "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/joltphysics/copyright")
+if(NOT EXISTS "${NEXUS_JOLT_LICENSE}")
+    message(FATAL_ERROR "Jolt Physics license notice is missing: ${NEXUS_JOLT_LICENSE}")
+endif()
+install(FILES "${NEXUS_JOLT_LICENSE}"
+    DESTINATION "Editors/${PROJECT_VERSION}/Licenses/Physics"
+    RENAME "Jolt-MIT.txt"
     COMPONENT Editor)
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/managed-package/$<CONFIG>/Managed/"
     DESTINATION "Editors/${PROJECT_VERSION}/Managed"
@@ -2656,6 +2697,7 @@ if(BUILD_TESTING)
 
     add_executable(NexusSceneRestoreTransactionTests
         tests/scene/SceneRestoreTransactionTests.cpp
+        src/editor/SceneRevisionState.cpp
         src/PrimitiveMeshFactory.cpp
         ${NEXUS_CORE_SOURCES}
         ${NEXUS_ASSET_SOURCES}
@@ -2675,7 +2717,7 @@ if(BUILD_TESTING)
     target_link_libraries(
         NexusSceneRestoreTransactionTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+        nlohmann_json::nlohmann_json NexusAssimpImporter NexusPhysics Threads::Threads)
     add_test(NAME NexusSceneRestoreTransactionTests
         COMMAND NexusSceneRestoreTransactionTests)
 
@@ -2877,4 +2919,41 @@ if(BUILD_TESTING)
     target_link_libraries(NexusRemoveComponentCommandTests PRIVATE glm::glm)
     add_test(NAME NexusRemoveComponentCommandTests
         COMMAND NexusRemoveComponentCommandTests)
+
+    add_executable(NexusPhysicsFoundationTests
+        tests/physics/PhysicsFoundationTests.cpp
+        src/scene/GameObjectId.cpp)
+    target_link_libraries(NexusPhysicsFoundationTests PRIVATE NexusPhysics)
+    add_test(NAME NexusPhysicsFoundationTests COMMAND NexusPhysicsFoundationTests)
+    add_executable(NexusPhysicsRuntimeSessionTests
+        tests/physics/PhysicsRuntimeSessionTests.cpp
+        src/scene/GameObjectId.cpp)
+    target_link_libraries(NexusPhysicsRuntimeSessionTests PRIVATE NexusPhysics)
+    add_test(NAME NexusPhysicsRuntimeSessionTests COMMAND NexusPhysicsRuntimeSessionTests)
+    add_executable(NexusPhysicsContactTests
+        tests/physics/PhysicsContactTests.cpp
+        src/scene/GameObjectId.cpp)
+    target_link_libraries(NexusPhysicsContactTests PRIVATE NexusPhysics)
+    add_test(NAME NexusPhysicsContactTests COMMAND NexusPhysicsContactTests)
+    add_executable(NexusPhysicsSceneBridgeTests
+        tests/physics/PhysicsSceneBridgeTests.cpp
+        src/physics/PhysicsSceneBridge.cpp
+        src/physics/PhysicsScriptAccess.cpp
+        src/PrimitiveMeshFactory.cpp
+        ${NEXUS_CORE_SOURCES}
+        ${NEXUS_ASSET_SOURCES}
+        ${NEXUS_SCENE_SOURCES}
+        src/rhi/vulkan/GpuBuffer.cpp
+        src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp
+        src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp
+        src/VulkanMesh.cpp)
+    target_include_directories(NexusPhysicsSceneBridgeTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(NexusPhysicsSceneBridgeTests PRIVATE
+        NexusPhysics Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
+    add_test(NAME NexusPhysicsSceneBridgeTests COMMAND NexusPhysicsSceneBridgeTests)
 endif()

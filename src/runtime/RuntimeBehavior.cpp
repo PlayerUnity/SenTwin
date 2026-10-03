@@ -75,6 +75,35 @@ RuntimeBehaviorResult RuntimeBehaviorLifecycle::update(
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::late_update(
     RuntimeBehaviorContext& context) noexcept { NEXUS_BEHAVIOR_TICK(on_late_update); }
 
+RuntimeBehaviorResult RuntimeBehaviorLifecycle::physics_event(
+    RuntimeBehaviorContext& context,
+    const nexus::physics::PhysicsContactEvent& event) noexcept {
+    if (!context.valid()) return RuntimeBehaviorResult::failed(
+        "physics_event: invalid RuntimeBehaviorContext",
+        RuntimeBehaviorStatus::InvalidContext);
+    if (state_.destroy_called) return RuntimeBehaviorResult::failed(
+        "Behavior is already destroyed", RuntimeBehaviorStatus::Destroyed);
+    if (!state_.enabled) return RuntimeBehaviorResult::no_change();
+    const auto started = ensure_started(context);
+    if (!started.success()) return started;
+    try {
+        using Type = nexus::physics::PhysicsContactEventType;
+        switch (event.type) {
+        case Type::CollisionEnter: return behavior_.on_collision_enter(context, event);
+        case Type::CollisionStay: return behavior_.on_collision_stay(context, event);
+        case Type::CollisionExit: return behavior_.on_collision_exit(context, event);
+        case Type::TriggerEnter: return behavior_.on_trigger_enter(context, event);
+        case Type::TriggerStay: return behavior_.on_trigger_stay(context, event);
+        case Type::TriggerExit: return behavior_.on_trigger_exit(context, event);
+        }
+    } catch (const std::exception& error) {
+        return RuntimeBehaviorResult::failed(error.what());
+    } catch (...) {
+        return RuntimeBehaviorResult::failed("Unknown physics callback exception");
+    }
+    return RuntimeBehaviorResult::failed("Unknown physics event type");
+}
+
 #undef NEXUS_BEHAVIOR_TICK
 
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::destroy(

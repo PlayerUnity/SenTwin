@@ -5,6 +5,7 @@
 
 #include "core/Log.h"
 #include "scene/BehaviorComponent.h"
+#include "scene/ColliderComponent.h"
 #include "scene/Scene.h"
 #include "scene/ScriptComponent.h"
 #include "scene/TransformComponent.h"
@@ -442,6 +443,110 @@ GameObject& add_script(
     return object;
 }
 
+struct PhysicsProbeState {
+    int enter = 0;
+    int stay = 0;
+    int exit = 0;
+    int trigger_enter = 0;
+};
+
+class PhysicsProbeBehavior final : public nexus::runtime::IRuntimeBehavior {
+public:
+    PhysicsProbeBehavior(std::shared_ptr<PhysicsProbeState> state, bool fail)
+        : state_(std::move(state)), fail_(fail) {}
+    nexus::runtime::RuntimeBehaviorResult on_collision_enter(
+        nexus::runtime::RuntimeBehaviorContext&,
+        const nexus::physics::PhysicsContactEvent&) override {
+        ++state_->enter;
+        if (fail_) return nexus::runtime::RuntimeBehaviorResult::failed("probe failed");
+        return {};
+    }
+    nexus::runtime::RuntimeBehaviorResult on_collision_stay(
+        nexus::runtime::RuntimeBehaviorContext&,
+        const nexus::physics::PhysicsContactEvent&) override {
+        ++state_->stay; return {};
+    }
+    nexus::runtime::RuntimeBehaviorResult on_collision_exit(
+        nexus::runtime::RuntimeBehaviorContext&,
+        const nexus::physics::PhysicsContactEvent&) override {
+        ++state_->exit; return {};
+    }
+    nexus::runtime::RuntimeBehaviorResult on_trigger_enter(
+        nexus::runtime::RuntimeBehaviorContext&,
+        const nexus::physics::PhysicsContactEvent&) override {
+        ++state_->trigger_enter; return {};
+    }
+private:
+    std::shared_ptr<PhysicsProbeState> state_;
+    bool fail_ = false;
+};
+
+bool physics_event_dispatch() {
+    using namespace nexus::runtime;
+    using namespace nexus::physics;
+    Scene scene;
+    scene.create_empty_scene();
+    auto failed_probe = std::make_shared<PhysicsProbeState>();
+    auto healthy_probe = std::make_shared<PhysicsProbeState>();
+    RuntimeBehaviorRegistry registry;
+    RuntimeBehaviorDescriptor failing;
+    failing.stable_behavior_type_id = {"behavior.contact-failing"};
+    failing.display_name = "Contact Failing";
+    failing.category = "Tests";
+    failing.factory = [failed_probe](const nexus::scene::BehaviorComponent&) {
+        return std::make_unique<PhysicsProbeBehavior>(failed_probe, true);
+    };
+    RuntimeBehaviorDescriptor healthy;
+    healthy.stable_behavior_type_id = {"behavior.contact-healthy"};
+    healthy.display_name = "Contact Healthy";
+    healthy.category = "Tests";
+    healthy.factory = [healthy_probe](const nexus::scene::BehaviorComponent&) {
+        return std::make_unique<PhysicsProbeBehavior>(healthy_probe, false);
+    };
+    if (!registry.register_behavior(std::move(failing)).success() ||
+        !registry.register_behavior(std::move(healthy)).success()) return false;
+    GameObject& a = add_behavior(scene, "contact-A", "behavior.contact-failing");
+    GameObject& b = add_behavior(scene, "contact-B", "behavior.contact-healthy");
+    a.add_component<BoxColliderComponent>();
+    b.add_component<BoxColliderComponent>();
+    const auto a_id = a.id(), b_id = b.id();
+    const nexus::editor::PlaySessionGeneration play{71};
+    const nexus::editor::RuntimeEpoch epoch{73};
+    scene.begin_play_runtime(epoch.value(), play.value());
+    SceneMutationSink sink(scene);
+    RuntimeBehaviorWorld world;
+    if (!world.initialize(scene, registry,
+        {"contact-project", {"contact-scene"}, play, epoch}, sink).success() ||
+        !world.begin_frame(scene, registry, play, epoch).success()) return false;
+    PhysicsContactEvent event;
+    event.scope = {"contact-project", {"contact-scene"}, play, epoch};
+    event.physics_generation = {5};
+    event.game_object_a = a_id; event.game_object_b = b_id;
+    event.type = PhysicsContactEventType::CollisionEnter;
+    if (!world.dispatch_physics_events(scene, std::span(&event, 1), {5}).success() ||
+        failed_probe->enter != 1 || healthy_probe->enter != 1 ||
+        world.folded_error_count() != 1) return false;
+    event.type = PhysicsContactEventType::CollisionStay;
+    if (!world.dispatch_physics_events(scene, std::span(&event, 1), {5}).success() ||
+        failed_probe->stay != 0 || healthy_probe->stay != 1) return false;
+    event.type = PhysicsContactEventType::CollisionExit;
+    event.physics_generation = {4};
+    if (!world.dispatch_physics_events(scene, std::span(&event, 1), {5}).success() ||
+        healthy_probe->exit != 0) return false;
+    event.physics_generation = {5};
+    event.game_object_b = GameObjectId("deleted");
+    if (!world.dispatch_physics_events(scene, std::span(&event, 1), {5}).success() ||
+        healthy_probe->exit != 0) return false;
+    event.game_object_b = b_id;
+    if (!world.dispatch_physics_events(scene, std::span(&event, 1), {5}).success() ||
+        healthy_probe->exit != 1) return false;
+    event.type = PhysicsContactEventType::TriggerEnter;
+    event.is_trigger = true;
+    if (!world.dispatch_physics_events(scene, std::span(&event, 1), {5}).success() ||
+        healthy_probe->trigger_enter != 1 || failed_probe->trigger_enter != 0)
+        return false;
+    return world.stop(scene).success();
+}
 } // namespace
 
 int main() {
@@ -449,6 +554,8 @@ int main() {
     Log::init(std::filesystem::temp_directory_path() /
         "nexus-runtime-behavior-world-logs", "RuntimeBehaviorWorldTests");
     bool passed = true;
+    passed &= require(physics_event_dispatch(),
+        "Physics events were not isolated, scoped, or delivered to Runtime Behaviors");
     RuntimeFixedStepClock fixed_clock;
     passed &= require(fixed_clock.consume_frame(0.005f) == 0 &&
             fixed_clock.consume_frame(0.005f) == 0 &&
@@ -458,6 +565,15 @@ int main() {
     fixed_clock.reset();
     passed &= require(fixed_clock.accumulator() == 0.0,
         "Runtime fixed-step clock did not reset between Play Sessions");
+    RuntimeFixedStepClock bounded_clock(1.0f / 60.0f, 8);
+    passed &= require(bounded_clock.consume_frame(0.0f) == 0 &&
+            bounded_clock.consume_frame(1.0f / 60.0f) == 1 &&
+            bounded_clock.consume_frame(0.055f) == 3,
+        "Runtime fixed clock zero/one/multiple step counts are incorrect");
+    passed &= require(bounded_clock.consume_frame(0.25f) == 8 &&
+            bounded_clock.take_dropped_seconds() > 0.0 &&
+            bounded_clock.take_dropped_seconds() == 0.0,
+        "Runtime fixed clock failed to bound catch-up or report dropped time");
 
     // initialize() dispatches Awake before the first Runtime tick. Verify that
     // callbacks already receive the provider's fully identified Action layout.

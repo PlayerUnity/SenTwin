@@ -22,12 +22,21 @@ static_assert(offsetof(NexusInputActionStateSnapshot, ActionUuidHash) ==
     offsetof(nexus::input::InputActionStateSnapshot, action_uuid_hash));
 static_assert(offsetof(NexusInputActionStateSnapshot, ValueX) ==
     offsetof(nexus::input::InputActionStateSnapshot, value_x));
+static_assert(sizeof(NexusManagedRigidbodySnapshot) == 56);
+static_assert(sizeof(NexusManagedPhysicsCommand) == 48);
+static_assert(sizeof(NexusManagedRaycastQuery) == 48);
+static_assert(sizeof(NexusManagedRaycastHit) == 80);
+static_assert(sizeof(NexusManagedContactSnapshot) == 120);
+static_assert(offsetof(NexusManagedContactSnapshot, GameObjectA) == 16);
+static_assert(offsetof(NexusManagedContactSnapshot, ColliderA) == 64);
+static_assert(offsetof(NexusManagedRaycastHit, GameObjectId) == 24);
 
 std::mutex managed_log_handler_mutex;
 NativeManagedLogHandler managed_log_handler;
 thread_local RuntimeBehaviorContext* managed_invocation_context = nullptr;
 thread_local std::uint64_t managed_invocation_handle = 0;
 thread_local std::uint32_t managed_invocation_generation = 0;
+NexusUtf8StringView utf8_view(std::string_view value) noexcept;
 
 template <typename T>
 bool valid_header(const T* value) noexcept {
@@ -297,6 +306,159 @@ std::int32_t NEXUS_MANAGED_ABI_CALL read_local_transform_callback(
     }
 }
 
+bool active_physics_target(const NexusNativeHandle* bridge,
+    const NexusNativeHandle* object, NexusManagedBridgeError* error) noexcept {
+    if (!valid_header(bridge) || bridge->Value == 0 ||
+        !valid_header(object) || object->Value == 0 ||
+        managed_invocation_context == nullptr ||
+        managed_invocation_context->runtime_physics == nullptr ||
+        object->Value != managed_invocation_handle ||
+        object->Generation != managed_invocation_generation ||
+        managed_invocation_context->runtime_physics->scope().project_uuid !=
+            managed_invocation_context->project_uuid ||
+        managed_invocation_context->runtime_physics->scope().scene_identity !=
+            managed_invocation_context->scene_identity ||
+        managed_invocation_context->runtime_physics->scope().play_session_generation !=
+            managed_invocation_context->play_session_generation ||
+        managed_invocation_context->runtime_physics->scope().runtime_epoch !=
+            managed_invocation_context->runtime_epoch) {
+        set_error(error, NexusManagedBridgeStatus_InvalidHandle,
+            "Physics Handle is outside an active Script callback");
+        return false;
+    }
+    return true;
+}
+
+std::int32_t NEXUS_MANAGED_ABI_CALL read_rigidbody_callback(
+    const NexusNativeHandle* bridge, const NexusNativeHandle* object,
+    NexusManagedRigidbodySnapshot* output,
+    NexusManagedBridgeError* error) noexcept {
+    try {
+        reset_error(error);
+        if (!active_physics_target(bridge, object, error))
+            return NexusManagedBridgeStatus_InvalidHandle;
+        if (!valid_header(output))
+            return NexusManagedBridgeStatus_InvalidArgument;
+        nexus::physics::PhysicsRigidbodyState state;
+        const auto result = managed_invocation_context->runtime_physics->read_rigidbody(
+            managed_invocation_context->game_object_id, state);
+        if (!result.success()) {
+            set_error(error, NexusManagedBridgeStatus_InvalidHandle, result.diagnostic);
+            return NexusManagedBridgeStatus_InvalidHandle;
+        }
+        output->PhysicsGeneration = state.generation.value;
+        output->ColliderId = state.collider.value;
+        output->Mass = state.mass;
+        output->Flags = (state.use_gravity ? 1u : 0u) |
+            (state.is_kinematic ? 2u : 0u);
+        output->LinearX = state.velocity.linear[0];
+        output->LinearY = state.velocity.linear[1];
+        output->LinearZ = state.velocity.linear[2];
+        output->AngularX = state.velocity.angular[0];
+        output->AngularY = state.velocity.angular[1];
+        output->AngularZ = state.velocity.angular[2];
+        return NexusManagedBridgeStatus_Success;
+    } catch (...) {
+        set_error(error, NexusManagedBridgeStatus_InternalError, "Rigidbody read failed");
+        return NexusManagedBridgeStatus_InternalError;
+    }
+}
+
+std::int32_t NEXUS_MANAGED_ABI_CALL submit_physics_command_callback(
+    const NexusNativeHandle* bridge, const NexusNativeHandle* object,
+    const NexusManagedPhysicsCommand* input,
+    NexusManagedBridgeError* error) noexcept {
+    try {
+        reset_error(error);
+        if (!active_physics_target(bridge, object, error))
+            return NexusManagedBridgeStatus_InvalidHandle;
+        if (!valid_header(input) || input->Kind > 10 || input->ForceMode > 3)
+            return NexusManagedBridgeStatus_InvalidArgument;
+        nexus::physics::PhysicsScriptCommand command;
+        command.game_object_id = managed_invocation_context->game_object_id;
+        command.generation = {input->PhysicsGeneration};
+        command.type = static_cast<nexus::physics::PhysicsScriptCommandType>(input->Kind);
+        command.force_mode = static_cast<nexus::physics::PhysicsForceMode>(input->ForceMode);
+        command.vector[0] = input->X; command.vector[1] = input->Y;
+        command.vector[2] = input->Z; command.vector[3] = input->W;
+        command.scalar = input->Scalar;
+        command.flag = input->Flag != 0;
+        const auto result = managed_invocation_context->runtime_physics->submit(command);
+        if (!result.success()) {
+            set_error(error, NexusManagedBridgeStatus_NativeCallbackFailed, result.diagnostic);
+            return NexusManagedBridgeStatus_NativeCallbackFailed;
+        }
+        return NexusManagedBridgeStatus_Success;
+    } catch (...) {
+        set_error(error, NexusManagedBridgeStatus_InternalError, "Physics command failed");
+        return NexusManagedBridgeStatus_InternalError;
+    }
+}
+
+std::int32_t NEXUS_MANAGED_ABI_CALL physics_raycast_callback(
+    const NexusNativeHandle* bridge, const NexusManagedRaycastQuery* query,
+    NexusManagedRaycastHit* output, NexusManagedBridgeError* error) noexcept {
+    try {
+        reset_error(error);
+        const NexusNativeHandle caller{sizeof(NexusNativeHandle),
+            NEXUS_MANAGED_BRIDGE_ABI_VERSION, managed_invocation_handle,
+            managed_invocation_generation, 0};
+        if (!active_physics_target(bridge, &caller, error) ||
+            !valid_header(query) || !valid_header(output))
+            return NexusManagedBridgeStatus_InvalidHandle;
+        if (query->PhysicsGeneration != 0 && query->PhysicsGeneration !=
+            managed_invocation_context->runtime_physics->generation().value)
+            return NexusManagedBridgeStatus_InvalidHandle;
+        const float origin[3]{query->OriginX, query->OriginY, query->OriginZ};
+        const float direction[3]{query->DirectionX, query->DirectionY, query->DirectionZ};
+        nexus::physics::PhysicsRaycastHit hit;
+        const auto result = managed_invocation_context->runtime_physics->raycast(
+            origin, direction, query->MaxDistance, hit);
+        if (!result.success()) {
+            set_error(error, NexusManagedBridgeStatus_NativeCallbackFailed, result.diagnostic);
+            return NexusManagedBridgeStatus_NativeCallbackFailed;
+        }
+        output->Hit = hit.hit ? 1u : 0u;
+        output->PhysicsGeneration =
+            managed_invocation_context->runtime_physics->generation().value;
+        output->ColliderId = hit.collider_id.value;
+        output->PointX = hit.point[0]; output->PointY = hit.point[1];
+        output->PointZ = hit.point[2];
+        output->NormalX = hit.normal[0]; output->NormalY = hit.normal[1];
+        output->NormalZ = hit.normal[2]; output->Distance = hit.distance;
+        thread_local std::string hit_id;
+        hit_id = hit.game_object_id.value();
+        output->GameObjectId = utf8_view(hit_id);
+        return NexusManagedBridgeStatus_Success;
+    } catch (...) {
+        set_error(error, NexusManagedBridgeStatus_InternalError, "Physics Raycast failed");
+        return NexusManagedBridgeStatus_InternalError;
+    }
+}
+
+std::int32_t NEXUS_MANAGED_ABI_CALL validate_physics_object_callback(
+    const NexusNativeHandle* bridge, const NexusUtf8StringView* id,
+    std::uint64_t generation, std::uint64_t collider_id,
+    NexusManagedBridgeError* error) noexcept {
+    try {
+        reset_error(error);
+        const NexusNativeHandle caller{sizeof(NexusNativeHandle),
+            NEXUS_MANAGED_BRIDGE_ABI_VERSION, managed_invocation_handle,
+            managed_invocation_generation, 0};
+        if (!active_physics_target(bridge, &caller, error) || !valid_header(id) ||
+            generation != managed_invocation_context->runtime_physics->generation().value ||
+            id->Length > 128 || !valid_utf8_bytes(id->Data, id->Length))
+            return NexusManagedBridgeStatus_InvalidHandle;
+        const GameObjectId object{std::string(
+            reinterpret_cast<const char*>(id->Data), id->Length)};
+        return managed_invocation_context->runtime_physics->collider_exists(
+            object, {collider_id})
+            ? NexusManagedBridgeStatus_Success : NexusManagedBridgeStatus_InvalidHandle;
+    } catch (...) {
+        return NexusManagedBridgeStatus_InternalError;
+    }
+}
+
 NativeManagedBridgeResult result_from(
     std::int32_t status,
     const NexusManagedBridgeError& error) {
@@ -421,11 +583,33 @@ public:
                 ? NexusInputActionSnapshotFlag_GameViewFocused : 0u,
             input.move_axis.x,
             input.move_axis.y};
+        NexusManagedContactSnapshot contact_view{};
+        const NexusManagedContactSnapshot* contact = nullptr;
+        if (const auto* event = context.physics_contact) {
+            contact_view.Size = sizeof(contact_view);
+            contact_view.AbiVersion = NEXUS_MANAGED_BRIDGE_ABI_VERSION;
+            contact_view.PhysicsGeneration = event->physics_generation.value;
+            contact_view.GameObjectA = utf8_view(event->game_object_a.value());
+            contact_view.GameObjectB = utf8_view(event->game_object_b.value());
+            contact_view.ColliderA = event->collider_a.value;
+            contact_view.ColliderB = event->collider_b.value;
+            contact_view.PointX = event->contact_point[0];
+            contact_view.PointY = event->contact_point[1];
+            contact_view.PointZ = event->contact_point[2];
+            contact_view.NormalX = event->normal[0];
+            contact_view.NormalY = event->normal[1];
+            contact_view.NormalZ = event->normal[2];
+            contact_view.RelativeX = event->relative_velocity[0];
+            contact_view.RelativeY = event->relative_velocity[1];
+            contact_view.RelativeZ = event->relative_velocity[2];
+            contact_view.IsTrigger = event->is_trigger ? 1u : 0u;
+            contact = &contact_view;
+        }
         const auto status = exports_.Invoke(
             handle.value, handle.generation,
             static_cast<std::uint32_t>(callback),
             context.delta_time, context.fixed_delta_time,
-            input.frame_sequence, &input_view, &error);
+            input.frame_sequence, &input_view, contact, &error);
         if (status == NexusManagedBridgeStatus_Success)
             return RuntimeBehaviorResult::ok();
         auto result = RuntimeBehaviorResult::failed(error_message(error, status));
@@ -540,6 +724,10 @@ NativeManagedBridgeResult NativeManagedBridge::initialize(
     impl_->callbacks.ValidateObject = validate_object_callback;
     impl_->callbacks.SubmitRuntimeMutation = submit_mutation_callback;
     impl_->callbacks.ReadLocalTransform = read_local_transform_callback;
+    impl_->callbacks.ReadRigidbody = read_rigidbody_callback;
+    impl_->callbacks.SubmitPhysicsCommand = submit_physics_command_callback;
+    impl_->callbacks.PhysicsRaycast = physics_raycast_callback;
+    impl_->callbacks.ValidatePhysicsObject = validate_physics_object_callback;
     impl_->exports.Size = sizeof(impl_->exports);
     impl_->exports.AbiVersion = requested_abi_version;
 
@@ -628,6 +816,9 @@ bool native_managed_bridge_layout_is_valid() noexcept {
         offsetof(NexusInputActionSnapshotView, States) == 48 &&
         offsetof(NexusInputActionSnapshotView, StateCount) == 56 &&
         sizeof(NexusInputActionSnapshotView) == 72 &&
+        sizeof(NexusManagedRigidbodySnapshot) == 56 &&
+        sizeof(NexusManagedPhysicsCommand) == 48 &&
+        sizeof(NexusManagedRaycastQuery) == 48 &&
         offsetof(NexusNativeCallbackTable, Size) == 0 &&
         offsetof(NexusNativeCallbackTable, AbiVersion) == 4 &&
         offsetof(NexusManagedExportTable, Size) == 0 &&

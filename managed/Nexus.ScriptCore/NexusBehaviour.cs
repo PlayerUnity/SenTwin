@@ -18,6 +18,7 @@ public abstract class NexusBehaviour
     }
 
     public TransformHandle Transform => GameObject.Transform;
+    public Rigidbody Rigidbody => GameObject.Rigidbody;
 
     public virtual void Awake() { }
     public virtual void OnEnable() { }
@@ -27,6 +28,12 @@ public abstract class NexusBehaviour
     public virtual void LateUpdate() { }
     public virtual void OnDisable() { }
     public virtual void OnDestroy() { }
+    public virtual void OnCollisionEnter(Collision collision) { }
+    public virtual void OnCollisionStay(Collision collision) { }
+    public virtual void OnCollisionExit(Collision collision) { }
+    public virtual void OnTriggerEnter(Collider other) { }
+    public virtual void OnTriggerStay(Collider other) { }
+    public virtual void OnTriggerExit(Collider other) { }
 
     internal IDisposable EnterCallback(
         GameObjectHandle gameObject,

@@ -45,7 +45,8 @@ internal static class Program
     {
         var script = new LifecycleProbe();
         var context = new ScriptExecutionContext(new EntityHandle(7, 3), 0.25f, 0.02f);
-        foreach (var callback in Enum.GetValues<ScriptLifecycleCallback>())
+        foreach (var callback in Enum.GetValues<ScriptLifecycleCallback>()
+                     .Where(value => value <= ScriptLifecycleCallback.Destroy))
         {
             ScriptTypeCatalog.Invoke(script, callback, context);
         }
@@ -73,6 +74,22 @@ internal static class Program
             "Managed input action state layout changed.");
         Require(sizeof(NativeManagedBridge.InputActionSnapshotView) == 72,
             "Managed input action snapshot view layout changed.");
+        Require(sizeof(NativeManagedBridge.ManagedRigidbodySnapshot) == 56,
+            "Managed Rigidbody snapshot layout changed.");
+        Require(sizeof(NativeManagedBridge.ManagedPhysicsCommand) == 48,
+            "Managed Physics command layout changed.");
+        Require(sizeof(NativeManagedBridge.ManagedRaycastQuery) == 48,
+            "Managed Raycast query layout changed.");
+        Require(sizeof(NativeManagedBridge.ManagedRaycastHit) == 80 &&
+                sizeof(NativeManagedBridge.ManagedContactSnapshot) == 120,
+            "Managed Physics event/result layout changed.");
+        Require(Marshal.OffsetOf<NativeManagedBridge.ManagedContactSnapshot>(
+                nameof(NativeManagedBridge.ManagedContactSnapshot.GameObjectA)).ToInt64() == 16 &&
+                Marshal.OffsetOf<NativeManagedBridge.ManagedContactSnapshot>(
+                nameof(NativeManagedBridge.ManagedContactSnapshot.ColliderA)).ToInt64() == 64 &&
+                Marshal.OffsetOf<NativeManagedBridge.ManagedRaycastHit>(
+                nameof(NativeManagedBridge.ManagedRaycastHit.GameObjectId)).ToInt64() == 24,
+            "Managed Physics ABI field offsets changed.");
         Require(Marshal.OffsetOf<NativeManagedBridge.Utf8StringView>(
                 nameof(NativeManagedBridge.Utf8StringView.Data)).ToInt64() == 8,
             "Managed UTF-8 Data offset changed.");
