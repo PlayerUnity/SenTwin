@@ -1,5 +1,0 @@
-E:\Dev\NexusEngine\tests\rhi\GpuUploadQueueShutdownTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuUploadQueueShutdownTests.dir\Debug\GpuUploadQueueShutdownTests.obj
-E:\Dev\NexusEngine\src\rhi\vulkan\GpuUploadQueue.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuUploadQueueShutdownTests.dir\Debug\GpuUploadQueue.obj
-E:\Dev\NexusEngine\src\rhi\vulkan\StagingBufferPool.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuUploadQueueShutdownTests.dir\Debug\StagingBufferPool.obj
-E:\Dev\NexusEngine\src\VulkanBufferUtils.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuUploadQueueShutdownTests.dir\Debug\VulkanBufferUtils.obj
-E:\Dev\NexusEngine\src\core\Log.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusGpuUploadQueueShutdownTests.dir\Debug\Log.obj

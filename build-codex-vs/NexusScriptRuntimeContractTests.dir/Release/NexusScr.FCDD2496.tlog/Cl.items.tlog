@@ -1,9 +1,0 @@
-E:\Dev\NexusEngine\tests\runtime\ScriptRuntimeContractTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\ScriptRuntimeContractTests.obj
-E:\Dev\NexusEngine\src\runtime\ScriptRuntime.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\ScriptRuntime.obj
-E:\Dev\NexusEngine\src\runtime\RuntimeBehavior.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\RuntimeBehavior.obj
-E:\Dev\NexusEngine\src\scene\ScriptComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\ScriptComponent.obj
-E:\Dev\NexusEngine\src\scene\BehaviorComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\BehaviorComponent.obj
-E:\Dev\NexusEngine\src\scene\ComponentProperty.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\ComponentProperty.obj
-E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\GameObjectId.obj
-E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\Transform.obj
-E:\Dev\NexusEngine\src\editor\PlayModeIdentity.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusScriptRuntimeContractTests.dir\Release\PlayModeIdentity.obj

@@ -1,5 +1,7 @@
 # Build directories
 /build/
+/build-codex/
+/build-codex-vs/
 /build-verify*/
 /out/
 /Debug/

@@ -1,6 +1,0 @@
-E:\Dev\NexusEngine\tests\rhi\VulkanDirectionalShadowSystemTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusVulkanDirectionalShadowSystemTests.dir\Debug\VulkanDirectionalShadowSystemTests.obj
-E:\Dev\NexusEngine\src\rhi\vulkan\VulkanDirectionalShadowSystem.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusVulkanDirectionalShadowSystemTests.dir\Debug\VulkanDirectionalShadowSystem.obj
-E:\Dev\NexusEngine\src\rhi\vulkan\VulkanDirectionalShadowDepthPass.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusVulkanDirectionalShadowSystemTests.dir\Debug\VulkanDirectionalShadowDepthPass.obj
-E:\Dev\NexusEngine\src\VulkanBufferUtils.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusVulkanDirectionalShadowSystemTests.dir\Debug\VulkanBufferUtils.obj
-E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusVulkanDirectionalShadowSystemTests.dir\Debug\GameObjectId.obj
-E:\Dev\NexusEngine\src\assets\core\AssetBounds.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusVulkanDirectionalShadowSystemTests.dir\Debug\AssetBounds.obj

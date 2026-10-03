@@ -1,8 +1,0 @@
-E:\Dev\NexusEngine\tests\assets\AssimpMeshImporterTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.dir\Debug\AssimpMeshImporterTests.obj
-E:\Dev\NexusEngine\src\assets\core\AssetBounds.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.dir\Debug\AssetBounds.obj
-E:\Dev\NexusEngine\src\assets\model\MeshVertexStreams.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.dir\Debug\MeshVertexStreams.obj
-E:\Dev\NexusEngine\src\assets\model\ModelMeshAsset.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.dir\Debug\ModelMeshAsset.obj
-E:\Dev\NexusEngine\src\assets\model\ModelAsset.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.dir\Debug\ModelAsset.obj
-E:\Dev\NexusEngine\src\assets\texture\TextureAsset.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.dir\Debug\TextureAsset.obj
-E:\Dev\NexusEngine\src\assets\material\CpuMaterialAsset.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.dir\Debug\CpuMaterialAsset.obj
-E:\Dev\NexusEngine\src\assets\import\ImportTypes.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusAssetImportTests.dir\Debug\ImportTypes.obj

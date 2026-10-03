@@ -1,9 +1,0 @@
-E:\Dev\NexusEngine\tests\hub\HubProjectControllerTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\HubProjectControllerTests.obj
-E:\Dev\NexusEngine\src\hub\HubProjectController.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\HubProjectController.obj
-E:\Dev\NexusEngine\src\hub\HubProjectViewModel.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\HubProjectViewModel.obj
-E:\Dev\NexusEngine\src\hub\ProjectValidationJob.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\ProjectValidationJob.obj
-E:\Dev\NexusEngine\src\core\Log.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\Log.obj
-E:\Dev\NexusEngine\src\core\ProjectLoader.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\ProjectLoader.obj
-E:\Dev\NexusEngine\src\core\ProjectContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\ProjectContext.obj
-E:\Dev\NexusEngine\src\core\RecentProjectsStore.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\RecentProjectsStore.obj
-E:\Dev\NexusEngine\src\core\ProjectDescriptor.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusHubProjectControllerTests.dir\Debug\ProjectDescriptor.obj

@@ -1,8 +1,0 @@
-E:\Dev\NexusEngine\tests\core\ProjectStartupEndToEndTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.dir\Debug\ProjectStartupEndToEndTests.obj
-E:\Dev\NexusEngine\src\core\Log.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.dir\Debug\Log.obj
-E:\Dev\NexusEngine\src\core\EditorCommandLine.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.dir\Debug\EditorCommandLine.obj
-E:\Dev\NexusEngine\src\core\EditorStartupProjectSelector.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.dir\Debug\EditorStartupProjectSelector.obj
-E:\Dev\NexusEngine\src\core\ProjectContext.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.dir\Debug\ProjectContext.obj
-E:\Dev\NexusEngine\src\core\ProjectDescriptor.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.dir\Debug\ProjectDescriptor.obj
-E:\Dev\NexusEngine\src\core\ProjectLoader.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.dir\Debug\ProjectLoader.obj
-E:\Dev\NexusEngine\src\core\RecentProjectsStore.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusProjectStartupEndToEndTests.dir\Debug\RecentProjectsStore.obj

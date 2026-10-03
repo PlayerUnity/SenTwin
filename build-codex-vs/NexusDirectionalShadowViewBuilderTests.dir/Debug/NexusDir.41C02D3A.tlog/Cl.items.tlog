@@ -1,7 +1,0 @@
-E:\Dev\NexusEngine\tests\scene\DirectionalShadowViewBuilderTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowViewBuilderTests.dir\Debug\DirectionalShadowViewBuilderTests.obj
-E:\Dev\NexusEngine\src\scene\DirectionalShadowViewBuilder.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowViewBuilderTests.dir\Debug\DirectionalShadowViewBuilder.obj
-E:\Dev\NexusEngine\src\scene\DirectionalLightComponent.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowViewBuilderTests.dir\Debug\DirectionalLightComponent.obj
-E:\Dev\NexusEngine\src\scene\Frustum.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowViewBuilderTests.dir\Debug\Frustum.obj
-E:\Dev\NexusEngine\src\scene\Transform.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowViewBuilderTests.dir\Debug\Transform.obj
-E:\Dev\NexusEngine\src\scene\GameObjectId.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowViewBuilderTests.dir\Debug\GameObjectId.obj
-E:\Dev\NexusEngine\src\assets\core\AssetBounds.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusDirectionalShadowViewBuilderTests.dir\Debug\AssetBounds.obj

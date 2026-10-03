@@ -1,9 +1,0 @@
-E:\Dev\NexusEngine\src\rhi\vulkan\preview\VulkanModelPreviewPublication.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\VulkanModelPreviewPublication.obj
-E:\Dev\NexusEngine\src\editor\preview\AssetPreviewService.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\AssetPreviewService.obj
-E:\Dev\NexusEngine\src\editor\preview\AssetPreviewRegistry.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\AssetPreviewRegistry.obj
-E:\Dev\NexusEngine\tests\rhi\ModelPreviewValidationTests.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\ModelPreviewValidationTests.obj
-E:\Dev\NexusEngine\src\rhi\vulkan\preview\VulkanAssetPreviewRenderer.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\VulkanAssetPreviewRenderer.obj
-E:\Dev\NexusEngine\src\rhi\vulkan\preview\PreviewRenderTarget.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\PreviewRenderTarget.obj
-E:\Dev\NexusEngine\src\editor\preview\ModelPreviewProvider.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\ModelPreviewProvider.obj
-E:\Dev\NexusEngine\src\assets\core\AssetBounds.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\AssetBounds.obj
-E:\Dev\NexusEngine\src\VulkanBufferUtils.cpp;E:\Dev\NexusEngine\build-codex-vs\NexusModelPreviewValidationTests.dir\Debug\VulkanBufferUtils.obj
