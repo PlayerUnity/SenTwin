@@ -88,7 +88,7 @@ std::unique_ptr<GameObject> GameObject::clone(
 
 Component* GameObject::add_component(
     std::unique_ptr<Component> component) {
-    if (!component || has_component(component->type())) return nullptr;
+    if (!component || !accepts_component_type(component->type())) return nullptr;
     Component* result = component.get();
     components_.push_back(std::move(component));
     return result;

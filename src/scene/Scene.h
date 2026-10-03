@@ -117,6 +117,11 @@ public:
     bool set_runtime_game_object_active(const GameObjectId& id, bool active);
     bool set_runtime_game_object_transform(
         const GameObjectId& id, const Transform& local_transform);
+    bool set_runtime_rigidbody_mass(const GameObjectId& id, float mass);
+    bool set_runtime_rigidbody_gravity(const GameObjectId& id, bool enabled);
+    bool set_runtime_rigidbody_kinematic(const GameObjectId& id, bool enabled);
+    // Render-only override; the authoritative Scene Transform and Physics Pose stay unchanged.
+    bool set_runtime_render_pose(const GameObjectId& id, const glm::mat4& world_matrix);
     bool set_runtime_behavior_enabled(
         const GameObjectId& id, bool enabled);
     void queue_restored_model_runtime(const GameObjectId& root_id);

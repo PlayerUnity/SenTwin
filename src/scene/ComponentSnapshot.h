@@ -5,6 +5,7 @@
 #include "Component.h"
 #include "BehaviorComponent.h"
 #include "ScriptComponent.h"
+#include "RigidbodyComponent.h"
 #include "../assets/AssetHandle.h"
 
 #include <cstddef>
@@ -63,6 +64,42 @@ struct ScriptSnapshot {
     std::vector<SerializedBehaviorProperty> serialized_properties;
     std::uint32_t version = kComponentSnapshotVersion;
 };
+struct ColliderSnapshotCommon {
+    bool enabled = true;
+    glm::vec3 center{0.0f};
+    bool is_trigger = false;
+    std::uint32_t layer = 0;
+    bool contact_enabled = true;
+    float friction = 0.2f;
+    float restitution = 0.0f;
+};
+struct BoxColliderSnapshot {
+    ColliderSnapshotCommon common;
+    glm::vec3 size{1.0f};
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct SphereColliderSnapshot {
+    ColliderSnapshotCommon common;
+    float radius = 0.5f;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct RigidbodySnapshot {
+    RigidbodyMotionType motion_type = RigidbodyMotionType::Dynamic;
+    float mass = 1.0f;
+    bool use_gravity = true;
+    float linear_damping = 0.05f;
+    float angular_damping = 0.05f;
+    glm::vec3 initial_linear_velocity{0.0f};
+    glm::vec3 initial_angular_velocity{0.0f};
+    bool freeze_rotation = false;
+    bool enabled = true;
+    std::uint32_t version = kComponentSnapshotVersion;
+    bool allow_sleep = true;
+    RigidbodyInterpolation interpolation = RigidbodyInterpolation::None;
+    RigidbodyCollisionDetection collision_detection = RigidbodyCollisionDetection::Discrete;
+    float max_linear_velocity = 500.0f;
+    float max_angular_velocity = 47.12389f;
+};
 
 using ComponentSnapshot = std::variant<
     TransformSnapshot,
@@ -71,7 +108,10 @@ using ComponentSnapshot = std::variant<
     CameraSnapshot,
     DirectionalLightSnapshot,
     BehaviorSnapshot,
-    ScriptSnapshot>;
+    ScriptSnapshot,
+    BoxColliderSnapshot,
+    SphereColliderSnapshot,
+    RigidbodySnapshot>;
 
 ComponentType component_type(const ComponentSnapshot& snapshot) noexcept;
 

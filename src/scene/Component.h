@@ -12,7 +12,10 @@ enum class ComponentType : uint16_t {
     DirectionalLight,
     Script,
     Custom,
-    Behavior
+    Behavior,
+    BoxCollider,
+    SphereCollider,
+    Rigidbody
 };
 
 class Component {

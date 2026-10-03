@@ -7,6 +7,8 @@
 #include "ModelComponent.h"
 #include "TransformComponent.h"
 #include "ScriptComponent.h"
+#include "ColliderComponent.h"
+#include "RigidbodyComponent.h"
 
 #include <algorithm>
 #include <cctype>
@@ -73,6 +75,12 @@ Component* add_component_for_snapshot(
         return object.add_component<BehaviorComponent>();
     case ComponentType::Script:
         return object.add_component<ScriptComponent>();
+    case ComponentType::BoxCollider:
+        return object.add_component<BoxColliderComponent>();
+    case ComponentType::SphereCollider:
+        return object.add_component<SphereColliderComponent>();
+    case ComponentType::Rigidbody:
+        return object.add_component<RigidbodyComponent>();
     case ComponentType::Unknown:
     case ComponentType::Custom:
         return nullptr;

@@ -1,4 +1,6 @@
 #include "Scene.h"
+#include "ColliderComponent.h"
+#include "RigidbodyComponent.h"
 
 #include "../editor/ComponentDescriptorRegistry.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
@@ -674,6 +676,30 @@ bool Scene::set_runtime_game_object_active(
     return true;
 }
 
+bool Scene::set_runtime_rigidbody_mass(const GameObjectId& id, float mass) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_) return false;
+    auto* object = game_objects_.find(id);
+    auto* body = object ? object->component<RigidbodyComponent>() : nullptr;
+    return body && body->set_mass(mass);
+}
+
+bool Scene::set_runtime_rigidbody_gravity(const GameObjectId& id, bool enabled) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_) return false;
+    auto* object = game_objects_.find(id);
+    auto* body = object ? object->component<RigidbodyComponent>() : nullptr;
+    if (!body) return false;
+    body->set_use_gravity(enabled);
+    return true;
+}
+
+bool Scene::set_runtime_rigidbody_kinematic(const GameObjectId& id, bool enabled) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_) return false;
+    auto* object = game_objects_.find(id);
+    auto* body = object ? object->component<RigidbodyComponent>() : nullptr;
+    return body && body->set_motion_type(enabled
+        ? RigidbodyMotionType::Kinematic : RigidbodyMotionType::Dynamic);
+}
+
 bool Scene::set_runtime_game_object_transform(
     const GameObjectId& id, const Transform& local_transform) {
     if (!runtime_updates_enabled_ || !runtime_requests_allowed_)
@@ -683,7 +709,122 @@ bool Scene::set_runtime_game_object_transform(
         ? object->component<TransformComponent>() : nullptr;
     if (!transform) return false;
     transform->local_transform() = local_transform;
-    notify_game_object_changed(id);
+    // Runtime physics/behavior changes are derived state. Update the affected
+    // subtree rather than syncing every ModelInstance in the Scene.
+    game_objects_.update_world_transforms();
+    sync_model_instances_in_subtree(id);
+    // A runtime pose only changes this object's subtree. Keep an already
+    // extracted render list and patch those entries in place; topology or
+    // resource changes still take the normal full extraction path.
+    const auto update_cached_subtree = [&](auto&& self,
+                                           const GameObjectId& current_id)
+        -> void {
+        const GameObject* current = game_objects_.find(current_id);
+        if (!current) return;
+        const auto* world = current->component<TransformComponent>();
+        if (!world) return;
+        const glm::mat4& matrix = world->world_transform();
+        if (!render_data_cache_dirty_) {
+            for (SceneMeshRenderData& mesh :
+                 render_data_cache_.mesh_renderers) {
+                if (mesh.game_object_id != current_id) continue;
+                mesh.world_transform = matrix;
+                mesh.world_bounds = mesh.local_bounds.transformed(matrix);
+                break;
+            }
+            if (const auto* model = current->component<ModelComponent>()) {
+                for (ModelRenderProxy& proxy : render_data_cache_.models) {
+                    if (proxy.game_object_id != current_id) continue;
+                    update_model_render_proxy(proxy, *current, *model);
+                    break;
+                }
+            }
+        }
+        if (current_id == game_camera_.game_object_id) {
+            sync_camera_from_game_object();
+            ++camera_generation_;
+            if (!render_data_cache_dirty_) {
+                render_data_cache_.camera.transform.set_from_matrix(matrix);
+                render_data_cache_.camera_generation = camera_generation_;
+            }
+        }
+        if (current_id == directional_light_.game_object_id) {
+            sync_directional_light_from_game_object();
+            ++lighting_generation_;
+            if (!render_data_cache_dirty_) {
+                render_data_cache_.directional_light.transform.set_from_matrix(
+                    matrix);
+                render_data_cache_.lighting_generation = lighting_generation_;
+            }
+        }
+        for (const GameObjectId& child : current->children())
+            self(self, child);
+    };
+    update_cached_subtree(update_cached_subtree, id);
+    ++content_generation_;
+    if (!render_data_cache_dirty_)
+        render_data_cache_.generation = content_generation_;
+    return true;
+}
+
+bool Scene::set_runtime_render_pose(const GameObjectId& id,
+    const glm::mat4& world_matrix) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_) return false;
+    const GameObject* object = game_objects_.find(id);
+    const auto* transform = object ? object->component<TransformComponent>() : nullptr;
+    if (!transform) return false;
+    const glm::mat4& authoritative = transform->world_transform();
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r)
+            if (!std::isfinite(world_matrix[c][r])) return false;
+    const float determinant = glm::determinant(authoritative);
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-7f)
+        return false;
+    // A topology/resource mutation may have invalidated the cache; extract it
+    // once before applying a render-only pose. Subsequent frames patch in place.
+    (void)extract_render_data();
+    const glm::mat4 new_delta = world_matrix * glm::inverse(authoritative);
+    for (SceneMeshRenderData& mesh : render_data_cache_.mesh_renderers) {
+        if (mesh.game_object_id != id) continue;
+        mesh.world_transform = world_matrix;
+        mesh.world_bounds = mesh.local_bounds.transformed(world_matrix);
+        break;
+    }
+    if (render_data_cache_.camera.game_object_id == id) {
+        Transform display;
+        if (display.set_from_matrix(world_matrix))
+            render_data_cache_.camera.transform = display;
+    }
+    if (render_data_cache_.directional_light.game_object_id == id) {
+        Transform display;
+        if (display.set_from_matrix(world_matrix))
+            render_data_cache_.directional_light.transform = display;
+    }
+    for (ModelRenderProxy& proxy : render_data_cache_.models) {
+        if (proxy.game_object_id != id) continue;
+        const ModelInstance* instance = proxy.runtime_instance;
+        if (!instance || instance->nodes().size() != proxy.nodes.size()) break;
+        for (RenderProxyNode& node : proxy.nodes) {
+            if (node.node_index >= instance->nodes().size()) continue;
+            const ModelInstanceNode& source = instance->nodes()[node.node_index];
+            node.transform = new_delta * source.world_transform;
+            node.world_bounds = source.world_bounds.transformed(new_delta);
+            node.hierarchy_world_bounds = source.hierarchy_world_bounds.transformed(new_delta);
+            ++node.world_transform_generation;
+            ++node.bounds_generation;
+        }
+        for (RenderProxyMeshRange& range : proxy.mesh_ranges) {
+            if (!range.gpu_mesh || range.submesh_index != 0 ||
+                range.node_index >= proxy.nodes.size()) continue;
+            const auto& chunks = range.gpu_mesh->chunks();
+            range.chunk_world_bounds.resize(chunks.size());
+            for (std::size_t index = 0; index < chunks.size(); ++index)
+                range.chunk_world_bounds[index] = chunks[index].bounds.transformed(
+                    proxy.nodes[range.node_index].transform);
+        }
+        break;
+    }
+    render_data_cache_.generation = ++content_generation_;
     return true;
 }
 
@@ -899,6 +1040,12 @@ std::unique_ptr<Component> make_default_component(ComponentType type) {
                 {"use_local_space", true}});
     case ComponentType::Script:
         return std::make_unique<nexus::scene::ScriptComponent>();
+    case ComponentType::BoxCollider:
+        return std::make_unique<BoxColliderComponent>();
+    case ComponentType::SphereCollider:
+        return std::make_unique<SphereColliderComponent>();
+    case ComponentType::Rigidbody:
+        return std::make_unique<RigidbodyComponent>();
     default:
         return nullptr;
     }
@@ -2147,6 +2294,48 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"shadow_resolution", light->shadow_resolution()}
                 });
             }
+            if (const auto* collider = object->component<BoxColliderComponent>()) {
+                object_json["components"].push_back({
+                    {"type", "BoxCollider"}, {"enabled", collider->enabled()},
+                    {"center", vec3_to_json(collider->center())},
+                    {"is_trigger", collider->is_trigger()},
+                    {"layer", collider->layer()},
+                    {"contact_enabled", collider->contact_enabled()},
+                    {"friction", collider->friction()},
+                    {"restitution", collider->restitution()},
+                    {"size", vec3_to_json(collider->size())}});
+            }
+            if (const auto* collider = object->component<SphereColliderComponent>()) {
+                object_json["components"].push_back({
+                    {"type", "SphereCollider"}, {"enabled", collider->enabled()},
+                    {"center", vec3_to_json(collider->center())},
+                    {"is_trigger", collider->is_trigger()},
+                    {"layer", collider->layer()},
+                    {"contact_enabled", collider->contact_enabled()},
+                    {"friction", collider->friction()},
+                    {"restitution", collider->restitution()},
+                    {"radius", collider->radius()}});
+            }
+            if (const auto* body = object->component<RigidbodyComponent>()) {
+                object_json["components"].push_back({
+                    {"type", "Rigidbody"},
+                    {"motion_type", body->motion_type() == RigidbodyMotionType::Kinematic
+                        ? "Kinematic" : "Dynamic"},
+                    {"mass", body->mass()}, {"use_gravity", body->use_gravity()},
+                    {"linear_damping", body->linear_damping()},
+                    {"angular_damping", body->angular_damping()},
+                    {"initial_linear_velocity", vec3_to_json(body->initial_linear_velocity())},
+                    {"initial_angular_velocity", vec3_to_json(body->initial_angular_velocity())},
+                    {"freeze_rotation", body->freeze_rotation()},
+                    {"allow_sleep", body->allow_sleep()},
+                    {"interpolation", body->interpolation() == RigidbodyInterpolation::Interpolate
+                        ? "Interpolate" : "None"},
+                    {"collision_detection", body->collision_detection() == RigidbodyCollisionDetection::Continuous
+                        ? "Continuous" : "Discrete"},
+                    {"max_linear_velocity", body->max_linear_velocity()},
+                    {"max_angular_velocity", body->max_angular_velocity()},
+                    {"enabled", body->enabled()}});
+            }
             if (const nexus::scene::BehaviorComponent* behavior =
                     object->component<nexus::scene::BehaviorComponent>()) {
                 nlohmann::json properties = nlohmann::json::array();
@@ -2720,6 +2909,51 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                                 DirectionalLightComponent::kDefaultShadowDistance),
                             component.value("shadow_resolution",
                                 DirectionalLightComponent::kDefaultShadowResolution)};
+                    } else if (type == "BoxCollider" || type == "SphereCollider") {
+                        nexus::scene::ColliderSnapshotCommon common;
+                        common.enabled = component.value("enabled", true);
+                        common.center = json_to_vec3(component.value(
+                            "center", nlohmann::json::array()), glm::vec3(0.0f));
+                        common.is_trigger = component.value("is_trigger", false);
+                        common.layer = component.value("layer", std::uint32_t{0});
+                        common.contact_enabled = component.value("contact_enabled", true);
+                        common.friction = component.value("friction", 0.2f);
+                        common.restitution = component.value("restitution", 0.0f);
+                        if (type == "BoxCollider")
+                            snapshot = nexus::scene::BoxColliderSnapshot{
+                                common, json_to_vec3(component.value(
+                                    "size", nlohmann::json::array()), glm::vec3(1.0f))};
+                        else
+                            snapshot = nexus::scene::SphereColliderSnapshot{
+                                common, component.value("radius", 0.5f)};
+                    } else if (type == "Rigidbody") {
+                        nexus::scene::RigidbodySnapshot value;
+                        const std::string motion = component.value("motion_type", "Dynamic");
+                        if (motion == "Dynamic") value.motion_type = RigidbodyMotionType::Dynamic;
+                        else if (motion == "Kinematic") value.motion_type = RigidbodyMotionType::Kinematic;
+                        else return false;
+                        value.mass = component.value("mass", 1.0f);
+                        value.use_gravity = component.value("use_gravity", true);
+                        value.linear_damping = component.value("linear_damping", 0.05f);
+                        value.angular_damping = component.value("angular_damping", 0.05f);
+                        value.initial_linear_velocity = json_to_vec3(component.value(
+                            "initial_linear_velocity", nlohmann::json::array()), glm::vec3(0.0f));
+                        value.initial_angular_velocity = json_to_vec3(component.value(
+                            "initial_angular_velocity", nlohmann::json::array()), glm::vec3(0.0f));
+                        value.freeze_rotation = component.value("freeze_rotation", false);
+                        value.allow_sleep = component.value("allow_sleep", true);
+                        const std::string interpolation = component.value("interpolation", "None");
+                        if (interpolation == "None") value.interpolation = RigidbodyInterpolation::None;
+                        else if (interpolation == "Interpolate") value.interpolation = RigidbodyInterpolation::Interpolate;
+                        else return false;
+                        const std::string collision = component.value("collision_detection", "Discrete");
+                        if (collision == "Discrete") value.collision_detection = RigidbodyCollisionDetection::Discrete;
+                        else if (collision == "Continuous") value.collision_detection = RigidbodyCollisionDetection::Continuous;
+                        else return false;
+                        value.max_linear_velocity = component.value("max_linear_velocity", 500.0f);
+                        value.max_angular_velocity = component.value("max_angular_velocity", 47.12389f);
+                        value.enabled = component.value("enabled", true);
+                        snapshot = value;
                     } else if (type == "Behavior") {
                         nexus::scene::BehaviorSnapshot value;
                         value.behavior_type_id.value =
@@ -3076,6 +3310,7 @@ void Scene::begin_play_runtime(
 }
 
 void Scene::cancel_play_runtime_enter() noexcept {
+    render_data_cache_dirty_ = true;
     runtime_updates_enabled_ = false;
     play_session_generation_ = 0;
     runtime_requests_allowed_ = true;
@@ -3085,6 +3320,7 @@ void Scene::cancel_play_runtime_enter() noexcept {
 
 void Scene::begin_stop_runtime(
     std::uint64_t invalidated_runtime_epoch) noexcept {
+    render_data_cache_dirty_ = true;
     runtime_epoch_ = invalidated_runtime_epoch;
     runtime_updates_enabled_ = false;
     runtime_requests_allowed_ = false;

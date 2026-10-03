@@ -18,6 +18,9 @@ enum class ComponentStableTypeId : std::uint32_t {
     DirectionalLight = 0x00050001,
     Behavior = 0x00060001,
     Script = 0x00070001,
+    BoxCollider = 0x00080001,
+    SphereCollider = 0x00090001,
+    Rigidbody = 0x000A0001,
 };
 
 struct ComponentDescriptor {

@@ -32,6 +32,9 @@ struct ComponentAssetUuid {
 // integer comparisons.
 enum class ComponentPropertyEnumType : std::uint32_t {
     Invalid = 0,
+    RigidbodyMotion = 1,
+    RigidbodyInterpolation = 2,
+    RigidbodyCollisionDetection = 3,
 };
 
 struct ComponentPropertyEnumValue {

@@ -5,6 +5,7 @@
 #include "../../src/scene/MeshRendererComponent.h"
 #include "../../src/scene/ModelComponent.h"
 #include "../../src/scene/ScriptComponent.h"
+#include "../../src/scene/ColliderComponent.h"
 
 #include <cmath>
 #include <iostream>
@@ -142,6 +143,95 @@ int main() {
         std::numeric_limits<float>::quiet_NaN();
     passed &= require(!validate_component_snapshot(corrupt).success,
         "Corrupt component snapshot was accepted");
+
+    BoxColliderComponent box;
+    passed &= require(box.set_center({1.0f, -2.0f, 3.0f}) &&
+            box.set_size({2.0f, 4.0f, 6.0f}) && box.set_layer(7),
+        "Valid Box Collider values were rejected");
+    auto box_snapshot = capture_component_snapshot(box);
+    auto box_clone = box.clone();
+    auto* cloned_box = dynamic_cast<BoxColliderComponent*>(box_clone.get());
+    passed &= require(box_snapshot && cloned_box &&
+            cloned_box->size() == box.size() &&
+            cloned_box->center() == box.center(),
+        "Box Collider snapshot/clone lost persistent values");
+    BoxColliderComponent restored_box;
+    passed &= require(restore_component_snapshot(restored_box, *box_snapshot).success &&
+            restored_box.size() == glm::vec3(2.0f, 4.0f, 6.0f) &&
+            restored_box.layer() == 7,
+        "Box Collider snapshot failed to restore");
+    SphereColliderComponent sphere;
+    passed &= require(sphere.set_radius(0.75f) &&
+            !sphere.set_radius(0.0f) &&
+            !sphere.set_radius(std::numeric_limits<float>::infinity()),
+        "Sphere Collider accepted invalid radius");
+    auto sphere_snapshot = capture_component_snapshot(sphere);
+    SphereColliderComponent restored_sphere;
+    passed &= require(sphere_snapshot &&
+            restore_component_snapshot(restored_sphere, *sphere_snapshot).success &&
+            restored_sphere.radius() == 0.75f,
+        "Sphere Collider snapshot failed to restore");
+    passed &= require(box.set_friction(0.8f) && box.set_restitution(0.6f) &&
+        !box.set_friction(-0.1f) && !box.set_restitution(1.1f),
+        "Collider friction/restitution validation failed");
+    auto material_snapshot = capture_component_snapshot(box);
+    BoxColliderComponent restored_material;
+    passed &= require(material_snapshot &&
+        restore_component_snapshot(restored_material, *material_snapshot).success &&
+        restored_material.friction() == 0.8f &&
+        restored_material.restitution() == 0.6f,
+        "Collider physical material snapshot lost data");
+    ComponentSnapshot bad_box = BoxColliderSnapshot{};
+    std::get<BoxColliderSnapshot>(bad_box).size.x =
+        std::numeric_limits<float>::quiet_NaN();
+    passed &= require(!validate_component_snapshot(bad_box).success &&
+            !restore_component_snapshot(box, bad_box).success &&
+            box.size() == glm::vec3(2.0f, 4.0f, 6.0f),
+        "Invalid Collider snapshot partially restored");
+    const auto half = box_world_half_extents({2.0f, 4.0f, 6.0f},
+        {-2.0f, 3.0f, -4.0f});
+    const auto scaled_radius = sphere_world_radius(0.75f,
+        {-2.0f, 3.0f, -4.0f});
+    passed &= require(half && *half == glm::vec3(2.0f, 6.0f, 12.0f) &&
+            scaled_radius && *scaled_radius == 3.0f &&
+            !box_world_half_extents({0.0f, 1.0f, 1.0f}, glm::vec3(1.0f)),
+        "Mirrored or non-uniform Collider scale rule is incorrect");
+
+    RigidbodyComponent body;
+    passed &= require(body.set_mass(2.5f) &&
+            body.set_motion_type(RigidbodyMotionType::Kinematic) &&
+            body.set_initial_linear_velocity({1.0f, 2.0f, 3.0f}) &&
+            !body.set_mass(0.0f) &&
+            !body.set_angular_damping(std::numeric_limits<float>::infinity()),
+        "Rigidbody validation rejected valid or accepted invalid values");
+    passed &= require(body.set_interpolation(RigidbodyInterpolation::Interpolate) &&
+        body.set_collision_detection(RigidbodyCollisionDetection::Continuous) &&
+        body.set_max_linear_velocity(12.0f) &&
+        body.set_max_angular_velocity(6.0f) &&
+        !body.set_max_linear_velocity(0.0f),
+        "Rigidbody stability option validation failed");
+    body.set_allow_sleep(false);
+    body.set_runtime_sleeping(true);
+    auto body_snapshot = capture_component_snapshot(body);
+    RigidbodyComponent restored_body;
+    passed &= require(body_snapshot &&
+            restore_component_snapshot(restored_body, *body_snapshot).success &&
+            restored_body.mass() == 2.5f &&
+            restored_body.motion_type() == RigidbodyMotionType::Kinematic &&
+            restored_body.initial_linear_velocity() == glm::vec3(1.0f, 2.0f, 3.0f) &&
+            !restored_body.allow_sleep() && !restored_body.is_sleeping() &&
+            restored_body.interpolation() == RigidbodyInterpolation::Interpolate &&
+            restored_body.collision_detection() == RigidbodyCollisionDetection::Continuous &&
+            restored_body.max_linear_velocity() == 12.0f &&
+            restored_body.max_angular_velocity() == 6.0f,
+        "Rigidbody snapshot did not restore persistent values");
+    auto bad_body = ComponentSnapshot{RigidbodySnapshot{}};
+    std::get<RigidbodySnapshot>(bad_body).mass =
+        std::numeric_limits<float>::quiet_NaN();
+    passed &= require(!validate_component_snapshot(bad_body).success &&
+            !restore_component_snapshot(restored_body, bad_body).success &&
+            restored_body.mass() == 2.5f,
+        "Invalid Rigidbody snapshot partially restored");
 
     const float unchanged_intensity = light.intensity();
     passed &= require(!restore_component_snapshot(light, *camera_snapshot).success &&

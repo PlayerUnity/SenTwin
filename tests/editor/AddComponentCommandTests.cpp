@@ -20,16 +20,24 @@ public:
         if (components.contains(id))
             return nexus::editor::EditorCommandResult::no_change(
                 "component already exists");
-        if (type != ComponentType::Camera && type != ComponentType::Behavior)
+        if (type != ComponentType::Camera && type != ComponentType::Behavior &&
+            type != ComponentType::BoxCollider && type != ComponentType::SphereCollider &&
+            type != ComponentType::Rigidbody)
             return nexus::editor::EditorCommandResult::failed(
                 "unsupported test component",
                 nexus::editor::EditorCommandStatus::InvalidProperty);
         if (type == ComponentType::Camera)
             created = nexus::scene::CameraSnapshot{61.0f, 0.25f, 2048.0f};
-        else
+        else if (type == ComponentType::Behavior)
             created = nexus::scene::BehaviorSnapshot{
                 {"missing.behavior.command"}, true,
                 {{"speed", 3.0f}}, 10};
+        else if (type == ComponentType::BoxCollider)
+            created = nexus::scene::BoxColliderSnapshot{};
+        else if (type == ComponentType::Rigidbody)
+            created = nexus::scene::RigidbodySnapshot{};
+        else
+            created = nexus::scene::SphereColliderSnapshot{};
         components.emplace(id, created);
         return nexus::editor::EditorCommandResult::ok();
     }
@@ -146,6 +154,22 @@ int main() {
                 resolver.components.at(behavior_object)).behavior_type_id.value ==
                 "missing.behavior.command",
         "Behavior Add/Undo/Redo did not preserve its snapshot");
+
+    for (const auto type : {ComponentType::BoxCollider,
+                            ComponentType::SphereCollider, ComponentType::Rigidbody}) {
+        const GameObjectId collider_object = GameObjectId::from_string(
+            type == ComponentType::BoxCollider ? "box-owner" :
+            type == ComponentType::SphereCollider ? "sphere-owner" : "body-owner");
+        resolver.objects.insert(collider_object);
+        passed &= require(stack.execute(command(collider_object, "project", "scene", 1,
+                type), context).success &&
+                nexus::scene::component_type(resolver.components.at(collider_object)) == type &&
+                stack.undo(context).success &&
+                !resolver.components.contains(collider_object) &&
+                stack.redo(context).success &&
+                nexus::scene::component_type(resolver.components.at(collider_object)) == type,
+            "Collider Add/Undo/Redo did not retain its component type");
+    }
 
     const auto history_before_duplicate = stack.statistics().undo_count;
     auto duplicate = stack.execute(command(object), context);

@@ -12,7 +12,7 @@ namespace nexus::scene {
 
 namespace {
 
-constexpr std::array<ComponentType, 7> persistent_component_types{
+constexpr std::array<ComponentType, 10> persistent_component_types{
     ComponentType::Transform,
     ComponentType::MeshRenderer,
     ComponentType::Model,
@@ -20,6 +20,9 @@ constexpr std::array<ComponentType, 7> persistent_component_types{
     ComponentType::DirectionalLight,
     ComponentType::Behavior,
     ComponentType::Script,
+    ComponentType::BoxCollider,
+    ComponentType::SphereCollider,
+    ComponentType::Rigidbody,
 };
 
 SceneAuthoringSnapshotResult failed(
@@ -126,6 +129,10 @@ SceneAuthoringSnapshotResult validate_authoring_snapshot(
                 "GameObject is missing its required Transform snapshot: " +
                     object.id.value());
         }
+        if (component_types.contains(ComponentType::BoxCollider) &&
+            component_types.contains(ComponentType::SphereCollider))
+            return failed(SceneAuthoringSnapshotStatus::InvalidComponent,
+                "GameObject cannot contain Box and Sphere Colliders together");
     }
 
     std::unordered_map<GameObjectId, std::vector<std::size_t>> sibling_indices;

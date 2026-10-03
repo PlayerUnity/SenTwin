@@ -7,6 +7,8 @@
 #include "core/Log.h"
 #include "scene/ModelComponent.h"
 #include "scene/TransformComponent.h"
+#include "editor/SceneRevisionState.h"
+#include "physics/PhysicsRuntimeSession.h"
 
 #include <iostream>
 #include <filesystem>
@@ -180,6 +182,8 @@ int main() {
     GameObject& rotating_cube = primitive_scene.create_primitive_object(
         PrimitiveMeshType::Cube);
     const GameObjectId rotating_id = rotating_cube.id();
+    const glm::vec3 rotating_authoring_position =
+        rotating_cube.component<TransformComponent>()->local_transform().position;
     rotating_cube.add_component<BehaviorComponent>(
         BehaviorTypeId{"nexus.builtin.rotator"});
     SceneAuthoringSnapshot primitive_snapshot;
@@ -192,6 +196,37 @@ int main() {
             primitive_identities.begin_play_session().success(),
         "Could not enter primitive Play identity");
     primitive_scene.begin_play_runtime(7, 9);
+    // Until formal Collider components exist, a test descriptor exercises the
+    // runtime-only pose path without creating a Scene command or revision.
+    nexus::editor::SceneRevisionState primitive_revision;
+    primitive_revision.initialize_clean();
+    nexus::physics::PhysicsRuntimeSession primitive_physics({
+        "test-project", {"primitive-scene"}, PlaySessionGeneration(9), RuntimeEpoch(7)});
+    passed &= require(primitive_physics.initialize().success(),
+        "Primitive test PhysicsWorld could not enter Play");
+    nexus::physics::PhysicsBodyDescriptor primitive_body;
+    primitive_body.motion = nexus::physics::PhysicsMotionType::Dynamic;
+    primitive_body.pose.position[1] = 3.0f;
+    const auto primitive_handle = primitive_physics.world().create_body(
+        {rotating_id, {1}}, primitive_body);
+    passed &= require(primitive_handle.result.success() &&
+            primitive_physics.fixed_step(primitive_physics.scope(),
+                primitive_physics.generation(), 1.0f / 60.0f).success(),
+        "Runtime test Body failed to advance a fixed physics step");
+    nexus::physics::PhysicsPose primitive_pose;
+    passed &= require(primitive_physics.world().get_body_pose(
+            primitive_handle.handle, primitive_pose).success(),
+        "Runtime test Body pose could not be read");
+    Transform runtime_physics_transform = rotating_cube.component<TransformComponent>()->
+        local_transform();
+    runtime_physics_transform.position = {primitive_pose.position[0],
+        primitive_pose.position[1], primitive_pose.position[2]};
+    passed &= require(primitive_scene.set_runtime_game_object_transform(
+            rotating_id, runtime_physics_transform) &&
+            !primitive_revision.is_modified() &&
+            primitive_revision.current_state_id() == primitive_revision.saved_state_id(),
+        "Runtime physics pose dirtied the Authoring Scene revision");
+    (void)primitive_physics.shutdown();
     rotating_cube.component<TransformComponent>()->local_transform().
         set_euler_degrees(glm::vec3(0.0f, 90.0f, 0.0f));
     passed &= require(primitive_identities.begin_exit_play().success(),
@@ -218,6 +253,10 @@ int main() {
             restored_mesh->mesh_ready && restored_mesh->active &&
             restored_mesh->world_bounds.valid(),
         "Stop retained the Behavior object but left its mesh invisible");
+    passed &= require(!primitive_revision.is_modified() &&
+            restored_object->component<TransformComponent>()->
+                local_transform().position == rotating_authoring_position,
+        "Stop did not restore Authoring Transform after runtime Physics pose");
 
     // A real Scene commonly groups many rendered Behaviors under empty roots.
     Scene grouped_scene;

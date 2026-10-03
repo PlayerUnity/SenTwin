@@ -140,6 +140,46 @@ int main() {
             !resolver.components.contains(behavior_object),
         "Behavior Remove/Undo/Redo did not preserve its snapshot");
 
+    const GameObjectId body_object = GameObjectId::from_string("body-owner");
+    resolver.objects.insert(body_object);
+    resolver.components.emplace(body_object, RigidbodySnapshot{
+        RigidbodyMotionType::Kinematic, 3.0f});
+    passed &= require(stack.execute(command(body_object, ComponentType::Rigidbody),
+            context).success && !resolver.components.contains(body_object) &&
+            stack.undo(context).success &&
+            std::get<RigidbodySnapshot>(resolver.components.at(body_object)).mass == 3.0f &&
+            stack.redo(context).success &&
+            !resolver.components.contains(body_object),
+        "Rigidbody Remove/Undo/Redo lost its snapshot");
+
+    for (const auto type : {ComponentType::BoxCollider,
+                            ComponentType::SphereCollider}) {
+        const GameObjectId collider_object = GameObjectId::from_string(
+            type == ComponentType::BoxCollider ? "box-owner" : "sphere-owner");
+        resolver.objects.insert(collider_object);
+        if (type == ComponentType::BoxCollider)
+            resolver.components.emplace(collider_object,
+                BoxColliderSnapshot{{false, {1.0f, 2.0f, 3.0f}, true, 4, false},
+                    {2.0f, 3.0f, 4.0f}});
+        else
+            resolver.components.emplace(collider_object,
+                SphereColliderSnapshot{{false, {1.0f, 2.0f, 3.0f}, true, 4, false},
+                    0.75f});
+        passed &= require(stack.execute(command(collider_object, type), context).success &&
+                !resolver.components.contains(collider_object) &&
+                stack.undo(context).success &&
+                resolver.components.contains(collider_object) &&
+                component_type(resolver.components.at(collider_object)) == type &&
+                (type == ComponentType::BoxCollider
+                    ? std::get<BoxColliderSnapshot>(resolver.components.at(collider_object)).size ==
+                        glm::vec3(2.0f, 3.0f, 4.0f)
+                    : std::get<SphereColliderSnapshot>(resolver.components.at(collider_object)).radius ==
+                        0.75f) &&
+                stack.redo(context).success &&
+                !resolver.components.contains(collider_object),
+            "Collider Remove/Undo/Redo did not restore its snapshot");
+    }
+
     const GameObjectId missing_component =
         GameObjectId::from_string("missing-component-owner");
     resolver.objects.insert(missing_component);

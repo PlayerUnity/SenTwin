@@ -6,6 +6,7 @@
 #include "../../src/scene/MeshRendererComponent.h"
 #include "../../src/scene/ModelComponent.h"
 #include "../../src/scene/Scene.h"
+#include "../../src/scene/ColliderComponent.h"
 #include "../../src/scene/ScriptComponent.h"
 #include "../../src/core/Log.h"
 #include "../../src/editor/ComponentPropertyCommand.h"
@@ -753,6 +754,80 @@ int main() {
         shadow_stack.redo(context).success &&
         light_object.component<DirectionalLightComponent>()->shadow_strength() == 0.35f,
         "Directional shadow property Undo/Redo did not use Registry writes");
+
+    GameObject& collider_owner = scene.create_game_object("Physics Property Owner");
+    collider_owner.add_component<TransformComponent>();
+    passed &= require(scene.add_component(collider_owner.id(),
+            ComponentType::BoxCollider).success(),
+        "Box Collider could not be added for property Undo/Redo");
+    EditorCommandStack collider_stack;
+    collider_stack.set_scope("project", "scene");
+    passed &= require(collider_stack.execute(
+            std::make_unique<ComponentPropertyCommand>(
+                "project", "scene", scene.lifetime_generation(),
+                collider_owner.id(), ComponentType::BoxCollider,
+                ComponentPropertyId::BoxColliderSize,
+                ComponentPropertyValue{glm::vec3(1.0f)},
+                ComponentPropertyValue{glm::vec3(2.0f, 3.0f, 4.0f)},
+                "box-size", command_time), context).success &&
+            collider_owner.component<BoxColliderComponent>()->size() ==
+                glm::vec3(2.0f, 3.0f, 4.0f) &&
+            collider_stack.undo(context).success &&
+            collider_owner.component<BoxColliderComponent>()->size() ==
+                glm::vec3(1.0f) && collider_stack.redo(context).success &&
+            collider_owner.component<BoxColliderComponent>()->size() ==
+                glm::vec3(2.0f, 3.0f, 4.0f),
+        "Collider size property did not execute/undo/redo through Registry");
+    passed &= require(!validate_property_value(scene, collider_owner.id(),
+            ComponentType::BoxCollider, ComponentPropertyId::BoxColliderSize,
+            ComponentPropertyValue{glm::vec3(0.0f)}).success &&
+            !validate_property_value(scene, collider_owner.id(),
+            ComponentType::BoxCollider, ComponentPropertyId::BoxColliderFriction,
+            ComponentPropertyValue{1.1f}).success &&
+            !validate_property_value(scene, collider_owner.id(),
+            ComponentType::BoxCollider, ComponentPropertyId::BoxColliderLayer,
+            ComponentPropertyValue{std::uint32_t{32}}).success,
+        "Collider Registry accepted zero size or out-of-range Layer");
+
+    passed &= require(scene.add_component(collider_owner.id(),
+            ComponentType::Rigidbody).success(),
+        "Rigidbody could not be added for property Undo/Redo");
+    EditorCommandStack rigidbody_stack;
+    rigidbody_stack.set_scope("project", "scene");
+    passed &= require(rigidbody_stack.execute(
+            std::make_unique<ComponentPropertyCommand>(
+                "project", "scene", scene.lifetime_generation(),
+                collider_owner.id(), ComponentType::Rigidbody,
+                ComponentPropertyId::RigidbodyMass,
+                ComponentPropertyValue{1.0f}, ComponentPropertyValue{5.0f},
+                "rigidbody-mass", command_time), context).success &&
+            collider_owner.component<RigidbodyComponent>()->mass() == 5.0f &&
+            rigidbody_stack.undo(context).success &&
+            collider_owner.component<RigidbodyComponent>()->mass() == 1.0f &&
+            rigidbody_stack.redo(context).success &&
+            collider_owner.component<RigidbodyComponent>()->mass() == 5.0f,
+        "Rigidbody Mass Undo/Redo did not use Registry");
+    passed &= require(!validate_property_value(scene, collider_owner.id(),
+            ComponentType::Rigidbody, ComponentPropertyId::RigidbodyMass,
+            ComponentPropertyValue{0.0f}).success &&
+            !validate_property_value(scene, collider_owner.id(),
+            ComponentType::Rigidbody, ComponentPropertyId::RigidbodyMotionType,
+            ComponentPropertyValue{ComponentPropertyEnumValue{
+                ComponentPropertyEnumType::RigidbodyMotion, 3}}).success,
+        "Invalid Rigidbody Mass or Motion Type was accepted");
+    passed &= require(!validate_property_value(scene, collider_owner.id(),
+            ComponentType::Rigidbody, ComponentPropertyId::RigidbodyMaxLinearVelocity,
+            ComponentPropertyValue{0.0f}).success &&
+        !validate_property_value(scene, collider_owner.id(),
+            ComponentType::Rigidbody, ComponentPropertyId::RigidbodyIsSleeping,
+            ComponentPropertyValue{true}).success &&
+        write_property(scene, collider_owner.id(), ComponentType::Rigidbody,
+            ComponentPropertyId::RigidbodyCollisionDetection,
+            ComponentPropertyValue{ComponentPropertyEnumValue{
+                ComponentPropertyEnumType::RigidbodyCollisionDetection, 1}}).success &&
+        collider_owner.component<RigidbodyComponent>()->collision_detection() ==
+            RigidbodyCollisionDetection::Continuous,
+        "Rigidbody stability properties or read-only sleeping state are invalid");
 
     passed &= require(
         stack.execute(std::make_unique<ComponentPropertyCommand>(

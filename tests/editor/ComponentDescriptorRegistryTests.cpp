@@ -27,8 +27,30 @@ int main() {
     static_assert(static_cast<std::uint32_t>(
         ComponentStableTypeId::Camera) == 0x00040001);
 
-    passed &= require(component_descriptors().size() == 7,
-        "Registry must contain the registered component set including Script");
+    passed &= require(component_descriptors().size() == 10,
+        "Registry must contain the registered component set including Physics");
+    constexpr std::array transform_only{ComponentType::Transform};
+    constexpr std::array transform_body{ComponentType::Transform,
+        ComponentType::Rigidbody};
+    passed &= require(can_add_component(transform_only,
+            ComponentType::Rigidbody).allowed() &&
+            can_add_component(transform_body,
+                ComponentType::Rigidbody).code == ComponentConstraintCode::AlreadyPresent &&
+            can_remove_component(transform_body, ComponentType::Rigidbody).allowed() &&
+            find_component_descriptor(ComponentType::Rigidbody)->stable_type_id ==
+                ComponentStableTypeId::Rigidbody,
+        "Rigidbody descriptor or duplicate rules failed");
+    constexpr std::array transform_box{
+        ComponentType::Transform, ComponentType::BoxCollider};
+    constexpr std::array transform_sphere{
+        ComponentType::Transform, ComponentType::SphereCollider};
+    passed &= require(can_add_component(transform_box,
+            ComponentType::SphereCollider).code == ComponentConstraintCode::Conflict &&
+            can_add_component(transform_sphere,
+            ComponentType::BoxCollider).code == ComponentConstraintCode::Conflict &&
+            can_add_component(transform_box,
+            ComponentType::BoxCollider).code == ComponentConstraintCode::AlreadyPresent,
+        "Collider duplicate or mutual-exclusion rule failed");
     const ComponentDescriptor* camera =
         find_component_descriptor(ComponentType::Camera);
     passed &= require(camera && camera->display_name == "Camera" &&

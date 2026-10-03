@@ -17,6 +17,7 @@
 #include "scene/MeshRendererComponent.h"
 #include "scene/ModelComponent.h"
 #include "scene/TransformComponent.h"
+#include "scene/ColliderComponent.h"
 #include "editor/InstantiatePrefabCommand.h"
 #include "editor/PrefabInstanceCommand.h"
 #include "scene/PrefabOverrideService.h"
@@ -102,6 +103,9 @@ int main() {
     GameObject& builder_child = builder_scene.create_game_object("子对象");
     builder_child.add_component<TransformComponent>();
     builder_child.add_component<ModelComponent>(AssetHandle{"model-prefab-test"}, nullptr);
+    auto* builder_collider = builder_child.add_component<BoxColliderComponent>();
+    passed &= require(builder_collider && builder_collider->set_size({2.0f, 3.0f, 4.0f}),
+        "Prefab builder could not configure Box Collider");
     passed &= require(builder_scene.set_game_object_parent_at(
         builder_child.id(), builder_root.id(), 0),
         "Prefab builder test hierarchy setup failed");
@@ -121,6 +125,8 @@ int main() {
             "material-prefab-test" &&
         std::get<ModelSnapshot>(built.data->nodes[1].components[1]).model_ref.uuid ==
             "model-prefab-test" &&
+        std::get<BoxColliderSnapshot>(built.data->nodes[1].components[2]).size ==
+            glm::vec3(2.0f, 3.0f, 4.0f) &&
         built.game_object_to_prefab_node.at(builder_root.id()).value != builder_root.id().value(),
         "PrefabDataBuilder lost hierarchy, components, UUIDs, UTF-8 name or local identity");
     passed &= require(built.success() && validate_prefab_data(*built.data).success(),
@@ -165,7 +171,13 @@ int main() {
         BehaviorSnapshot{BehaviorTypeId{"nexus.builtin.rotator"}, true,
             {{"target", GameObjectId{}},
              {"asset", BehaviorAssetUuid{"missing-texture-uuid"}}}},
-        ScriptSnapshot{"missing-script-uuid", "Example", true, {}}};
+        ScriptSnapshot{"missing-script-uuid", "Example", true, {}},
+        SphereColliderSnapshot{{true, {0.0f, 0.0f, 0.0f}, false, 2, true,
+            0.65f, 0.35f}, 0.75f},
+        RigidbodySnapshot{RigidbodyMotionType::Dynamic, 4.0f, true,
+            0.05f, 0.05f, {}, {}, false, true, kComponentSnapshotVersion,
+            false, RigidbodyInterpolation::Interpolate,
+            RigidbodyCollisionDetection::Continuous, 20.0f, 8.0f}};
     PrefabNodeData child;
     child.id = {"wheel"};
     child.parent_id = {"root"};
@@ -454,6 +466,14 @@ int main() {
         loaded.nodes[1].parent_id.value == "root" &&
         std::get<ModelSnapshot>(loaded.nodes[0].components[4]).model_ref.uuid ==
             "missing-model-uuid" &&
+        std::get<SphereColliderSnapshot>(loaded.nodes[0].components[7]).radius ==
+            0.75f &&
+        std::get<SphereColliderSnapshot>(loaded.nodes[0].components[7]).common.friction ==
+            0.65f &&
+        std::get<RigidbodySnapshot>(loaded.nodes[0].components[8]).mass == 4.0f &&
+        std::get<RigidbodySnapshot>(loaded.nodes[0].components[8]).collision_detection ==
+            RigidbodyCollisionDetection::Continuous &&
+        std::get<RigidbodySnapshot>(loaded.nodes[0].components[8]).max_linear_velocity == 20.0f &&
         std::get<MeshRendererSnapshot>(loaded.nodes[0].components[1]).material_ref.uuid ==
             "missing-material-uuid", "Prefab data or missing UUID lost in roundtrip");
     const auto before_registry = assets::scan_asset_registry(root_path);
@@ -507,8 +527,12 @@ int main() {
     }
     auto model_prepared = PrefabInstantiationService::prepare(prefab, {}, 0, std::nullopt, &error);
     passed &= require(model_prepared && std::get<ModelSnapshot>(
-        model_prepared->snapshot.root.components[4]).model_ref.uuid == "missing-model-uuid",
-        "Prefab service did not preserve Model UUID");
+        model_prepared->snapshot.root.components[4]).model_ref.uuid == "missing-model-uuid" &&
+        std::get<SphereColliderSnapshot>(
+            model_prepared->snapshot.root.components[7]).radius == 0.75f &&
+        std::get<RigidbodySnapshot>(
+            model_prepared->snapshot.root.components[8]).mass == 4.0f,
+        "Prefab service did not preserve Model UUID or Sphere Collider");
     auto instance_prefab = prefab;
     instance_prefab.nodes[0].components = {TransformSnapshot{}, CameraSnapshot{}};
     instance_prefab.object_references.clear();

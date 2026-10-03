@@ -56,7 +56,7 @@ public:
     template <std::derived_from<Component> T, typename... Args>
     T* add_component(Args&&... args) {
         auto candidate = std::make_unique<T>(std::forward<Args>(args)...);
-        if (has_component(candidate->type())) return nullptr;
+        if (!accepts_component_type(candidate->type())) return nullptr;
         T* result = candidate.get();
         components_.push_back(std::move(candidate));
         return result;
@@ -84,6 +84,14 @@ public:
     }
 
 private:
+    bool accepts_component_type(ComponentType type) const {
+        if (has_component(type)) return false;
+        if (type == ComponentType::BoxCollider)
+            return !has_component(ComponentType::SphereCollider);
+        if (type == ComponentType::SphereCollider)
+            return !has_component(ComponentType::BoxCollider);
+        return true;
+    }
     GameObjectId id_;
     std::string name_;
     bool active_ = true;

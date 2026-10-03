@@ -9,6 +9,8 @@
 #include "ScriptComponent.h"
 #include "Scene.h"
 #include "TransformComponent.h"
+#include "ColliderComponent.h"
+#include "RigidbodyComponent.h"
 
 #include <algorithm>
 #include <type_traits>
@@ -52,6 +54,19 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
         node.components.emplace_back(ScriptSnapshot{
             value->script_asset_uuid(), value->script_type_id(), value->enabled(),
             value->serialized_properties()});
+    if (const auto* value = object.component<BoxColliderComponent>())
+        node.components.emplace_back(BoxColliderSnapshot{{value->enabled(),
+            value->center(), value->is_trigger(), value->layer(),
+            value->contact_enabled()}, value->size()});
+    if (const auto* value = object.component<SphereColliderComponent>())
+        node.components.emplace_back(SphereColliderSnapshot{{value->enabled(),
+            value->center(), value->is_trigger(), value->layer(),
+            value->contact_enabled()}, value->radius()});
+    if (const auto* value = object.component<RigidbodyComponent>())
+        node.components.emplace_back(RigidbodySnapshot{value->motion_type(),
+            value->mass(), value->use_gravity(), value->linear_damping(),
+            value->angular_damping(), value->initial_linear_velocity(),
+            value->initial_angular_velocity(), value->freeze_rotation(), value->enabled()});
     if (node.components.size() != object.component_count()) {
         if (error) *error = "GameObject contains an unsupported component type";
         return std::nullopt;
@@ -115,6 +130,19 @@ SnapshotResult restore_node(
             else if constexpr (std::is_same_v<T, ScriptSnapshot>)
                 object.add_component<ScriptComponent>(value.script_asset_uuid,
                     value.script_type_id, value.enabled, value.serialized_properties);
+            else if constexpr (std::is_same_v<T, BoxColliderSnapshot>) {
+                auto* collider = object.add_component<BoxColliderComponent>();
+                if (collider)
+                    (void)restore_component_snapshot(*collider, component);
+            } else if constexpr (std::is_same_v<T, SphereColliderSnapshot>) {
+                auto* collider = object.add_component<SphereColliderComponent>();
+                if (collider)
+                    (void)restore_component_snapshot(*collider, component);
+            } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
+                auto* body = object.add_component<RigidbodyComponent>();
+                if (body)
+                    (void)restore_component_snapshot(*body, component);
+            }
         }, component);
     }
     if (parent_id.valid() &&

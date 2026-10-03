@@ -40,6 +40,9 @@ SnapshotResult validate_node(
         if (!component_validation.success)
             return SnapshotResult::failed(component_validation.error);
     }
+    if (component_types.contains(ComponentSnapshot{BoxColliderSnapshot{}}.index()) &&
+        component_types.contains(ComponentSnapshot{SphereColliderSnapshot{}}.index()))
+        return SnapshotResult::failed("Snapshot contains conflicting Collider shapes");
     for (const auto& child : node.children) {
         auto result = validate_node(child, node.id, ids);
         if (!result.success) return result;
@@ -146,6 +149,39 @@ bool same_component(
                 }
             }
             return true;
+        } else if constexpr (std::is_same_v<T, BoxColliderSnapshot>) {
+            return left_value.common.enabled == right_value->common.enabled &&
+                left_value.common.center == right_value->common.center &&
+                left_value.common.is_trigger == right_value->common.is_trigger &&
+                left_value.common.layer == right_value->common.layer &&
+                left_value.common.contact_enabled == right_value->common.contact_enabled &&
+                left_value.common.friction == right_value->common.friction &&
+                left_value.common.restitution == right_value->common.restitution &&
+                left_value.size == right_value->size;
+        } else if constexpr (std::is_same_v<T, SphereColliderSnapshot>) {
+            return left_value.common.enabled == right_value->common.enabled &&
+                left_value.common.center == right_value->common.center &&
+                left_value.common.is_trigger == right_value->common.is_trigger &&
+                left_value.common.layer == right_value->common.layer &&
+                left_value.common.contact_enabled == right_value->common.contact_enabled &&
+                left_value.common.friction == right_value->common.friction &&
+                left_value.common.restitution == right_value->common.restitution &&
+                left_value.radius == right_value->radius;
+        } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
+            return left_value.motion_type == right_value->motion_type &&
+                left_value.mass == right_value->mass &&
+                left_value.use_gravity == right_value->use_gravity &&
+                left_value.linear_damping == right_value->linear_damping &&
+                left_value.angular_damping == right_value->angular_damping &&
+                left_value.initial_linear_velocity == right_value->initial_linear_velocity &&
+                left_value.initial_angular_velocity == right_value->initial_angular_velocity &&
+                left_value.freeze_rotation == right_value->freeze_rotation &&
+                left_value.enabled == right_value->enabled &&
+                left_value.allow_sleep == right_value->allow_sleep &&
+                left_value.interpolation == right_value->interpolation &&
+                left_value.collision_detection == right_value->collision_detection &&
+                left_value.max_linear_velocity == right_value->max_linear_velocity &&
+                left_value.max_angular_velocity == right_value->max_angular_velocity;
         } else {
             if (left_value.script_asset_uuid != right_value->script_asset_uuid ||
                 left_value.script_type_id != right_value->script_type_id ||

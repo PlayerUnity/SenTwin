@@ -9,8 +9,12 @@ namespace {
 constexpr std::array<ComponentType, 1> kRequiresTransform{
     ComponentType::Transform};
 constexpr std::array<ComponentType, 0> kNoComponentTypes{};
+constexpr std::array<ComponentType, 1> kConflictsBox{
+    ComponentType::BoxCollider};
+constexpr std::array<ComponentType, 1> kConflictsSphere{
+    ComponentType::SphereCollider};
 
-constexpr std::array<ComponentDescriptor, 7> kDescriptors{{
+constexpr std::array<ComponentDescriptor, 10> kDescriptors{{
     {ComponentType::Transform, ComponentStableTypeId::Transform,
      "Transform", "Core", false, false, false,
      kNoComponentTypes, kNoComponentTypes},
@@ -31,6 +35,15 @@ constexpr std::array<ComponentDescriptor, 7> kDescriptors{{
      kRequiresTransform, kNoComponentTypes},
     {ComponentType::Script, ComponentStableTypeId::Script,
      "C# Script", "Scripting", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::BoxCollider, ComponentStableTypeId::BoxCollider,
+     "Box Collider", "Physics", true, true, false,
+     kRequiresTransform, kConflictsSphere},
+    {ComponentType::SphereCollider, ComponentStableTypeId::SphereCollider,
+     "Sphere Collider", "Physics", true, true, false,
+     kRequiresTransform, kConflictsBox},
+    {ComponentType::Rigidbody, ComponentStableTypeId::Rigidbody,
+     "Rigidbody", "Physics", true, true, false,
      kRequiresTransform, kNoComponentTypes},
 }};
 

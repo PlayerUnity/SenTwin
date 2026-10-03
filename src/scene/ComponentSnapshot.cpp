@@ -7,6 +7,8 @@
 #include "MeshRendererComponent.h"
 #include "ModelComponent.h"
 #include "TransformComponent.h"
+#include "ColliderComponent.h"
+#include "RigidbodyComponent.h"
 
 #include <cmath>
 #include <type_traits>
@@ -62,8 +64,14 @@ ComponentType component_type(const ComponentSnapshot& snapshot) noexcept {
             return ComponentType::DirectionalLight;
         else if constexpr (std::is_same_v<T, BehaviorSnapshot>)
             return ComponentType::Behavior;
-        else
+        else if constexpr (std::is_same_v<T, ScriptSnapshot>)
             return ComponentType::Script;
+        else if constexpr (std::is_same_v<T, BoxColliderSnapshot>)
+            return ComponentType::BoxCollider;
+        else if constexpr (std::is_same_v<T, SphereColliderSnapshot>)
+            return ComponentType::SphereCollider;
+        else
+            return ComponentType::Rigidbody;
     }, snapshot);
 }
 
@@ -111,6 +119,29 @@ std::optional<ComponentSnapshot> capture_component_snapshot(
             return ScriptSnapshot{value->script_asset_uuid(),
                 value->script_type_id(), value->enabled(),
                 value->serialized_properties()};
+        break;
+    case ComponentType::BoxCollider:
+        if (const auto* value = dynamic_cast<const BoxColliderComponent*>(&component))
+            return BoxColliderSnapshot{{value->enabled(), value->center(),
+                value->is_trigger(), value->layer(), value->contact_enabled(),
+                value->friction(), value->restitution()},
+                value->size()};
+        break;
+    case ComponentType::SphereCollider:
+        if (const auto* value = dynamic_cast<const SphereColliderComponent*>(&component))
+            return SphereColliderSnapshot{{value->enabled(), value->center(),
+                value->is_trigger(), value->layer(), value->contact_enabled(),
+                value->friction(), value->restitution()},
+                value->radius()};
+        break;
+    case ComponentType::Rigidbody:
+        if (const auto* value = dynamic_cast<const RigidbodyComponent*>(&component))
+            return RigidbodySnapshot{value->motion_type(), value->mass(),
+                value->use_gravity(), value->linear_damping(), value->angular_damping(),
+                value->initial_linear_velocity(), value->initial_angular_velocity(),
+                value->freeze_rotation(), value->enabled(), kComponentSnapshotVersion,
+                value->allow_sleep(), value->interpolation(), value->collision_detection(),
+                value->max_linear_velocity(), value->max_angular_velocity()};
         break;
     default:
         break;
@@ -164,6 +195,39 @@ ComponentSnapshotResult validate_component_snapshot(
                 !std::isfinite(value.material.metallic))
                 return ComponentSnapshotResult::failed(
                     "Mesh renderer snapshot contains invalid material values");
+        } else if constexpr (std::is_same_v<T, BoxColliderSnapshot> ||
+                             std::is_same_v<T, SphereColliderSnapshot>) {
+            if (!ColliderComponent::finite(value.common.center) ||
+                value.common.layer > ColliderComponent::kMaximumLayer ||
+                !std::isfinite(value.common.friction) ||
+                value.common.friction < 0.0f || value.common.friction > 1.0f ||
+                !std::isfinite(value.common.restitution) ||
+                value.common.restitution < 0.0f || value.common.restitution > 1.0f)
+                return ComponentSnapshotResult::failed(
+                    "Collider snapshot contains invalid common values");
+            if constexpr (std::is_same_v<T, BoxColliderSnapshot>) {
+                if (!ColliderComponent::valid_size(value.size))
+                    return ComponentSnapshotResult::failed(
+                        "Box Collider size must be finite and positive");
+            } else if (!ColliderComponent::valid_radius(value.radius)) {
+                return ComponentSnapshotResult::failed(
+                    "Sphere Collider radius must be finite and positive");
+            }
+        } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
+            if ((value.motion_type != RigidbodyMotionType::Dynamic &&
+                 value.motion_type != RigidbodyMotionType::Kinematic) ||
+                !RigidbodyComponent::valid_mass(value.mass) ||
+                !RigidbodyComponent::valid_damping(value.linear_damping) ||
+                !RigidbodyComponent::valid_damping(value.angular_damping) ||
+                !RigidbodyComponent::finite(value.initial_linear_velocity) ||
+                !RigidbodyComponent::finite(value.initial_angular_velocity) ||
+                (value.interpolation != RigidbodyInterpolation::None &&
+                 value.interpolation != RigidbodyInterpolation::Interpolate) ||
+                (value.collision_detection != RigidbodyCollisionDetection::Discrete &&
+                 value.collision_detection != RigidbodyCollisionDetection::Continuous) ||
+                !RigidbodyComponent::valid_max_velocity(value.max_linear_velocity) ||
+                !RigidbodyComponent::valid_max_velocity(value.max_angular_velocity))
+                return ComponentSnapshotResult::failed("Rigidbody snapshot contains invalid values");
         } else if constexpr (std::is_same_v<T, BehaviorSnapshot> ||
                              std::is_same_v<T, ScriptSnapshot>) {
             std::unordered_set<std::string> ids;
@@ -250,7 +314,7 @@ ComponentSnapshotResult restore_component_snapshot(
             target->serialized_properties() = value.serialized_properties;
             target->set_execution_order(value.execution_order);
             target->reset_runtime_state();
-        } else {
+        } else if constexpr (std::is_same_v<T, ScriptSnapshot>) {
             auto* target = dynamic_cast<ScriptComponent*>(&component);
             if (!target) return ComponentSnapshotResult::failed(
                 "Component type does not match Script snapshot");
@@ -258,6 +322,43 @@ ComponentSnapshotResult restore_component_snapshot(
             target->set_enabled(value.enabled);
             target->serialized_properties() = value.serialized_properties;
             target->set_runtime_state(ScriptRuntimeState::Unloaded);
+        } else if constexpr (std::is_same_v<T, BoxColliderSnapshot> ||
+                             std::is_same_v<T, SphereColliderSnapshot>) {
+            using Target = std::conditional_t<std::is_same_v<T, BoxColliderSnapshot>,
+                BoxColliderComponent, SphereColliderComponent>;
+            auto* target = dynamic_cast<Target*>(&component);
+            if (!target) return ComponentSnapshotResult::failed(
+                "Component type does not match Collider snapshot");
+            target->set_enabled(value.common.enabled);
+            target->set_center(value.common.center);
+            target->set_is_trigger(value.common.is_trigger);
+            target->set_layer(value.common.layer);
+            target->set_contact_enabled(value.common.contact_enabled);
+            target->set_friction(value.common.friction);
+            target->set_restitution(value.common.restitution);
+            if constexpr (std::is_same_v<T, BoxColliderSnapshot>)
+                target->set_size(value.size);
+            else
+                target->set_radius(value.radius);
+        } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
+            auto* target = dynamic_cast<RigidbodyComponent*>(&component);
+            if (!target) return ComponentSnapshotResult::failed(
+                "Component type does not match Rigidbody snapshot");
+            target->set_motion_type(value.motion_type);
+            target->set_mass(value.mass);
+            target->set_use_gravity(value.use_gravity);
+            target->set_linear_damping(value.linear_damping);
+            target->set_angular_damping(value.angular_damping);
+            target->set_initial_linear_velocity(value.initial_linear_velocity);
+            target->set_initial_angular_velocity(value.initial_angular_velocity);
+            target->set_freeze_rotation(value.freeze_rotation);
+            target->set_enabled(value.enabled);
+            target->set_allow_sleep(value.allow_sleep);
+            target->set_interpolation(value.interpolation);
+            target->set_collision_detection(value.collision_detection);
+            target->set_max_linear_velocity(value.max_linear_velocity);
+            target->set_max_angular_velocity(value.max_angular_velocity);
+            target->set_runtime_sleeping(false);
         }
         return ComponentSnapshotResult::ok();
     }, snapshot);

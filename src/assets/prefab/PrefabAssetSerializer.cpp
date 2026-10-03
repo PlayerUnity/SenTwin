@@ -133,6 +133,40 @@ Json component_json(const ComponentSnapshot& snapshot) {
             item["shadow_normal_bias"] = value.shadow_normal_bias;
             item["shadow_distance"] = value.shadow_distance;
             item["shadow_resolution"] = value.shadow_resolution;
+        } else if constexpr (std::is_same_v<T, BoxColliderSnapshot> ||
+                             std::is_same_v<T, SphereColliderSnapshot>) {
+            item["type"] = std::is_same_v<T, BoxColliderSnapshot>
+                ? "BoxCollider" : "SphereCollider";
+            item["enabled"] = value.common.enabled;
+            item["center"] = vec3(value.common.center);
+            item["is_trigger"] = value.common.is_trigger;
+            item["layer"] = value.common.layer;
+            item["contact_enabled"] = value.common.contact_enabled;
+            item["friction"] = value.common.friction;
+            item["restitution"] = value.common.restitution;
+            if constexpr (std::is_same_v<T, BoxColliderSnapshot>)
+                item["size"] = vec3(value.size);
+            else
+                item["radius"] = value.radius;
+        } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
+            item["type"] = "Rigidbody";
+            item["motion_type"] = value.motion_type == RigidbodyMotionType::Kinematic
+                ? "Kinematic" : "Dynamic";
+            item["mass"] = value.mass;
+            item["use_gravity"] = value.use_gravity;
+            item["linear_damping"] = value.linear_damping;
+            item["angular_damping"] = value.angular_damping;
+            item["initial_linear_velocity"] = vec3(value.initial_linear_velocity);
+            item["initial_angular_velocity"] = vec3(value.initial_angular_velocity);
+            item["freeze_rotation"] = value.freeze_rotation;
+            item["allow_sleep"] = value.allow_sleep;
+            item["interpolation"] = value.interpolation == RigidbodyInterpolation::Interpolate
+                ? "Interpolate" : "None";
+            item["collision_detection"] = value.collision_detection == RigidbodyCollisionDetection::Continuous
+                ? "Continuous" : "Discrete";
+            item["max_linear_velocity"] = value.max_linear_velocity;
+            item["max_angular_velocity"] = value.max_angular_velocity;
+            item["enabled"] = value.enabled;
         } else if constexpr (std::is_same_v<T, BehaviorSnapshot>) {
             item["type"] = "Behavior";
             item["behavior_type_id"] = value.behavior_type_id.value;
@@ -203,6 +237,47 @@ ComponentSnapshot read_component(const Json& source) {
         value.shadow_normal_bias = source.at("shadow_normal_bias").get<float>();
         value.shadow_distance = source.at("shadow_distance").get<float>();
         value.shadow_resolution = source.at("shadow_resolution").get<std::uint32_t>();
+        return value;
+    }
+    if (type == "BoxCollider" || type == "SphereCollider") {
+        ColliderSnapshotCommon common;
+        common.enabled = source.at("enabled").get<bool>();
+        common.center = read_vec3(source.at("center"));
+        common.is_trigger = source.at("is_trigger").get<bool>();
+        common.layer = source.at("layer").get<std::uint32_t>();
+        common.contact_enabled = source.at("contact_enabled").get<bool>();
+        common.friction = source.value("friction", 0.2f);
+        common.restitution = source.value("restitution", 0.0f);
+        if (type == "BoxCollider")
+            return BoxColliderSnapshot{common, read_vec3(source.at("size")), version};
+        return SphereColliderSnapshot{common, source.at("radius").get<float>(), version};
+    }
+    if (type == "Rigidbody") {
+        RigidbodySnapshot value;
+        value.version = version;
+        const std::string motion = source.at("motion_type").get<std::string>();
+        if (motion == "Dynamic") value.motion_type = RigidbodyMotionType::Dynamic;
+        else if (motion == "Kinematic") value.motion_type = RigidbodyMotionType::Kinematic;
+        else throw std::runtime_error("Invalid Rigidbody motion_type");
+        value.mass = source.at("mass").get<float>();
+        value.use_gravity = source.at("use_gravity").get<bool>();
+        value.linear_damping = source.at("linear_damping").get<float>();
+        value.angular_damping = source.at("angular_damping").get<float>();
+        value.initial_linear_velocity = read_vec3(source.at("initial_linear_velocity"));
+        value.initial_angular_velocity = read_vec3(source.at("initial_angular_velocity"));
+        value.freeze_rotation = source.at("freeze_rotation").get<bool>();
+        value.allow_sleep = source.value("allow_sleep", true);
+        const std::string interpolation = source.value("interpolation", "None");
+        if (interpolation == "None") value.interpolation = RigidbodyInterpolation::None;
+        else if (interpolation == "Interpolate") value.interpolation = RigidbodyInterpolation::Interpolate;
+        else throw std::runtime_error("Invalid Rigidbody interpolation");
+        const std::string collision = source.value("collision_detection", "Discrete");
+        if (collision == "Discrete") value.collision_detection = RigidbodyCollisionDetection::Discrete;
+        else if (collision == "Continuous") value.collision_detection = RigidbodyCollisionDetection::Continuous;
+        else throw std::runtime_error("Invalid Rigidbody collision_detection");
+        value.max_linear_velocity = source.value("max_linear_velocity", 500.0f);
+        value.max_angular_velocity = source.value("max_angular_velocity", 47.12389f);
+        value.enabled = source.at("enabled").get<bool>();
         return value;
     }
     if (type == "Behavior") {

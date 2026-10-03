@@ -90,6 +90,10 @@ PrefabDataResult validate_prefab_data(const PrefabData& data) {
         if (!has_transform)
             return fail(PrefabDataStatus::InvalidComponent,
                 "Prefab node is missing Transform");
+        if (types.contains(ComponentType::BoxCollider) &&
+            types.contains(ComponentType::SphereCollider))
+            return fail(PrefabDataStatus::InvalidComponent,
+                "Prefab node contains conflicting Collider shapes");
     }
 
     std::unordered_map<std::string, std::vector<std::size_t>> siblings;

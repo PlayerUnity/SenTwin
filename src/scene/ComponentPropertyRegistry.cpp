@@ -7,6 +7,8 @@
 #include "MeshRendererComponent.h"
 #include "ModelComponent.h"
 #include "Scene.h"
+#include "ColliderComponent.h"
+#include "RigidbodyComponent.h"
 
 #include <array>
 #include <cmath>
@@ -14,7 +16,20 @@
 namespace nexus::scene {
 namespace {
 
-const std::array<ComponentPropertyDescriptor, 24> kProperties{{
+constexpr std::array<ComponentPropertyEnumOption, 2> kRigidbodyMotionOptions{{
+    {{ComponentPropertyEnumType::RigidbodyMotion, 0}, "Dynamic"},
+    {{ComponentPropertyEnumType::RigidbodyMotion, 1}, "Kinematic"},
+}};
+constexpr std::array<ComponentPropertyEnumOption, 2> kRigidbodyInterpolationOptions{{
+    {{ComponentPropertyEnumType::RigidbodyInterpolation, 0}, "None"},
+    {{ComponentPropertyEnumType::RigidbodyInterpolation, 1}, "Interpolate"},
+}};
+constexpr std::array<ComponentPropertyEnumOption, 2> kRigidbodyCollisionOptions{{
+    {{ComponentPropertyEnumType::RigidbodyCollisionDetection, 0}, "Discrete"},
+    {{ComponentPropertyEnumType::RigidbodyCollisionDetection, 1}, "Continuous"},
+}};
+
+const std::array<ComponentPropertyDescriptor, 55> kProperties{{
     {ComponentPropertyId::CameraFieldOfViewDegrees, ComponentType::Camera,
      ComponentPropertyValueType::Float, "Field of View", true, true,
      ComponentPropertyValueRange{ComponentPropertyValue{1.0f},
@@ -149,6 +164,116 @@ const std::array<ComponentPropertyDescriptor, 24> kProperties{{
      ComponentPropertyValueRange{ComponentPropertyValue{std::int32_t{0}},
                                  std::nullopt},
      {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BoxColliderEnabled, ComponentType::BoxCollider,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BoxColliderCenter, ComponentType::BoxCollider,
+     ComponentPropertyValueType::Vec3, "Center", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BoxColliderIsTrigger, ComponentType::BoxCollider,
+     ComponentPropertyValueType::Bool, "Is Trigger", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BoxColliderLayer, ComponentType::BoxCollider,
+     ComponentPropertyValueType::UInt32, "Layer", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{std::uint32_t{0}},
+         ComponentPropertyValue{std::uint32_t{31}}}, {},
+     ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BoxColliderContactEnabled, ComponentType::BoxCollider,
+     ComponentPropertyValueType::Bool, "Contact Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BoxColliderSize, ComponentType::BoxCollider,
+     ComponentPropertyValueType::Vec3, "Size", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{glm::vec3(
+         ColliderComponent::kMinimumExtent)}, std::nullopt}, {},
+     ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BoxColliderFriction, ComponentType::BoxCollider,
+     ComponentPropertyValueType::Float, "Friction", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f}, ComponentPropertyValue{1.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::BoxColliderRestitution, ComponentType::BoxCollider,
+     ComponentPropertyValueType::Float, "Bounciness", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f}, ComponentPropertyValue{1.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::SphereColliderEnabled, ComponentType::SphereCollider,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::SphereColliderCenter, ComponentType::SphereCollider,
+     ComponentPropertyValueType::Vec3, "Center", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::SphereColliderIsTrigger, ComponentType::SphereCollider,
+     ComponentPropertyValueType::Bool, "Is Trigger", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::SphereColliderLayer, ComponentType::SphereCollider,
+     ComponentPropertyValueType::UInt32, "Layer", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{std::uint32_t{0}},
+         ComponentPropertyValue{std::uint32_t{31}}}, {},
+     ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::SphereColliderContactEnabled, ComponentType::SphereCollider,
+     ComponentPropertyValueType::Bool, "Contact Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::SphereColliderRadius, ComponentType::SphereCollider,
+     ComponentPropertyValueType::Float, "Radius", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{
+         ColliderComponent::kMinimumExtent}, std::nullopt}, {},
+     ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::SphereColliderFriction, ComponentType::SphereCollider,
+     ComponentPropertyValueType::Float, "Friction", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f}, ComponentPropertyValue{1.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::SphereColliderRestitution, ComponentType::SphereCollider,
+     ComponentPropertyValueType::Float, "Bounciness", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f}, ComponentPropertyValue{1.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyMotionType, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Enum, "Motion Type", true, true,
+     std::nullopt, kRigidbodyMotionOptions, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyMass, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Float, "Mass", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.001f},
+         ComponentPropertyValue{1000000.0f}}, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyUseGravity, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Bool, "Use Gravity", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyLinearDamping, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Float, "Linear Damping", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f},
+         ComponentPropertyValue{1000.0f}}, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyAngularDamping, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Float, "Angular Damping", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f},
+         ComponentPropertyValue{1000.0f}}, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyInitialLinearVelocity, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Vec3, "Initial Linear Velocity", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyInitialAngularVelocity, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Vec3, "Initial Angular Velocity", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyFreezeRotation, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Bool, "Freeze Rotation", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyEnabled, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyAllowSleep, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Bool, "Allow Sleep", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyIsSleeping, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Bool, "Is Sleeping", true, false,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyInterpolation, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Enum, "Interpolation", true, true,
+     std::nullopt, kRigidbodyInterpolationOptions, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyCollisionDetection, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Enum, "Collision Detection", true, true,
+     std::nullopt, kRigidbodyCollisionOptions, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyMaxLinearVelocity, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Float, "Max Linear Velocity", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.001f}, ComponentPropertyValue{100000.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::RigidbodyMaxAngularVelocity, ComponentType::Rigidbody,
+     ComponentPropertyValueType::Float, "Max Angular Velocity", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.001f}, ComponentPropertyValue{100000.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
 }};
 
 const nexus::scene::SerializedBehaviorProperty* behavior_property(
@@ -221,6 +346,13 @@ bool in_range(
             const glm::vec3 maximum = std::get<glm::vec3>(*range.maximum);
             if (glm::any(glm::greaterThan(*vector, maximum))) return false;
         }
+        return true;
+    }
+    if (const auto* integer = std::get_if<std::uint32_t>(&value)) {
+        if (range.minimum && *integer < std::get<std::uint32_t>(*range.minimum))
+            return false;
+        if (range.maximum && *integer > std::get<std::uint32_t>(*range.maximum))
+            return false;
         return true;
     }
     return true;
@@ -373,6 +505,87 @@ ComponentPropertyAccessResult read_property(
         return ComponentPropertyAccessResult::ok(value ? ComponentPropertyValue{*value}
             : ComponentPropertyValue{std::int32_t{10}});
     }
+    case ComponentPropertyId::BoxColliderEnabled:
+        return ComponentPropertyAccessResult::ok(
+            object->component<BoxColliderComponent>()->enabled());
+    case ComponentPropertyId::BoxColliderCenter:
+        return ComponentPropertyAccessResult::ok(
+            object->component<BoxColliderComponent>()->center());
+    case ComponentPropertyId::BoxColliderIsTrigger:
+        return ComponentPropertyAccessResult::ok(
+            object->component<BoxColliderComponent>()->is_trigger());
+    case ComponentPropertyId::BoxColliderLayer:
+        return ComponentPropertyAccessResult::ok(
+            object->component<BoxColliderComponent>()->layer());
+    case ComponentPropertyId::BoxColliderContactEnabled:
+        return ComponentPropertyAccessResult::ok(
+            object->component<BoxColliderComponent>()->contact_enabled());
+    case ComponentPropertyId::BoxColliderSize:
+        return ComponentPropertyAccessResult::ok(
+            object->component<BoxColliderComponent>()->size());
+    case ComponentPropertyId::BoxColliderFriction:
+        return ComponentPropertyAccessResult::ok(object->component<BoxColliderComponent>()->friction());
+    case ComponentPropertyId::BoxColliderRestitution:
+        return ComponentPropertyAccessResult::ok(object->component<BoxColliderComponent>()->restitution());
+    case ComponentPropertyId::SphereColliderEnabled:
+        return ComponentPropertyAccessResult::ok(
+            object->component<SphereColliderComponent>()->enabled());
+    case ComponentPropertyId::SphereColliderCenter:
+        return ComponentPropertyAccessResult::ok(
+            object->component<SphereColliderComponent>()->center());
+    case ComponentPropertyId::SphereColliderIsTrigger:
+        return ComponentPropertyAccessResult::ok(
+            object->component<SphereColliderComponent>()->is_trigger());
+    case ComponentPropertyId::SphereColliderLayer:
+        return ComponentPropertyAccessResult::ok(
+            object->component<SphereColliderComponent>()->layer());
+    case ComponentPropertyId::SphereColliderContactEnabled:
+        return ComponentPropertyAccessResult::ok(
+            object->component<SphereColliderComponent>()->contact_enabled());
+    case ComponentPropertyId::SphereColliderRadius:
+        return ComponentPropertyAccessResult::ok(
+            object->component<SphereColliderComponent>()->radius());
+    case ComponentPropertyId::SphereColliderFriction:
+        return ComponentPropertyAccessResult::ok(object->component<SphereColliderComponent>()->friction());
+    case ComponentPropertyId::SphereColliderRestitution:
+        return ComponentPropertyAccessResult::ok(object->component<SphereColliderComponent>()->restitution());
+    case ComponentPropertyId::RigidbodyMotionType:
+        return ComponentPropertyAccessResult::ok(ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::RigidbodyMotion,
+            object->component<RigidbodyComponent>()->motion_type() ==
+                RigidbodyMotionType::Kinematic ? 1 : 0});
+    case ComponentPropertyId::RigidbodyMass:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->mass());
+    case ComponentPropertyId::RigidbodyUseGravity:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->use_gravity());
+    case ComponentPropertyId::RigidbodyLinearDamping:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->linear_damping());
+    case ComponentPropertyId::RigidbodyAngularDamping:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->angular_damping());
+    case ComponentPropertyId::RigidbodyInitialLinearVelocity:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->initial_linear_velocity());
+    case ComponentPropertyId::RigidbodyInitialAngularVelocity:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->initial_angular_velocity());
+    case ComponentPropertyId::RigidbodyFreezeRotation:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->freeze_rotation());
+    case ComponentPropertyId::RigidbodyEnabled:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->enabled());
+    case ComponentPropertyId::RigidbodyAllowSleep:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->allow_sleep());
+    case ComponentPropertyId::RigidbodyIsSleeping:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->is_sleeping());
+    case ComponentPropertyId::RigidbodyInterpolation:
+        return ComponentPropertyAccessResult::ok(ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::RigidbodyInterpolation,
+            object->component<RigidbodyComponent>()->interpolation() == RigidbodyInterpolation::Interpolate ? 1 : 0});
+    case ComponentPropertyId::RigidbodyCollisionDetection:
+        return ComponentPropertyAccessResult::ok(ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::RigidbodyCollisionDetection,
+            object->component<RigidbodyComponent>()->collision_detection() == RigidbodyCollisionDetection::Continuous ? 1 : 0});
+    case ComponentPropertyId::RigidbodyMaxLinearVelocity:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->max_linear_velocity());
+    case ComponentPropertyId::RigidbodyMaxAngularVelocity:
+        return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->max_angular_velocity());
     }
     return ComponentPropertyAccessResult::failed(
         ComponentPropertyAccessError::PropertyMissing,
@@ -422,6 +635,34 @@ ComponentPropertyAccessResult validate_property_value(
         return ComponentPropertyAccessResult::failed(
             ComponentPropertyAccessError::InvalidValue,
             "Shadow resolution must be 1024, 2048, or 4096");
+    if ((property_id == ComponentPropertyId::BoxColliderCenter ||
+         property_id == ComponentPropertyId::SphereColliderCenter) &&
+        !ColliderComponent::finite(std::get<glm::vec3>(value)))
+        return ComponentPropertyAccessResult::failed(
+            ComponentPropertyAccessError::InvalidValue,
+            "Collider Center must contain finite values");
+    if (property_id == ComponentPropertyId::RigidbodyMotionType) {
+        const auto motion = std::get<ComponentPropertyEnumValue>(value);
+        if (motion.type != ComponentPropertyEnumType::RigidbodyMotion ||
+            (motion.value != 0 && motion.value != 1))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid Rigidbody Motion Type");
+    }
+    if (property_id == ComponentPropertyId::RigidbodyInterpolation ||
+        property_id == ComponentPropertyId::RigidbodyCollisionDetection) {
+        const auto choice = std::get<ComponentPropertyEnumValue>(value);
+        const auto expected = property_id == ComponentPropertyId::RigidbodyInterpolation
+            ? ComponentPropertyEnumType::RigidbodyInterpolation
+            : ComponentPropertyEnumType::RigidbodyCollisionDetection;
+        if (choice.type != expected || (choice.value != 0 && choice.value != 1))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid Rigidbody enum value");
+    }
+    if ((property_id == ComponentPropertyId::RigidbodyInitialLinearVelocity ||
+         property_id == ComponentPropertyId::RigidbodyInitialAngularVelocity) &&
+        !RigidbodyComponent::finite(std::get<glm::vec3>(value)))
+        return ComponentPropertyAccessResult::failed(
+            ComponentPropertyAccessError::InvalidValue, "Rigidbody velocity must be finite");
     return ComponentPropertyAccessResult::ok();
 }
 
@@ -527,6 +768,102 @@ ComponentPropertyAccessResult write_property(
     case ComponentPropertyId::BehaviorMaxCount:
         set_behavior_property(*object->component<BehaviorComponent>(),
             "max_count", std::get<std::int32_t>(value));
+        break;
+    case ComponentPropertyId::BoxColliderEnabled:
+        object->component<BoxColliderComponent>()->set_enabled(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::BoxColliderCenter:
+        object->component<BoxColliderComponent>()->set_center(std::get<glm::vec3>(value));
+        break;
+    case ComponentPropertyId::BoxColliderIsTrigger:
+        object->component<BoxColliderComponent>()->set_is_trigger(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::BoxColliderLayer:
+        object->component<BoxColliderComponent>()->set_layer(std::get<std::uint32_t>(value));
+        break;
+    case ComponentPropertyId::BoxColliderContactEnabled:
+        object->component<BoxColliderComponent>()->set_contact_enabled(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::BoxColliderSize:
+        object->component<BoxColliderComponent>()->set_size(std::get<glm::vec3>(value));
+        break;
+    case ComponentPropertyId::BoxColliderFriction:
+        object->component<BoxColliderComponent>()->set_friction(std::get<float>(value));
+        break;
+    case ComponentPropertyId::BoxColliderRestitution:
+        object->component<BoxColliderComponent>()->set_restitution(std::get<float>(value));
+        break;
+    case ComponentPropertyId::SphereColliderEnabled:
+        object->component<SphereColliderComponent>()->set_enabled(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::SphereColliderCenter:
+        object->component<SphereColliderComponent>()->set_center(std::get<glm::vec3>(value));
+        break;
+    case ComponentPropertyId::SphereColliderIsTrigger:
+        object->component<SphereColliderComponent>()->set_is_trigger(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::SphereColliderLayer:
+        object->component<SphereColliderComponent>()->set_layer(std::get<std::uint32_t>(value));
+        break;
+    case ComponentPropertyId::SphereColliderContactEnabled:
+        object->component<SphereColliderComponent>()->set_contact_enabled(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::SphereColliderRadius:
+        object->component<SphereColliderComponent>()->set_radius(std::get<float>(value));
+        break;
+    case ComponentPropertyId::SphereColliderFriction:
+        object->component<SphereColliderComponent>()->set_friction(std::get<float>(value));
+        break;
+    case ComponentPropertyId::SphereColliderRestitution:
+        object->component<SphereColliderComponent>()->set_restitution(std::get<float>(value));
+        break;
+    case ComponentPropertyId::RigidbodyMotionType:
+        object->component<RigidbodyComponent>()->set_motion_type(
+            std::get<ComponentPropertyEnumValue>(value).value == 0
+                ? RigidbodyMotionType::Dynamic : RigidbodyMotionType::Kinematic);
+        break;
+    case ComponentPropertyId::RigidbodyMass:
+        object->component<RigidbodyComponent>()->set_mass(std::get<float>(value));
+        break;
+    case ComponentPropertyId::RigidbodyUseGravity:
+        object->component<RigidbodyComponent>()->set_use_gravity(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::RigidbodyLinearDamping:
+        object->component<RigidbodyComponent>()->set_linear_damping(std::get<float>(value));
+        break;
+    case ComponentPropertyId::RigidbodyAngularDamping:
+        object->component<RigidbodyComponent>()->set_angular_damping(std::get<float>(value));
+        break;
+    case ComponentPropertyId::RigidbodyInitialLinearVelocity:
+        object->component<RigidbodyComponent>()->set_initial_linear_velocity(std::get<glm::vec3>(value));
+        break;
+    case ComponentPropertyId::RigidbodyInitialAngularVelocity:
+        object->component<RigidbodyComponent>()->set_initial_angular_velocity(std::get<glm::vec3>(value));
+        break;
+    case ComponentPropertyId::RigidbodyFreezeRotation:
+        object->component<RigidbodyComponent>()->set_freeze_rotation(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::RigidbodyEnabled:
+        object->component<RigidbodyComponent>()->set_enabled(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::RigidbodyAllowSleep:
+        object->component<RigidbodyComponent>()->set_allow_sleep(std::get<bool>(value));
+        break;
+    case ComponentPropertyId::RigidbodyInterpolation:
+        object->component<RigidbodyComponent>()->set_interpolation(
+            std::get<ComponentPropertyEnumValue>(value).value == 0
+                ? RigidbodyInterpolation::None : RigidbodyInterpolation::Interpolate);
+        break;
+    case ComponentPropertyId::RigidbodyCollisionDetection:
+        object->component<RigidbodyComponent>()->set_collision_detection(
+            std::get<ComponentPropertyEnumValue>(value).value == 0
+                ? RigidbodyCollisionDetection::Discrete : RigidbodyCollisionDetection::Continuous);
+        break;
+    case ComponentPropertyId::RigidbodyMaxLinearVelocity:
+        object->component<RigidbodyComponent>()->set_max_linear_velocity(std::get<float>(value));
+        break;
+    case ComponentPropertyId::RigidbodyMaxAngularVelocity:
+        object->component<RigidbodyComponent>()->set_max_angular_velocity(std::get<float>(value));
         break;
     default:
         return ComponentPropertyAccessResult::failed(

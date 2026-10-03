@@ -6,6 +6,8 @@
 #include "../../src/scene/Scene.h"
 #include "../../src/scene/ScriptComponent.h"
 #include "../../src/scene/TransformComponent.h"
+#include "../../src/scene/ColliderComponent.h"
+#include "../../src/scene/GameObjectSubtreeSnapshot.h"
 
 #include <filesystem>
 #include <fstream>
@@ -390,6 +392,116 @@ int main() {
         std::string(script_runtime_state_name(script_component->runtime_state())) ==
             "Missing Script",
         "Deleting a C# Script did not preserve its UUID and enter Missing Script");
+
+    Scene collider_scene;
+    collider_scene.create_empty_scene();
+    GameObject& collider_object = collider_scene.create_game_object("工业模型碰撞体");
+    collider_object.add_component<TransformComponent>();
+    collider_object.add_component<ModelComponent>(
+        AssetHandle{"missing-industrial-model"}, nullptr);
+    const GameObjectId collider_id = collider_object.id();
+    passed &= require(!collider_object.component<BoxColliderComponent>() &&
+            !collider_object.component<SphereColliderComponent>(),
+        "Model GameObject received an automatic Collider");
+    passed &= require(collider_scene.add_component(
+            collider_id, ComponentType::BoxCollider).success(),
+        "Explicit Box Collider add failed");
+    auto* collider = collider_object.component<BoxColliderComponent>();
+    passed &= require(collider_scene.add_component(
+            collider_id, ComponentType::Rigidbody).success() &&
+            collider_object.component<RigidbodyComponent>()->set_mass(3.0f) &&
+            collider_object.component<RigidbodyComponent>()->set_interpolation(
+                RigidbodyInterpolation::Interpolate) &&
+            collider_object.component<RigidbodyComponent>()->set_collision_detection(
+                RigidbodyCollisionDetection::Continuous) &&
+            collider_object.component<RigidbodyComponent>()->set_max_linear_velocity(18.0f),
+        "Rigidbody Add Component or Mass setup failed");
+    passed &= require(collider && collider->set_size({2.0f, 3.0f, 4.0f}) &&
+            collider->set_center({0.5f, 0.0f, -1.0f}) &&
+            collider->set_layer(4) &&
+            collider->set_friction(0.7f) && collider->set_restitution(0.4f) &&
+            !collider_object.add_component<SphereColliderComponent>() &&
+            !collider_scene.add_component(collider_id,
+                ComponentType::SphereCollider).success(),
+        "Box/Sphere mutual exclusion or Collider values failed");
+    auto removed_collider = collider_scene.remove_component(
+        collider_id, ComponentType::BoxCollider);
+    passed &= require(removed_collider.success() &&
+            removed_collider.removed_snapshot &&
+            collider_scene.restore_component(collider_id,
+                *removed_collider.removed_snapshot).success() &&
+            collider_object.component<BoxColliderComponent>()->size() ==
+                glm::vec3(2.0f, 3.0f, 4.0f),
+        "Collider Remove/Restore lost persistent data");
+    GameObject* collider_duplicate = collider_scene.duplicate_game_object(collider_id);
+    passed &= require(collider_duplicate && collider_duplicate->id() != collider_id &&
+            collider_duplicate->component<BoxColliderComponent>() &&
+            collider_duplicate->component<RigidbodyComponent>() &&
+            collider_duplicate->component<RigidbodyComponent>()->mass() == 3.0f &&
+            collider_duplicate->component<RigidbodyComponent>()->max_linear_velocity() == 18.0f &&
+            collider_duplicate->component<BoxColliderComponent>()->friction() == 0.7f &&
+            collider_duplicate->component<BoxColliderComponent>()->size() ==
+                glm::vec3(2.0f, 3.0f, 4.0f),
+        "Duplicate lost Collider data or reused GameObjectId");
+    GameObject& sphere_object = collider_scene.create_game_object("Sphere Collider Owner");
+    sphere_object.add_component<TransformComponent>();
+    const GameObjectId sphere_id = sphere_object.id();
+    passed &= require(collider_scene.add_component(
+            sphere_id, ComponentType::SphereCollider).success() &&
+            sphere_object.component<SphereColliderComponent>()->set_radius(0.75f),
+        "Sphere Collider add or radius setup failed");
+    auto sphere_snapshot = capture_subtree(collider_scene, sphere_id);
+    passed &= require(sphere_snapshot &&
+            collider_scene.remove_game_object(sphere_id) &&
+            restore_subtree(collider_scene, *sphere_snapshot, {},
+                sphere_snapshot->original_sibling_index).success &&
+            collider_scene.game_object(sphere_id)->component<SphereColliderComponent>() &&
+            collider_scene.game_object(sphere_id)->component<SphereColliderComponent>()
+                ->radius() == 0.75f,
+        "Delete/restore subtree lost Sphere Collider or stable GameObjectId");
+    auto bad_collider = ComponentSnapshot{BoxColliderSnapshot{}};
+    std::get<BoxColliderSnapshot>(bad_collider).size.x = 0.0f;
+    passed &= require(!collider_scene.restore_component(
+            sphere_id, bad_collider).success() &&
+            collider_scene.game_object(sphere_id)->component<SphereColliderComponent>() &&
+            !collider_scene.game_object(sphere_id)->component<BoxColliderComponent>(),
+        "Invalid Collider snapshot partially modified an existing object");
+    const auto collider_path = std::filesystem::temp_directory_path() /
+        "NexusColliderSceneRoundtrip.nscene";
+    passed &= require(collider_scene.save_to_file(collider_path),
+        "Scene with Collider could not be saved");
+    Scene collider_reopened;
+    passed &= require(collider_reopened.load_from_file(collider_path),
+        "Scene with Collider could not be loaded");
+    const auto* reopened_collider_object = collider_reopened.game_object(collider_id);
+    const auto* reopened_collider = reopened_collider_object
+        ? reopened_collider_object->component<BoxColliderComponent>() : nullptr;
+    passed &= require(reopened_collider &&
+            reopened_collider->size() == glm::vec3(2.0f, 3.0f, 4.0f) &&
+            reopened_collider->center() == glm::vec3(0.5f, 0.0f, -1.0f) &&
+            reopened_collider->layer() == 4 &&
+            reopened_collider->friction() == 0.7f &&
+            reopened_collider->restitution() == 0.4f &&
+            reopened_collider_object->component<RigidbodyComponent>() &&
+            reopened_collider_object->component<RigidbodyComponent>()->mass() == 3.0f &&
+            reopened_collider_object->component<RigidbodyComponent>()->interpolation() ==
+                RigidbodyInterpolation::Interpolate &&
+            reopened_collider_object->component<RigidbodyComponent>()->collision_detection() ==
+                RigidbodyCollisionDetection::Continuous &&
+            reopened_collider_object->component<RigidbodyComponent>()->max_linear_velocity() == 18.0f &&
+            reopened_collider_object->component<ModelComponent>() &&
+            reopened_collider_object->component<ModelComponent>()->model_ref().uuid ==
+                "missing-industrial-model",
+        "Scene roundtrip lost Collider or Missing Model UUID");
+    const auto* reopened_sphere_object = collider_reopened.game_object(sphere_id);
+    passed &= require(reopened_sphere_object &&
+            reopened_sphere_object->component<SphereColliderComponent>() &&
+            reopened_sphere_object->component<SphereColliderComponent>()->radius() == 0.75f,
+        "Scene roundtrip lost Sphere Collider");
+    std::error_code collider_remove_error;
+    std::filesystem::remove(collider_path, collider_remove_error);
+    collider_reopened.cleanup();
+    collider_scene.cleanup();
 
     scene.cleanup();
     Log::shutdown();
