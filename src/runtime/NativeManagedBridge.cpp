@@ -24,8 +24,8 @@ static_assert(offsetof(NexusInputActionStateSnapshot, ValueX) ==
     offsetof(nexus::input::InputActionStateSnapshot, value_x));
 static_assert(sizeof(NexusManagedRigidbodySnapshot) == 56);
 static_assert(sizeof(NexusManagedPhysicsCommand) == 48);
-static_assert(sizeof(NexusManagedRaycastQuery) == 48);
-static_assert(sizeof(NexusManagedRaycastHit) == 80);
+static_assert(sizeof(NexusManagedRaycastQuery) == 56);
+static_assert(sizeof(NexusManagedRaycastHit) == 88);
 static_assert(sizeof(NexusManagedContactSnapshot) == 120);
 static_assert(offsetof(NexusManagedContactSnapshot, GameObjectA) == 16);
 static_assert(offsetof(NexusManagedContactSnapshot, ColliderA) == 64);
@@ -411,14 +411,23 @@ std::int32_t NEXUS_MANAGED_ABI_CALL physics_raycast_callback(
             return NexusManagedBridgeStatus_InvalidHandle;
         const float origin[3]{query->OriginX, query->OriginY, query->OriginZ};
         const float direction[3]{query->DirectionX, query->DirectionY, query->DirectionZ};
+        if (query->QueryTriggerInteraction > 2) {
+            set_error(error, NexusManagedBridgeStatus_NativeCallbackFailed,
+                "Invalid QueryTriggerInteraction");
+            return NexusManagedBridgeStatus_NativeCallbackFailed;
+        }
         nexus::physics::PhysicsRaycastHit hit;
         const auto result = managed_invocation_context->runtime_physics->raycast(
-            origin, direction, query->MaxDistance, hit);
+            origin, direction, query->MaxDistance,
+            nexus::physics::LayerMask{query->LayerMask},
+            static_cast<nexus::physics::QueryTriggerInteraction>(
+                query->QueryTriggerInteraction), hit);
         if (!result.success()) {
             set_error(error, NexusManagedBridgeStatus_NativeCallbackFailed, result.diagnostic);
             return NexusManagedBridgeStatus_NativeCallbackFailed;
         }
         output->Hit = hit.hit ? 1u : 0u;
+        output->IsTrigger = hit.is_trigger ? 1u : 0u;
         output->PhysicsGeneration =
             managed_invocation_context->runtime_physics->generation().value;
         output->ColliderId = hit.collider_id.value;
@@ -818,7 +827,7 @@ bool native_managed_bridge_layout_is_valid() noexcept {
         sizeof(NexusInputActionSnapshotView) == 72 &&
         sizeof(NexusManagedRigidbodySnapshot) == 56 &&
         sizeof(NexusManagedPhysicsCommand) == 48 &&
-        sizeof(NexusManagedRaycastQuery) == 48 &&
+        sizeof(NexusManagedRaycastQuery) == 56 &&
         offsetof(NexusNativeCallbackTable, Size) == 0 &&
         offsetof(NexusNativeCallbackTable, AbiVersion) == 4 &&
         offsetof(NexusManagedExportTable, Size) == 0 &&

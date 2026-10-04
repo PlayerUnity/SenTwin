@@ -6,6 +6,8 @@ namespace nexus::physics {
 
 PhysicsResult validate_body_descriptor(
     const PhysicsBodyDescriptor& descriptor) noexcept {
+    if (descriptor.layer > kMaximumPhysicsLayer)
+        return {PhysicsError::InvalidDescriptor, "Physics layer must be in 0..31"};
     auto finite = [](float v) { return std::isfinite(v); };
     for (float v : descriptor.pose.position) if (!finite(v))
         return {PhysicsError::InvalidDescriptor, "Non-finite body position"};

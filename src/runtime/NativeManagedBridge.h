@@ -11,7 +11,7 @@
 
 extern "C" {
 
-static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ABI_VERSION = 3;
+static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ABI_VERSION = 4;
 static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ERROR_CAPACITY = 512;
 
 enum NexusManagedBridgeStatus : std::int32_t {
@@ -116,6 +116,8 @@ struct NexusManagedRaycastQuery {
     float OriginX, OriginY, OriginZ;
     float DirectionX, DirectionY, DirectionZ;
     float MaxDistance;
+    std::uint32_t LayerMask;
+    std::uint32_t QueryTriggerInteraction;
 };
 
 struct NexusManagedRaycastHit {
@@ -128,6 +130,7 @@ struct NexusManagedRaycastHit {
     float NormalX, NormalY, NormalZ;
     float Distance;
     std::uint32_t Hit;
+    std::uint32_t IsTrigger;
 };
 
 struct NexusManagedContactSnapshot {

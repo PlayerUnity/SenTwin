@@ -315,7 +315,7 @@ Json document_json(const PrefabData& data) {
         root["nodes"].push_back({{"id", node.id.value},
             {"parent_id", node.parent_id.value},
             {"sibling_index", node.sibling_index},
-            {"name", node.name}, {"active", node.active},
+            {"name", node.name}, {"active", node.active}, {"layer", node.layer},
             {"components", std::move(components)}});
     }
     for (const auto& reference : data.object_references) {
@@ -343,6 +343,10 @@ PrefabData read_document(const Json& root) {
         node.sibling_index = source.at("sibling_index").get<std::size_t>();
         node.name = source.at("name").get<std::string>();
         node.active = source.at("active").get<bool>();
+        const int layer = source.value("layer", 0);
+        if (layer < 0 || layer > 31)
+            throw std::runtime_error("Invalid Prefab GameObject layer");
+        node.layer = static_cast<std::uint8_t>(layer);
         for (const auto& component : source.at("components"))
             node.components.push_back(read_component(component));
         data.nodes.push_back(std::move(node));

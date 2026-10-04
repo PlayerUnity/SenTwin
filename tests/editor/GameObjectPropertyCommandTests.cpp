@@ -34,6 +34,17 @@ public:
         return nexus::editor::EditorCommandResult::ok();
     }
 
+    nexus::editor::EditorCommandResult set_game_object_layer(
+        const GameObjectId& id, std::uint8_t layer) override {
+        GameObject* object = objects.find(id);
+        if (!object)
+            return nexus::editor::EditorCommandResult::failed("missing object");
+        if (!object->set_layer(layer))
+            return nexus::editor::EditorCommandResult::failed("invalid layer");
+        ++scene_sync_count;
+        return nexus::editor::EditorCommandResult::ok();
+    }
+
     GameObjectContainer objects;
     int scene_sync_count = 0;
 };
@@ -70,6 +81,15 @@ int main() {
         "Rename should undo");
     passed &= check(stack.redo(context).success && child.name() == "Pump",
         "Rename should redo");
+    stack.clear();
+    passed &= check(stack.execute(std::make_unique<SetGameObjectLayerCommand>(
+        "scene-a", child.id(), 0, 7), context).success && child.layer() == 7,
+        "Layer command should execute");
+    passed &= check(stack.undo(context).success && child.layer() == 0,
+        "Layer command should undo");
+    passed &= check(stack.redo(context).success && child.layer() == 7,
+        "Layer command should redo");
+    passed &= check(child.set_layer(0), "Layer test reset failed");
 
     // Inspector's continuous text input is one transaction/history item.
     stack.clear();

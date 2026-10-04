@@ -9,6 +9,26 @@
 
 namespace nexus::physics {
 
+using PhysicsLayer = std::uint8_t;
+inline constexpr PhysicsLayer kDefaultPhysicsLayer = 0;
+inline constexpr PhysicsLayer kMaximumPhysicsLayer = 31;
+
+struct LayerMask {
+    std::uint32_t bits = UINT32_MAX;
+    [[nodiscard]] constexpr bool contains(PhysicsLayer layer) const noexcept {
+        return layer <= kMaximumPhysicsLayer && (bits & (1u << layer)) != 0;
+    }
+    static constexpr LayerMask all() noexcept { return {}; }
+    static constexpr LayerMask none() noexcept { return {0}; }
+    static constexpr LayerMask only(PhysicsLayer layer) noexcept {
+        return layer <= kMaximumPhysicsLayer ? LayerMask{1u << layer} : none();
+    }
+};
+
+enum class QueryTriggerInteraction : std::uint8_t {
+    UseGlobal, Ignore, Collide
+};
+
 enum class PhysicsMotionType : std::uint8_t { Static, Dynamic, Kinematic };
 enum class PhysicsShapeType : std::uint8_t { Box, Sphere };
 enum class PhysicsWorldStatus : std::uint8_t { Uninitialized, Ready, ShutDown };
@@ -77,6 +97,7 @@ struct PhysicsVelocity {
 };
 
 struct PhysicsBodyDescriptor {
+    PhysicsLayer layer = kDefaultPhysicsLayer;
     PhysicsMotionType motion = PhysicsMotionType::Static;
     PhysicsShapeType shape = PhysicsShapeType::Box;
     PhysicsPose pose;
@@ -97,6 +118,7 @@ struct PhysicsBodyDescriptor {
     float max_linear_velocity = 500.0f;
     float max_angular_velocity = 47.12389f;
 };
+
 
 [[nodiscard]] PhysicsResult validate_body_descriptor(
     const PhysicsBodyDescriptor& descriptor) noexcept;

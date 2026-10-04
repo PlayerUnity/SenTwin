@@ -82,10 +82,12 @@ PhysicsResult PhysicsScriptAccess::submit(const PhysicsScriptCommand& command) {
 }
 
 PhysicsResult PhysicsScriptAccess::raycast(const float origin[3],
-    const float direction[3], float max_distance, PhysicsRaycastHit& output) const {
+    const float direction[3], float max_distance, LayerMask layer_mask,
+    QueryTriggerInteraction trigger_interaction, PhysicsRaycastHit& output) const {
     if (!session_.generation().valid())
         return {PhysicsError::InvalidScope, "Physics Session is stopped"};
-    const auto result = session_.world().raycast(origin, direction, max_distance, output);
+    const auto result = session_.world().raycast(origin, direction, max_distance,
+        layer_mask, trigger_interaction, output);
     if (result.success() && output.hit && !object_exists(output.game_object_id))
         output = {};
     return result;

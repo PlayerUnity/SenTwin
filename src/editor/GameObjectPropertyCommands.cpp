@@ -122,4 +122,37 @@ EditorCommandResult SetGameObjectActiveCommand::apply(
     return target->set_game_object_active(game_object_id_, active);
 }
 
+SetGameObjectLayerCommand::SetGameObjectLayerCommand(std::string scene_id,
+    GameObjectId game_object_id, std::uint8_t before, std::uint8_t after)
+    : game_object_id_(std::move(game_object_id)), before_(before), after_(after) {
+    metadata_.name = "Set GameObject Layer";
+    metadata_.target_scene_id = std::move(scene_id);
+    metadata_.timestamp = EditorCommandClock::now();
+    // A discrete dropdown change is one user action, not a timed merge.
+    metadata_.merge_key.clear();
+}
+
+EditorCommandResult SetGameObjectLayerCommand::execute(EditorCommandContext& context) {
+    return before_ == after_ ? EditorCommandResult::ok() : apply(context, after_);
+}
+EditorCommandResult SetGameObjectLayerCommand::undo(EditorCommandContext& context) {
+    return apply(context, before_);
+}
+EditorCommandResult SetGameObjectLayerCommand::redo(EditorCommandContext& context) {
+    return apply(context, after_);
+}
+EditorCommandResult SetGameObjectLayerCommand::apply(EditorCommandContext& context,
+    std::uint8_t layer) const {
+    if (!game_object_id_.valid())
+        return EditorCommandResult::failed("Layer target GameObjectId is invalid",
+            EditorCommandError::TargetMissing);
+    if (layer > 31)
+        return EditorCommandResult::failed("Physics layer must be in 0..31",
+            EditorCommandError::InvalidProperty);
+    auto* target = resolver(context);
+    if (!target)
+        return EditorCommandResult::failed("GameObject property command resolver is unavailable");
+    return target->set_game_object_layer(game_object_id_, layer);
+}
+
 } // namespace nexus::editor

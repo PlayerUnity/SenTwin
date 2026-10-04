@@ -42,6 +42,9 @@ PrefabDataResult validate_prefab_data(const PrefabData& data) {
 
     std::unordered_map<std::string, const PrefabNodeData*> by_id;
     for (const auto& node : data.nodes) {
+        if (node.layer > 31)
+            return fail(PrefabDataStatus::InvalidComponent,
+                "Prefab node contains an invalid GameObject layer");
         if (!valid_uuid(node.id.value))
             return fail(PrefabDataStatus::InvalidNodeId, "Invalid PrefabNodeId");
         if (!by_id.emplace(node.id.value, &node).second)

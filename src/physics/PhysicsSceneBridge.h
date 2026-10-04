@@ -4,6 +4,7 @@
 
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 class Scene;
 
@@ -19,6 +20,14 @@ public:
     void apply_render_interpolation(Scene& scene, float alpha);
     void clear() noexcept;
     [[nodiscard]] std::size_t body_count() const noexcept { return bodies_.size(); }
+    [[nodiscard]] std::size_t last_active_dynamic_count() const noexcept {
+        return last_active_dynamic_count_;
+    }
+    [[nodiscard]] std::size_t last_transform_writeback_count() const noexcept {
+        return last_transform_writeback_count_;
+    }
+    [[nodiscard]] std::uint64_t created_body_count() const noexcept { return created_body_count_; }
+    [[nodiscard]] std::uint64_t retired_body_count() const noexcept { return retired_body_count_; }
 
 private:
     struct Binding {
@@ -32,6 +41,11 @@ private:
     void warn_once(const GameObjectId& id, const char* diagnostic);
     std::unordered_map<GameObjectId, Binding> bodies_;
     std::unordered_set<GameObjectId> warned_;
+    std::vector<GameObjectId> writeback_order_;
+    std::size_t last_active_dynamic_count_ = 0;
+    std::size_t last_transform_writeback_count_ = 0;
+    std::uint64_t created_body_count_ = 0;
+    std::uint64_t retired_body_count_ = 0;
     std::uint64_t next_collider_id_ = 1;
 };
 

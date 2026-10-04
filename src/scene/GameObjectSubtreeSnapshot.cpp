@@ -28,6 +28,7 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
     node.parent_id = object.parent_id();
     node.name = object.name();
     node.active = object.active();
+    node.layer = object.layer();
     if (const auto* value = object.component<TransformComponent>())
         node.components.emplace_back(TransformSnapshot{value->local_transform()});
     if (const auto* value = object.component<MeshRendererComponent>())
@@ -96,6 +97,8 @@ SnapshotResult restore_node(
         return SnapshotResult::failed("Cannot restore stable GameObjectId");
     object.set_name(node.name);
     object.set_active(node.active);
+    if (!object.set_layer(node.layer))
+        return SnapshotResult::failed("Snapshot GameObject layer is invalid");
     for (const ComponentSnapshot& component : node.components) {
         std::visit([&](const auto& value) {
             using T = std::decay_t<decltype(value)>;

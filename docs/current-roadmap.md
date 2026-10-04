@@ -1,5 +1,19 @@
 # Nexus Engine 当前路线图
 
+## 2026-10-04 Physics MVP 边界
+
+已有 Box/Sphere Collider、Rigidbody、Collision/Trigger、Raycast/LayerMask、
+C# 桥接和 Play/Stop 隔离。本轮 Debug/Release 构建、136 项 CTest、Managed
+测试及 Release ZIP 布局通过；1000 Static/100 Dynamic 是无窗口自动压力测试，
+真实 Editor 已验证单 Cube 重力、Pause/Stop、线框与组件 Undo/Redo，并启用
+Vulkan Validation。下一验收优先补真实 100/1000 对象 UI 帧率、Project/Scene
+切换、脚本重载与 Shutdown 竞态；这些未验证，不能从自动测试外推。
+
+后续独立阶段才考虑 CapsuleCollider、MeshCollider、Compound Collider、
+PhysicsMaterial Asset、Joint、CharacterController、Vehicle、Cloth、Ragdoll、
+ShapeCast/Overlap、RaycastAll、完整 Collision Matrix 编辑器和网络确定性。
+Nexus 当前不等价于完整 Unity Physics。
+
 ## 2026-09-17 Model Project 闭环验收
 
 bounded 最低完整 LOD 来源适配、应用调度、真实离屏输出和 Project 显示已接通，
@@ -109,7 +123,7 @@ Hub 本地项目管理和本地多 Editor 版本管理已经达到 MVP 水平；
 - Hub 网络下载、在线更新、账号、云服务和插件市场。
 - 完整 Editor Version Manager 在线服务；当前仅为本地版本管理 MVP。
 - 运行中无缝热重载、C# 调试器、任意 NuGet、Native AOT Player、Python 后端和脚本沙箱。
-- Prefab 嵌套/Variant/Apply、物理、动画系统和 GPU Skinning。
+- Prefab 嵌套/Variant/Apply、进阶物理（基础 Physics MVP 已实现）、动画系统和 GPU Skinning。
 - 未登记的自定义 Component、批量 Add/Remove 与完整多选编辑。
 - BC 离线纹理压缩和任意数量 UV Set，除非真实数字孪生资产明确需要。
 - Mesh Shader 专用路径；必须继续保留普通 Indexed Draw 兼容路径。
@@ -273,7 +287,7 @@ Revert/Unpack 点击、项目切换和带 GPU 工作的 Shutdown 仍需人工验
   生命周期继续运行。
 
 下一阶段不再是建立 C# 后端：C# Script MVP 已完成自动化闭环。后续重点转为真实 UI 人工验收、
-物理 World、Play Runtime 调试面板和独立 Runtime Application，并继续进行真实 GPU、Loading
+物理 World（历史规划，基础 MVP 已实现）、Play Runtime 调试面板和独立 Runtime Application，并继续进行真实 GPU、Loading
 中 Stop、连续 Play/Stop、大型模型和 Shutdown 压力测试。
 
 ## C# 用户脚本第一版边界与 Host/ABI 基础

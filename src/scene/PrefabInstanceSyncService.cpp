@@ -161,6 +161,9 @@ PrefabSyncResult PrefabInstanceSyncService::synchronize(
             if (object->active() == old->active && object->active() != next.active) {
                 object->set_active(next.active); ++result.fields_updated;
             }
+            if (object->layer() == old->layer && object->layer() != next.layer) {
+                object->set_layer(next.layer); ++result.fields_updated;
+            }
             for (const auto& next_component : next.components) {
                 const auto type = component_type(next_component);
                 const auto* old_component = component(*old, type);

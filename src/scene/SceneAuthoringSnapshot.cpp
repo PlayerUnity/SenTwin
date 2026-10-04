@@ -54,6 +54,7 @@ SceneAuthoringSnapshotResult capture_authoring_snapshot(
         SceneAuthoringGameObjectSnapshot captured{
             object->id(), location->parent_id, location->sibling_index,
             object->name(), object->active(), {}};
+        captured.layer = object->layer();
         for (ComponentType type : persistent_component_types) {
             const Component* component = object->component(type);
             if (!component) continue;
@@ -99,6 +100,9 @@ SceneAuthoringSnapshotResult validate_authoring_snapshot(
     objects.reserve(snapshot.game_objects.size());
     for (const SceneAuthoringGameObjectSnapshot& object :
          snapshot.game_objects) {
+        if (object.layer > 31)
+            return failed(SceneAuthoringSnapshotStatus::InvalidComponent,
+                "Scene snapshot contains an invalid GameObject layer");
         if (!object.id.valid()) {
             return failed(SceneAuthoringSnapshotStatus::InvalidStableId,
                 "Scene snapshot contains an invalid GameObjectId");

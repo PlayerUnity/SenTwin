@@ -41,7 +41,8 @@ std::optional<PreparedPrefabInstance> PrefabInstantiationService::prepare(
             GameObjectSubtreeNodeSnapshot node;
             node.id = ids.at(source.id.value);
             node.parent_id = source.parent_id.valid() ? ids.at(source.parent_id.value) : parent_id;
-            node.name = source.name; node.active = source.active; node.components = source.components;
+            node.name = source.name; node.active = source.active;
+            node.layer = source.layer; node.components = source.components;
             if (source.id == prefab.root_node_id && root_transform) {
                 for (auto& component : node.components)
                     if (auto* transform = std::get_if<TransformSnapshot>(&component))

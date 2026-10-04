@@ -27,7 +27,8 @@ public:
         float fixed_delta) override;
     PhysicsResult set_awake(PhysicsBodyHandle handle, bool awake) override;
     PhysicsResult raycast(const float origin[3], const float direction[3],
-        float max_distance, PhysicsRaycastHit& hit) const override;
+        float max_distance, LayerMask layer_mask, bool include_triggers,
+        PhysicsRaycastHit& hit) const override;
     PhysicsResult add_force(PhysicsBodyHandle handle, const float force[3]) override;
     PhysicsResult update_body_settings(PhysicsBodyHandle handle,
         const PhysicsBodyDescriptor& descriptor) override;

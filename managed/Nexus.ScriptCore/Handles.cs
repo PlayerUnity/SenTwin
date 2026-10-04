@@ -6,18 +6,26 @@ public readonly record struct GameObjectHandle
         string gameObjectId,
         ulong playSession,
         uint generation,
-        ulong runtimeHandle = 0)
+        ulong runtimeHandle = 0,
+        ulong physicsGeneration = 0,
+        ulong colliderId = 0)
     {
         GameObjectId = gameObjectId ?? string.Empty;
         PlaySession = playSession;
         Generation = generation;
         RuntimeHandle = runtimeHandle;
+        PhysicsGeneration = physicsGeneration;
+        ColliderId = colliderId;
     }
 
     public string GameObjectId { get; }
     public ulong PlaySession { get; }
     public uint Generation { get; }
     internal ulong RuntimeHandle { get; }
+    internal ulong PhysicsGeneration { get; }
+    internal ulong ColliderId { get; }
+    internal bool IsPhysicsIdentity => RuntimeHandle == 0 &&
+        PhysicsGeneration != 0 && ColliderId != 0;
     internal bool HasIdentity => !string.IsNullOrWhiteSpace(GameObjectId) &&
         PlaySession != 0 && Generation != 0;
 
@@ -28,6 +36,10 @@ public readonly record struct GameObjectHandle
         get
         {
             ScriptRuntimeApi.EnsureValid(this);
+            if (IsPhysicsIdentity)
+                throw new RuntimeApiUnavailableException(
+                    "A Raycast hit GameObjectHandle has stable identity only; " +
+                    "Transform access requires an object Runtime handle.");
             return new TransformHandle(this);
         }
     }
@@ -35,6 +47,7 @@ public readonly record struct GameObjectHandle
     public bool TryGetRigidbody(out Rigidbody rigidbody)
     {
         rigidbody = default;
+        if (IsPhysicsIdentity) return false;
         if (!IsValid) return false;
         var result = ScriptRuntimeApi.Bridge.ReadRigidbody(this, out var state);
         if (!result.Success || state.PhysicsGeneration == 0) return false;

@@ -21,7 +21,8 @@ public:
         PhysicsRigidbodyState&) const override;
     PhysicsResult submit(const PhysicsScriptCommand&) override;
     PhysicsResult raycast(const float origin[3], const float direction[3],
-        float max_distance, PhysicsRaycastHit&) const override;
+        float max_distance, LayerMask, QueryTriggerInteraction,
+        PhysicsRaycastHit&) const override;
 private:
     Scene& scene_;
     PhysicsRuntimeSession& session_;

@@ -36,7 +36,10 @@ public:
         PhysicsForceMode mode, bool torque, float fixed_delta);
     PhysicsResult set_awake(PhysicsBodyHandle handle, bool awake);
     PhysicsResult raycast(const float origin[3], const float direction[3],
-        float max_distance, PhysicsRaycastHit& hit) const;
+        float max_distance, LayerMask layer_mask,
+        QueryTriggerInteraction trigger_interaction, PhysicsRaycastHit& hit) const;
+    [[nodiscard]] PhysicsDebugSnapshot debug_snapshot(std::size_t max_bodies) const;
+    [[nodiscard]] PhysicsDebugCounters debug_counters() const;
     std::optional<PhysicsBodyDescriptor> descriptor(PhysicsBodyHandle handle) const;
     PhysicsResult add_force(PhysicsBodyHandle handle, const float force[3]);
     PhysicsResult update_body_settings(PhysicsBodyHandle handle,
@@ -90,7 +93,9 @@ private:
     std::unordered_map<PhysicsBodyHandle, ColliderInstanceId, HandleHash> by_handle_;
     std::unordered_map<GameObjectId, std::vector<ColliderInstanceId>> by_object_;
     PhysicsGeneration generation_;
+    bool queries_hit_triggers_ = true;
     PhysicsContactTracker contacts_;
+    mutable std::optional<PhysicsDebugRay> last_debug_raycast_;
 };
 
 } // namespace nexus::physics

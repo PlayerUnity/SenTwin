@@ -80,6 +80,7 @@ PrefabDataBuildResult PrefabDataBuilder::build(
             node.sibling_index = sibling_index;
             node.name = source.name;
             node.active = source.active;
+            node.layer = source.layer;
             node.components = source.components;
 
             for (auto& component : node.components) {

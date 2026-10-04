@@ -457,6 +457,7 @@ bool Scene::restore_game_object_snapshot_recursive(
     }
     object.set_name(snapshot.name);
     object.set_active(snapshot.active);
+    object.set_layer(snapshot.layer);
     object.add_component<TransformComponent>(snapshot.transform);
 
     if (snapshot.primitive) {
@@ -530,6 +531,7 @@ std::optional<GameObjectSnapshot> Scene::capture_game_object_subtree(
     snapshot.insertion_index = game_objects_.index_of(id);
     snapshot.name = object->name();
     snapshot.active = object->active();
+    snapshot.layer = object->layer();
     if (const TransformComponent* transform =
             object->component<TransformComponent>())
         snapshot.transform = transform->local_transform();
@@ -662,6 +664,11 @@ bool Scene::destroy_runtime_game_object(const GameObjectId& id) {
         return false;
     if (game_objects_.find(id) == nullptr) return true;
     return remove_game_object_for_command(id);
+}
+
+bool Scene::set_game_object_layer(const GameObjectId& id, std::uint8_t layer) {
+    GameObject* object = game_objects_.find(id);
+    return object && object->set_layer(layer);
 }
 
 bool Scene::set_runtime_game_object_active(
@@ -2221,6 +2228,7 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                 {"parent_id", object->parent_id().value()},
                 {"name", object->name()},
                 {"active", object->active()},
+                {"layer", object->layer()},
                 {"components", nlohmann::json::array()}
             };
             if (const auto location = game_objects_.location_of(object->id()))
@@ -2439,7 +2447,8 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                      game_object.value("parent_id", "")},
                     {"name",
                      game_object.value("name", "GameObject")},
-                    {"active", game_object.value("active", true)}
+                    {"active", game_object.value("active", true)},
+                    {"layer", game_object.value("layer", 0)}
                 };
                 const std::string parent_id =
                     game_object.value("parent_id", "");
@@ -2552,11 +2561,18 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             }
         }
 
+        const auto read_physics_layer = [](const nlohmann::json& object_json) {
+            const int layer = object_json.value("layer", 0);
+            if (layer < 0 || layer > 31)
+                throw std::runtime_error("Invalid GameObject Physics Layer");
+            return static_cast<std::uint8_t>(layer);
+        };
         struct LoadedMeshObject {
             GameObjectId id;
             GameObjectId parent_id;
             std::string name;
             bool active = true;
+            std::uint8_t layer = 0;
             MeshRef mesh;
             Transform transform;
             MaterialRef material_ref;
@@ -2570,6 +2586,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             GameObjectId parent_id;
             std::string name;
             bool active = true;
+            std::uint8_t layer = 0;
             Transform transform;
         };
         std::vector<LoadedGenericGameObject>
@@ -2586,6 +2603,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 object.name =
                     object_json.value("name", "GameObject");
                 object.active = object_json.value("active", true);
+                object.layer = read_physics_layer(object_json);
                 const nlohmann::json& transform_json =
                     object_json.contains("transform")
                     ? object_json["transform"]
@@ -2710,6 +2728,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 object_json.value("id", ""));
             object.name = name;
             object.active = object_json.value("active", true);
+            object.layer = read_physics_layer(object_json);
 
             std::string mesh_uuid;
             if (object_json.contains("mesh_ref") && object_json["mesh_ref"].is_object()) {
@@ -2829,6 +2848,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             GameObject& object = game_objects_.create(
                 loaded.name, loaded.id);
             object.set_active(loaded.active);
+            object.set_layer(loaded.layer);
             object.add_component<TransformComponent>(
                 loaded.transform);
             object.add_component<MeshRendererComponent>(
@@ -2842,6 +2862,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             GameObject& object = game_objects_.create(
                 loaded.name, loaded.id);
             object.set_active(loaded.active);
+            object.set_layer(loaded.layer);
             object.add_component<TransformComponent>(
                 loaded.transform);
         }
@@ -2852,6 +2873,10 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                     object_json.value("id", ""));
                 if (!id.valid() || !object_json.contains("components") ||
                     !object_json["components"].is_array()) continue;
+                if (auto* object = game_objects_.find(id)) {
+                    if (!object->set_layer(read_physics_layer(object_json)))
+                        throw std::runtime_error("Invalid GameObject layer");
+                }
                 for (const nlohmann::json& component :
                      object_json["components"]) {
                     const std::string type = component.value("type", "");

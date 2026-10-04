@@ -56,7 +56,7 @@ bool same_configuration(const PhysicsBodyDescriptor& a, const PhysicsBodyDescrip
 }
 
 bool same_live_settings(const PhysicsBodyDescriptor& a, const PhysicsBodyDescriptor& b) {
-    return a.mass == b.mass && a.use_gravity == b.use_gravity &&
+    return a.layer == b.layer && a.mass == b.mass && a.use_gravity == b.use_gravity &&
         a.friction == b.friction && a.restitution == b.restitution &&
         a.allow_sleep == b.allow_sleep &&
         a.continuous_collision == b.continuous_collision &&
@@ -103,6 +103,7 @@ PhysicsResult PhysicsSceneBridge::reconcile(Scene& scene,
             continue;
         }
         PhysicsBodyDescriptor descriptor;
+        descriptor.layer = object.layer();
         descriptor.motion = !rigidbody ? PhysicsMotionType::Static :
             rigidbody->motion_type() == RigidbodyMotionType::Kinematic
                 ? PhysicsMotionType::Kinematic : PhysicsMotionType::Dynamic;
@@ -160,8 +161,10 @@ PhysicsResult PhysicsSceneBridge::reconcile(Scene& scene,
         if (current != bodies_.end() &&
             (!session.world().body_valid(current->second.handle) ||
              !same_configuration(current->second.descriptor, descriptor))) {
-            if (session.world().body_valid(current->second.handle))
+            if (session.world().body_valid(current->second.handle)) {
                 (void)session.world().destroy_body(current->second.handle);
+                ++retired_body_count_;
+            }
             bodies_.erase(current);
             current = bodies_.end();
         }
@@ -183,6 +186,7 @@ PhysicsResult PhysicsSceneBridge::reconcile(Scene& scene,
             bodies_.emplace(object.id(), Binding{
                 created.handle, descriptor, transform->world_generation(),
                 descriptor.pose, descriptor.pose});
+            ++created_body_count_;
             if (rigidbody)
                 if (auto* mutable_body = scene.game_object(object.id())->component<RigidbodyComponent>())
                     mutable_body->set_runtime_sleeping(false);
@@ -192,6 +196,7 @@ PhysicsResult PhysicsSceneBridge::reconcile(Scene& scene,
                     current->second.handle, descriptor);
                 if (!updated.success()) return updated;
                 current->second.descriptor.friction = descriptor.friction;
+                current->second.descriptor.layer = descriptor.layer;
                 current->second.descriptor.mass = descriptor.mass;
                 current->second.descriptor.use_gravity = descriptor.use_gravity;
                 current->second.descriptor.restitution = descriptor.restitution;
@@ -216,8 +221,10 @@ PhysicsResult PhysicsSceneBridge::reconcile(Scene& scene,
     }
     for (auto it = bodies_.begin(); it != bodies_.end();) {
         if (desired.contains(it->first)) { ++it; continue; }
-        if (session.world().body_valid(it->second.handle))
+        if (session.world().body_valid(it->second.handle)) {
             (void)session.world().destroy_body(it->second.handle);
+            ++retired_body_count_;
+        }
         if (auto* removed = scene.game_object(it->first))
             if (auto* body = removed->component<RigidbodyComponent>())
                 body->set_runtime_sleeping(false);
@@ -267,11 +274,13 @@ void PhysicsSceneBridge::apply_render_interpolation(Scene& scene, float alpha) {
 
 PhysicsResult PhysicsSceneBridge::write_back_dynamic(Scene& scene,
     PhysicsRuntimeSession& session) {
-    std::vector<GameObjectId> order;
-    order.reserve(bodies_.size());
+    last_active_dynamic_count_ = 0;
+    last_transform_writeback_count_ = 0;
+    writeback_order_.clear();
+    writeback_order_.reserve(bodies_.size());
     for (const auto& [id, binding] : bodies_)
-        if (binding.descriptor.motion != PhysicsMotionType::Static)
-            order.push_back(id);
+        if (binding.descriptor.motion == PhysicsMotionType::Dynamic)
+            writeback_order_.push_back(id);
     const auto depth = [&](GameObjectId id) {
         std::size_t result = 0;
         while (const GameObject* object = scene.game_object(id)) {
@@ -281,26 +290,27 @@ PhysicsResult PhysicsSceneBridge::write_back_dynamic(Scene& scene,
         }
         return result;
     };
-    std::sort(order.begin(), order.end(), [&](const GameObjectId& a,
+    std::sort(writeback_order_.begin(), writeback_order_.end(), [&](const GameObjectId& a,
             const GameObjectId& b) {
         const auto da = depth(a), db = depth(b);
         return da != db ? da < db : a.value() < b.value();
     });
-    for (const GameObjectId& id : order) {
+    for (const GameObjectId& id : writeback_order_) {
         auto& binding = bodies_.at(id);
-        if (binding.descriptor.motion == PhysicsMotionType::Static ||
-            !session.world().body_valid(binding.handle)) continue;
+        if (!session.world().body_valid(binding.handle)) continue;
         GameObject* object = scene.game_object(id);
         auto* transform = object ? object->component<TransformComponent>() : nullptr;
         if (!transform) continue;
-        PhysicsPose pose;
-        auto result = session.world().get_body_pose(binding.handle, pose);
-        if (!result.success()) return result;
         bool sleeping = false;
-        result = session.world().is_body_sleeping(binding.handle, sleeping);
+        auto result = session.world().is_body_sleeping(binding.handle, sleeping);
         if (!result.success()) return result;
         if (auto* body = object->component<RigidbodyComponent>())
             body->set_runtime_sleeping(sleeping);
+        if (sleeping) continue;
+        ++last_active_dynamic_count_;
+        PhysicsPose pose;
+        result = session.world().get_body_pose(binding.handle, pose);
+        if (!result.success()) return result;
         binding.previous_fixed_pose = binding.current_fixed_pose;
         binding.current_fixed_pose = pose;
         if (near_pose(binding.descriptor.pose, pose)) continue;
@@ -335,6 +345,7 @@ PhysicsResult PhysicsSceneBridge::write_back_dynamic(Scene& scene,
         }
         if (!scene.set_runtime_game_object_transform(id, local))
             return {PhysicsError::InvalidScope, "Runtime Scene rejected Physics Transform"};
+        ++last_transform_writeback_count_;
         binding.descriptor.pose = pose;
         binding.world_generation = transform->world_generation();
     }
@@ -344,6 +355,11 @@ PhysicsResult PhysicsSceneBridge::write_back_dynamic(Scene& scene,
 void PhysicsSceneBridge::clear() noexcept {
     bodies_.clear();
     warned_.clear();
+    writeback_order_.clear();
+    last_active_dynamic_count_ = 0;
+    last_transform_writeback_count_ = 0;
+    created_body_count_ = 0;
+    retired_body_count_ = 0;
     next_collider_id_ = 1;
 }
 

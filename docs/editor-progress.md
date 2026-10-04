@@ -1,5 +1,38 @@
 # Nexus Engine 当前进度与交接说明
 
+## 2026-10-04 Physics MVP 最终收敛
+
+基础物理包含独立 Play Session World、Box/Sphere Collider、Dynamic/Kinematic
+Rigidbody、Static Collider、固定步、Pause/Step/Stop、Transform 写回和父子换算、
+Collision/Trigger 派发、C# Rigidbody 与 Raycast/LayerMask，以及 Scene View
+Physics Debug Overlay。Layer 属于 GameObject，随 Scene/Prefab/Duplicate 保存，
+Inspector 修改走 Scene Undo/Redo。运行时物理不推进 Authoring Revision。
+Sleeping Body 不重复写 Transform；Pose 写回只读取活跃 Dynamic Body；
+Shape/关键配置变更才替换 Body。模型导入不会按 Chunk/Meshlet 自动生成 Collider。
+
+验收记录：NexusEditor Debug、Release 构建均通过，136/136 项 CTest 通过，
+Nexus.ScriptTests Debug 通过。Release 分发目标生成
+`NexusEditor-0.1.0-windows-x64.zip`，布局校验通过，并独立检查其中包含
+Editor、私有 .NET Runtime、ScriptCore/ScriptHost、Shader、模板及 Jolt MIT 许可。
+新增 1000 Static + 100 Dynamic Body 自动压力
+测试，默认容量从 1024 调整到 2048 Body；此项仅证明创建、固定步与清理，
+不能推断编辑器大场景的实际帧率。真实 Debug 编辑器中创建 Cube、添加 Box
+Collider/Rigidbody 后，确认重力下落、Pause 按钮、Stop 恢复、Physics Debug
+线框和组件 Undo/Redo；临时组件与 Cube 已撤销。Step 按钮可操作，但因 Cube
+当时已离开视野，单步位移未视觉确认。启动日志启用
+`VK_LAYER_KHRONOS_validation`；本次手测日志无 Vulkan VUID，已有用户项目的
+C# Script 编译另有 3 条诊断，不能据此宣称该项目脚本物理回归通过。
+诊断均来自项目 `Assets/Scripts/NewScript3.cs`：重复 `ScriptTypeId`、重复
+`InputProbe2` 类型及重复 `Update`；本次未修改该用户脚本。
+项目/Scene 切换、Script Reload、100/1000 对象真实 UI 性能、完整 GPU
+Shutdown 竞态等人工场景仍为未验证，不由自动测试代替。
+
+任何未执行的人工压力场景必须保持“未验证”，不能由单元测试推断 UI 帧率
+或 Vulkan 无错误。尚无 Capsule/Mesh/Compound Collider、
+PhysicsMaterial Asset、Joint、CharacterController、Vehicle、Cloth、Ragdoll、
+ShapeCast/Overlap、RaycastAll、完整 Collision Matrix、网络确定性物理和完整
+Unity Physics 等价能力。
+
 ## 2026-09-17 启动后无法编辑：Scope 初始化顺序修复
 
 根因不是默认进入 Play：Renderer 原先在 ImGui 初始化之前绑定 Scene，而 ImGui
@@ -415,7 +448,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 ## 5. 规划功能
 
-- 物理 World、独立 Runtime Player 和 Play Runtime/C# 调试器；C# Script MVP 已完成自动化闭环。
+- 物理 World（此处为历史规划，现已实现 MVP）、独立 Runtime Player 和 Play Runtime/C# 调试器；C# Script MVP 已完成自动化闭环。
 - 未登记的自定义 Component、Descriptor 创建参数 UI 和批量 Add/Remove。
 - Undo/Redo 已支持 Transform、Name、Active、创建 GameObject 和删除完整 GameObject 子树。删除命令恢复稳定 ID、原父级/兄弟顺序与安全选择，并覆盖 Missing Asset、Model RuntimeDetached、异步恢复和历史内存预算。剩余命令为复制、Reparent、组件属性和资源引用。
 - Scene GameObject 删除不会删除磁盘 Model、`.meta` 或 Artifact；Project Asset 删除仍不进入 Scene Undo History。
@@ -692,7 +725,7 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
   双 Scene/Game View 不会重复 Tick。
 - Missing Behavior 被保留但不实例化；单个 Behavior 回调错误不会阻止其他实例或导致崩溃。
 
-当前仍不包含运行中无缝热重载、C# 调试器、物理世界、独立 Runtime Player，以及
+该历史阶段仍不包含运行中无缝热重载、C# 调试器、物理世界、独立 Runtime Player，以及
 “退出 Play 时应用 Runtime 修改”功能；Stop 始终恢复进入 Play 前的 Authoring 数据。
 ## Script runtime boundary
 

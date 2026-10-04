@@ -44,6 +44,7 @@ struct GameObjectSnapshot {
     std::size_t insertion_index = 0;
     std::string name = "GameObject";
     bool active = true;
+    std::uint8_t layer = 0;
     Transform transform;
     GameObjectSnapshotKind kind = GameObjectSnapshotKind::Empty;
     std::optional<PrimitiveComponentSnapshot> primitive;

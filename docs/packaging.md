@@ -52,3 +52,16 @@ NuGet Cache 路径和常见开发机绝对路径泄漏。
 Windows x64 是当前可交付目标。RID 选择同时保留 `linux-x64` 与 `linux-arm64`，供麒麟
 Linux 后续接入对应的 .NET Runtime 包和平台发布流水线。Native/Managed ABI 使用固定宽度
 POD、UTF-8 视图与函数指针，不依赖 C++/CLI 或 Win32 专属 ABI。
+
+Physics MVP 的 Jolt 通过项目 CMake/vcpkg 链接，不从 Infernux 复制二进制。
+Release ZIP 验收应解压检查 Editor 可执行文件、`Managed/Nexus.ScriptCore.dll`、
+`Managed/Nexus.ScriptHost.dll`、私有 .NET Runtime、许可证、Shader 和模板，
+并在安装目录外启动验证。构建通过或 ZIP 布局通过不等于已完成真实 GPU Validation
+及 Play/Stop 人工回归；这些应分别记录结果。物理组件和脚本状态属于项目 Scene，
+不会作为 Editor 安装包默认 Scene 写入。
+
+2026-10-04：`build-codex-vs` 的 Release 分发目标成功生成
+`NexusEditor-0.1.0-windows-x64.zip`（316 个 ZIP 条目），内置布局校验通过；
+独立检查确认上述 Editor、Managed、私有 Runtime、Shader、模板，以及
+`Licenses/Physics/Jolt-MIT.txt` 均在包内。尚未从解压后的独立目录做真实 Play/Stop
+启动测试，不能把 ZIP 布局通过等同于安装验收完成。

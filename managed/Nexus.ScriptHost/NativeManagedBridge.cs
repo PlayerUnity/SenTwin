@@ -9,7 +9,7 @@ namespace Nexus.ScriptHost;
 
 internal static unsafe class NativeManagedBridge
 {
-    internal const uint AbiVersion = 3;
+    internal const uint AbiVersion = 4;
     internal const int ErrorCapacity = 512;
 
     internal enum Status : int
@@ -111,6 +111,7 @@ internal static unsafe class NativeManagedBridge
         internal ulong PhysicsGeneration;
         internal float OriginX, OriginY, OriginZ;
         internal float DirectionX, DirectionY, DirectionZ, MaxDistance;
+        internal uint LayerMask, QueryTriggerInteraction;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -122,6 +123,7 @@ internal static unsafe class NativeManagedBridge
         internal float PointX, PointY, PointZ;
         internal float NormalX, NormalY, NormalZ, Distance;
         internal uint Hit;
+        internal uint IsTrigger;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -716,7 +718,9 @@ internal static unsafe class NativeManagedBridge
 
         public RuntimeApiResult PhysicsRaycast(in GameObjectHandle handle,
             ulong physicsGeneration, Vector3 origin, Vector3 direction,
-            float maxDistance, out PhysicsRaycastSnapshot hit)
+            float maxDistance, LayerMask layerMask,
+            QueryTriggerInteraction triggerInteraction,
+            out PhysicsRaycastSnapshot hit)
         {
             hit = default;
             if (!IsHandleValid(handle))
@@ -729,6 +733,8 @@ internal static unsafe class NativeManagedBridge
                 OriginX = origin.X, OriginY = origin.Y, OriginZ = origin.Z,
                 DirectionX = direction.X, DirectionY = direction.Y, DirectionZ = direction.Z,
                 MaxDistance = maxDistance,
+                LayerMask = layerMask.Bits,
+                QueryTriggerInteraction = (uint)triggerInteraction,
             };
             ManagedRaycastHit result = new()
             {
@@ -742,7 +748,7 @@ internal static unsafe class NativeManagedBridge
                     result.ColliderId, result.PhysicsGeneration,
                     new Vector3(result.PointX, result.PointY, result.PointZ),
                     new Vector3(result.NormalX, result.NormalY, result.NormalZ),
-                    result.Distance);
+                    result.Distance, result.IsTrigger != 0);
             return RuntimeApiResult.Ok;
         }
 

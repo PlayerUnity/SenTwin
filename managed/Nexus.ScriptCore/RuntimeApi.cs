@@ -54,7 +54,7 @@ internal readonly record struct PhysicsCommand(
 
 internal readonly record struct PhysicsRaycastSnapshot(
     string GameObjectId, ulong ColliderId, ulong PhysicsGeneration,
-    Vector3 Point, Vector3 Normal, float Distance);
+    Vector3 Point, Vector3 Normal, float Distance, bool IsTrigger);
 
 internal readonly record struct RuntimeTickSnapshot(
     float DeltaTime,
@@ -171,7 +171,9 @@ internal interface IScriptRuntimeBridge
         RuntimeApiResult.Fail("Physics bridge is unavailable.");
     RuntimeApiResult PhysicsRaycast(in GameObjectHandle handle,
         ulong physicsGeneration, Vector3 origin, Vector3 direction,
-        float maxDistance, out PhysicsRaycastSnapshot hit)
+        float maxDistance, LayerMask layerMask,
+        QueryTriggerInteraction triggerInteraction,
+        out PhysicsRaycastSnapshot hit)
     {
         hit = default;
         return RuntimeApiResult.Fail("Physics bridge is unavailable.");
@@ -235,7 +237,11 @@ internal static class ScriptRuntimeApi
     }
 
     internal static bool IsValid(in GameObjectHandle handle) =>
-        handle.HasIdentity && s_bridge?.IsHandleValid(handle) == true;
+        handle.HasIdentity && (handle.IsPhysicsIdentity
+            ? IsCurrentPlay(handle.PlaySession) &&
+                s_bridge?.IsPhysicsObjectValid(handle.GameObjectId,
+                    handle.PhysicsGeneration, handle.ColliderId) == true
+            : s_bridge?.IsHandleValid(handle) == true);
 
     internal static bool IsCurrentPlay(ulong playSession) =>
         s_scope?.GameObject.PlaySession == playSession;
@@ -247,7 +253,7 @@ internal static class ScriptRuntimeApi
             throw new InvalidGameObjectHandleException(
                 "GameObjectHandle has no stable GameObjectId, PlaySession, or Generation.");
         }
-        if (!Bridge.IsHandleValid(handle))
+        if (!IsValid(handle))
         {
             throw new InvalidGameObjectHandleException(
                 $"GameObject '{handle.GameObjectId}' is no longer valid for " +

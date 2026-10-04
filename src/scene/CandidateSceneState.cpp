@@ -110,6 +110,9 @@ CandidateSceneStateResult build_candidate_scene_state(
             GameObject& object = built.game_objects.create(
                 source.name, source.id);
             object.set_active(source.active);
+            if (!object.set_layer(source.layer))
+                return failed(CandidateSceneStateStatus::InvalidSnapshot,
+                    "Candidate GameObject layer is invalid");
             for (const ComponentSnapshot& component_snapshot :
                  source.components) {
                 const ComponentType type = component_type(component_snapshot);

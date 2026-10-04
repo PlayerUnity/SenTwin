@@ -417,6 +417,7 @@ int main() {
             collider_object.component<RigidbodyComponent>()->set_max_linear_velocity(18.0f),
         "Rigidbody Add Component or Mass setup failed");
     passed &= require(collider && collider->set_size({2.0f, 3.0f, 4.0f}) &&
+            collider_scene.set_game_object_layer(collider_id, 9) &&
             collider->set_center({0.5f, 0.0f, -1.0f}) &&
             collider->set_layer(4) &&
             collider->set_friction(0.7f) && collider->set_restitution(0.4f) &&
@@ -435,6 +436,7 @@ int main() {
         "Collider Remove/Restore lost persistent data");
     GameObject* collider_duplicate = collider_scene.duplicate_game_object(collider_id);
     passed &= require(collider_duplicate && collider_duplicate->id() != collider_id &&
+            collider_duplicate->layer() == 9 &&
             collider_duplicate->component<BoxColliderComponent>() &&
             collider_duplicate->component<RigidbodyComponent>() &&
             collider_duplicate->component<RigidbodyComponent>()->mass() == 3.0f &&
@@ -448,7 +450,8 @@ int main() {
     const GameObjectId sphere_id = sphere_object.id();
     passed &= require(collider_scene.add_component(
             sphere_id, ComponentType::SphereCollider).success() &&
-            sphere_object.component<SphereColliderComponent>()->set_radius(0.75f),
+            sphere_object.component<SphereColliderComponent>()->set_radius(0.75f) &&
+            sphere_object.set_layer(5),
         "Sphere Collider add or radius setup failed");
     auto sphere_snapshot = capture_subtree(collider_scene, sphere_id);
     passed &= require(sphere_snapshot &&
@@ -456,6 +459,7 @@ int main() {
             restore_subtree(collider_scene, *sphere_snapshot, {},
                 sphere_snapshot->original_sibling_index).success &&
             collider_scene.game_object(sphere_id)->component<SphereColliderComponent>() &&
+            collider_scene.game_object(sphere_id)->layer() == 5 &&
             collider_scene.game_object(sphere_id)->component<SphereColliderComponent>()
                 ->radius() == 0.75f,
         "Delete/restore subtree lost Sphere Collider or stable GameObjectId");
@@ -477,6 +481,7 @@ int main() {
     const auto* reopened_collider = reopened_collider_object
         ? reopened_collider_object->component<BoxColliderComponent>() : nullptr;
     passed &= require(reopened_collider &&
+            reopened_collider_object->layer() == 9 &&
             reopened_collider->size() == glm::vec3(2.0f, 3.0f, 4.0f) &&
             reopened_collider->center() == glm::vec3(0.5f, 0.0f, -1.0f) &&
             reopened_collider->layer() == 4 &&
@@ -495,6 +500,7 @@ int main() {
         "Scene roundtrip lost Collider or Missing Model UUID");
     const auto* reopened_sphere_object = collider_reopened.game_object(sphere_id);
     passed &= require(reopened_sphere_object &&
+            reopened_sphere_object->layer() == 5 &&
             reopened_sphere_object->component<SphereColliderComponent>() &&
             reopened_sphere_object->component<SphereColliderComponent>()->radius() == 0.75f,
         "Scene roundtrip lost Sphere Collider");

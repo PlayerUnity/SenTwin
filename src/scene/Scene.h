@@ -148,6 +148,7 @@ public:
     void notify_game_object_reparented(
         const nexus::scene::GameObjectReparentPlan& plan);
     bool game_object_active_in_hierarchy(const GameObjectId& id) const;
+    bool set_game_object_layer(const GameObjectId& id, std::uint8_t layer);
     const std::vector<std::unique_ptr<GameObject>>& game_objects() const;
     // Runtime-only reconciliation. It preserves the serialized UUID and does
     // not create a Scene command/undo entry.

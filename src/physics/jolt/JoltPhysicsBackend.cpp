@@ -7,6 +7,7 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Body/MotionProperties.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
@@ -87,6 +88,21 @@ public:
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
         return a == moving_layer || b == moving_layer;
     }
+};
+
+// Query filtering happens inside Jolt's narrow-phase traversal, before the
+// nearest accepted hit is selected. UserData holds only a numeric layer.
+class RaycastBodyFilter final : public JPH::BodyFilter {
+public:
+    RaycastBodyFilter(LayerMask mask, bool include_triggers)
+        : mask_(mask), include_triggers_(include_triggers) {}
+    bool ShouldCollideLocked(const JPH::Body& body) const override {
+        const auto layer = static_cast<PhysicsLayer>(body.GetUserData());
+        return mask_.contains(layer) && (include_triggers_ || !body.IsSensor());
+    }
+private:
+    LayerMask mask_;
+    bool include_triggers_;
 };
 
 JPH::RVec3 position_of(const PhysicsPose& pose) {
@@ -291,6 +307,7 @@ PhysicsBodyCreateResult JoltPhysicsBackend::create_body(
         rotation_of(descriptor.pose), motion,
         descriptor.motion == PhysicsMotionType::Static ? nonmoving_layer : moving_layer);
     body_settings.mIsSensor = descriptor.is_trigger;
+    body_settings.mUserData = descriptor.layer;
     body_settings.mFriction = descriptor.friction;
     body_settings.mRestitution = descriptor.restitution;
     body_settings.mAllowSleeping = descriptor.allow_sleep;
@@ -480,7 +497,8 @@ PhysicsResult JoltPhysicsBackend::set_awake(PhysicsBodyHandle handle, bool awake
 }
 
 PhysicsResult JoltPhysicsBackend::raycast(const float origin[3],
-    const float direction[3], float max_distance, PhysicsRaycastHit& hit) const {
+    const float direction[3], float max_distance, LayerMask layer_mask,
+    bool include_triggers, PhysicsRaycastHit& hit) const {
     hit = {};
     if (!impl_->system) return {PhysicsError::NotInitialized, "Jolt is not initialized"};
     if (!origin || !direction || !std::isfinite(max_distance) || max_distance <= 0.0f)
@@ -491,17 +509,20 @@ PhysicsResult JoltPhysicsBackend::raycast(const float origin[3],
             return {PhysicsError::InvalidDescriptor, "Non-finite ray"};
         length_squared += direction[i] * direction[i];
     }
-    if (length_squared <= 1.0e-12f)
+    if (!std::isfinite(length_squared) || length_squared <= 1.0e-12f)
         return {PhysicsError::InvalidDescriptor, "Zero ray direction"};
     const float scale = max_distance / std::sqrt(length_squared);
     const JPH::RRayCast ray(JPH::RVec3(origin[0], origin[1], origin[2]),
         JPH::Vec3(direction[0] * scale, direction[1] * scale, direction[2] * scale));
     JPH::RayCastResult result;
-    if (!impl_->system->GetNarrowPhaseQuery().CastRay(ray, result)) return {};
+    const RaycastBodyFilter filter(layer_mask, include_triggers);
+    if (!impl_->system->GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, filter)) return {};
     for (std::uint32_t i = 0; i < impl_->slots.size(); ++i) {
         const auto& slot = impl_->slots[i];
         if (!slot.active || slot.body_id != result.mBodyID) continue;
         hit.hit = true;
+        hit.is_trigger = !include_triggers ? false :
+            impl_->system->GetBodyInterface().IsSensor(slot.body_id);
         hit.body = {i, slot.generation, impl_->world_id};
         hit.distance = result.mFraction * max_distance;
         const auto point = ray.GetPointOnRay(result.mFraction);
@@ -541,6 +562,7 @@ PhysicsResult JoltPhysicsBackend::update_body_settings(
     const auto validation = validate_body_descriptor(descriptor);
     if (!validation.success()) return validation;
     auto& interface = impl_->system->GetBodyInterface();
+    interface.SetUserData(slot->body_id, descriptor.layer);
     interface.SetFriction(slot->body_id, descriptor.friction);
     interface.SetRestitution(slot->body_id, descriptor.restitution);
     if (slot->motion != PhysicsMotionType::Static) {

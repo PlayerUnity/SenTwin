@@ -379,7 +379,10 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_physics_events(
             event.scope.runtime_epoch != identity_.runtime_epoch ||
             event.physics_generation != expected_generation ||
             !scene.game_object(event.game_object_a) ||
-            !scene.game_object(event.game_object_b)) continue;
+            !scene.game_object(event.game_object_b)) {
+            ++statistics_.dropped_expired_physics_events;
+            continue;
+        }
         for (const auto& id : order) {
             if (id.game_object_id != event.game_object_a &&
                 id.game_object_id != event.game_object_b) continue;

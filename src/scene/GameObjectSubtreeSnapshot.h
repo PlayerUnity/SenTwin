@@ -21,6 +21,7 @@ struct GameObjectSubtreeNodeSnapshot {
     bool active = true;
     std::vector<ComponentSnapshot> components;
     std::vector<GameObjectSubtreeNodeSnapshot> children;
+    std::uint8_t layer = 0;
 };
 
 struct GameObjectSubtreeSnapshot {

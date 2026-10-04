@@ -2,6 +2,22 @@ namespace Nexus.ScriptCore;
 
 public enum ForceMode { Force, Acceleration, Impulse, VelocityChange }
 
+public enum QueryTriggerInteraction { UseGlobal, Ignore, Collide }
+public enum PhysicsLayer : byte { Default = 0 }
+
+public readonly struct LayerMask
+{
+    public LayerMask(uint bits) => Bits = bits;
+    public uint Bits { get; }
+    public bool Contains(int layer) => layer is >= 0 and <= 31 &&
+        (Bits & (1u << layer)) != 0;
+    public static LayerMask All => new(uint.MaxValue);
+    public static LayerMask None => new(0);
+    public static LayerMask Only(int layer) => layer is >= 0 and <= 31
+        ? new(1u << layer) : throw new ArgumentOutOfRangeException(nameof(layer));
+    public static LayerMask Only(PhysicsLayer layer) => Only((int)layer);
+}
+
 /// <summary>Callback-scoped Rigidbody identity. No native body pointer is retained.</summary>
 public readonly struct Rigidbody
 {
@@ -103,24 +119,37 @@ public readonly struct Collision
 
 public readonly struct RaycastHit
 {
-    internal RaycastHit(Collider collider, Vector3 point, Vector3 normal,
-        float distance)
+    internal RaycastHit(GameObjectHandle gameObject, Collider collider,
+        Vector3 point, Vector3 normal,
+        float distance, bool isTrigger)
     {
+        GameObject = gameObject;
         Collider = collider;
         Point = point;
         Normal = normal;
         Distance = distance;
+        IsTrigger = isTrigger;
     }
     public Collider Collider { get; }
+    public GameObjectHandle GameObject { get; }
     public Vector3 Point { get; }
     public Vector3 Normal { get; }
     public float Distance { get; }
+    public bool IsTrigger { get; }
+    public string GameObjectId => Collider.GameObjectId;
+    public ColliderHandle ColliderHandle => Collider.Handle;
 }
 
 public static class Physics
 {
     public static bool Raycast(Vector3 origin, Vector3 direction,
-        out RaycastHit hit, float maxDistance = 1000.0f)
+        out RaycastHit hit, float maxDistance = 1000.0f) =>
+        Raycast(origin, direction, out hit, maxDistance, LayerMask.All,
+            QueryTriggerInteraction.UseGlobal);
+
+    public static bool Raycast(Vector3 origin, Vector3 direction,
+        out RaycastHit hit, float maxDistance, LayerMask layerMask,
+        QueryTriggerInteraction triggerInteraction)
     {
         var scope = ScriptRuntimeApi.Current;
         hit = default;
@@ -130,12 +159,18 @@ public static class Physics
         // bridge accepts generation zero and resolves the active Play World.
         ulong generation = body.Success ? state.PhysicsGeneration : 0;
         var result = ScriptRuntimeApi.Bridge.PhysicsRaycast(scope.GameObject,
-            generation, origin, direction, maxDistance, out var found);
+            generation, origin, direction, maxDistance,
+            layerMask,
+            triggerInteraction, out var found);
         ScriptRuntimeApi.ThrowIfFailed(result, "Physics.Raycast");
         if (found.ColliderId == 0) return false;
-        hit = new RaycastHit(new Collider(found.GameObjectId, found.ColliderId,
+        hit = new RaycastHit(new GameObjectHandle(found.GameObjectId,
+            scope.GameObject.PlaySession, scope.GameObject.Generation,
+            physicsGeneration: found.PhysicsGeneration,
+            colliderId: found.ColliderId),
+            new Collider(found.GameObjectId, found.ColliderId,
             scope.GameObject.PlaySession, found.PhysicsGeneration),
-            found.Point, found.Normal, found.Distance);
+            found.Point, found.Normal, found.Distance, found.IsTrigger);
         return true;
     }
 }

@@ -66,8 +66,28 @@ int main() {
     passed &= require(bridge.reconcile(scene, session).success() &&
         bridge.body_count() == 3 && session.world().find_bodies(shapeless_id).empty(),
         "Static, Dynamic, or shapeless body construction is wrong");
+    passed &= require(bridge.created_body_count() == 3 &&
+        bridge.retired_body_count() == 0 &&
+        bridge.reconcile(scene, session).success() &&
+        bridge.created_body_count() == 3,
+        "Unchanged Collider configuration rebuilt Physics Bodies");
     const auto initial_cube_handle = session.world().find_bodies(cube_id).front();
+    passed &= require(scene.set_game_object_layer(cube_id, 7) &&
+        bridge.reconcile(scene, session).success() &&
+        session.world().find_bodies(cube_id).front() == initial_cube_handle &&
+        session.world().descriptor(initial_cube_handle)->layer == 7,
+        "GameObject Layer did not update the existing Physics Body");
     PhysicsScriptAccess script_access(scene, session);
+    PhysicsRaycastHit layer_hit;
+    const float layer_origin[3]{0.0f, 3.0f, -3.0f};
+    const float layer_direction[3]{0.0f, 0.0f, 1.0f};
+    passed &= require(script_access.raycast(layer_origin, layer_direction, 10.0f,
+        LayerMask::only(7), QueryTriggerInteraction::UseGlobal, layer_hit).success() &&
+        layer_hit.hit && layer_hit.game_object_id == cube_id,
+        "Runtime Script Raycast did not observe GameObject Layer");
+    passed &= require(script_access.raycast(layer_origin, layer_direction, 10.0f,
+        LayerMask::only(6), QueryTriggerInteraction::UseGlobal, layer_hit).success() &&
+        !layer_hit.hit, "Runtime Script Raycast ignored LayerMask");
     PhysicsRigidbodyState script_state;
     passed &= require(script_access.read_rigidbody(cube_id, script_state).success() &&
         script_state.body == initial_cube_handle &&
@@ -140,6 +160,9 @@ int main() {
     passed &= require(session.world().is_body_sleeping(cube_handle, sleeping).success() &&
         sleeping && cube_body->is_sleeping(),
         "Stationary Dynamic Rigidbody did not sleep");
+    passed &= require(bridge.last_active_dynamic_count() == 0 &&
+        bridge.last_transform_writeback_count() == 0,
+        "Sleeping Dynamic Rigidbody still received Transform write-back");
     const auto stable_handle = session.world().find_bodies(cube_id).front();
     ground_box->set_friction(0.9f);
     cube_body->set_allow_sleep(false);
@@ -235,6 +258,9 @@ int main() {
         !session.world().body_valid(before_shape_change) &&
         session.world().find_bodies(cube_id).size() == 1,
         "Runtime Shape change was not replaced at the safe pre-step boundary");
+    passed &= require(bridge.created_body_count() >= 4 &&
+        bridge.retired_body_count() >= 1,
+        "Shape replacement was not reflected in Physics diagnostics");
 
     GameObject& trigger = scene.create_game_object("Trigger Floor");
     auto* trigger_transform = trigger.add_component<TransformComponent>();

@@ -31,6 +31,8 @@ SnapshotResult validate_node(
     if (node.name.empty())
         return SnapshotResult::failed(
             "Snapshot contains an empty GameObject name");
+    if (node.layer > 31)
+        return SnapshotResult::failed("Snapshot contains an invalid GameObject layer");
     std::unordered_set<std::size_t> component_types;
     for (const ComponentSnapshot& component : node.components) {
         if (!component_types.insert(component.index()).second)
@@ -226,7 +228,7 @@ SnapshotResult validate_clone_node(
         return SnapshotResult::failed(
             "Cloned snapshot parent relationship was not remapped");
     if ((!root && source.name != cloned.name) || cloned.name.empty() ||
-        source.active != cloned.active ||
+        source.active != cloned.active || source.layer != cloned.layer ||
         source.components.size() != cloned.components.size() ||
         source.children.size() != cloned.children.size())
         return SnapshotResult::failed(

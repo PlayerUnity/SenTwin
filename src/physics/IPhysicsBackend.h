@@ -34,6 +34,7 @@ public:
     virtual PhysicsResult set_awake(PhysicsBodyHandle handle, bool awake) = 0;
     virtual PhysicsResult raycast(const float origin[3],
         const float direction[3], float max_distance,
+        LayerMask layer_mask, bool include_triggers,
         PhysicsRaycastHit& hit) const = 0;
     virtual PhysicsResult add_force(
         PhysicsBodyHandle handle, const float force[3]) = 0;

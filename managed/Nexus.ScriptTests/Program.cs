@@ -78,9 +78,9 @@ internal static class Program
             "Managed Rigidbody snapshot layout changed.");
         Require(sizeof(NativeManagedBridge.ManagedPhysicsCommand) == 48,
             "Managed Physics command layout changed.");
-        Require(sizeof(NativeManagedBridge.ManagedRaycastQuery) == 48,
+        Require(sizeof(NativeManagedBridge.ManagedRaycastQuery) == 56,
             "Managed Raycast query layout changed.");
-        Require(sizeof(NativeManagedBridge.ManagedRaycastHit) == 80 &&
+        Require(sizeof(NativeManagedBridge.ManagedRaycastHit) == 88 &&
                 sizeof(NativeManagedBridge.ManagedContactSnapshot) == 120,
             "Managed Physics event/result layout changed.");
         Require(Marshal.OffsetOf<NativeManagedBridge.ManagedContactSnapshot>(

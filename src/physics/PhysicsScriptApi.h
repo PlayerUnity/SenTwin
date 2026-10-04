@@ -2,6 +2,9 @@
 
 #include "PhysicsTypes.h"
 
+#include <optional>
+#include <vector>
+
 namespace nexus::physics {
 
 enum class PhysicsForceMode : std::uint32_t {
@@ -41,6 +44,41 @@ struct PhysicsRaycastHit {
     float point[3] = {};
     float normal[3] = {};
     float distance = 0.0f;
+    bool is_trigger = false;
+};
+
+// Main-thread diagnostics only. These own values, never backend or renderer resources.
+struct PhysicsDebugBody {
+    PhysicsBodyIdentity identity;
+    PhysicsBodyDescriptor descriptor;
+    PhysicsPose pose;
+    bool sleeping = false;
+};
+
+struct PhysicsDebugRay {
+    float origin[3] = {};
+    float end[3] = {};
+    PhysicsRaycastHit hit;
+};
+
+struct PhysicsDebugSnapshot {
+    PhysicsWorldScope scope;
+    PhysicsGeneration generation;
+    PhysicsWorldStatus status = PhysicsWorldStatus::Uninitialized;
+    std::vector<PhysicsDebugBody> bodies;
+    std::optional<PhysicsDebugRay> last_raycast;
+    std::size_t total_body_count = 0;
+    std::size_t contact_pair_count = 0;
+    bool truncated = false;
+};
+
+struct PhysicsDebugCounters {
+    std::size_t total = 0;
+    std::size_t static_count = 0;
+    std::size_t dynamic_count = 0;
+    std::size_t kinematic_count = 0;
+    std::size_t sleeping_count = 0;
+    std::size_t contact_pair_count = 0;
 };
 
 // Callback-scoped gateway; implementers must not persist a Scene or Component
@@ -57,6 +95,7 @@ public:
     virtual PhysicsResult submit(const PhysicsScriptCommand&) = 0;
     virtual PhysicsResult raycast(const float origin[3],
         const float direction[3], float max_distance,
+        LayerMask layer_mask, QueryTriggerInteraction trigger_interaction,
         PhysicsRaycastHit&) const = 0;
 };
 

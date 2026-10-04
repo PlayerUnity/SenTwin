@@ -875,6 +875,9 @@ add_executable(NexusHub
     src/platform/window/IWindow.h
     src/platform/window/GlfwWindow.h
     src/platform/window/GlfwWindow.cpp
+    src/input/InputDeviceState.cpp
+    src/input/GlfwInputKeyMap.cpp
+    src/input/GLFWPlatformInputBackend.cpp
 )
 
 target_link_libraries(NexusHub
@@ -1663,7 +1666,9 @@ if(BUILD_TESTING)
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/registry/AssetRegistry.cpp
         src/assets/registry/AssetRegistryScanner.cpp)
-    target_sources(NexusProjectIsolationTests PRIVATE src/assets/prefab/PrefabAssetIdentity.cpp)
+    target_sources(NexusProjectIsolationTests PRIVATE
+        src/assets/prefab/PrefabAssetIdentity.cpp
+        src/assets/input/InputActionAssetIdentity.cpp)
     target_include_directories(NexusProjectIsolationTests PRIVATE src)
     target_link_libraries(NexusProjectIsolationTests PRIVATE
         nlohmann_json::nlohmann_json glm::glm spdlog::spdlog)

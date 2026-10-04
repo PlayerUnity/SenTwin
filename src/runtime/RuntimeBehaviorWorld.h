@@ -52,6 +52,7 @@ struct RuntimeBehaviorWorldStatistics {
     std::uint64_t queued_mutations = 0;
     std::uint64_t applied_mutations = 0;
     std::uint64_t rejected_expired_requests = 0;
+    std::uint64_t dropped_expired_physics_events = 0;
     std::size_t active_scripts = 0;
     std::uint64_t script_update_count = 0;
     std::uint64_t script_exception_count = 0;

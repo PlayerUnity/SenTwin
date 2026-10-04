@@ -1,6 +1,30 @@
 # Nexus Engine 架构说明
 
-## 2026-10-02 Physics 基础（尚未接入场景）
+## 2026-10-04 Physics MVP 收敛状态
+
+当前 Physics 是每个 Play Session 独立的 Jolt-backed `PhysicsWorld`，由
+`PhysicsRuntimeSession` 按固定步推进；Edit Scene、Undo/Redo 和持久 Revision
+不接收物理模拟结果。Stop 先使 Runtime 请求失效、销毁 Body/World，再由
+Authoring Snapshot 恢复场景。Scene/Project/Play Generation、稳定
+GameObjectId/ColliderInstanceId 与 index+generation Body Handle 隔离旧结果，
+组件不持有 Jolt 指针。Box/Sphere Collider 和 Dynamic/Kinematic Rigidbody
+支持 Scene/Prefab/Snapshot、Add/Remove/Undo/Redo；无 Rigidbody 的 Collider
+作为 Static Body。Physics Query 首版只有 Raycast（LayerMask、Trigger 策略），
+C# API 和 Collision/Trigger 回调通过 Native/Managed 值 ABI 映射。
+
+Scene View Physics Debug Draw 是 Editor Overlay，使用有预算的纯值快照，
+不进入 SceneRenderData 模型 Pass、LOD/Chunk/Meshlet/Hi-Z 或 GPU Cache。
+固定步最多追赶 8 次；Sleeping Dynamic 不重复读取 Pose 或写回 Transform，
+只有 Shape/关键配置变化才重建 Body。默认上限为 2048 Body、4096 Body Pair
+和 4096 Contact Constraint，覆盖 1000 Static + 100 Dynamic 自动压力场景；
+这不是无限容量或编辑器实测帧率承诺。统计每 120 帧写 Trace，正常物理帧不刷 Console。
+具体实现和已知边界见 [Physics runtime integration](physics-runtime-integration.md)。
+
+未实现 CapsuleCollider、MeshCollider、Compound Collider、PhysicsMaterial Asset、
+Joint、CharacterController、Vehicle、Cloth、Ragdoll、ShapeCast/Overlap、
+RaycastAll、完整 Collision Matrix 编辑器、网络确定性物理，也不声称完整 Unity Physics 等价。
+
+## 2026-10-02 Physics 基础（历史阶段，已被上方 MVP 状态取代）
 
 新增独立的值类型 `PhysicsWorld`/`IPhysicsBackend` 边界和 Jolt 首个后端。
 每个未来 Runtime Scene/Play Session 将独立拥有 World；对象映射使用稳定 ID
@@ -354,7 +378,7 @@ SceneRenderData
 
 **部分实现**
 
-- Play/Pause/Step/Stop、内置 Runtime Behavior 与 C# Script MVP 已形成同一 `RuntimeBehaviorWorld` 生命周期闭环；物理和独立 Runtime Player 尚未实现。
+- Play/Pause/Step/Stop、内置 Runtime Behavior 与 C# Script MVP 已形成同一 `RuntimeBehaviorWorld` 生命周期闭环；当时尚未实现物理，独立 Runtime Player 至今未实现。
 - 通用 Add/Remove Component、Prefab MVP 与 ScriptComponent Inspector 已接入；多选组件编辑仍未形成。
 - Project Asset 文件删除（包括 `.meta` 与 Artifact）不属于 Scene Undo/Redo；当前删除历史只覆盖 Scene GameObject。
 - 场景资源管理仍以默认场景和打开/保存操作为主，不是完整的多场景工作流。

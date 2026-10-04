@@ -113,11 +113,14 @@ int main() {
         nexus::scene::BehaviorTypeId{"test.reference"}, true,
         std::vector<nexus::scene::SerializedBehaviorProperty>{
             {"target", builder_child.id()}});
+    passed &= require(builder_root.set_layer(6) && builder_child.set_layer(12),
+        "Prefab node layers could not be assigned");
     const auto built = PrefabDataBuilder::build(builder_scene, builder_root.id(),
         AssetHandle{"prefab-builder-test"});
     passed &= require(built.success() && built.data->nodes.size() == 2 &&
         built.game_object_to_prefab_node.size() == 2 &&
         built.data->nodes[0].name == "中文立方体" &&
+        built.data->nodes[0].layer == 6 && built.data->nodes[1].layer == 12 &&
         built.data->nodes[1].parent_id == built.data->root_node_id &&
         built.data->nodes[1].sibling_index == 0 &&
         built.data->object_references.size() == 1 &&
@@ -457,12 +460,14 @@ int main() {
 
     const fs::path path = root_path / fs::u8path(u8"中文目录/载具.nprefab");
     prefab.nodes[0].name = "载具";
+    prefab.nodes[0].layer = 11;
     passed &= require(assets::PrefabAssetSerializer::save(prefab, path, &error),
         "UTF-8 Prefab save failed");
     PrefabData loaded;
     passed &= require(assets::PrefabAssetSerializer::load(path, loaded, &error),
         "Prefab subtree roundtrip failed");
     passed &= require(loaded.nodes.size() == 2 && loaded.nodes[0].name == "载具" &&
+        loaded.nodes[0].layer == 11 &&
         loaded.nodes[1].parent_id.value == "root" &&
         std::get<ModelSnapshot>(loaded.nodes[0].components[4]).model_ref.uuid ==
             "missing-model-uuid" &&

@@ -2,6 +2,7 @@
 #include "jolt/JoltPhysicsBackend.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace nexus::physics {
 
@@ -19,6 +20,7 @@ PhysicsResult PhysicsWorld::initialize(const PhysicsSettings& settings) {
     PhysicsResult result = backend_->initialize(settings);
     if (result.success()) {
         status_ = PhysicsWorldStatus::Ready;
+        queries_hit_triggers_ = settings.queries_hit_triggers;
         generation_ = PhysicsGeneration{1};
         contacts_.clear();
     }
@@ -30,12 +32,14 @@ PhysicsResult PhysicsWorld::shutdown() {
         status_ = PhysicsWorldStatus::ShutDown;
         clear_indices();
         contacts_.clear();
+        last_debug_raycast_.reset();
         generation_ = {};
         return {PhysicsError::NoChange, "PhysicsWorld already stopped"};
     }
     PhysicsResult result = backend_->shutdown();
     clear_indices();
     contacts_.clear();
+    last_debug_raycast_.reset();
     generation_ = {};
     status_ = PhysicsWorldStatus::ShutDown;
     return result;
@@ -121,16 +125,82 @@ PhysicsResult PhysicsWorld::set_awake(PhysicsBodyHandle handle, bool awake) {
     return backend_->set_awake(handle, awake);
 }
 PhysicsResult PhysicsWorld::raycast(const float origin[3], const float direction[3],
-    float max_distance, PhysicsRaycastHit& hit) const {
+    float max_distance, LayerMask layer_mask,
+    QueryTriggerInteraction trigger_interaction, PhysicsRaycastHit& hit) const {
+    hit = {};
     if (status_ != PhysicsWorldStatus::Ready)
         return {PhysicsError::NotInitialized, "PhysicsWorld is not ready"};
-    auto result = backend_->raycast(origin, direction, max_distance, hit);
-    if (!result.success() || !hit.hit) return result;
-    const auto identity = find_identity(hit.body);
-    if (!identity) { hit = {}; return {PhysicsError::InvalidHandle, "Raycast body expired"}; }
-    hit.game_object_id = identity->game_object_id;
-    hit.collider_id = identity->collider_id;
+    if (trigger_interaction != QueryTriggerInteraction::UseGlobal &&
+        trigger_interaction != QueryTriggerInteraction::Ignore &&
+        trigger_interaction != QueryTriggerInteraction::Collide)
+        return {PhysicsError::InvalidDescriptor, "Unknown QueryTriggerInteraction"};
+    const bool include_triggers = trigger_interaction == QueryTriggerInteraction::Collide ||
+        (trigger_interaction == QueryTriggerInteraction::UseGlobal && queries_hit_triggers_);
+    auto result = backend_->raycast(origin, direction, max_distance,
+        layer_mask, include_triggers, hit);
+    if (!result.success()) return result;
+    if (hit.hit) {
+        const auto identity = find_identity(hit.body);
+        if (!identity) { hit = {}; return {PhysicsError::InvalidHandle, "Raycast body expired"}; }
+        hit.game_object_id = identity->game_object_id;
+        hit.collider_id = identity->collider_id;
+    }
+    // The backend has validated the ray. Preserve only a value snapshot for the overlay.
+    const float length = std::sqrt(direction[0] * direction[0] +
+        direction[1] * direction[1] + direction[2] * direction[2]);
+    PhysicsDebugRay debug_ray;
+    for (int axis = 0; axis < 3; ++axis) {
+        debug_ray.origin[axis] = origin[axis];
+        debug_ray.end[axis] = hit.hit ? hit.point[axis] :
+            origin[axis] + direction[axis] * (max_distance / length);
+    }
+    debug_ray.hit = hit;
+    last_debug_raycast_ = debug_ray;
     return result;
+}
+
+PhysicsDebugSnapshot PhysicsWorld::debug_snapshot(std::size_t max_bodies) const {
+    PhysicsDebugSnapshot snapshot;
+    snapshot.scope = scope_;
+    snapshot.generation = generation_;
+    snapshot.status = status_;
+    if (status_ != PhysicsWorldStatus::Ready) return snapshot;
+    snapshot.total_body_count = by_collider_.size();
+    snapshot.contact_pair_count = contacts_.active_pairs();
+    snapshot.last_raycast = last_debug_raycast_;
+    snapshot.truncated = snapshot.total_body_count > max_bodies;
+    snapshot.bodies.reserve(std::min(max_bodies, snapshot.total_body_count));
+    for (const auto& [id, record] : by_collider_) {
+        (void)id;
+        if (snapshot.bodies.size() >= max_bodies) break;
+        PhysicsDebugBody body;
+        body.identity = record.identity;
+        body.descriptor = record.descriptor;
+        if (!get_body_pose(record.handle, body.pose).success()) continue;
+        (void)is_body_sleeping(record.handle, body.sleeping);
+        snapshot.bodies.push_back(body);
+    }
+    return snapshot;
+}
+
+PhysicsDebugCounters PhysicsWorld::debug_counters() const {
+    PhysicsDebugCounters counters;
+    if (status_ != PhysicsWorldStatus::Ready) return counters;
+    counters.total = by_collider_.size();
+    counters.contact_pair_count = contacts_.active_pairs();
+    for (const auto& [id, record] : by_collider_) {
+        (void)id;
+        switch (record.descriptor.motion) {
+        case PhysicsMotionType::Static: ++counters.static_count; break;
+        case PhysicsMotionType::Dynamic: ++counters.dynamic_count; break;
+        case PhysicsMotionType::Kinematic: ++counters.kinematic_count; break;
+        }
+        bool sleeping = false;
+        if (record.descriptor.motion == PhysicsMotionType::Dynamic &&
+            is_body_sleeping(record.handle, sleeping).success() && sleeping)
+            ++counters.sleeping_count;
+    }
+    return counters;
 }
 std::optional<PhysicsBodyDescriptor> PhysicsWorld::descriptor(PhysicsBodyHandle handle) const {
     auto found = by_handle_.find(handle);
@@ -168,7 +238,7 @@ PhysicsResult PhysicsWorld::reset() {
     if (status_ != PhysicsWorldStatus::Ready)
         return {PhysicsError::NotInitialized, "PhysicsWorld is not ready"};
     PhysicsResult result = backend_->reset();
-    if (result.success()) { clear_indices(); contacts_.clear(); }
+    if (result.success()) { clear_indices(); contacts_.clear(); last_debug_raycast_.reset(); }
     return result;
 }
 bool PhysicsWorld::body_valid(PhysicsBodyHandle handle) const {

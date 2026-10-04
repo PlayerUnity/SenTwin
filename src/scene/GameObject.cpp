@@ -77,6 +77,7 @@ std::unique_ptr<GameObject> GameObject::clone(
         std::move(new_name),
         std::move(new_id));
     result->active_ = active_;
+    result->layer_ = layer_;
     result->editor_hidden_ = editor_hidden_;
     for (const std::unique_ptr<Component>& component : components_) {
         if (std::unique_ptr<Component> copy = component->clone()) {

@@ -59,6 +59,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <deque>
+#include <vector>
 
 class Scene;
 class ModelInstance;
@@ -263,6 +264,7 @@ private:
         const std::string& uuid,
         const char* fallback);
     void draw_selected_object_highlight();
+    void draw_physics_debug_overlay();
     void draw_transform_gizmo();
     void commit_gizmo_edit_transaction();
     void process_inspector_transform_item(
@@ -337,6 +339,9 @@ private:
     nexus::editor::EditorCommandResult set_game_object_active(
         const GameObjectId& game_object_id,
         bool active) override;
+    nexus::editor::EditorCommandResult set_game_object_layer(
+        const GameObjectId& game_object_id,
+        std::uint8_t layer) override;
     nexus::editor::EditorCommandResult validate_component_property(
         const GameObjectId& object_id,
         ComponentType component_type,
@@ -674,6 +679,13 @@ private:
     nexus::runtime::RuntimeFixedStepClock runtime_fixed_clock_;
     double physics_dropped_trace_seconds_ = 0.0;
     std::uint32_t physics_drop_trace_frames_ = 0;
+    bool physics_debug_draw_enabled_ = false;
+    bool physics_debug_contacts_enabled_ = false;
+    bool physics_debug_raycast_enabled_ = true;
+    std::vector<nexus::physics::PhysicsContactEvent> physics_debug_contacts_;
+    std::uint64_t physics_dropped_substeps_ = 0;
+    std::uint64_t physics_contact_event_count_ = 0;
+    double physics_step_milliseconds_ = 0.0;
     bool runtime_step_requested_ = false;
     nexus::editor::PlayIdentityModel play_identities_;
     std::optional<nexus::editor::EditorPlaySessionSnapshot>

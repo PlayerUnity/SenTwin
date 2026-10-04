@@ -38,12 +38,14 @@
 #include <atomic>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <string_view>
 #include <thread>
 #include <glm/gtc/type_ptr.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <ImGuizmo.h>
 
 #ifdef _WIN32
@@ -1047,6 +1049,21 @@ nexus::editor::EditorCommandResult EditorLayer::set_game_object_active(
             nexus::editor::EditorCommandError::TargetMissing);
     object->set_active(active);
     scene_->notify_game_object_changed(game_object_id);
+    return nexus::editor::EditorCommandResult::ok();
+}
+
+nexus::editor::EditorCommandResult EditorLayer::set_game_object_layer(
+    const GameObjectId& game_object_id, std::uint8_t layer) {
+    if (!scene_)
+        return nexus::editor::EditorCommandResult::failed("Scene is unavailable",
+            nexus::editor::EditorCommandError::SceneMismatch);
+    if (!scene_->game_object(game_object_id))
+        return nexus::editor::EditorCommandResult::failed(
+            "Layer target GameObject no longer exists",
+            nexus::editor::EditorCommandError::TargetMissing);
+    if (!scene_->set_game_object_layer(game_object_id, layer))
+        return nexus::editor::EditorCommandResult::failed("Invalid GameObject layer",
+            nexus::editor::EditorCommandError::InvalidProperty);
     return nexus::editor::EditorCommandResult::ok();
 }
 
@@ -2268,11 +2285,37 @@ bool EditorLayer::update_play_runtime(float delta_time) {
     const std::uint32_t fixed_updates = stepping
         ? runtime_fixed_clock_.consume_step()
         : runtime_fixed_clock_.consume_frame(frame_delta);
-    physics_dropped_trace_seconds_ += runtime_fixed_clock_.take_dropped_seconds();
+    const double dropped_seconds = runtime_fixed_clock_.take_dropped_seconds();
+    physics_dropped_trace_seconds_ += dropped_seconds;
+    if (dropped_seconds > 0.0)
+        physics_dropped_substeps_ += static_cast<std::uint64_t>(
+            std::ceil(dropped_seconds / static_cast<double>(fixed_delta)));
     if (++physics_drop_trace_frames_ >= 120) {
         if (physics_dropped_trace_seconds_ > 0.0)
             NEXUS_TRACE("Physics fixed-step backlog dropped {:.6f}s over 120 frames",
                 physics_dropped_trace_seconds_);
+        if (physics_runtime_session_ && physics_runtime_session_->world().status() ==
+                nexus::physics::PhysicsWorldStatus::Ready) {
+            const auto counts = physics_runtime_session_->world().debug_counters();
+            NEXUS_TRACE("PhysicsBodyCount={} StaticBody={} DynamicBody={} "
+                "KinematicBody={} ActiveDynamicBody={} SleepingBody={} "
+                "PhysicsStepCount={} PhysicsStepMs={:.3f} "
+                "TransformWritebackCount={} ContactPairCount={} ContactEventCount={} "
+                "CreatedBody={} RetiredBody={} DroppedExpiredEvent={} "
+                "DroppedSubstep={}",
+                counts.total, counts.static_count, counts.dynamic_count,
+                counts.kinematic_count,
+                physics_scene_bridge_ ? physics_scene_bridge_->last_active_dynamic_count() : 0,
+                counts.sleeping_count, physics_runtime_session_->completed_steps(),
+                physics_step_milliseconds_,
+                physics_scene_bridge_ ? physics_scene_bridge_->last_transform_writeback_count() : 0,
+                counts.contact_pair_count, physics_contact_event_count_,
+                physics_scene_bridge_ ? physics_scene_bridge_->created_body_count() : 0,
+                physics_scene_bridge_ ? physics_scene_bridge_->retired_body_count() : 0,
+                runtime_behavior_world_ ?
+                    runtime_behavior_world_->statistics().dropped_expired_physics_events : 0,
+                physics_dropped_substeps_);
+        }
         physics_drop_trace_frames_ = 0;
         physics_dropped_trace_seconds_ = 0.0;
     }
@@ -2289,9 +2332,12 @@ bool EditorLayer::update_play_runtime(float delta_time) {
                 return false;
             }
         }
+        const auto physics_step_begin = std::chrono::steady_clock::now();
         const auto physics_result = physics_runtime_session_->fixed_step(
             physics_runtime_session_->scope(),
             physics_runtime_session_->generation(), fixed_delta);
+        physics_step_milliseconds_ = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - physics_step_begin).count();
         if (!physics_result.success()) {
             NEXUS_ERROR("Runtime Physics fixed step failed: {}",
                 physics_result.diagnostic);
@@ -2307,6 +2353,11 @@ bool EditorLayer::update_play_runtime(float delta_time) {
         }
         const auto contact_events = physics_runtime_session_->take_contact_events(
             physics_runtime_session_->scope(), physics_runtime_session_->generation());
+        physics_contact_event_count_ += contact_events.size();
+        if (physics_debug_draw_enabled_ && physics_debug_contacts_enabled_) {
+            physics_debug_contacts_.assign(contact_events.begin(),
+                contact_events.begin() + std::min<std::size_t>(contact_events.size(), 64));
+        }
         if (!contact_events.empty()) {
             check(runtime_behavior_world_->dispatch_physics_events(*scene_,
                 contact_events, physics_runtime_session_->generation()),
@@ -2364,6 +2415,7 @@ uint64_t EditorLayer::scene_state_fingerprint() const {
     combine(scene_->game_objects().size());
     for (const std::unique_ptr<GameObject>& object : scene_->game_objects()) {
         if (!object) continue;
+        combine(object->layer());
         combine(object->id().value());
         combine(object->name());
         combine(object->active());
@@ -3093,6 +3145,10 @@ bool EditorLayer::enter_play_mode() {
     scene_->begin_play_runtime(
         play_identities_.runtime_epoch().value(),
         play_identities_.play_session_generation().value());
+    physics_debug_contacts_.clear();
+    physics_dropped_substeps_ = 0;
+    physics_contact_event_count_ = 0;
+    physics_step_milliseconds_ = 0.0;
     physics_runtime_session_ = std::make_unique<nexus::physics::PhysicsRuntimeSession>(
         nexus::physics::PhysicsWorldScope{
             project_context_.project_uuid, play_identities_.scene_identity(),
@@ -3207,6 +3263,10 @@ bool EditorLayer::begin_stop_play_mode() {
     // This is the synchronous Stop barrier. Snapshot restoration is a later
     // phase; from this point no Runtime Tick or new Runtime request may enter.
     scene_->begin_stop_runtime(play_identities_.runtime_epoch().value());
+    physics_debug_contacts_.clear();
+    physics_dropped_substeps_ = 0;
+    physics_contact_event_count_ = 0;
+    physics_step_milliseconds_ = 0.0;
     physics_scene_bridge_.reset();
     if (physics_runtime_session_) {
         (void)physics_runtime_session_->shutdown();
@@ -3480,6 +3540,7 @@ void EditorLayer::draw_viewport() {
     }
 
     draw_selected_object_highlight();
+    draw_physics_debug_overlay();
     draw_transform_gizmo();
     draw_view_gizmo();
     scene_camera_input_blocked_ = ImGuizmo::IsUsingAny() || transform_toolbar_hovered;
@@ -4741,6 +4802,28 @@ void EditorLayer::draw_game_object_header(GameObject& object) {
             inspector_name_buffer_.size());
     process_inspector_name_item(
         object, before_frame, inspector_name_buffer_.data(), name_changed);
+    if (authoring_edits_allowed()) {
+        const std::string label = object.layer() == 0 ? "Default (0)" :
+            "Layer " + std::to_string(object.layer());
+        if (ImGui::BeginCombo("Physics Layer", label.c_str())) {
+            for (int layer = 0; layer <= 31; ++layer) {
+                const std::string item = layer == 0 ? "Default (0)" :
+                    "Layer " + std::to_string(layer);
+                if (ImGui::Selectable(item.c_str(), object.layer() == layer)) {
+                    auto context = command_context();
+                    const auto result = command_stack_.execute(
+                        std::make_unique<nexus::editor::SetGameObjectLayerCommand>(
+                            context.scene_id, object.id(), object.layer(),
+                            static_cast<std::uint8_t>(layer)), context);
+                    if (!result.success && !result.reported)
+                        NEXUS_ERROR("Cannot change GameObject Layer: {}", result.error);
+                }
+            }
+            ImGui::EndCombo();
+        }
+    } else {
+        ImGui::Text("Physics Layer: %u", static_cast<unsigned>(object.layer()));
+    }
 }
 
 bool EditorLayer::draw_component_header(
@@ -5766,14 +5849,8 @@ void EditorLayer::draw_collider_component(
         ImGui::SetTooltip("Center is expressed in Collider local space.");
     edit_bool("Is Trigger", box ? ComponentPropertyId::BoxColliderIsTrigger
         : ComponentPropertyId::SphereColliderIsTrigger, component.is_trigger());
-    std::int32_t layer = static_cast<std::int32_t>(component.layer());
-    const bool layer_edited = ImGui::DragInt("Layer", &layer, 1.0f, 0, 31);
-    process_component_property_item(object, component.type(),
-        box ? ComponentPropertyId::BoxColliderLayer
-            : ComponentPropertyId::SphereColliderLayer,
-        ComponentPropertyValue{component.layer()},
-        ComponentPropertyValue{static_cast<std::uint32_t>(std::clamp(layer, 0, 31))},
-        layer_edited);
+    // The persisted Collider-local layer is retained for older scenes, but
+    // queries use the GameObject Physics Layer shown in the object header.
     edit_bool("Contact Enabled", box ? ComponentPropertyId::BoxColliderContactEnabled
         : ComponentPropertyId::SphereColliderContactEnabled,
         component.contact_enabled());
@@ -7157,6 +7234,194 @@ void EditorLayer::select_scene_object_at(const ImVec2& mouse_position) {
     }
 }
 
+void EditorLayer::draw_physics_debug_overlay() {
+    if (!physics_debug_draw_enabled_ || !scene_ || !scene_view_visible_ ||
+        scene_viewport_size_.x <= 1.0f || scene_viewport_size_.y <= 1.0f)
+        return;
+
+    constexpr std::size_t kMaximumSnapshotBodies = 4096;
+    constexpr std::size_t kMaximumDrawnBodies = 256;
+    constexpr int kSphereSegments = 24;
+    const glm::mat4 view_projection = scene_projection_matrix_ * scene_view_matrix_;
+    const ImVec2 viewport_max = scene_viewport_min_ + scene_viewport_size_;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(scene_viewport_min_, viewport_max, true);
+
+    const auto project = [&](const glm::vec3& world, ImVec2& screen) {
+        const glm::vec4 clip = view_projection * glm::vec4(world, 1.0f);
+        if (clip.w <= 0.001f || !std::isfinite(clip.w)) return false;
+        const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+        if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y) ||
+            ndc.z < 0.0f || ndc.z > 1.0f) return false;
+        screen = {scene_viewport_min_.x + (ndc.x * 0.5f + 0.5f) * scene_viewport_size_.x,
+            scene_viewport_min_.y + (ndc.y * 0.5f + 0.5f) * scene_viewport_size_.y};
+        return true;
+    };
+    const auto segment = [&](const glm::vec3& from, const glm::vec3& to,
+                             ImU32 color, float width = 1.25f) {
+        ImVec2 a, b;
+        if (project(from, a) && project(to, b)) draw->AddLine(a, b, color, width);
+    };
+    const auto visible = [&](const glm::vec3& center, float radius) {
+        ImVec2 middle, edge;
+        if (!project(center, middle)) return false;
+        float pixel_radius = 24.0f;
+        if (project(center + glm::vec3(radius, 0.0f, 0.0f), edge))
+            pixel_radius = std::max(pixel_radius, std::abs(edge.x - middle.x));
+        return middle.x + pixel_radius >= scene_viewport_min_.x &&
+            middle.y + pixel_radius >= scene_viewport_min_.y &&
+            middle.x - pixel_radius <= viewport_max.x &&
+            middle.y - pixel_radius <= viewport_max.y;
+    };
+    std::size_t drawn = 0;
+    const auto draw_body = [&](const nexus::physics::PhysicsBodyDescriptor& descriptor,
+                               const glm::vec3& center, const glm::quat& rotation,
+                               bool sleeping) {
+        if (drawn >= kMaximumDrawnBodies) return;
+        const glm::vec3 extents(descriptor.box_half_extent[0],
+            descriptor.box_half_extent[1], descriptor.box_half_extent[2]);
+        const float radius = descriptor.shape == nexus::physics::PhysicsShapeType::Sphere
+            ? descriptor.sphere_radius : glm::length(extents);
+        if (!std::isfinite(radius) || !visible(center, radius)) return;
+        ++drawn;
+        ImU32 color = descriptor.is_trigger ? IM_COL32(245, 90, 210, 225) :
+            descriptor.motion == nexus::physics::PhysicsMotionType::Dynamic
+                ? IM_COL32(80, 220, 110, 225) :
+            descriptor.motion == nexus::physics::PhysicsMotionType::Kinematic
+                ? IM_COL32(80, 165, 245, 225) :
+                IM_COL32(245, 195, 75, 225);
+        if (sleeping) color = IM_COL32(130, 140, 145, 125);
+        const auto point = [&](const glm::vec3& local) {
+            return center + rotation * local;
+        };
+        if (descriptor.shape == nexus::physics::PhysicsShapeType::Box) {
+            const glm::vec3 corners[8] = {
+                point({-extents.x, -extents.y, -extents.z}),
+                point({ extents.x, -extents.y, -extents.z}),
+                point({-extents.x,  extents.y, -extents.z}),
+                point({ extents.x,  extents.y, -extents.z}),
+                point({-extents.x, -extents.y,  extents.z}),
+                point({ extents.x, -extents.y,  extents.z}),
+                point({-extents.x,  extents.y,  extents.z}),
+                point({ extents.x,  extents.y,  extents.z})};
+            constexpr int edges[12][2] = {
+                {0,1},{2,3},{4,5},{6,7},{0,2},{1,3},
+                {4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
+            for (const auto& edge : edges)
+                segment(corners[edge[0]], corners[edge[1]], color);
+        } else {
+            for (int ring = 0; ring < 3; ++ring) {
+                for (int index = 0; index < kSphereSegments; ++index) {
+                    const auto ring_point = [&](int step) {
+                        const float angle = static_cast<float>(step) *
+                            (2.0f * 3.14159265359f / kSphereSegments);
+                        const float a = std::cos(angle) * radius;
+                        const float b = std::sin(angle) * radius;
+                        const glm::vec3 local = ring == 0 ? glm::vec3(a, b, 0.0f) :
+                            ring == 1 ? glm::vec3(a, 0.0f, b) :
+                                        glm::vec3(0.0f, a, b);
+                        return point(local);
+                    };
+                    segment(ring_point(index), ring_point((index + 1) % kSphereSegments),
+                        color);
+                }
+            }
+        }
+        ImVec2 center_screen;
+        if (project(center, center_screen)) {
+            draw->AddLine(center_screen + ImVec2(-4, 0),
+                center_screen + ImVec2(4, 0), color, 1.5f);
+            draw->AddLine(center_screen + ImVec2(0, -4),
+                center_screen + ImVec2(0, 4), color, 1.5f);
+        }
+    };
+
+    const bool runtime_world = physics_runtime_session_ &&
+        physics_runtime_session_->world().status() ==
+            nexus::physics::PhysicsWorldStatus::Ready &&
+        physics_runtime_session_->scope().project_uuid == project_context_.project_uuid &&
+        physics_runtime_session_->scope().scene_identity ==
+            play_identities_.scene_identity() &&
+        physics_runtime_session_->scope().play_session_generation ==
+            play_identities_.play_session_generation() &&
+        physics_runtime_session_->scope().runtime_epoch ==
+            play_identities_.runtime_epoch();
+    if (runtime_world) {
+        const auto snapshot = physics_runtime_session_->world().debug_snapshot(
+            kMaximumSnapshotBodies);
+        for (const auto& body : snapshot.bodies) {
+            if (drawn >= kMaximumDrawnBodies) break;
+            const glm::quat rotation(body.pose.rotation[3], body.pose.rotation[0],
+                body.pose.rotation[1], body.pose.rotation[2]);
+            const glm::vec3 offset(body.descriptor.shape_offset[0],
+                body.descriptor.shape_offset[1], body.descriptor.shape_offset[2]);
+            const glm::vec3 center = glm::vec3(body.pose.position[0],
+                body.pose.position[1], body.pose.position[2]) + rotation * offset;
+            draw_body(body.descriptor, center, rotation, body.sleeping);
+        }
+        if (physics_debug_raycast_enabled_ && snapshot.last_raycast) {
+            const auto& ray = *snapshot.last_raycast;
+            segment({ray.origin[0], ray.origin[1], ray.origin[2]},
+                {ray.end[0], ray.end[1], ray.end[2]},
+                ray.hit.hit ? IM_COL32(255, 95, 75, 235) :
+                    IM_COL32(255, 245, 100, 180), 2.0f);
+        }
+        if (physics_debug_contacts_enabled_) {
+            for (const auto& event : physics_debug_contacts_) {
+                if (event.scope != snapshot.scope ||
+                    event.physics_generation != snapshot.generation) continue;
+                const glm::vec3 point(event.contact_point[0],
+                    event.contact_point[1], event.contact_point[2]);
+                const glm::vec3 normal(event.normal[0],
+                    event.normal[1], event.normal[2]);
+                segment(point - glm::vec3(0.05f, 0, 0),
+                    point + glm::vec3(0.05f, 0, 0), IM_COL32(255, 110, 75, 230), 2.0f);
+                segment(point, point + normal * 0.3f,
+                    IM_COL32(255, 110, 75, 230), 2.0f);
+            }
+        }
+    } else if (play_mode_controller_.state() ==
+        nexus::editor::EditorPlayState::Edit) {
+        // Edit Mode has no PhysicsWorld: draw authoring Collider values only.
+        for (const auto& holder : scene_->game_objects()) {
+            if (drawn >= kMaximumDrawnBodies) break;
+            const GameObject& object = *holder;
+            if (!scene_->game_object_active_in_hierarchy(object.id())) continue;
+            const auto* transform = object.component<TransformComponent>();
+            const auto* box = object.component<BoxColliderComponent>();
+            const auto* sphere = object.component<SphereColliderComponent>();
+            const auto* collider = box ? static_cast<const ColliderComponent*>(box) :
+                static_cast<const ColliderComponent*>(sphere);
+            const auto* rigidbody = object.component<RigidbodyComponent>();
+            if (!transform || !collider || !collider->enabled() ||
+                (rigidbody && !rigidbody->enabled())) continue;
+            const glm::mat4 world = transform->world_transform();
+            const glm::vec3 scale(glm::length(glm::vec3(world[0])),
+                glm::length(glm::vec3(world[1])), glm::length(glm::vec3(world[2])));
+            nexus::physics::PhysicsBodyDescriptor descriptor;
+            descriptor.motion = !rigidbody ? nexus::physics::PhysicsMotionType::Static :
+                rigidbody->motion_type() == RigidbodyMotionType::Kinematic
+                    ? nexus::physics::PhysicsMotionType::Kinematic :
+                      nexus::physics::PhysicsMotionType::Dynamic;
+            descriptor.is_trigger = collider->is_trigger();
+            if (box) {
+                const auto extents = box_world_half_extents(box->size(), scale);
+                if (!extents) continue;
+                descriptor.shape = nexus::physics::PhysicsShapeType::Box;
+                for (int i = 0; i < 3; ++i) descriptor.box_half_extent[i] = (*extents)[i];
+            } else {
+                const auto radius = sphere_world_radius(sphere->radius(), scale);
+                if (!radius) continue;
+                descriptor.shape = nexus::physics::PhysicsShapeType::Sphere;
+                descriptor.sphere_radius = *radius;
+            }
+            draw_body(descriptor, glm::vec3(world * glm::vec4(collider->center(), 1.0f)),
+                rotation_quat_from_matrix(world), false);
+        }
+    }
+    draw->PopClipRect();
+}
+
 void EditorLayer::draw_selected_object_highlight() {
     const GameObject* selected_object = selected_game_object();
     if (selected_object == nullptr ||
@@ -7542,6 +7807,33 @@ void EditorLayer::draw_project_diagnostics() {
     path_field("Temp", project_context_.temp_root);
     path_field("Project Settings", project_context_.project_settings_root);
     path_field("Current Scene", scene_document_.path());
+
+    ImGui::SeparatorText("Physics");
+    ImGui::Checkbox("Scene View Physics Debug Draw", &physics_debug_draw_enabled_);
+    if (physics_debug_draw_enabled_) {
+        ImGui::Checkbox("Contact Points and Normals", &physics_debug_contacts_enabled_);
+        ImGui::Checkbox("Last Raycast", &physics_debug_raycast_enabled_);
+        ImGui::TextDisabled("Static: yellow  Dynamic: green  Kinematic: blue");
+        ImGui::TextDisabled("Trigger: magenta  Sleeping: dimmed");
+    }
+    const auto* physics_world = physics_runtime_session_ ?
+        &physics_runtime_session_->world() : nullptr;
+    if (!physics_world || physics_world->status() !=
+            nexus::physics::PhysicsWorldStatus::Ready) {
+        ImGui::TextDisabled("PhysicsWorld: not running (Edit Mode shows authoring Colliders)");
+    } else {
+        const auto counts = physics_world->debug_counters();
+        ImGui::Text("PhysicsWorld: Ready");
+        ImGui::Text("Bodies: %zu  Static: %zu  Dynamic: %zu  Kinematic: %zu",
+            counts.total, counts.static_count, counts.dynamic_count,
+            counts.kinematic_count);
+        ImGui::Text("Sleeping: %zu  Contact Pairs: %zu",
+            counts.sleeping_count, counts.contact_pair_count);
+        ImGui::Text("Fixed Steps: %llu  PhysicsStepMs: %.3f  Dropped Substeps: %llu",
+            static_cast<unsigned long long>(physics_runtime_session_->completed_steps()),
+            physics_step_milliseconds_,
+            static_cast<unsigned long long>(physics_dropped_substeps_));
+    }
 
     ImGui::SeparatorText("Registry");
     if (scene_ == nullptr) {

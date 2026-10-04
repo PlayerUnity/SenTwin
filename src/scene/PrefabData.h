@@ -36,6 +36,7 @@ struct PrefabNodeData {
     std::string name;
     bool active = true;
     std::vector<ComponentSnapshot> components;
+    std::uint8_t layer = 0;
 };
 
 struct PrefabData {

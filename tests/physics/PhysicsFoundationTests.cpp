@@ -105,6 +105,10 @@ void input_validation_and_builder() {
     require(invalid.initialize().error == PhysicsError::InvalidScope,
         "Invalid runtime scope was accepted");
     PhysicsBodyDescriptor bad = box();
+    bad.layer = 32;
+    require(validate_body_descriptor(bad).error == PhysicsError::InvalidDescriptor,
+        "Out-of-range PhysicsLayer was accepted");
+    bad = box();
     bad.box_half_extent[0] = 0.0f;
     require(validate_body_descriptor(bad).error == PhysicsError::InvalidDescriptor,
         "Invalid box was accepted");

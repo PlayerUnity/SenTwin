@@ -305,9 +305,19 @@ internal static class UserApiManagedTests
                 bridge.PhysicsCommands[1].ForceMode == ForceMode.VelocityChange,
                 "ForceMode/velocity/property commands were not forwarded.");
             Require(Physics.Raycast(Vector3.Zero, Vector3.Forward,
-                out var hit) && hit.Collider.ColliderId == 12,
+                out var hit) && hit.Collider.ColliderId == 12 &&
+                hit.GameObject.GameObjectId == "other" && hit.GameObject.IsValid,
                 "Physics Raycast did not return a stable Collider identity.");
+            Require(Physics.Raycast(Vector3.Zero, Vector3.Forward,
+                out hit, 20.0f, LayerMask.Only(5),
+                QueryTriggerInteraction.Ignore) &&
+                bridge.LastRaycastLayerMask.Bits == (1u << 5) &&
+                bridge.LastRaycastTriggerInteraction == QueryTriggerInteraction.Ignore &&
+                hit.GameObjectId == "other" && !hit.IsTrigger,
+                "LayerMask or Trigger policy was not forwarded to the bridge.");
             bridge.PhysicsGeneration++;
+            Require(!hit.GameObject.IsValid && !hit.Collider.IsValid,
+                "Old Raycast hit remained valid after PhysicsGeneration changed.");
             Require(!body.IsValid,
                 "Old Rigidbody remained valid after PhysicsGeneration changed.");
             RequireThrows<InvalidGameObjectHandleException>(() => body.WakeUp(),
@@ -417,12 +427,18 @@ internal static class UserApiManagedTests
         }
         public RuntimeApiResult PhysicsRaycast(in GameObjectHandle handle,
             ulong physicsGeneration, Vector3 origin, Vector3 direction,
-            float maxDistance, out PhysicsRaycastSnapshot hit)
+            float maxDistance, LayerMask layerMask,
+            QueryTriggerInteraction triggerInteraction,
+            out PhysicsRaycastSnapshot hit)
         {
+            LastRaycastLayerMask = layerMask;
+            LastRaycastTriggerInteraction = triggerInteraction;
             hit = new PhysicsRaycastSnapshot("other", 12, PhysicsGeneration,
-                Vector3.Forward, Vector3.Up, 1.0f);
+                Vector3.Forward, Vector3.Up, 1.0f, false);
             return Valid ? RuntimeApiResult.Ok : RuntimeApiResult.Fail("expired");
         }
+        public LayerMask LastRaycastLayerMask { get; private set; }
+        public QueryTriggerInteraction LastRaycastTriggerInteraction { get; private set; }
         public bool IsPhysicsObjectValid(string gameObjectId,
             ulong physicsGeneration, ulong colliderId) => Valid &&
             physicsGeneration == PhysicsGeneration && colliderId == 12;
