@@ -22,6 +22,7 @@ enum class AssetType : uint8_t {
     CSharpScript,
     ScriptAssembly,
     InputAction,
+    Font,
 };
 
 struct AssetRegistryEntry {

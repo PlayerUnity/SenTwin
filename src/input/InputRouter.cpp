@@ -51,6 +51,9 @@ const RoutedInputFrame& InputRouter::route_frame(
         context.editor_window_valid && !context.imgui_text_input_active;
     last_frame_.scene_camera_allowed = scene_target;
     last_frame_.runtime_allowed = runtime_target;
+    last_frame_.ui_pointer_allowed = runtime_target &&
+        context.game_view_focused && !context.scene_camera_captured &&
+        !context.imgui_text_input_active;
     last_frame_.editor = source;
     last_frame_.scene_view = scene_target ? source : source.neutralized_for_routing();
     last_frame_.game_view = game_target ? source : source.neutralized_for_routing();
@@ -95,6 +98,7 @@ void InputRouter::invalidate_runtime(RuntimeInputInvalidationReason) noexcept {
     suppress_runtime_edges_once_ = true;
     last_frame_.runtime = last_frame_.runtime.neutralized_for_routing();
     last_frame_.runtime_allowed = false;
+    last_frame_.ui_pointer_allowed = false;
     last_frame_.input_generation = input_generation_;
 }
 

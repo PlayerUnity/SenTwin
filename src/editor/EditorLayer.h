@@ -46,6 +46,9 @@
 #include "../physics/PhysicsSceneBridge.h"
 #include "../input/InputRouter.h"
 #include "../input/PlatformInputBackend.h"
+#include "../runtime/ui/RuntimeUIPointerEventSystem.h"
+#include "../runtime/ui/RuntimeUIKeyboardEventSystem.h"
+#include "../runtime/ui/UIRuntimeLayoutSystem.h"
 
 #include <glm/glm.hpp>
 #include <imgui.h>
@@ -71,6 +74,11 @@ class CameraComponent;
 class DirectionalLightComponent;
 class ColliderComponent;
 class RigidbodyComponent;
+class UIRectComponent;
+class UICanvasComponent;
+class UIImageComponent;
+class UITextComponent;
+class UIButtonComponent;
 
 #include "EditorSceneDocumentState.h"
 #include "EditorSceneSession.h"
@@ -244,6 +252,16 @@ private:
         ColliderComponent& component);
     void draw_rigidbody_component(GameObject& object,
         RigidbodyComponent& component);
+    void draw_ui_rect_component(GameObject& object,
+        UIRectComponent& component);
+    void draw_ui_canvas_component(GameObject& object,
+        UICanvasComponent& component);
+    void draw_ui_image_component(GameObject& object,
+        UIImageComponent& component);
+    void draw_ui_text_component(GameObject& object,
+        UITextComponent& component);
+    void draw_ui_button_component(GameObject& object,
+        UIButtonComponent& component);
     void draw_script_component(
         GameObject& object,
         nexus::scene::ScriptComponent& component,
@@ -627,12 +645,20 @@ private:
     ImVec2 scene_viewport_min_{0.0f, 0.0f};
     ImVec2 scene_viewport_size_{0.0f, 0.0f};
     ImVec2 game_viewport_size_{0.0f, 0.0f};
+    ImVec2 game_viewport_min_{0.0f, 0.0f};
     bool scene_view_visible_ = false;
     bool game_view_visible_ = false;
     nexus::runtime::RuntimeInputSnapshot game_view_input_;
     nexus::input::IPlatformInputBackend* input_backend_ = nullptr;
     nexus::input::InputRouter input_router_;
     nexus::input::InputActionRuntime runtime_input_actions_;
+    nexus::runtime::ui::UIRuntimeLayoutSystem input_ui_layout_;
+    nexus::runtime::ui::RuntimeUIPointerEventSystem ui_pointer_events_;
+    nexus::runtime::ui::RuntimeUIKeyboardEventSystem ui_keyboard_events_;
+    std::vector<nexus::runtime::ui::UIPointerEvent> pending_ui_pointer_events_;
+    bool ui_left_button_suppressed_until_release_ = false;
+    std::vector<nexus::runtime::ui::UiButtonPresentation> ui_button_presentation_;
+    std::unordered_map<GameObjectId, std::uint64_t> ui_button_click_counts_;
     std::uint64_t runtime_input_action_asset_generation_ = 1;
     std::shared_ptr<nexus::assets::InputActionAssetLoadService>
         runtime_input_asset_loader_;

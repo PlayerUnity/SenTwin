@@ -169,6 +169,43 @@ bool same_component(
                 left_value.common.friction == right_value->common.friction &&
                 left_value.common.restitution == right_value->common.restitution &&
                 left_value.radius == right_value->radius;
+        } else if constexpr (std::is_same_v<T, UIRectSnapshot>) {
+            const auto& a = left_value.data;
+            const auto& b = right_value->data;
+            return left_value.data_version == right_value->data_version &&
+                a.enabled == b.enabled && a.anchor_min == b.anchor_min &&
+                a.anchor_max == b.anchor_max && a.pivot == b.pivot &&
+                a.anchored_position == b.anchored_position &&
+                a.size_delta == b.size_delta && a.minimum_size == b.minimum_size;
+        } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
+            return left_value.data_version == right_value->data_version &&
+                left_value.data.enabled == right_value->data.enabled &&
+                left_value.data.color == right_value->data.color &&
+                left_value.data.opacity == right_value->data.opacity &&
+                left_value.data.texture_ref == right_value->data.texture_ref &&
+                left_value.data.maintain_aspect == right_value->data.maintain_aspect &&
+                left_value.data.raycast_target == right_value->data.raycast_target;
+        } else if constexpr (std::is_same_v<T, UITextSnapshot>) {
+            const auto& a = left_value.data;
+            const auto& b = right_value->data;
+            return left_value.data_version == right_value->data_version &&
+                a.enabled == b.enabled && a.utf8_text == b.utf8_text &&
+                a.font_ref == b.font_ref && a.font_size == b.font_size &&
+                a.color == b.color && a.horizontal_align == b.horizontal_align &&
+                a.vertical_align == b.vertical_align && a.wrap == b.wrap &&
+                a.clip == b.clip && a.raycast_target == b.raycast_target;
+        } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
+            return left_value.data_version == right_value->data_version &&
+                left_value.data == right_value->data;
+        } else if constexpr (std::is_same_v<T, UICanvasSnapshot>) {
+            const auto& a = left_value.data;
+            const auto& b = right_value->data;
+            return left_value.data_version == right_value->data_version &&
+                a.enabled == b.enabled &&
+                a.reference_resolution == b.reference_resolution &&
+                a.scale_mode == b.scale_mode &&
+                a.match_width_or_height == b.match_width_or_height &&
+                a.sort_order == b.sort_order;
         } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
             return left_value.motion_type == right_value->motion_type &&
                 left_value.mass == right_value->mass &&

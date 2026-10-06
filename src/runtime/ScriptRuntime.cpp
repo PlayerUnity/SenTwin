@@ -59,6 +59,15 @@ public:
     RuntimeBehaviorResult on_update(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Update, c); }
     RuntimeBehaviorResult on_late_update(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::LateUpdate, c); }
     RuntimeBehaviorResult on_disable(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Disable, c); }
+    RuntimeBehaviorResult on_ui_pointer_event(RuntimeBehaviorContext& c,
+        const ui::UIPointerEvent& event) override {
+        if (event.type != ui::UIPointerEventType::Click)
+            return RuntimeBehaviorResult::no_change();
+        c.ui_pointer_event = &event;
+        const auto result = invoke(ScriptLifecycleCallback::UIButtonClick, c);
+        c.ui_pointer_event = nullptr;
+        return result;
+    }
     RuntimeBehaviorResult on_collision_enter(RuntimeBehaviorContext& c,
         const nexus::physics::PhysicsContactEvent& e) override {
         return invoke_contact(ScriptLifecycleCallback::CollisionEnter, c, e);

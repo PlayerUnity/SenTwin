@@ -99,6 +99,13 @@ bool read_csharp_script_source_entry(const std::filesystem::path& path,
         "CSharpScript", entry, error);
 }
 
+bool read_font_source_entry(const std::filesystem::path& path,
+    const std::filesystem::path& root, AssetRegistryEntry& entry,
+    std::string* error) {
+    return read_sidecar_source_entry(path, root, AssetType::Font,
+        "Font", entry, error);
+}
+
 AssetRegistryScanResult scan_asset_registry(
     const std::filesystem::path& asset_root,
     std::string_view expected_project_uuid) {
@@ -139,6 +146,7 @@ AssetRegistryScanResult scan_asset_registry(
                 type == AssetType::Prefab ||
                 type == AssetType::InputAction ||
                 type == AssetType::CSharpScript ||
+                type == AssetType::Font ||
                 (type==AssetType::Texture && entry.path().extension()!=".texture" && entry.path().extension()!=".ntexture")) {
                 candidates.push_back(entry.path());
             }
@@ -166,6 +174,16 @@ AssetRegistryScanResult scan_asset_registry(
     result.candidate_asset_count = candidates.size();
 
     for (const std::filesystem::path& path : candidates) {
+        if (asset_type_from_extension(path.extension().string()) == AssetType::Font) {
+            AssetRegistryEntry font;
+            std::string issue;
+            if (!read_font_source_entry(path, asset_root, font, &issue) ||
+                result.registry.register_asset(std::move(font), &issue) !=
+                    AssetRegistrationResult::Added)
+                result.issues.push_back({path, "AssetRegistry.InvalidFontSource", issue});
+            else ++result.registered_asset_count;
+            continue;
+        }
         if (asset_type_from_extension(path.extension().string()) ==
             AssetType::CSharpScript) {
             AssetRegistryEntry script;

@@ -31,6 +31,7 @@ const char* asset_kind_name(ComponentAssetReferenceKind kind) noexcept {
     case ComponentAssetReferenceKind::Mesh: return "Mesh";
     case ComponentAssetReferenceKind::Material: return "Material";
     case ComponentAssetReferenceKind::Model: return "Model";
+    case ComponentAssetReferenceKind::Texture: return "Texture";
     }
     return "Unknown";
 }

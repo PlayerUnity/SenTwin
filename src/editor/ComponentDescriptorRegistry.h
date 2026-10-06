@@ -21,6 +21,11 @@ enum class ComponentStableTypeId : std::uint32_t {
     BoxCollider = 0x00080001,
     SphereCollider = 0x00090001,
     Rigidbody = 0x000A0001,
+    UICanvas = 0x000B0001,
+    UIRect = 0x000C0001,
+    UIImage = 0x000D0001,
+    UIText = 0x000E0001,
+    UIButton = 0x000F0001,
 };
 
 struct ComponentDescriptor {

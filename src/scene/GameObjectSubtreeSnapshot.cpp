@@ -11,6 +11,10 @@
 #include "TransformComponent.h"
 #include "ColliderComponent.h"
 #include "RigidbodyComponent.h"
+#include "UICanvasComponent.h"
+#include "UIRectComponent.h"
+#include "UIImageComponent.h"
+#include "UITextComponent.h"
 
 #include <algorithm>
 #include <type_traits>
@@ -68,6 +72,16 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
             value->mass(), value->use_gravity(), value->linear_damping(),
             value->angular_damping(), value->initial_linear_velocity(),
             value->initial_angular_velocity(), value->freeze_rotation(), value->enabled()});
+    if (const auto* value = object.component<UICanvasComponent>())
+        node.components.emplace_back(UICanvasSnapshot{value->data()});
+    if (const auto* value = object.component<UIRectComponent>())
+        node.components.emplace_back(UIRectSnapshot{value->data()});
+    if (const auto* value = object.component<UIImageComponent>())
+        node.components.emplace_back(UIImageSnapshot{value->data()});
+    if (const auto* value = object.component<UITextComponent>())
+        node.components.emplace_back(UITextSnapshot{value->data()});
+    if (const auto* value = object.component<UIButtonComponent>())
+        node.components.emplace_back(UIButtonSnapshot{value->data()});
     if (node.components.size() != object.component_count()) {
         if (error) *error = "GameObject contains an unsupported component type";
         return std::nullopt;
@@ -145,6 +159,26 @@ SnapshotResult restore_node(
                 auto* body = object.add_component<RigidbodyComponent>();
                 if (body)
                     (void)restore_component_snapshot(*body, component);
+            } else if constexpr (std::is_same_v<T, UICanvasSnapshot>) {
+                auto* canvas = object.add_component<UICanvasComponent>();
+                if (canvas)
+                    (void)restore_component_snapshot(*canvas, component);
+            } else if constexpr (std::is_same_v<T, UIRectSnapshot>) {
+                auto* rect = object.add_component<UIRectComponent>();
+                if (rect)
+                    (void)restore_component_snapshot(*rect, component);
+            } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
+                auto* image = object.add_component<UIImageComponent>();
+                if (image)
+                    (void)restore_component_snapshot(*image, component);
+            } else if constexpr (std::is_same_v<T, UITextSnapshot>) {
+                auto* text = object.add_component<UITextComponent>();
+                if (text)
+                    (void)restore_component_snapshot(*text, component);
+            } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
+                auto* button = object.add_component<UIButtonComponent>();
+                if (button)
+                    (void)restore_component_snapshot(*button, component);
             }
         }, component);
     }

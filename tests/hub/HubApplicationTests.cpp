@@ -188,7 +188,10 @@ int main() {
         const std::string content((std::istreambuf_iterator<char>(log)), {});
         assert(content.find("Hub.Startup: lifecycle started") !=
             std::string::npos);
-        assert(content.find("Hub.TemplateScan:") != std::string::npos);
+        // The Hub may close before its optional background template scan starts.
+        // Shutdown is valid in that case; requiring its log makes this test race.
+        assert(content.find("Hub.Startup: lifecycle completed normally") !=
+            std::string::npos);
     }
 
     std::filesystem::remove_all(root);

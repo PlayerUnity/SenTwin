@@ -97,6 +97,19 @@ PrefabDataResult validate_prefab_data(const PrefabData& data) {
             types.contains(ComponentType::SphereCollider))
             return fail(PrefabDataStatus::InvalidComponent,
                 "Prefab node contains conflicting Collider shapes");
+        if (types.contains(ComponentType::UIImage) &&
+            !types.contains(ComponentType::UIRect))
+            return fail(PrefabDataStatus::InvalidComponent,
+                "Prefab UI Image requires a UI Rect");
+        if (types.contains(ComponentType::UIText) &&
+            !types.contains(ComponentType::UIRect))
+            return fail(PrefabDataStatus::InvalidComponent,
+                "Prefab UI Text requires a UI Rect");
+        if (types.contains(ComponentType::UIButton) &&
+            (!types.contains(ComponentType::UIRect) ||
+             !types.contains(ComponentType::UIImage)))
+            return fail(PrefabDataStatus::InvalidComponent,
+                "Prefab UI Button requires UI Rect and UI Image");
     }
 
     std::unordered_map<std::string, std::vector<std::size_t>> siblings;

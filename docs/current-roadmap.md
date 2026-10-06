@@ -1,5 +1,23 @@
 # Nexus Engine 当前路线图
 
+## 2026-10-06 Runtime UI MVP 验收余项
+
+Canvas、Rect、Image、Text、Button 的基础 Scene/Inspector/Game View/Play
+链路已经接通；本阶段不扩充控件种类。接下来优先完成真实 Game View
+手动验收：新建 Canvas→Image/Text/Button、中文与项目字体、Texture
+缺失/移动/Reimport、点击与 C# 订阅、Play/Pause/Step/Stop、Scene 保存重启、
+零尺寸/Resize、项目切换与 Shutdown，并在实际 UI Draw 下检查 Vulkan VUID。
+需要在 Hub 创建的独立项目和正式 Editor ZIP 中各执行一次，不能用源码
+目录启动代替。
+
+工程余项：为 UI Scene 采集建立专属变更 Generation 和缓存，让静止控件
+不再被 Renderer/输入路由每帧完整采集；对大字体加载移出渲染线程；
+在许可证允许时随包分发 CJK 回退字体；对 UI 绘制的 Frame-In-Flight
+资源替换做真实 Validation/关闭竞态压力测试。未完成这些之前，不能
+宣称 Runtime UI 已通过大规模性能、跨环境中文显示或完整 GPU 生命周期
+验收。Scroll View、Input Field、World Space Canvas、动画和复杂布局
+仍属 MVP 范围外。
+
 ## 2026-10-04 Physics MVP 边界
 
 已有 Box/Sphere Collider、Rigidbody、Collision/Trigger、Raycast/LayerMask、

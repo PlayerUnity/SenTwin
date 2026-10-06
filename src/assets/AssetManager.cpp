@@ -301,13 +301,17 @@ bool AssetManager::apply_project_asset_created_or_modified(
         path.extension() != ".texture" && path.extension() != ".ntexture";
     const bool csharp_source =
         source_type == nexus::assets::AssetType::CSharpScript;
-    if (texture_source || csharp_source) {
+    const bool font_source = source_type == nexus::assets::AssetType::Font;
+    if (texture_source || csharp_source || font_source) {
         nexus::assets::AssetRegistryEntry entry;
         const bool read = texture_source
             ? nexus::assets::read_texture_source_entry(
                 path, project_context_.assets_root, entry, error)
-            : nexus::assets::read_csharp_script_source_entry(
-                path, project_context_.assets_root, entry, error);
+            : csharp_source
+                ? nexus::assets::read_csharp_script_source_entry(
+                    path, project_context_.assets_root, entry, error)
+                : nexus::assets::read_font_source_entry(
+                    path, project_context_.assets_root, entry, error);
         if (!read) return false;
         nexus::assets::AssetRegistryChange change;
         change.current = entry;
@@ -521,7 +525,8 @@ bool AssetManager::apply_project_asset_moved(
         const bool sidecar_source =
             (moved.type == nexus::assets::AssetType::Texture &&
              source.extension() != ".texture" && source.extension() != ".ntexture") ||
-            moved.type == nexus::assets::AssetType::CSharpScript;
+            moved.type == nexus::assets::AssetType::CSharpScript ||
+            moved.type == nexus::assets::AssetType::Font;
         if (sidecar_source) {
             const std::filesystem::path before_meta=source.string()+".meta";
             const std::filesystem::path after_meta=destination.string()+".meta";
@@ -534,8 +539,11 @@ bool AssetManager::apply_project_asset_moved(
             const bool read = moved.type == nexus::assets::AssetType::CSharpScript
                 ? nexus::assets::read_csharp_script_source_entry(
                     destination, project_context_.assets_root, identity, error)
-                : nexus::assets::read_texture_source_entry(
-                    destination, project_context_.assets_root, identity, error);
+                : moved.type == nexus::assets::AssetType::Font
+                    ? nexus::assets::read_font_source_entry(
+                        destination, project_context_.assets_root, identity, error)
+                    : nexus::assets::read_texture_source_entry(
+                        destination, project_context_.assets_root, identity, error);
             if(!read ||
                identity.handle.uuid!=moved.handle.uuid) {
                 if(error && error->empty())*error="Source Asset move would change its UUID.";return false;

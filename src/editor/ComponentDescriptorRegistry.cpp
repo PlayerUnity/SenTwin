@@ -8,13 +8,17 @@ namespace {
 
 constexpr std::array<ComponentType, 1> kRequiresTransform{
     ComponentType::Transform};
+constexpr std::array<ComponentType, 2> kRequiresUiRect{
+    ComponentType::Transform, ComponentType::UIRect};
+constexpr std::array<ComponentType, 3> kRequiresUiButton{
+    ComponentType::Transform, ComponentType::UIRect, ComponentType::UIImage};
 constexpr std::array<ComponentType, 0> kNoComponentTypes{};
 constexpr std::array<ComponentType, 1> kConflictsBox{
     ComponentType::BoxCollider};
 constexpr std::array<ComponentType, 1> kConflictsSphere{
     ComponentType::SphereCollider};
 
-constexpr std::array<ComponentDescriptor, 10> kDescriptors{{
+constexpr std::array<ComponentDescriptor, 15> kDescriptors{{
     {ComponentType::Transform, ComponentStableTypeId::Transform,
      "Transform", "Core", false, false, false,
      kNoComponentTypes, kNoComponentTypes},
@@ -45,6 +49,21 @@ constexpr std::array<ComponentDescriptor, 10> kDescriptors{{
     {ComponentType::Rigidbody, ComponentStableTypeId::Rigidbody,
      "Rigidbody", "Physics", true, true, false,
      kRequiresTransform, kNoComponentTypes},
+    {ComponentType::UICanvas, ComponentStableTypeId::UICanvas,
+     "UI Canvas", "UI", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::UIRect, ComponentStableTypeId::UIRect,
+     "UI Rect", "UI", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::UIImage, ComponentStableTypeId::UIImage,
+     "UI Image", "UI", true, true, false,
+     kRequiresUiRect, kNoComponentTypes},
+    {ComponentType::UIText, ComponentStableTypeId::UIText,
+     "UI Text", "UI", true, true, false,
+     kRequiresUiRect, kNoComponentTypes},
+    {ComponentType::UIButton, ComponentStableTypeId::UIButton,
+     "UI Button", "UI", true, true, false,
+     kRequiresUiButton, kNoComponentTypes},
 }};
 
 bool contains(std::span<const ComponentType> components,

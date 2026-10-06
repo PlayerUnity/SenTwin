@@ -18,6 +18,7 @@ public enum ScriptLifecycleCallback
     Destroy,
     CollisionEnter, CollisionStay, CollisionExit,
     TriggerEnter, TriggerStay, TriggerExit,
+    UIButtonClick,
 }
 
 public sealed record ScriptTypeDescriptor(string TypeId, string TypeName, Type RuntimeType);
@@ -93,7 +94,8 @@ public static class ScriptTypeCatalog
         RuntimeTickSnapshot time,
         RuntimeInputSnapshot input,
         Collision? collision = null,
-        Collider? otherCollider = null)
+        Collider? otherCollider = null,
+        string? uiClickTarget = null)
     {
         ArgumentNullException.ThrowIfNull(instance);
         using var scope = instance.EnterCallback(gameObject, time, input);
@@ -105,8 +107,16 @@ public static class ScriptTypeCatalog
             case ScriptLifecycleCallback.FixedUpdate: instance.FixedUpdate(); break;
             case ScriptLifecycleCallback.Update: instance.Update(); break;
             case ScriptLifecycleCallback.LateUpdate: instance.LateUpdate(); break;
-            case ScriptLifecycleCallback.Disable: instance.OnDisable(); break;
-            case ScriptLifecycleCallback.Destroy: instance.OnDestroy(); break;
+            case ScriptLifecycleCallback.Disable:
+                try { instance.OnDisable(); }
+                finally { instance.ClearUiSubscriptions(); }
+                break;
+            case ScriptLifecycleCallback.Destroy:
+                try { instance.OnDestroy(); }
+                finally { instance.ClearUiSubscriptions(); }
+                break;
+            case ScriptLifecycleCallback.UIButtonClick:
+                instance.DispatchButtonClick(uiClickTarget ?? string.Empty); break;
             case ScriptLifecycleCallback.CollisionEnter:
                 instance.OnCollisionEnter(collision ?? default); break;
             case ScriptLifecycleCallback.CollisionStay:
@@ -187,6 +197,7 @@ public sealed class ScriptAssemblyLoadSession : IDisposable
     {
         ArgumentNullException.ThrowIfNull(instance);
         if (!_instances.Remove(instance)) return;
+        instance.ClearUiSubscriptions();
         if (instance is IDisposable disposable) disposable.Dispose();
     }
 
@@ -225,6 +236,7 @@ public sealed class ScriptAssemblyLoadSession : IDisposable
         {
             try
             {
+                instance.ClearUiSubscriptions();
                 if (instance is IDisposable disposable) disposable.Dispose();
             }
             catch (Exception exception)

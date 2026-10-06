@@ -5,6 +5,9 @@
 #include "../scene/GameObject.h"
 #include "../scene/Scene.h"
 #include "../scene/ScriptComponent.h"
+#include "../scene/UICanvasComponent.h"
+#include "../scene/UIImageComponent.h"
+#include "../scene/UIButtonComponent.h"
 
 #include <algorithm>
 #include <cmath>
@@ -407,6 +410,67 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_physics_events(
             if (!result.success()) {
                 ++failures;
                 record_callback_error(entry, id, "PhysicsContact", result);
+            }
+        }
+    }
+    dispatching_ = false;
+    disable_failed_instances();
+    return {RuntimeBehaviorWorldStatus::Success, delivered, failures};
+}
+
+RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_ui_pointer_events(
+    Scene& scene, std::span<const ui::UIPointerEvent> events) {
+    if (!initialized_ || !frame_open_)
+        return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
+            "UI pointer events have no active Runtime frame");
+    std::size_t delivered = 0, failures = 0;
+    dispatching_ = true;
+    const auto order = execution_order();
+    for (const auto& event : events) {
+        if (!event.target.valid() ||
+            !scene.game_object(event.target) ||
+            !scene.game_object_active_in_hierarchy(event.target))
+            continue;
+        const auto* target = scene.game_object(event.target);
+        const auto* button = target->component<UIButtonComponent>();
+        if (event.type == ui::UIPointerEventType::Click && !button)
+            continue;
+        if (button && (!button->data().enabled || !button->data().interactable))
+            continue;
+        const auto graphic_id = button && button->data().target_graphic_id.valid()
+            ? button->data().target_graphic_id : event.target;
+        const auto* graphic = scene.game_object(graphic_id);
+        const auto* image = graphic ? graphic->component<UIImageComponent>() : nullptr;
+        if (!image || !image->data().enabled || !image->data().raycast_target)
+            continue;
+        bool canvas_enabled = false;
+        GameObjectId parent = event.target;
+        while (parent.valid()) {
+            const auto* object = scene.game_object(parent);
+            if (!object) break;
+            if (const auto* canvas = object->component<UICanvasComponent>()) {
+                canvas_enabled = canvas->data().enabled;
+                break;
+            }
+            parent = object->parent_id();
+        }
+        if (!canvas_enabled) continue;
+        for (const auto& id : order) {
+            auto found = instances_.find(id);
+            if (found == instances_.end() || found->second->failed ||
+                !found->second->lifecycle.state().enabled) continue;
+            InstanceEntry& entry = *found->second;
+            if (id.game_object_id != event.target &&
+                !(entry.is_script && event.type == ui::UIPointerEventType::Click))
+                continue;
+            auto context = callback_context(id, 0.0f, 0.0f);
+            const auto started_at = std::chrono::steady_clock::now();
+            const auto result = entry.lifecycle.ui_pointer_event(context, event);
+            record_script_callback_time(entry, started_at);
+            ++delivered;
+            if (!result.success()) {
+                ++failures;
+                record_callback_error(entry, id, "UIPointer", result);
             }
         }
     }

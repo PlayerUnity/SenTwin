@@ -438,6 +438,28 @@ int main() {
     passed &= require(asset_type_from_extension(".cs") == AssetType::CSharpScript &&
         asset_type_from_extension(".CS") == AssetType::CSharpScript,
         "C# Script extension recognition is incomplete");
+    const auto font_path = scan_root / std::filesystem::path(L"字体.otf");
+    { std::ofstream font(font_path, std::ios::binary); font << "test-font-metadata"; }
+    AssetRegistryEntry font_entry;
+    std::string font_issue;
+    passed &= require(read_font_source_entry(font_path, scan_root,
+        font_entry, &font_issue) && font_entry.type == AssetType::Font &&
+        !font_entry.handle.uuid.empty(), "Font source UUID registration failed");
+    const auto font_uuid = font_entry.handle.uuid;
+    const auto moved_font = scan_root / "MovedFont.otf";
+    std::filesystem::rename(font_path, moved_font, filesystem_error);
+    std::filesystem::rename(font_path.string() + ".meta",
+        moved_font.string() + ".meta", filesystem_error);
+    AssetRegistryEntry moved_font_entry;
+    passed &= require(read_font_source_entry(moved_font, scan_root,
+        moved_font_entry, &font_issue) &&
+        moved_font_entry.handle.uuid == font_uuid &&
+        scan_asset_registry(scan_root).registry.relative_path_for_uuid(font_uuid) ==
+            std::optional<std::filesystem::path>{"MovedFont.otf"},
+        "Moving a Font source changed its UUID or Registry path");
+    passed &= require(asset_type_from_extension(".ttf") == AssetType::Font &&
+        asset_type_from_extension(".OTF") == AssetType::Font,
+        "Font source extension recognition is incomplete");
     std::filesystem::remove_all(scan_root, filesystem_error);
 
     const std::filesystem::path artifact_root =

@@ -2375,6 +2375,9 @@ void EditorProjectPanel::draw_entry(
     const bool is_script =
         nexus::assets::asset_type_from_extension(path.extension().string()) ==
         nexus::assets::AssetType::CSharpScript;
+    const bool is_texture =
+        nexus::assets::asset_type_from_extension(path.extension().string()) ==
+        nexus::assets::AssetType::Texture;
     const auto& layout = asset_grid_layout_;
     const bool selected = std::find(state_.selected_assets.begin(), state_.selected_assets.end(),
         entry.identity) != state_.selected_assets.end();
@@ -2521,7 +2524,8 @@ void EditorProjectPanel::draw_entry(
         "请将 GameObject 拖到 Project 文件夹或资产网格空白区域");
     // One complete cell is the only drag source. Preserve legacy payload names
     // and path byte encoding: existing Scene/Inspector/drop targets consume them.
-    const bool drag_supported = is_material || is_model || is_scene || is_prefab;
+    const bool drag_supported = is_material || is_model || is_scene ||
+        is_prefab || is_texture;
     if (!ImGui::IsPopupOpen("AssetContextMenu") && rename_candidate_path_.empty() &&
         drag_supported && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         const auto old_primary = state_.primary_asset;
@@ -2535,7 +2539,9 @@ void EditorProjectPanel::draw_entry(
             is_material ? kMaterialDragPayload : is_model ? kModelDragPayload : kProjectAssetDragPayload,
             path_text.c_str(),
             path_text.size() + 1);
-        ImGui::Text("%s: %s",is_material ? "Material" : is_model ? "Model" : is_prefab ? "Prefab" : "Scene", name.c_str());
+        ImGui::Text("%s: %s", is_material ? "Material" : is_model ? "Model" :
+            is_prefab ? "Prefab" : is_texture ? "Texture" : "Scene",
+            name.c_str());
         ImGui::EndDragDropSource();
     } else if (drag_supported && !drag.allowed && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         ImGui::SetTooltip("%s",drag.reason);

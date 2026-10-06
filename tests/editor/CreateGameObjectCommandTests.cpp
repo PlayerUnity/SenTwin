@@ -74,6 +74,23 @@ GameObjectSnapshot snapshot(
     if (kind == GameObjectSnapshotKind::Model)
         result.model = ModelComponentSnapshot{
             AssetHandle{"model-artifact-uuid"}};
+    if (kind == GameObjectSnapshotKind::UICanvas)
+        result.ui_canvas = nexus::runtime::ui::UiCanvasData{};
+    if (kind == GameObjectSnapshotKind::UIEmpty)
+        result.ui_rect = nexus::runtime::ui::UiRectData{};
+    if (kind == GameObjectSnapshotKind::UIButton) {
+        result.ui_rect = nexus::runtime::ui::UiRectData{};
+        result.ui_image = nexus::runtime::ui::UiImageData{};
+        result.ui_button = nexus::runtime::ui::UiButtonData{};
+        auto child = GameObjectSnapshot{};
+        child.id = GameObjectId::from_string("button-text-stable");
+        child.parent_id = result.id;
+        child.name = "Text";
+        child.kind = GameObjectSnapshotKind::UIText;
+        child.ui_rect = nexus::runtime::ui::UiRectData{};
+        child.ui_text = nexus::runtime::ui::UiTextData{};
+        result.children.push_back(std::move(child));
+    }
     return result;
 }
 
@@ -136,7 +153,10 @@ int main() {
             std::tuple{"camera", "Camera", GameObjectSnapshotKind::Camera},
             std::tuple{"light", "Directional Light",
                 GameObjectSnapshotKind::DirectionalLight},
-            std::tuple{"model", "Model", GameObjectSnapshotKind::Model}}) {
+            std::tuple{"model", "Model", GameObjectSnapshotKind::Model},
+            std::tuple{"canvas", "Canvas", GameObjectSnapshotKind::UICanvas},
+            std::tuple{"ui-empty", "UI Object", GameObjectSnapshotKind::UIEmpty},
+            std::tuple{"ui-button", "Button", GameObjectSnapshotKind::UIButton}}) {
         GameObjectSnapshot value = snapshot(id, name, kind);
         if (std::string(id) == "quad")
             value.primitive->type = PrimitiveMeshType::Quad;
@@ -150,6 +170,20 @@ int main() {
                 resolver.objects[model_id].model->model_ref.uuid ==
                     "model-artifact-uuid",
                 "Model creation should retain only the persistent Model UUID");
+        }
+        if (kind == GameObjectSnapshotKind::UICanvas ||
+            kind == GameObjectSnapshotKind::UIEmpty) {
+            const auto& restored = resolver.objects.at(value.id);
+            passed &= check(kind == GameObjectSnapshotKind::UICanvas
+                ? restored.ui_canvas.has_value() : restored.ui_rect.has_value(),
+                "UI create snapshot lost its component data");
+        }
+        if (kind == GameObjectSnapshotKind::UIButton) {
+            const auto& restored = resolver.objects.at(value.id);
+            passed &= check(restored.ui_button.has_value() &&
+                restored.ui_image.has_value() && restored.ui_rect.has_value() &&
+                restored.children.size() == 1 && restored.children[0].ui_text.has_value(),
+                "Button create snapshot lost its graphics or Text child");
         }
     }
 
@@ -230,6 +264,12 @@ int main() {
             std::tuple{"camera-child", GameObjectSnapshotKind::Camera,
                 PrimitiveMeshType::Cube},
             std::tuple{"light-child", GameObjectSnapshotKind::DirectionalLight,
+                PrimitiveMeshType::Cube},
+            std::tuple{"canvas-child", GameObjectSnapshotKind::UICanvas,
+                PrimitiveMeshType::Cube},
+            std::tuple{"ui-child", GameObjectSnapshotKind::UIEmpty,
+                PrimitiveMeshType::Cube},
+            std::tuple{"image-child", GameObjectSnapshotKind::UIImage,
                 PrimitiveMeshType::Cube}}) {
         auto value = snapshot(id, id, kind, empty_root.id);
         if (value.primitive) value.primitive->type = primitive;

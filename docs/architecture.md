@@ -1,5 +1,41 @@
 # Nexus Engine 架构说明
 
+## 2026-10-06 Runtime UI MVP 现状与边界
+
+Runtime UI 复用 Scene 的 `GameObjectId`、层级、组件快照与命令体系；
+`UICanvas`、`UIRect`、`UIImage`、`UIText`、`UIButton` 已接入 Scene/Prefab
+持久化、复制和 Play/Stop Authoring Snapshot。Canvas 目前只有 Screen Space
+Overlay。Game View 场景绘制后通过独立 Runtime UI Pass 绘制矩形、共享纹理
+及字形；不把 UI Quad 放进模型 SceneRenderData、Chunk Demand、LOD、Meshlet、
+Hi-Z 或模型 Picking。输入由 InputRouter 的 Game View 快照进入布局、命中和
+Pointer/Keyboard 事件，再向 Runtime Behavior/C# 分发 Button Click；订阅使用
+稳定对象身份和 Play Session，Stop 不写回编辑 Scene。
+
+UIImage 的 Texture 只保存 Asset UUID，正式纹理使用共享 Texture Residency；
+未就绪或缺失时使用安全占位，旧绑定按 Generation 拒绝。字形 Atlas 和 UI Pass
+按 Frame In Flight/目标重建边界回收，项目字体按 UUID 解析；可见项目字体目前
+仍在渲染线程同步加载，首次显示大字体可能卡顿。包内有 Inter 及 Runtime UI
+Shader，**没有随包分发中文字体**：Windows 开发环境可使用系统黑体回退，
+独立项目在其他环境须提供项目字体。不得把系统字体视为可分发资源。
+
+当前 Layout 对未变节点复用计算结果，Text 有字形绘制缓存，但 Renderer 和
+输入路由仍逐帧采集 Scene UI 值，绘制命令也逐帧构造；因此“海量静止 UI
+完全不遍历或重建控件”尚未满足，需要独立的 UI 变更 Generation/缓存失效
+收敛及真实压力测量。真实 UI GPU 绘制、资源删除/Reimport、窗口 Resize、
+项目切换和关闭竞态不能由纯值单元测试推断已完全通过。
+
+MVP 不支持 Scroll View、Input Field、World Space Canvas、动画、复杂布局、
+富文本或完整导航系统。下方 2026-10-04 的基础边界是历史阶段记录，不能
+作为当前组件接入状态。
+
+## 2026-10-04 Runtime UI 基础边界
+
+已加入语言与图形后端无关的 Canvas/Rect/Image/Text/Button 纯值类型、布局/绘制/
+交互接口及 `RuntimeUiSession` 身份生命周期。它们以现有 `GameObjectId` 为
+对象身份；当前尚未注册 Scene Component、接入 Game View 或持久化，打开
+编辑器不会出现 UI。职责映射、Play/Stop、资源 UUID 与后续接入顺序见
+[Runtime UI MVP 架构](runtime-ui-mvp-architecture.md)。
+
 ## 2026-10-04 Physics MVP 收敛状态
 
 当前 Physics 是每个 Play Session 独立的 Jolt-backed `PhysicsWorld`，由

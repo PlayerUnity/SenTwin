@@ -25,6 +25,7 @@
 #include "core/ProjectContext.h"
 
 #include <filesystem>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <chrono>
@@ -113,6 +114,8 @@ int main() {
         nexus::scene::BehaviorTypeId{"test.reference"}, true,
         std::vector<nexus::scene::SerializedBehaviorProperty>{
             {"target", builder_child.id()}});
+    builder_root.add_component<UICanvasComponent>();
+    builder_root.add_component<UIRectComponent>();
     passed &= require(builder_root.set_layer(6) && builder_child.set_layer(12),
         "Prefab node layers could not be assigned");
     const auto built = PrefabDataBuilder::build(builder_scene, builder_root.id(),
@@ -124,6 +127,14 @@ int main() {
         built.data->nodes[1].parent_id == built.data->root_node_id &&
         built.data->nodes[1].sibling_index == 0 &&
         built.data->object_references.size() == 1 &&
+        std::any_of(built.data->nodes[0].components.begin(),
+            built.data->nodes[0].components.end(), [](const auto& component) {
+                return std::holds_alternative<UICanvasSnapshot>(component);
+            }) &&
+        std::any_of(built.data->nodes[0].components.begin(),
+            built.data->nodes[0].components.end(), [](const auto& component) {
+                return std::holds_alternative<UIRectSnapshot>(component);
+            }) &&
         std::get<MeshRendererSnapshot>(built.data->nodes[0].components[1]).material_ref.uuid ==
             "material-prefab-test" &&
         std::get<ModelSnapshot>(built.data->nodes[1].components[1]).model_ref.uuid ==
@@ -180,7 +191,16 @@ int main() {
         RigidbodySnapshot{RigidbodyMotionType::Dynamic, 4.0f, true,
             0.05f, 0.05f, {}, {}, false, true, kComponentSnapshotVersion,
             false, RigidbodyInterpolation::Interpolate,
-            RigidbodyCollisionDetection::Continuous, 20.0f, 8.0f}};
+            RigidbodyCollisionDetection::Continuous, 20.0f, 8.0f},
+        UICanvasSnapshot{{true, {1440.0f, 900.0f},
+            nexus::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize,
+            0.3f, 7}},
+        UIRectSnapshot{{true, {0.0f, 0.0f}, {1.0f, 1.0f},
+            {0.5f, 0.5f}, {12.0f, 8.0f}, {-10.0f, -10.0f},
+            {25.0f, 20.0f}}},
+        UIImageSnapshot{{true, AssetHandle{"missing-ui-texture-uuid"},
+            {0.2f, 0.3f, 0.4f, 0.8f}, 0.5f, false, true}},
+        UIButtonSnapshot{}};
     PrefabNodeData child;
     child.id = {"wheel"};
     child.parent_id = {"root"};
@@ -479,6 +499,15 @@ int main() {
         std::get<RigidbodySnapshot>(loaded.nodes[0].components[8]).collision_detection ==
             RigidbodyCollisionDetection::Continuous &&
         std::get<RigidbodySnapshot>(loaded.nodes[0].components[8]).max_linear_velocity == 20.0f &&
+        std::get<UICanvasSnapshot>(loaded.nodes[0].components[9]).data.sort_order == 7 &&
+        std::get<UICanvasSnapshot>(loaded.nodes[0].components[9]).data.reference_resolution.x == 1440.0f &&
+        std::get<UIRectSnapshot>(loaded.nodes[0].components[10]).data.minimum_size.x == 25.0f &&
+        std::get<UIImageSnapshot>(loaded.nodes[0].components[11]).data.color.b == 0.4f &&
+        std::get<UIImageSnapshot>(loaded.nodes[0].components[11]).data.opacity == 0.5f &&
+        std::get<UIImageSnapshot>(loaded.nodes[0].components[11]).data.texture_ref.uuid ==
+            "missing-ui-texture-uuid" &&
+        !std::get<UIImageSnapshot>(loaded.nodes[0].components[11]).data.maintain_aspect &&
+        std::get<UIButtonSnapshot>(loaded.nodes[0].components[12]).data.interactable &&
         std::get<MeshRendererSnapshot>(loaded.nodes[0].components[1]).material_ref.uuid ==
             "missing-material-uuid", "Prefab data or missing UUID lost in roundtrip");
     const auto before_registry = assets::scan_asset_registry(root_path);

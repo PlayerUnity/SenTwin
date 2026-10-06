@@ -199,7 +199,8 @@ std::int32_t NEXUS_MANAGED_ABI_CALL submit_mutation_callback(
                 "Runtime Mutation target is outside the active Script callback");
             return NexusManagedBridgeStatus_InvalidHandle;
         }
-        if (mutation->Kind != NexusRuntimeMutationKind_SetProperty ||
+        if ((mutation->Kind != NexusRuntimeMutationKind_SetProperty &&
+             mutation->Kind != NexusRuntimeMutationKind_SetUiProperty) ||
             mutation->Payload.Length > std::numeric_limits<std::size_t>::max() ||
             !valid_utf8_bytes(mutation->Payload.Data,
                 static_cast<std::size_t>(mutation->Payload.Length))) {
@@ -211,6 +212,59 @@ std::int32_t NEXUS_MANAGED_ABI_CALL submit_mutation_callback(
             reinterpret_cast<const char*>(mutation->Payload.Data),
             static_cast<std::size_t>(mutation->Payload.Length));
         const auto json = nlohmann::json::parse(json_text);
+        if (mutation->Kind == NexusRuntimeMutationKind_SetUiProperty) {
+            if (!json.is_object() || !json.contains("target") ||
+                !json["target"].is_string() || !json.contains("property") ||
+                !json["property"].is_string() || !json.contains("value")) {
+                set_error(error, NexusManagedBridgeStatus_InvalidArgument,
+                    "Runtime UI mutation payload is malformed");
+                return NexusManagedBridgeStatus_InvalidArgument;
+            }
+            const GameObjectId target = GameObjectId::from_string(
+                json["target"].get<std::string>());
+            const auto property = json["property"].get<std::string>();
+            ComponentType type = ComponentType::Unknown;
+            nexus::scene::ComponentPropertyId property_id{};
+            nexus::scene::ComponentPropertyValue value;
+            if (!target.valid()) {
+                set_error(error, NexusManagedBridgeStatus_InvalidHandle,
+                    "Runtime UI target GameObjectId is invalid");
+                return NexusManagedBridgeStatus_InvalidHandle;
+            }
+            if (property == "text" && json["value"].is_string()) {
+                type = ComponentType::UIText;
+                property_id = nexus::scene::ComponentPropertyId::UITextContent;
+                value = json["value"].get<std::string>();
+            } else if (property == "imageColor" &&
+                json["value"].is_array() && json["value"].size() == 4) {
+                const auto& c = json["value"];
+                if (!std::ranges::all_of(c, [](const auto& n) { return n.is_number(); })) {
+                    set_error(error, NexusManagedBridgeStatus_InvalidArgument,
+                        "Runtime UI color contains a non-number");
+                    return NexusManagedBridgeStatus_InvalidArgument;
+                }
+                type = ComponentType::UIImage;
+                property_id = nexus::scene::ComponentPropertyId::UIImageColor;
+                value = glm::vec4(c[0].get<float>(), c[1].get<float>(),
+                    c[2].get<float>(), c[3].get<float>());
+            } else if (property == "interactable" && json["value"].is_boolean()) {
+                type = ComponentType::UIButton;
+                property_id = nexus::scene::ComponentPropertyId::UIButtonInteractable;
+                value = json["value"].get<bool>();
+            } else {
+                set_error(error, NexusManagedBridgeStatus_InvalidArgument,
+                    "Unsupported Runtime UI property or value");
+                return NexusManagedBridgeStatus_InvalidArgument;
+            }
+            const auto result = managed_invocation_context->set_runtime_ui_property(
+                target, type, property_id, std::move(value));
+            if (!result.success()) {
+                set_error(error, NexusManagedBridgeStatus_NativeCallbackFailed,
+                    result.diagnostic);
+                return NexusManagedBridgeStatus_NativeCallbackFailed;
+            }
+            return NexusManagedBridgeStatus_Success;
+        }
         auto transform = managed_invocation_context->local_transform();
         if (!transform) {
             set_error(error, NexusManagedBridgeStatus_InvalidHandle,
@@ -614,11 +668,20 @@ public:
             contact_view.IsTrigger = event->is_trigger ? 1u : 0u;
             contact = &contact_view;
         }
+        NexusManagedUiClickSnapshot ui_click_view{};
+        const NexusManagedUiClickSnapshot* ui_click = nullptr;
+        if (const auto* event = context.ui_pointer_event) {
+            ui_click_view.Size = sizeof(ui_click_view);
+            ui_click_view.AbiVersion = NEXUS_MANAGED_BRIDGE_ABI_VERSION;
+            ui_click_view.TargetGameObjectId = utf8_view(event->target.value());
+            ui_click_view.FrameSequence = event->frame_sequence;
+            ui_click = &ui_click_view;
+        }
         const auto status = exports_.Invoke(
             handle.value, handle.generation,
             static_cast<std::uint32_t>(callback),
             context.delta_time, context.fixed_delta_time,
-            input.frame_sequence, &input_view, contact, &error);
+            input.frame_sequence, &input_view, contact, ui_click, &error);
         if (status == NexusManagedBridgeStatus_Success)
             return RuntimeBehaviorResult::ok();
         auto result = RuntimeBehaviorResult::failed(error_message(error, status));

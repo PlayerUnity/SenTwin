@@ -9,6 +9,11 @@
 #include "ScriptComponent.h"
 #include "ColliderComponent.h"
 #include "RigidbodyComponent.h"
+#include "UICanvasComponent.h"
+#include "UIRectComponent.h"
+#include "UIImageComponent.h"
+#include "UITextComponent.h"
+#include "UIButtonComponent.h"
 
 #include <algorithm>
 #include <cctype>
@@ -81,6 +86,16 @@ Component* add_component_for_snapshot(
         return object.add_component<SphereColliderComponent>();
     case ComponentType::Rigidbody:
         return object.add_component<RigidbodyComponent>();
+    case ComponentType::UICanvas:
+        return object.add_component<UICanvasComponent>();
+    case ComponentType::UIRect:
+        return object.add_component<UIRectComponent>();
+    case ComponentType::UIImage:
+        return object.add_component<UIImageComponent>();
+    case ComponentType::UIText:
+        return object.add_component<UITextComponent>();
+    case ComponentType::UIButton:
+        return object.add_component<UIButtonComponent>();
     case ComponentType::Unknown:
     case ComponentType::Custom:
         return nullptr;

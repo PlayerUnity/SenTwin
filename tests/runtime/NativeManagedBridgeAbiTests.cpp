@@ -53,7 +53,10 @@ int main() {
     require(std::is_trivially_copyable_v<NexusManagedContactSnapshot> &&
             std::is_trivially_copyable_v<NexusManagedRaycastHit>,
         "Physics ABI values contain unsafe ownership");
-    require(NEXUS_MANAGED_BRIDGE_ABI_VERSION == 4,
+    require(std::is_trivially_copyable_v<NexusManagedUiClickSnapshot> &&
+            sizeof(NexusManagedUiClickSnapshot) == 40,
+        "UI click ABI snapshot layout changed");
+    require(NEXUS_MANAGED_BRIDGE_ABI_VERSION == 5,
         "NativeManagedBridge ABI version changed unexpectedly");
     std::cout << "NativeManagedBridge ABI layout tests passed\n";
     return 0;

@@ -15,7 +15,12 @@ enum class ComponentType : uint16_t {
     Behavior,
     BoxCollider,
     SphereCollider,
-    Rigidbody
+    Rigidbody,
+    UICanvas,
+    UIRect,
+    UIImage,
+    UIText,
+    UIButton
 };
 
 class Component {

@@ -28,6 +28,7 @@ const char* script_callback_name(ScriptLifecycleCallback callback) noexcept {
     case ScriptLifecycleCallback::TriggerEnter: return "OnTriggerEnter";
     case ScriptLifecycleCallback::TriggerStay: return "OnTriggerStay";
     case ScriptLifecycleCallback::TriggerExit: return "OnTriggerExit";
+    case ScriptLifecycleCallback::UIButtonClick: return "UIButtonClick";
     }
     return "Unknown";
 }

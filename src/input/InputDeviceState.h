@@ -19,6 +19,7 @@ public:
     [[nodiscard]] InputDeviceState neutralized_for_routing() const;
     [[nodiscard]] InputDeviceState neutralized_keyboard() const;
     [[nodiscard]] InputDeviceState without_button_edges() const;
+    [[nodiscard]] InputDeviceState without_mouse_button(NexusMouseButton button) const;
 
     bool set_key(NexusKey key, bool down) noexcept;
     bool set_mouse_button(NexusMouseButton button, bool down) noexcept;

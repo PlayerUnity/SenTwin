@@ -406,13 +406,20 @@ InputActionAsset make_default_input_action_asset(std::string asset_uuid) {
 
     InputActionMapDefinition ui;
     ui.uuid = generate_asset_uuid(); ui.name = "UI";
+    auto navigate = make_action("Navigate", InputValueType::Axis2D,
+        InputExpectedControlType::Vector2);
+    navigate.bindings = {
+        make_binding("<Keyboard>/upArrow", InputCompositeType::Vector2D, InputCompositePart::Up),
+        make_binding("<Keyboard>/downArrow", InputCompositeType::Vector2D, InputCompositePart::Down),
+        make_binding("<Keyboard>/leftArrow", InputCompositeType::Vector2D, InputCompositePart::Left),
+        make_binding("<Keyboard>/rightArrow", InputCompositeType::Vector2D, InputCompositePart::Right)};
     auto submit = make_action("Submit", InputValueType::Button,
         InputExpectedControlType::Button);
     submit.bindings = {make_binding("<Keyboard>/enter")};
     auto cancel = make_action("Cancel", InputValueType::Button,
         InputExpectedControlType::Button);
     cancel.bindings = {make_binding("<Keyboard>/escape")};
-    ui.actions = {submit, cancel};
+    ui.actions = {navigate, submit, cancel};
     asset.maps = {std::move(gameplay), std::move(ui)};
     return asset;
 }

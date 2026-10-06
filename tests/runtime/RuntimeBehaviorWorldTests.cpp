@@ -9,6 +9,9 @@
 #include "scene/Scene.h"
 #include "scene/ScriptComponent.h"
 #include "scene/TransformComponent.h"
+#include "scene/UICanvasComponent.h"
+#include "scene/UIImageComponent.h"
+#include "scene/UIButtonComponent.h"
 
 #include <algorithm>
 #include <glm/gtc/quaternion.hpp>
@@ -40,6 +43,7 @@ const char* script_callback_name(
     case Callback::LateUpdate: return "late";
     case Callback::Disable: return "disable";
     case Callback::Destroy: return "destroy";
+    case Callback::UIButtonClick: return "ui-click";
     }
     return "unknown";
 }
@@ -1023,6 +1027,46 @@ int main() {
             script_world.late_update(play, epoch, 1.0f / 60.0f).success() &&
             script_world.end_frame(script_scene, script_registry).success(),
         "Enabled Script or parent Active state did not join the shared Step lifecycle");
+
+    auto& ui_canvas = script_scene.create_game_object_for_snapshot(
+        "ui-canvas", GameObjectId::from_string("ui-canvas"),
+        static_cast<std::size_t>(-1));
+    ui_canvas.add_component<TransformComponent>();
+    ui_canvas.add_component<UICanvasComponent>();
+    const auto ui_canvas_id = ui_canvas.id();
+    auto& ui_button = script_scene.create_game_object_for_snapshot(
+        "ui-button", GameObjectId::from_string("ui-button"),
+        static_cast<std::size_t>(-1));
+    const auto ui_button_id = ui_button.id();
+    ui_button.add_component<TransformComponent>();
+    ui_button.add_component<UIImageComponent>();
+    ui_button.add_component<UIButtonComponent>();
+    ui_button.set_parent_id(ui_canvas_id);
+    script_scene.game_object(ui_canvas_id)->add_child_id(ui_button_id);
+    const auto clicks_before = std::ranges::count_if(script_state->calls,
+        [](const std::string& call) { return call.starts_with("ui-click:"); });
+    nexus::runtime::ui::UIPointerEvent click;
+    click.type = nexus::runtime::ui::UIPointerEventType::Click;
+    click.target = ui_button_id;
+    click.frame_sequence = 19;
+    passed &= require(script_world.begin_frame(
+            script_scene, script_registry, play, epoch).success() &&
+            script_world.dispatch_ui_pointer_events(script_scene,
+                std::span<const nexus::runtime::ui::UIPointerEvent>(&click, 1))
+                .success() &&
+            script_world.end_frame(script_scene, script_registry).success() &&
+            std::ranges::count_if(script_state->calls,
+                [](const std::string& call) { return call.starts_with("ui-click:"); }) ==
+                clicks_before + 3,
+        "A Button Click did not reach active Script instances on other GameObjects");
+    click.target = GameObjectId::from_string("deleted-ui-button");
+    passed &= require(script_world.begin_frame(
+            script_scene, script_registry, play, epoch).success() &&
+            script_world.dispatch_ui_pointer_events(script_scene,
+                std::span<const nexus::runtime::ui::UIPointerEvent>(&click, 1))
+                .affected_instances == 0 &&
+            script_world.end_frame(script_scene, script_registry).success(),
+        "Deleted Button target delivered a stale Click");
 
     combined.set_active(false);
     passed &= require(script_world.begin_frame(

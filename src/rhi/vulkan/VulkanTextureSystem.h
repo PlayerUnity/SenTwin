@@ -65,6 +65,22 @@ struct VulkanTextureSystemStatistics {
     uint64_t cleanup_bytes = 0;
 };
 
+enum class VulkanUiTextureState : std::uint8_t {
+    None,
+    Loading,
+    Ready,
+    Missing,
+    Failed,
+};
+
+struct VulkanUiTextureBinding {
+    VulkanTextureHandle handle;
+    VulkanUiTextureState state = VulkanUiTextureState::None;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint64_t generation = 0;
+};
+
 struct alignas(16) VulkanMaterialGpuUvData {
     std::array<glm::mat4, kMaterialTextureSemanticCount> transforms{};
     glm::uvec4 texcoord_sets_0{0u};
@@ -97,6 +113,7 @@ public:
 
     VulkanTextureHandle request_material(
         const VulkanMaterialTextureDemand& demand);
+    VulkanUiTextureBinding request_ui_image(const AssetHandle& texture_ref);
     void touch_descriptor(VkDescriptorSet descriptor_set);
     uint64_t binding_generation() const {
         return binding_generation_;

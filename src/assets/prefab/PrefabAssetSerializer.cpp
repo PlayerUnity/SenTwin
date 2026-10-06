@@ -148,6 +148,63 @@ Json component_json(const ComponentSnapshot& snapshot) {
                 item["size"] = vec3(value.size);
             else
                 item["radius"] = value.radius;
+        } else if constexpr (std::is_same_v<T, UIRectSnapshot>) {
+            const auto vec = [](nexus::runtime::ui::UiVec2 v) {
+                return Json::array({v.x, v.y});
+            };
+            item["type"] = "UIRect";
+            item["data_version"] = value.data_version;
+            item["enabled"] = value.data.enabled;
+            item["anchor_min"] = vec(value.data.anchor_min);
+            item["anchor_max"] = vec(value.data.anchor_max);
+            item["pivot"] = vec(value.data.pivot);
+            item["anchored_position"] = vec(value.data.anchored_position);
+            item["size_delta"] = vec(value.data.size_delta);
+            item["minimum_size"] = vec(value.data.minimum_size);
+        } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
+            item["type"] = "UIImage";
+            item["data_version"] = value.data_version;
+            item["enabled"] = value.data.enabled;
+            item["color"] = Json::array({value.data.color.r, value.data.color.g,
+                value.data.color.b, value.data.color.a});
+            item["opacity"] = value.data.opacity;
+            item["texture_uuid"] = value.data.texture_ref.uuid;
+            item["maintain_aspect"] = value.data.maintain_aspect;
+            item["raycast_target"] = value.data.raycast_target;
+        } else if constexpr (std::is_same_v<T, UITextSnapshot>) {
+            item["type"] = "UIText";
+            item["data_version"] = value.data_version;
+            item["enabled"] = value.data.enabled;
+            item["text"] = value.data.utf8_text;
+            item["font_uuid"] = value.data.font_ref.uuid;
+            item["font_size"] = value.data.font_size;
+            item["color"] = Json::array({value.data.color.r, value.data.color.g,
+                value.data.color.b, value.data.color.a});
+            item["horizontal_align"] = static_cast<int>(value.data.horizontal_align);
+            item["vertical_align"] = static_cast<int>(value.data.vertical_align);
+            item["wrap"] = value.data.wrap;
+            item["clip"] = value.data.clip;
+            item["raycast_target"] = value.data.raycast_target;
+        } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
+            item["type"] = "UIButton";
+            item["data_version"] = value.data_version;
+            item["enabled"] = value.data.enabled;
+            item["interactable"] = value.data.interactable;
+            item["target_graphic_id"] = value.data.target_graphic_id.value();
+            item["state_colors"] = Json::array();
+            for (const auto& c : value.data.state_colors)
+                item["state_colors"].push_back(Json::array({c.r, c.g, c.b, c.a}));
+        } else if constexpr (std::is_same_v<T, UICanvasSnapshot>) {
+            item["type"] = "UICanvas";
+            item["data_version"] = value.data_version;
+            item["enabled"] = value.data.enabled;
+            item["reference_resolution"] = Json::array({
+                value.data.reference_resolution.x, value.data.reference_resolution.y});
+            item["scale_mode"] = value.data.scale_mode ==
+                nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize
+                ? "ConstantPixelSize" : "ScaleWithScreenSize";
+            item["match_width_or_height"] = value.data.match_width_or_height;
+            item["sort_order"] = value.data.sort_order;
         } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
             item["type"] = "Rigidbody";
             item["motion_type"] = value.motion_type == RigidbodyMotionType::Kinematic
@@ -251,6 +308,105 @@ ComponentSnapshot read_component(const Json& source) {
         if (type == "BoxCollider")
             return BoxColliderSnapshot{common, read_vec3(source.at("size")), version};
         return SphereColliderSnapshot{common, source.at("radius").get<float>(), version};
+    }
+    if (type == "UIImage") {
+        UIImageSnapshot value;
+        value.version = version;
+        value.data_version = source.value("data_version", UIImageComponent::kDataVersion);
+        value.data.enabled = source.value("enabled", true);
+        const auto& color = source.at("color");
+        if (!color.is_array() || color.size() != 4)
+            throw std::runtime_error("Invalid UI Image color");
+        value.data.color = {color.at(0).get<float>(), color.at(1).get<float>(),
+            color.at(2).get<float>(), color.at(3).get<float>()};
+        value.data.opacity = source.value("opacity", 1.0f);
+        value.data.texture_ref.uuid = source.value(
+            "texture_uuid", std::string{});
+        value.data.maintain_aspect = source.value("maintain_aspect", true);
+        value.data.raycast_target = source.value("raycast_target", true);
+        return value;
+    }
+    if (type == "UIText") {
+        UITextSnapshot value;
+        value.version = version;
+        value.data_version = source.value("data_version", UITextComponent::kDataVersion);
+        value.data.enabled = source.value("enabled", true);
+        value.data.utf8_text = source.value("text", std::string{});
+        value.data.font_ref.uuid = source.value("font_uuid", std::string{});
+        value.data.font_size = source.value("font_size", 24.0f);
+        const auto& color = source.at("color");
+        if (!color.is_array() || color.size() != 4)
+            throw std::runtime_error("Invalid UI Text color");
+        value.data.color = {color.at(0).get<float>(), color.at(1).get<float>(),
+            color.at(2).get<float>(), color.at(3).get<float>()};
+        value.data.horizontal_align = static_cast<nexus::runtime::ui::UiTextHorizontalAlign>(
+            source.value("horizontal_align", 0));
+        value.data.vertical_align = static_cast<nexus::runtime::ui::UiTextVerticalAlign>(
+            source.value("vertical_align", 0));
+        value.data.wrap = source.value("wrap", true);
+        value.data.clip = source.value("clip", true);
+        value.data.raycast_target = source.value("raycast_target", false);
+        return value;
+    }
+    if (type == "UIButton") {
+        UIButtonSnapshot value;
+        value.version = version;
+        value.data_version = source.value("data_version", UIButtonComponent::kDataVersion);
+        value.data.enabled = source.value("enabled", true);
+        value.data.interactable = source.value("interactable", true);
+        value.data.target_graphic_id = GameObjectId::from_string(
+            source.value("target_graphic_id", std::string{}));
+        const auto& colors = source.at("state_colors");
+        if (!colors.is_array() || colors.size() != 4)
+            throw std::runtime_error("Invalid UI Button colors");
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto& c = colors.at(i);
+            if (!c.is_array() || c.size() != 4)
+                throw std::runtime_error("Invalid UI Button color");
+            value.data.state_colors[i] = {c.at(0).get<float>(), c.at(1).get<float>(),
+                c.at(2).get<float>(), c.at(3).get<float>()};
+        }
+        return value;
+    }
+    if (type == "UIRect") {
+        UIRectSnapshot value;
+        value.version = version;
+        value.data_version = source.value("data_version", UIRectComponent::kDataVersion);
+        const auto vec = [&](const char* key, nexus::runtime::ui::UiVec2 fallback) {
+            if (!source.contains(key)) return fallback;
+            const auto& item = source.at(key);
+            if (!item.is_array() || item.size() != 2)
+                throw std::runtime_error("Invalid UI Rect vector");
+            return nexus::runtime::ui::UiVec2{item.at(0).get<float>(), item.at(1).get<float>()};
+        };
+        value.data.enabled = source.value("enabled", true);
+        value.data.anchor_min = vec("anchor_min", value.data.anchor_min);
+        value.data.anchor_max = vec("anchor_max", value.data.anchor_max);
+        value.data.pivot = vec("pivot", value.data.pivot);
+        value.data.anchored_position = vec("anchored_position", value.data.anchored_position);
+        value.data.size_delta = vec("size_delta", value.data.size_delta);
+        value.data.minimum_size = vec("minimum_size", value.data.minimum_size);
+        return value;
+    }
+    if (type == "UICanvas") {
+        UICanvasSnapshot value;
+        value.version = version;
+        value.data_version = source.value("data_version", UICanvasComponent::kDataVersion);
+        value.data.enabled = source.value("enabled", true);
+        const auto& resolution = source.at("reference_resolution");
+        if (!resolution.is_array() || resolution.size() != 2)
+            throw std::runtime_error("Invalid UI Canvas reference_resolution");
+        value.data.reference_resolution = {
+            resolution.at(0).get<float>(), resolution.at(1).get<float>()};
+        const auto scale = source.value("scale_mode", std::string{"ScaleWithScreenSize"});
+        if (scale == "ConstantPixelSize")
+            value.data.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize;
+        else if (scale == "ScaleWithScreenSize")
+            value.data.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize;
+        else throw std::runtime_error("Invalid UI Canvas scale_mode");
+        value.data.match_width_or_height = source.value("match_width_or_height", 0.5f);
+        value.data.sort_order = source.value("sort_order", 0);
+        return value;
     }
     if (type == "Rigidbody") {
         RigidbodySnapshot value;

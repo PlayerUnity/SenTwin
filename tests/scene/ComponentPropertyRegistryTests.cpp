@@ -8,6 +8,11 @@
 #include "../../src/scene/Scene.h"
 #include "../../src/scene/ColliderComponent.h"
 #include "../../src/scene/ScriptComponent.h"
+#include "../../src/scene/UIRectComponent.h"
+#include "../../src/scene/UIImageComponent.h"
+#include "../../src/scene/UIButtonComponent.h"
+#include "../../src/scene/UITextComponent.h"
+#include "../../src/scene/UICanvasComponent.h"
 #include "../../src/core/Log.h"
 #include "../../src/editor/ComponentPropertyCommand.h"
 #include "../../src/editor/SetMaterialReferenceCommand.h"
@@ -474,8 +479,12 @@ int main() {
         ComponentPropertyId::MeshRendererMeshReference, 0);
     const AssetReferenceSlot* model_slot = find_asset_reference_slot(
         ComponentType::Model, ComponentPropertyId::ModelReference, 0);
+    const AssetReferenceSlot* ui_texture_slot = find_asset_reference_slot(
+        ComponentType::UIImage,
+        ComponentPropertyId::UIImageTextureReference, 0);
     passed &= require(
-        material_slot && mesh_slot && model_slot &&
+        material_slot && mesh_slot && model_slot && ui_texture_slot &&
+        ui_texture_slot->asset_type == AssetReferenceType::Texture &&
         find_asset_reference_slot(
             ComponentType::MeshRenderer,
             ComponentPropertyId::MeshRendererMaterialReference, 1) == nullptr,
@@ -487,8 +496,14 @@ int main() {
     material_entry.handle.uuid = "uuid-material";
     material_entry.type = nexus::assets::AssetType::Material;
     material_entry.relative_path = "materials/registered.mat";
+    nexus::assets::AssetRegistryEntry texture_entry;
+    texture_entry.handle.uuid = "uuid-texture";
+    texture_entry.type = nexus::assets::AssetType::Texture;
+    texture_entry.relative_path = "textures/registered.png";
     passed &= require(
         source_registry.apply_created(material_entry) ==
+            nexus::assets::AssetRegistrationResult::Added &&
+        source_registry.apply_created(texture_entry) ==
             nexus::assets::AssetRegistrationResult::Added &&
         validate_asset_reference(
             *material_slot, AssetReferenceValue{"uuid-material"},
@@ -501,7 +516,13 @@ int main() {
             artifact_registry).success &&
         validate_asset_reference(
             *model_slot, AssetReferenceValue{"uuid-missing"},
-            source_registry, artifact_registry).missing,
+            source_registry, artifact_registry).missing &&
+        validate_asset_reference(
+            *ui_texture_slot, AssetReferenceValue{"uuid-texture"},
+            source_registry, artifact_registry).success &&
+        !validate_asset_reference(
+            *ui_texture_slot, AssetReferenceValue{"uuid-material"},
+            source_registry, artifact_registry).success,
         "Asset reference UUID type, empty, or Missing validation failed");
 
     GameObject& reference_model = scene.create_game_object("Reference Model");
@@ -568,6 +589,148 @@ int main() {
     EditorCommandStack stack;
     stack.set_scope("project", "scene");
     const auto command_time = EditorCommandClock::now();
+
+    GameObject& rect_owner = scene.create_game_object("UI Rect Property Owner");
+    rect_owner.add_component<TransformComponent>();
+    passed &= require(scene.add_component(rect_owner.id(), ComponentType::UIRect).success(),
+        "UI Rect could not be added through Scene API");
+    EditorCommandStack rect_stack;
+    rect_stack.set_scope("project", "scene");
+    passed &= require(rect_stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), rect_owner.id(),
+            ComponentType::UIRect, ComponentPropertyId::UIRectAnchoredPosition,
+            ComponentPropertyValue{glm::vec2(0.0f)},
+            ComponentPropertyValue{glm::vec2(12.0f, -8.0f)},
+            "ui-rect-position", command_time), context).success &&
+        rect_stack.undo_count() == 1 &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position.x == 12.0f &&
+        rect_stack.undo(context).success &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position.x == 0.0f &&
+        rect_stack.redo(context).success &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position.y == -8.0f,
+        "UI Rect property command did not execute/undo/redo");
+    passed &= require(!validate_property_value(scene, rect_owner.id(),
+            ComponentType::UIRect, ComponentPropertyId::UIRectAnchorMin,
+            ComponentPropertyValue{glm::vec2(2.0f, 0.0f)}).success &&
+        !validate_property_value(scene, rect_owner.id(),
+            ComponentType::UIRect, ComponentPropertyId::UIRectMinimumSize,
+            ComponentPropertyValue{glm::vec2(-1.0f, 0.0f)}).success,
+        "UI Rect invalid anchors or minimum size were accepted");
+    passed &= require(scene.add_component(rect_owner.id(), ComponentType::UIImage).success(),
+        "UI Image could not be added to a Rect through Scene API");
+    EditorCommandStack image_stack;
+    image_stack.set_scope("project", "scene");
+    passed &= require(image_stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), rect_owner.id(),
+            ComponentType::UIImage, ComponentPropertyId::UIImageColor,
+            ComponentPropertyValue{glm::vec4(1.0f)},
+            ComponentPropertyValue{glm::vec4(0.2f, 0.4f, 0.6f, 0.8f)},
+            "ui-image-color", command_time), context).success &&
+        rect_owner.component<UIImageComponent>()->data().color.r == 0.2f &&
+        image_stack.undo(context).success &&
+        rect_owner.component<UIImageComponent>()->data().color.r == 1.0f &&
+        image_stack.redo(context).success &&
+        rect_owner.component<UIImageComponent>()->data().color.a == 0.8f,
+        "UI Image Color command did not execute/undo/redo");
+    EditorCommandStack image_texture_stack;
+    image_texture_stack.set_scope("project", "scene");
+    passed &= require(image_texture_stack.execute(
+            std::make_unique<ComponentPropertyCommand>(
+                "project", "scene", scene.lifetime_generation(),
+                rect_owner.id(), ComponentType::UIImage,
+                ComponentPropertyId::UIImageTextureReference,
+                ComponentPropertyValue{ComponentAssetUuid{
+                    ComponentAssetReferenceKind::Texture, {}}},
+                ComponentPropertyValue{ComponentAssetUuid{
+                    ComponentAssetReferenceKind::Texture,
+                    "texture:missing-ui"}},
+                "ui-image-texture", command_time), context).success &&
+        rect_owner.component<UIImageComponent>()->data().texture_ref.uuid ==
+            "texture:missing-ui" &&
+        image_texture_stack.undo(context).success &&
+        rect_owner.component<UIImageComponent>()->data().texture_ref.uuid.empty() &&
+        image_texture_stack.redo(context).success &&
+        rect_owner.component<UIImageComponent>()->data().texture_ref.uuid ==
+            "texture:missing-ui",
+        "UI Image Texture UUID command did not execute/undo/redo");
+    passed &= require(!validate_property_value(scene, rect_owner.id(),
+            ComponentType::UIImage, ComponentPropertyId::UIImageOpacity,
+            ComponentPropertyValue{2.0f}).success &&
+        !validate_property_value(scene, rect_owner.id(),
+            ComponentType::UIImage, ComponentPropertyId::UIImageColor,
+            ComponentPropertyValue{glm::vec4(-1.0f)}).success,
+        "UI Image invalid opacity or color was accepted");
+    passed &= require(scene.add_component(rect_owner.id(), ComponentType::UIButton).success(),
+        "UI Button could not be added to Rect + Image");
+    EditorCommandStack button_stack;
+    button_stack.set_scope("project", "scene");
+    passed &= require(button_stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), rect_owner.id(),
+            ComponentType::UIButton, ComponentPropertyId::UIButtonPressedColor,
+            ComponentPropertyValue{glm::vec4(0.78f, 0.78f, 0.78f, 1.0f)},
+            ComponentPropertyValue{glm::vec4(0.2f, 0.3f, 0.4f, 1.0f)},
+            "ui-button-pressed", command_time), context).success &&
+        rect_owner.component<UIButtonComponent>()->data().state_colors[2].r == 0.2f &&
+        button_stack.undo(context).success &&
+        rect_owner.component<UIButtonComponent>()->data().state_colors[2].r == 0.78f &&
+        button_stack.redo(context).success &&
+        rect_owner.component<UIButtonComponent>()->data().state_colors[2].b == 0.4f,
+        "UI Button property command did not execute/undo/redo");
+    passed &= require(!validate_property_value(scene, rect_owner.id(),
+            ComponentType::UIButton, ComponentPropertyId::UIButtonDisabledColor,
+            ComponentPropertyValue{glm::vec4(-1.0f)}).success,
+        "Invalid UI Button color was accepted");
+    passed &= require(scene.add_component(rect_owner.id(), ComponentType::UIText).success(),
+        "UI Text could not be added to a Rect");
+    EditorCommandStack text_stack;
+    text_stack.set_scope("project", "scene");
+    const std::string chinese_text = "\xE4\xB8\xAD\xE6\x96\x87 Text\nNext";
+    passed &= require(text_stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), rect_owner.id(),
+            ComponentType::UIText, ComponentPropertyId::UITextContent,
+            ComponentPropertyValue{std::string{}},
+            ComponentPropertyValue{chinese_text},
+            "ui-text-content", command_time), context).success &&
+        rect_owner.component<UITextComponent>()->data().utf8_text == chinese_text &&
+        text_stack.undo(context).success &&
+        rect_owner.component<UITextComponent>()->data().utf8_text.empty() &&
+        text_stack.redo(context).success &&
+        rect_owner.component<UITextComponent>()->data().utf8_text == chinese_text,
+        "UI Text content command did not execute/undo/redo");
+    passed &= require(!validate_property_value(scene, rect_owner.id(),
+            ComponentType::UIText, ComponentPropertyId::UITextFontSize,
+            ComponentPropertyValue{0.0f}).success,
+        "UI Text invalid font size was accepted");
+
+    GameObject& canvas_owner = scene.create_game_object("UI Canvas Property Owner");
+    canvas_owner.add_component<TransformComponent>();
+    passed &= require(scene.add_component(canvas_owner.id(), ComponentType::UICanvas).success(),
+        "UI Canvas could not be added through Scene API");
+    EditorCommandStack canvas_stack;
+    canvas_stack.set_scope("project", "scene");
+    passed &= require(canvas_stack.execute(std::make_unique<ComponentPropertyCommand>(
+            "project", "scene", scene.lifetime_generation(), canvas_owner.id(),
+            ComponentType::UICanvas, ComponentPropertyId::UICanvasReferenceResolution,
+            ComponentPropertyValue{glm::vec2(1920.0f, 1080.0f)},
+            ComponentPropertyValue{glm::vec2(1280.0f, 720.0f)},
+            "ui-canvas-resolution", command_time), context).success &&
+        canvas_owner.component<UICanvasComponent>()->data().reference_resolution.x == 1280.0f &&
+        canvas_stack.undo(context).success &&
+        canvas_owner.component<UICanvasComponent>()->data().reference_resolution.x == 1920.0f &&
+        canvas_stack.redo(context).success &&
+        canvas_owner.component<UICanvasComponent>()->data().reference_resolution.y == 720.0f,
+        "UI Canvas property command did not execute/undo/redo");
+    passed &= require(!validate_property_value(scene, canvas_owner.id(),
+            ComponentType::UICanvas, ComponentPropertyId::UICanvasScaleMode,
+            ComponentPropertyValue{ComponentPropertyEnumValue{
+                ComponentPropertyEnumType::UICanvasScaleMode, 9}}).success &&
+        !validate_property_value(scene, canvas_owner.id(),
+            ComponentType::UICanvas, ComponentPropertyId::UICanvasReferenceResolution,
+            ComponentPropertyValue{glm::vec2(0.0f, 720.0f)}).success &&
+        !validate_property_value(scene, canvas_owner.id(),
+            ComponentType::UICanvas, ComponentPropertyId::UICanvasMatchWidthOrHeight,
+            ComponentPropertyValue{1.5f}).success,
+        "UI Canvas accepted invalid mode, resolution, or match value");
 
     const auto manifest_path = std::filesystem::temp_directory_path() /
         "NexusScriptInspectorManifest.json";

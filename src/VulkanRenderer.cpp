@@ -1,4 +1,7 @@
 #include "VulkanRenderer.h"
+#include "runtime/ui/SceneUILayoutSnapshot.h"
+#include "runtime/ui/SceneUIImageVisuals.h"
+#include "runtime/ui/SceneUITextVisuals.h"
 #include "editor/preview/TexturePreviewProvider.h"
 #include "rhi/vulkan/ViewRenderPolicy.h"
 #include "VulkanBufferUtils.h"
@@ -536,6 +539,30 @@ void VulkanRenderer::init(
     create_descriptor_pool();
     create_descriptor_sets();
     create_graphics_pipeline();
+    {
+        std::string ui_error;
+        if (!runtime_ui_render_pass_.initialize(context_->physical_device(), context_->device(),
+                game_render_target_.load_render_pass(),
+                editor_runtime_context_.shader_root, &ui_error,
+                texture_system_.descriptor_set_layout()))
+            NEXUS_WARN("Runtime UI solid-rect overlay unavailable: {}", ui_error);
+        const auto font_sources = nexus::runtime::ui::development_font_sources(
+            editor_runtime_context_);
+        std::string font_error;
+        runtime_ui_font_primary_ = nexus::runtime::ui::RuntimeFontFace::load(
+            font_sources.primary, &font_error);
+        if (!runtime_ui_font_primary_)
+            NEXUS_WARN("Runtime UI default font unavailable: {}", font_error);
+        if (!font_sources.cjk_fallback.empty())
+            runtime_ui_font_fallback_ = nexus::runtime::ui::RuntimeFontFace::load(
+                font_sources.cjk_fallback);
+        if (runtime_ui_font_primary_)
+            runtime_ui_glyph_atlas_ = std::make_unique<nexus::runtime::ui::RuntimeGlyphAtlas>(
+                runtime_ui_font_primary_, runtime_ui_font_fallback_, 1024, 8);
+        runtime_ui_font_project_uuid_ = project_context_.project_uuid;
+        runtime_ui_validation_visual_ =
+            std::getenv("NEXUS_VALIDATE_UI_OVERLAY") != nullptr;
+    }
     create_command_buffers();
     create_sync_objects();
     imgui_layer_.init(
@@ -626,6 +653,9 @@ void VulkanRenderer::init(
 void VulkanRenderer::begin_project_close() {
     if (project_closing_ || shutting_down_) return;
     project_closing_ = true;
+    runtime_ui_visuals_.clear();
+    runtime_ui_layout_.invalidate();
+    runtime_ui_text_cache_.clear();
     shutdown_ui_requested_ = true;
     imgui_layer_.begin_project_close();
 
@@ -730,6 +760,15 @@ void VulkanRenderer::cleanup() {
         editor_camera_.pitch_radians());
     imgui_layer_.cleanup();
     model_draw_pass_.cleanup();
+    runtime_ui_render_pass_.cleanup();
+    runtime_ui_visuals_.clear();
+    runtime_ui_glyph_atlas_.reset();
+    runtime_ui_text_cache_.clear();
+    runtime_ui_font_assets_.clear();
+    runtime_ui_font_project_uuid_.clear();
+    runtime_ui_font_primary_.reset();
+    runtime_ui_font_fallback_.reset();
+    runtime_ui_layout_.invalidate();
     game_hiz_.cleanup();
     scene_hiz_.cleanup();
     game_render_target_.cleanup();
@@ -2840,6 +2879,9 @@ void VulkanRenderer::recreate_swapchain() {
     game_resize_debounce_.reset();
 
     free_command_buffers();
+    runtime_ui_render_pass_.cleanup(); // vkDeviceWaitIdle above retired all uses.
+    runtime_ui_layout_.invalidate();
+    runtime_ui_text_cache_.clear();
     cleanup_graphics_pipeline();
     cleanup_render_finished_semaphores();
     cleanup_descriptor_pool();
@@ -2876,6 +2918,14 @@ void VulkanRenderer::recreate_swapchain() {
     create_descriptor_pool();
     create_descriptor_sets();
     create_graphics_pipeline();
+    {
+        std::string ui_error;
+        if (!runtime_ui_render_pass_.initialize(context_->physical_device(), context_->device(),
+                game_render_target_.load_render_pass(),
+                editor_runtime_context_.shader_root, &ui_error,
+                texture_system_.descriptor_set_layout()))
+            NEXUS_WARN("Runtime UI overlay unavailable after swapchain rebuild: {}", ui_error);
+    }
     create_command_buffers();
     create_render_finished_semaphores();
     imgui_layer_.on_swapchain_recreated();
@@ -4288,6 +4338,8 @@ void VulkanRenderer::resize_game_render_target_if_needed() {
     imgui_layer_.collect_retired_textures(gpu_cache_epoch_);
     game_render_target_.recreate(
         ready->width, ready->height);
+    runtime_ui_layout_.invalidate();
+    runtime_ui_text_cache_.clear();
     game_hiz_.recreate(
         game_render_target_.extent(),
         game_render_target_.depth_image_view());
@@ -4298,8 +4350,15 @@ void VulkanRenderer::resize_game_render_target_if_needed() {
             game_render_target_);
     if (!(previous_compatibility ==
           current_compatibility)) {
+        runtime_ui_render_pass_.cleanup(); // Target recreate waited for GPU idle.
         cleanup_graphics_pipeline();
         create_graphics_pipeline();
+        std::string ui_error;
+        if (!runtime_ui_render_pass_.initialize(context_->physical_device(), context_->device(),
+                game_render_target_.load_render_pass(),
+                editor_runtime_context_.shader_root, &ui_error,
+                texture_system_.descriptor_set_layout()))
+            NEXUS_WARN("Runtime UI overlay unavailable after Game View format change: {}", ui_error);
         NEXUS_INFO(
             "Graphics pipeline recreated after incompatible "
             "Game Render Target format/sample change");
@@ -4446,6 +4505,11 @@ void VulkanRenderer::record_command_buffer(
         frame_draw_calls_ - draw_calls_before_scene;
     if (game_required)
         record_game_view_pass(command_buffer, image_index);
+    else {
+        runtime_ui_visuals_.clear();
+        runtime_ui_layout_.invalidate();
+        runtime_ui_text_cache_.clear();
+    }
     record_view_render_statistics(scene_required, game_required);
     model_draw_pass_.finish_frame();
     record_swapchain_imgui_pass(command_buffer, image_index);
@@ -4572,13 +4636,184 @@ void VulkanRenderer::record_scene_view_pass(
 void VulkanRenderer::record_game_view_pass(
     VkCommandBuffer command_buffer,
     uint32_t image_index) {
-    record_scene_objects_pass(
-        command_buffer,
-        image_index,
-        game_render_target_,
-        game_descriptor_sets_[image_index],
-        false,
-        false);
+    if (scene_.extract_render_data().camera.game_object_id.valid()) {
+        record_scene_objects_pass(
+            command_buffer, image_index, game_render_target_,
+            game_descriptor_sets_[image_index], false, false);
+    } else {
+        // Screen Space Overlay is camera-independent. Establish a defined
+        // color target even in a Scene with no Game Camera.
+        std::array<VkClearValue, 2> clear{};
+        clear[0].color = {{0.34f, 0.36f, 0.38f, 1.0f}};
+        clear[1].depthStencil = {1.0f, 0};
+        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        begin.renderPass = game_render_target_.render_pass();
+        begin.framebuffer = game_render_target_.framebuffer();
+        begin.renderArea.extent = game_render_target_.extent();
+        begin.clearValueCount = static_cast<std::uint32_t>(clear.size());
+        begin.pClearValues = clear.data();
+        vkCmdBeginRenderPass(command_buffer, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdEndRenderPass(command_buffer);
+    }
+    record_runtime_ui_pass(command_buffer);
+}
+
+void VulkanRenderer::submit_runtime_ui_solid_rect(
+    nexus::runtime::ui::UiSolidRectVisual visual) {
+    if (!project_closing_ && !shutting_down_)
+        runtime_ui_visuals_.push_back(std::move(visual));
+}
+
+void VulkanRenderer::record_runtime_ui_pass(VkCommandBuffer command_buffer) {
+    using namespace nexus::runtime::ui;
+    auto visuals = std::move(runtime_ui_visuals_);
+    runtime_ui_visuals_.clear();
+    auto scene_images = capture_scene_ui_image_visuals(
+        scene_, scene_.runtime_ui_button_presentation());
+    visuals.insert(visuals.end(), scene_images.begin(), scene_images.end());
+    auto texts = capture_scene_ui_text_visuals(scene_);
+    const auto extent = game_render_target_.extent();
+    if (!runtime_ui_render_pass_.ready() || extent.width == 0 ||
+        extent.height == 0 || (visuals.empty() && texts.empty() &&
+        !runtime_ui_validation_visual_)) return;
+    const auto snapshot = capture_scene_ui_layout_snapshot(scene_,
+        project_context_.project_uuid, "active-scene",
+        scene_.lifetime_generation());
+    const auto layout_result = runtime_ui_layout_.update(snapshot,
+        {static_cast<float>(extent.width), static_cast<float>(extent.height)});
+    if (layout_result.status != UiLayoutUpdateStatus::Ready) return;
+    auto commands = build_ui_draw_commands(runtime_ui_layout_.entries(), visuals);
+    std::vector<nexus::rhi::vulkan::RuntimeUIImageDraw> image_draws;
+    image_draws.reserve(commands.size());
+    for (auto command : commands) {
+        nexus::rhi::vulkan::RuntimeUIImageDraw draw;
+        draw.command = std::move(command);
+        if (draw.command.texture_ref.valid()) {
+            const auto binding = texture_system_.request_ui_image(
+                draw.command.texture_ref);
+            if (binding.state == nexus::rhi::vulkan::VulkanUiTextureState::Ready &&
+                binding.generation == texture_system_.binding_generation() &&
+                binding.handle.valid()) {
+                draw.texture_descriptor = binding.handle.bindable_descriptor();
+                texture_system_.touch_descriptor(draw.texture_descriptor);
+                if (draw.command.maintain_aspect && binding.width > 0 &&
+                    binding.height > 0 && draw.command.screen_rect.size.x > 0 &&
+                    draw.command.screen_rect.size.y > 0) {
+                    const float texture_aspect = static_cast<float>(binding.width) /
+                        static_cast<float>(binding.height);
+                    const float rect_aspect = draw.command.screen_rect.size.x /
+                        draw.command.screen_rect.size.y;
+                    if (rect_aspect > texture_aspect) {
+                        const float width = draw.command.screen_rect.size.y *
+                            texture_aspect;
+                        draw.command.screen_rect.min.x +=
+                            (draw.command.screen_rect.size.x - width) * 0.5f;
+                        draw.command.screen_rect.size.x = width;
+                    } else {
+                        const float height = draw.command.screen_rect.size.x /
+                            texture_aspect;
+                        draw.command.screen_rect.min.y +=
+                            (draw.command.screen_rect.size.y - height) * 0.5f;
+                        draw.command.screen_rect.size.y = height;
+                    }
+                }
+            } else if (binding.state ==
+                    nexus::rhi::vulkan::VulkanUiTextureState::Missing ||
+                binding.state == nexus::rhi::vulkan::VulkanUiTextureState::Failed) {
+                // Explicit missing placeholder. It is deliberately solid and
+                // does not create another Texture cache or GPU allocation.
+                draw.command.color = {1.0f, 0.0f, 0.75f,
+                    draw.command.color.a};
+            } else {
+                // Safe loading placeholder until the shared residency upload
+                // reaches Resident for the current artifact generation.
+                draw.command.color = {0.32f, 0.32f, 0.32f,
+                    draw.command.color.a};
+            }
+        }
+        image_draws.push_back(std::move(draw));
+    }
+    std::vector<UiTextGlyphDraw> glyphs;
+    if (runtime_ui_font_project_uuid_ != project_context_.project_uuid) {
+        runtime_ui_font_assets_.clear();
+        runtime_ui_text_cache_.clear();
+        runtime_ui_font_project_uuid_ = project_context_.project_uuid;
+        ++runtime_ui_font_atlas_epoch_;
+        if (runtime_ui_font_primary_)
+            runtime_ui_glyph_atlas_ = std::make_unique<RuntimeGlyphAtlas>(
+                runtime_ui_font_primary_, runtime_ui_font_fallback_, 1024, 8);
+    }
+    if (runtime_ui_glyph_atlas_) {
+        const auto& registry = scene_.asset_manager().asset_registry();
+        bool changed_font = false;
+        for (const auto& text : texts) {
+            const auto& uuid = text.data.font_ref.uuid;
+            if (uuid.empty()) continue;
+            const auto* entry = registry.find_by_uuid(uuid);
+            const bool available = entry && !entry->missing &&
+                entry->type == nexus::assets::AssetType::Font;
+            auto& cached = runtime_ui_font_assets_[uuid];
+            if (!available) {
+                if (!cached.missing && cached.font_index)
+                    runtime_ui_glyph_atlas_->replace_font(cached.font_index,
+                        runtime_ui_font_primary_);
+                changed_font |= !cached.missing;
+                cached.missing = true;
+                cached.load_failed = false;
+                continue;
+            }
+            if ((!cached.missing || cached.load_failed) &&
+                cached.relative_path == entry->relative_path &&
+                cached.modified == entry->last_write_time) continue;
+            const auto path = project_context_.assets_root / entry->relative_path;
+            auto face = RuntimeFontFace::load(path);
+            if (!face) {
+                if (!cached.missing && cached.font_index)
+                    runtime_ui_glyph_atlas_->replace_font(cached.font_index,
+                        runtime_ui_font_primary_);
+                changed_font |= !cached.missing;
+                cached.relative_path = entry->relative_path;
+                cached.modified = entry->last_write_time;
+                cached.missing = true;
+                cached.load_failed = true;
+                continue;
+            }
+            if (cached.font_index)
+                runtime_ui_glyph_atlas_->replace_font(cached.font_index, face);
+            else cached.font_index = runtime_ui_glyph_atlas_->register_font(face);
+            cached.relative_path = entry->relative_path;
+            cached.modified = entry->last_write_time;
+            cached.missing = cached.font_index == 0;
+            cached.load_failed = false;
+            changed_font = true;
+        }
+        if (changed_font) runtime_ui_text_cache_.clear();
+        const auto font_index = [&](const std::string& uuid) -> std::uint32_t {
+            if (uuid.empty()) return 0;
+            const auto found = runtime_ui_font_assets_.find(uuid);
+            return found != runtime_ui_font_assets_.end() && !found->second.missing
+                ? found->second.font_index : 0;
+        };
+        glyphs = runtime_ui_text_cache_.update(runtime_ui_layout_.entries(),
+            texts, *runtime_ui_glyph_atlas_, font_index);
+    }
+    if (runtime_ui_validation_visual_) {
+        // Opt-in GPU validation probe; not a persistent Scene graphic.
+        image_draws.push_back({{{}, {}, {{24.0f, 24.0f}, {128.0f, 64.0f}},
+            {{24.0f, 24.0f}, {128.0f, 64.0f}},
+            {0.2f, 0.8f, 0.4f, 0.7f}, 0,
+            static_cast<std::uint64_t>(image_draws.size()), 0},
+            VK_NULL_HANDLE});
+    }
+    const auto draws = runtime_ui_render_pass_.record(
+        command_buffer, game_render_target_, image_draws, glyphs,
+        runtime_ui_glyph_atlas_.get(), current_frame_,
+        runtime_ui_font_atlas_epoch_);
+    if (runtime_ui_validation_visual_ && draws != 0) {
+        NEXUS_TRACE("Runtime UI validation overlay recorded: Draws={} Width={} Height={}",
+            draws, extent.width, extent.height);
+        runtime_ui_validation_visual_ = false;
+    }
 }
 
 void VulkanRenderer::record_scene_objects_pass(

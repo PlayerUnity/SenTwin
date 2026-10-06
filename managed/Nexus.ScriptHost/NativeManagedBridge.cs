@@ -9,7 +9,7 @@ namespace Nexus.ScriptHost;
 
 internal static unsafe class NativeManagedBridge
 {
-    internal const uint AbiVersion = 4;
+    internal const uint AbiVersion = 5;
     internal const int ErrorCapacity = 512;
 
     internal enum Status : int
@@ -140,6 +140,14 @@ internal static unsafe class NativeManagedBridge
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct ManagedUiClickSnapshot
+    {
+        internal uint Size, AbiVersion;
+        internal Utf8StringView TargetGameObjectId;
+        internal ulong FrameSequence;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct InputActionSnapshotView
     {
         internal uint Size;
@@ -195,6 +203,7 @@ internal static unsafe class NativeManagedBridge
             ulong, ulong, uint, ulong, ulong*, BridgeError*, int> CreateInstance;
         internal delegate* unmanaged[Cdecl]<ulong, ulong, uint, float, float,
             ulong, InputActionSnapshotView*, ManagedContactSnapshot*,
+            ManagedUiClickSnapshot*,
             BridgeError*, int> Invoke;
         internal delegate* unmanaged[Cdecl]<ulong, ulong, BridgeError*, int>
             ReleaseInstance;
@@ -418,6 +427,7 @@ internal static unsafe class NativeManagedBridge
         ulong tick,
         InputActionSnapshotView* input,
         ManagedContactSnapshot* contact,
+        ManagedUiClickSnapshot* uiClick,
         BridgeError* error)
     {
         try
@@ -425,7 +435,7 @@ internal static unsafe class NativeManagedBridge
             ClearError(error);
             if (!s_instances.TryGetValue(instanceHandle, out var state) ||
                 state.Generation != moduleGeneration ||
-                callback > (uint)ScriptLifecycleCallback.TriggerExit)
+                callback > (uint)ScriptLifecycleCallback.UIButtonClick)
                 return Fail(error, Status.InvalidHandle,
                     "Managed Script instance Handle or Generation is invalid.");
             if (input is null ||
@@ -440,7 +450,8 @@ internal static unsafe class NativeManagedBridge
                     "Input Action Snapshot is missing, malformed, or expired.");
             Collision? collision = null;
             Collider? otherCollider = null;
-            if (callback >= (uint)ScriptLifecycleCallback.CollisionEnter)
+            if (callback >= (uint)ScriptLifecycleCallback.CollisionEnter &&
+                callback <= (uint)ScriptLifecycleCallback.TriggerExit)
             {
                 if (contact is null || contact->Size != (uint)sizeof(ManagedContactSnapshot) ||
                     contact->AbiVersion != AbiVersion || contact->PhysicsGeneration == 0)
@@ -463,6 +474,18 @@ internal static unsafe class NativeManagedBridge
                     normal, new Vector3(contact->RelativeX,
                         contact->RelativeY, contact->RelativeZ));
             }
+            string? uiClickTarget = null;
+            if (callback == (uint)ScriptLifecycleCallback.UIButtonClick)
+            {
+                if (uiClick is null || uiClick->Size != (uint)sizeof(ManagedUiClickSnapshot) ||
+                    uiClick->AbiVersion != AbiVersion)
+                    return Fail(error, Status.InvalidArgument,
+                        "UI Click snapshot is missing or malformed.");
+                uiClickTarget = ReadUtf8(&uiClick->TargetGameObjectId);
+                if (string.IsNullOrWhiteSpace(uiClickTarget))
+                    return Fail(error, Status.InvalidArgument,
+                        "UI Click target GameObjectId is invalid.");
+            }
             ScriptTypeCatalog.InvokeUserApi(
                 state.Instance,
                 (ScriptLifecycleCallback)callback,
@@ -478,7 +501,7 @@ internal static unsafe class NativeManagedBridge
                     input->StateCount,
                     (input->Flags & 1u) != 0,
                     new Vector2(input->LegacyMoveX, input->LegacyMoveY)),
-                collision, otherCollider);
+                collision, otherCollider, uiClickTarget);
             return (int)Status.Success;
         }
         catch (Exception exception) { return ConvertException(error, exception); }
@@ -651,6 +674,35 @@ internal static unsafe class NativeManagedBridge
 
     private sealed class CallbackRuntimeBridge : IScriptRuntimeBridge
     {
+        public RuntimeApiResult SubmitUiMutation(in GameObjectHandle caller,
+            string targetId, string property, object value)
+        {
+            if (!IsHandleValid(caller))
+                return RuntimeApiResult.Fail("Script callback handle is expired.");
+            if (string.IsNullOrWhiteSpace(targetId))
+                return RuntimeApiResult.Fail("Runtime UI target ID is missing.");
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                target = targetId, property, value,
+            });
+            fixed (byte* bytes = payload)
+            {
+                Utf8StringView view = new()
+                {
+                    Size = (uint)sizeof(Utf8StringView), AbiVersion = AbiVersion,
+                    Data = bytes, Length = (ulong)payload.Length,
+                };
+                RuntimeMutation request = new()
+                {
+                    Size = (uint)sizeof(RuntimeMutation), AbiVersion = AbiVersion,
+                    Kind = 3, Target = NativeHandleFor(caller), Payload = view,
+                };
+                NativeHandle bridge = s_callbacks.BridgeHandle;
+                BridgeError error = default;
+                return ResultFrom(s_callbacks.SubmitRuntimeMutation(
+                    &bridge, &request, &error), &error);
+            }
+        }
         public bool IsPhysicsObjectValid(string gameObjectId,
             ulong physicsGeneration, ulong colliderId)
         {

@@ -18,6 +18,7 @@ enum class ComponentAssetReferenceKind : std::uint8_t {
     Mesh,
     Material,
     Model,
+    Texture,
 };
 
 struct ComponentAssetUuid {
@@ -35,6 +36,9 @@ enum class ComponentPropertyEnumType : std::uint32_t {
     RigidbodyMotion = 1,
     RigidbodyInterpolation = 2,
     RigidbodyCollisionDetection = 3,
+    UICanvasScaleMode = 4,
+    UITextHorizontalAlign = 5,
+    UITextVerticalAlign = 6,
 };
 
 struct ComponentPropertyEnumValue {

@@ -149,6 +149,9 @@ internal enum ScriptLogLevel : uint
 
 internal interface IScriptRuntimeBridge
 {
+    RuntimeApiResult SubmitUiMutation(in GameObjectHandle caller,
+        string targetId, string property, object value) =>
+        RuntimeApiResult.Fail("Runtime UI bridge is unavailable.");
     bool IsHandleValid(in GameObjectHandle handle);
     RuntimeApiResult ReadLocalTransform(
         in GameObjectHandle handle,
@@ -199,6 +202,7 @@ internal static class ScriptRuntimeApi
     }
 
     internal static IDisposable EnterInvocation(
+        NexusBehaviour behaviour,
         GameObjectHandle gameObject,
         RuntimeTickSnapshot time,
         RuntimeInputSnapshot input)
@@ -217,7 +221,7 @@ internal static class ScriptRuntimeApi
                 s_missingInputWarningPlaySession = gameObject.PlaySession;
             }
         }
-        s_scope = new InvocationScope(gameObject, time, input);
+        s_scope = new InvocationScope(behaviour, gameObject, time, input);
         return new RestoreScope(previous);
     }
 
@@ -284,6 +288,7 @@ internal static class ScriptRuntimeApi
     }
 
     internal sealed record InvocationScope(
+        NexusBehaviour Behaviour,
         GameObjectHandle GameObject,
         RuntimeTickSnapshot Time,
         RuntimeInputSnapshot Input);

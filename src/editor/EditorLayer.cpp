@@ -2,6 +2,14 @@
 #include "EditorLayer.h"
 #include "../scene/ColliderComponent.h"
 #include "../scene/RigidbodyComponent.h"
+#include "../scene/UICanvasComponent.h"
+#include "../scene/UIRectComponent.h"
+#include "../scene/UIImageComponent.h"
+#include "../scene/UITextComponent.h"
+#include "../scene/UIButtonComponent.h"
+#include "../runtime/ui/SceneUILayoutSnapshot.h"
+#include "../runtime/ui/SceneUIImageVisuals.h"
+#include "../runtime/ui/SceneUIButtonHitRouting.h"
 #include "../physics/PhysicsScriptAccess.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
 #include "../scene/PrefabInstanceSyncService.h"
@@ -35,6 +43,7 @@
 #include <imgui_internal.h>
 
 #include <array>
+#include <cstring>
 #include <atomic>
 #include <algorithm>
 #include <cctype>
@@ -397,6 +406,8 @@ EditorLayer::EditorLayer() {
             runtime_compatibility_input_asset(), {}, &input_error))
         NEXUS_ERROR("Cannot initialize Runtime Input compatibility actions: {}",
             input_error);
+    ui_keyboard_events_.configure(runtime_input_actions_,
+        runtime_input_action_asset_generation_);
     const auto result = nexus::runtime::register_builtin_runtime_behaviors(
         runtime_behavior_registry_);
     if (!result.success())
@@ -476,6 +487,8 @@ void EditorLayer::set_contexts(
         ++runtime_input_action_asset_generation_;
         if (runtime_input_action_asset_generation_ == 0)
             runtime_input_action_asset_generation_ = 1;
+        ui_keyboard_events_.configure(runtime_input_actions_,
+            runtime_input_action_asset_generation_);
     } else {
         NEXUS_ERROR("Cannot reset Runtime Input actions for Project switch: {}",
             input_error);
@@ -998,6 +1011,27 @@ nexus::runtime::RuntimeBehaviorResult EditorLayer::apply(
                 request.target_id, *transform)
             ? RuntimeBehaviorResult::ok()
             : RuntimeBehaviorResult::failed("Runtime Transform mutation failed");
+    }
+    if (request.kind == RuntimeMutationRequest::Kind::SetValue) {
+        const auto property = static_cast<nexus::scene::ComponentPropertyId>(
+            request.property_id);
+        const bool supported =
+            (request.component_type == ComponentType::UIText &&
+                property == nexus::scene::ComponentPropertyId::UITextContent) ||
+            (request.component_type == ComponentType::UIImage &&
+                property == nexus::scene::ComponentPropertyId::UIImageColor) ||
+            (request.component_type == ComponentType::UIButton &&
+                property == nexus::scene::ComponentPropertyId::UIButtonInteractable);
+        const auto* value = std::get_if<nexus::scene::ComponentPropertyValue>(
+            &request.value);
+        if (!supported || !value || !play_mode_controller_.is_playing())
+            return RuntimeBehaviorResult::failed(
+                "Unsupported Runtime UI property mutation",
+                RuntimeBehaviorStatus::InvalidContext);
+        const auto result = nexus::scene::write_property(
+            *scene_, request.target_id, request.component_type, property, *value);
+        return result.success ? RuntimeBehaviorResult::ok()
+            : RuntimeBehaviorResult::failed(result.error);
     }
     return RuntimeBehaviorResult::failed(
         "Runtime SetValue does not support this Component yet",
@@ -1944,6 +1978,14 @@ void EditorLayer::invalidate_runtime_input(
     input_router_.invalidate_runtime(reason);
     routed_input_ = input_router_.last_frame();
     game_view_input_ = {};
+    ui_pointer_events_.reset();
+    ui_keyboard_events_.reset();
+    pending_ui_pointer_events_.clear();
+    ui_left_button_suppressed_until_release_ = false;
+    ui_button_presentation_.clear();
+    ui_button_click_counts_.clear();
+    if (scene_) scene_->clear_runtime_ui_button_presentation();
+    input_ui_layout_.invalidate();
     if (input_backend_) {
         (void)input_backend_->set_cursor_locked(false);
         (void)input_backend_->set_editor_mouse_capture(false);
@@ -1960,6 +2002,8 @@ void EditorLayer::use_empty_runtime_input_asset(std::string_view reason) {
     ++runtime_input_action_asset_generation_;
     if (runtime_input_action_asset_generation_ == 0)
         runtime_input_action_asset_generation_ = 1;
+    ui_keyboard_events_.configure(runtime_input_actions_,
+        runtime_input_action_asset_generation_);
     invalidate_runtime_input(
         nexus::input::RuntimeInputInvalidationReason::ProjectChanged);
     if (!runtime_input_missing_warning_emitted_) {
@@ -2035,6 +2079,8 @@ void EditorLayer::pump_runtime_input_asset_loads() {
         ++runtime_input_action_asset_generation_;
         if (runtime_input_action_asset_generation_ == 0)
             runtime_input_action_asset_generation_ = 1;
+        ui_keyboard_events_.configure(runtime_input_actions_,
+            runtime_input_action_asset_generation_);
         runtime_input_missing_warning_emitted_ = false;
         invalidate_runtime_input(
             nexus::input::RuntimeInputInvalidationReason::ProjectChanged);
@@ -2054,7 +2100,14 @@ void EditorLayer::refresh_input_routing() {
         return;
     }
     const auto route_begin = std::chrono::steady_clock::now();
-    const auto source = input_backend_->snapshot();
+    auto source = input_backend_->snapshot();
+    if (game_view_visible_ && game_viewport_size_.x > 1.0f &&
+        game_viewport_size_.y > 1.0f) {
+        const auto mouse = source.mouse_window_position();
+        source.set_mouse_game_view_position({
+            mouse.x - game_viewport_min_.x,
+            mouse.y - game_viewport_min_.y});
+    }
     nexus::input::InputRoutingFrameContext context;
     context.editor_window_valid = ImGui::GetCurrentContext() != nullptr;
     context.imgui_text_input_active = context.editor_window_valid &&
@@ -2277,6 +2330,11 @@ bool EditorLayer::update_play_runtime(float delta_time) {
     if (!check(runtime_behavior_world_->begin_frame(
             *scene_, runtime_behavior_registry_, play, epoch), "BeginFrame"))
         return false;
+    if (!pending_ui_pointer_events_.empty()) {
+        check(runtime_behavior_world_->dispatch_ui_pointer_events(
+            *scene_, pending_ui_pointer_events_), "UIPointerEvents");
+        pending_ui_pointer_events_.clear();
+    }
 
     const bool stepping = state == EditorPlayState::Stepping;
     const float frame_delta = stepping
@@ -2384,6 +2442,10 @@ bool EditorLayer::update_play_runtime(float delta_time) {
         scene_->pause_runtime() &&
         play_mode_controller_.request_pause().success()) {
         play_mode_paused_ = true;
+        ui_pointer_events_.reset();
+        pending_ui_pointer_events_.clear();
+        ui_button_presentation_.clear();
+        if (scene_) scene_->clear_runtime_ui_button_presentation();
         runtime_fixed_clock_.reset();
         if (physics_scene_bridge_)
             physics_scene_bridge_->restore_authoritative_render_pose(*scene_);
@@ -2932,6 +2994,10 @@ void EditorLayer::draw_toolbar() {
             if (scene_->pause_runtime() &&
                 play_mode_controller_.request_pause().success()) {
                 play_mode_paused_ = true;
+                ui_pointer_events_.reset();
+                pending_ui_pointer_events_.clear();
+                ui_button_presentation_.clear();
+                if (scene_) scene_->clear_runtime_ui_button_presentation();
                 runtime_fixed_clock_.reset();
                 if (physics_scene_bridge_)
                     physics_scene_bridge_->restore_authoritative_render_pose(*scene_);
@@ -3767,6 +3833,7 @@ void EditorLayer::draw_game_view() {
     game_view_visible_ = false;
     game_view_focused_ = false;
     game_viewport_size_ = ImVec2(0.0f, 0.0f);
+    game_viewport_min_ = ImVec2(0.0f, 0.0f);
     const bool game_contents_visible = ImGui::Begin(nexus::editor::i18n::window("Game"));
     if (!game_contents_visible) {
         if (input_backend_)
@@ -3797,6 +3864,7 @@ void EditorLayer::draw_game_view() {
     }
 
     ImGui::Image(game_texture_id_, available, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
+    game_viewport_min_ = ImGui::GetItemRectMin();
     ImGui::End();
 }
 
@@ -3813,13 +3881,107 @@ bool EditorLayer::capture_runtime_input(
         neutral_frame.play_session_generation = play_generation;
         neutral_frame.source_frame_sequence = routed_input_.source_frame_sequence;
     }
-    const auto& input_frame = frame ? *frame : neutral_frame;
+    auto input_frame = frame ? *frame : neutral_frame;
+    pending_ui_pointer_events_.clear();
+    std::vector<nexus::runtime::ui::UIKeyboardCandidate> button_candidates;
+    const nexus::runtime::ui::UIPointerScope ui_scope{
+        project_context_.project_uuid, command_scene_identity_,
+        scene_ ? scene_->lifetime_generation() : 0,
+        play_generation, input_frame.input_generation};
+    if (scene_ && frame && input_frame.ui_pointer_allowed) {
+        using namespace nexus::runtime::ui;
+        const UiVec2 game_size{game_viewport_size_.x, game_viewport_size_.y};
+        const auto snapshot = capture_scene_ui_layout_snapshot(*scene_,
+            project_context_.project_uuid, command_scene_identity_,
+            scene_->lifetime_generation());
+        const auto layout = input_ui_layout_.update(snapshot, game_size);
+        if (layout.status == UiLayoutUpdateStatus::Ready) {
+            const auto visuals = capture_scene_ui_image_visuals(*scene_);
+            auto commands = build_ui_draw_commands(input_ui_layout_.entries(), visuals);
+            route_button_hit_targets(*scene_, commands);
+            for (const auto& command : commands) {
+                const auto* owner = scene_->game_object(command.game_object_id);
+                const auto* button = owner ? owner->component<UIButtonComponent>() : nullptr;
+                if (!button || !button->data().enabled ||
+                    !button->data().interactable || !command.active ||
+                    command.color.a <= 0.0f ||
+                    !scene_->game_object_active_in_hierarchy(owner->id())) continue;
+                if (std::ranges::any_of(button_candidates,
+                    [&](const UIKeyboardCandidate& candidate) {
+                        return candidate.button_id == owner->id();
+                    })) continue;
+                button_candidates.push_back({owner->id(),
+                    {command.screen_rect.min.x + command.screen_rect.size.x * 0.5f,
+                     command.screen_rect.min.y + command.screen_rect.size.y * 0.5f}});
+            }
+            auto pointer = ui_pointer_events_.evaluate(ui_scope, commands,
+                game_size, input_frame);
+            pending_ui_pointer_events_ = std::move(pointer.events);
+            ui_left_button_suppressed_until_release_ |= pointer.consume_left_button;
+        } else {
+            ui_pointer_events_.reset();
+        }
+    } else {
+        ui_pointer_events_.reset();
+    }
+    const auto left_phase = input_frame.runtime.mouse_button_phase(
+        nexus::input::NexusMouseButton::Left);
+    if (ui_left_button_suppressed_until_release_) {
+        input_frame.runtime = input_frame.runtime.without_mouse_button(
+            nexus::input::NexusMouseButton::Left);
+        if (left_phase == nexus::input::InputButtonPhase::Released ||
+            left_phase == nexus::input::InputButtonPhase::Up)
+            ui_left_button_suppressed_until_release_ = false;
+    }
     runtime_input_actions_.evaluate(input_frame.runtime);
     nexus::input::build_input_action_snapshot_into(
         result, project_context_.project_uuid, input_frame.play_session_generation,
         input_frame.input_generation, input_frame.source_frame_sequence,
         runtime_input_action_asset_generation_, runtime_input_actions_,
         input_frame.runtime_allowed);
+    const auto keyboard = ui_keyboard_events_.evaluate(ui_scope,
+        button_candidates, result, frame.has_value() && input_frame.ui_pointer_allowed);
+    if (keyboard.clicked.valid() &&
+        !std::ranges::any_of(pending_ui_pointer_events_, [&](const auto& event) {
+            return event.type == nexus::runtime::ui::UIPointerEventType::Click &&
+                event.target == keyboard.clicked;
+        })) {
+        pending_ui_pointer_events_.push_back({
+            nexus::runtime::ui::UIPointerEventType::Click, keyboard.clicked,
+            keyboard.click_pixel, result.frame_sequence});
+    }
+    if (keyboard.consume_submit || keyboard.consume_navigate)
+        for (auto& action : result.actions)
+            if ((keyboard.consume_submit &&
+                    action.action_uuid_hash == ui_keyboard_events_.submit_action_hash()) ||
+                (keyboard.consume_navigate &&
+                    action.action_uuid_hash == ui_keyboard_events_.navigate_action_hash())) {
+                action.flags = 0;
+                action.value_x = action.value_y = 0.0f;
+            }
+    if (scene_)
+        for (const auto& event : pending_ui_pointer_events_)
+            if (event.type == nexus::runtime::ui::UIPointerEventType::Click) {
+                const auto* owner = scene_->game_object(event.target);
+                if (owner && owner->component<UIButtonComponent>())
+                    ++ui_button_click_counts_[event.target];
+            }
+    ui_button_presentation_.clear();
+    if (scene_) {
+        const auto pointer_pressed = ui_pointer_events_.pressed_target();
+        const auto pointer_hovered = ui_pointer_events_.hovered_target();
+        for (const auto& object : scene_->game_objects()) {
+            if (!object) continue;
+            const auto* button = object->component<UIButtonComponent>();
+            if (!button) continue;
+            const auto state = nexus::runtime::ui::resolve_button_visual_state(
+                object->id(), button->data().enabled && button->data().interactable &&
+                    scene_->game_object_active_in_hierarchy(object->id()),
+                pointer_pressed, pointer_hovered, keyboard.pressed, keyboard.selected);
+            ui_button_presentation_.push_back({object->id(), state});
+        }
+        scene_->set_runtime_ui_button_presentation(ui_button_presentation_);
+    }
     game_view_input_ = result;
     input_action_resolve_milliseconds_ =
         std::chrono::duration<double, std::milli>(
@@ -5884,6 +6046,366 @@ void EditorLayer::draw_collider_component(
     ImGui::PopID();
 }
 
+void EditorLayer::draw_ui_canvas_component(
+    GameObject& object, UICanvasComponent& canvas) {
+    using nexus::scene::ComponentPropertyEnumType;
+    using nexus::scene::ComponentPropertyEnumValue;
+    using nexus::scene::ComponentPropertyId;
+    using nexus::scene::ComponentPropertyValue;
+    if (!draw_component_header(object, ComponentType::UICanvas, "UI Canvas")) return;
+    ImGui::PushID("UICanvas");
+    const auto& data = canvas.data();
+    bool enabled = data.enabled;
+    const bool enabled_edited = ImGui::Checkbox("Enabled", &enabled);
+    process_component_property_item(object, ComponentType::UICanvas,
+        ComponentPropertyId::UICanvasEnabled, ComponentPropertyValue{data.enabled},
+        ComponentPropertyValue{enabled}, enabled_edited);
+    float resolution[2]{data.reference_resolution.x, data.reference_resolution.y};
+    const bool resolution_edited = ImGui::DragFloat2(
+        "Reference Resolution", resolution, 1.0f, 1.0f, 16384.0f);
+    process_component_property_item(object, ComponentType::UICanvas,
+        ComponentPropertyId::UICanvasReferenceResolution,
+        ComponentPropertyValue{glm::vec2(data.reference_resolution.x,
+                                          data.reference_resolution.y)},
+        ComponentPropertyValue{glm::vec2(resolution[0], resolution[1])},
+        resolution_edited);
+    const int before_mode = static_cast<int>(data.scale_mode);
+    int mode = before_mode;
+    const bool mode_edited = ImGui::Combo("Scale Mode", &mode,
+        "Constant Pixel Size\0Scale With Screen Size\0");
+    process_component_property_item(object, ComponentType::UICanvas,
+        ComponentPropertyId::UICanvasScaleMode,
+        ComponentPropertyValue{ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::UICanvasScaleMode, before_mode}},
+        ComponentPropertyValue{ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::UICanvasScaleMode, mode}}, mode_edited);
+    float match = data.match_width_or_height;
+    const bool match_edited = ImGui::SliderFloat("Match Width Or Height", &match, 0.0f, 1.0f);
+    process_component_property_item(object, ComponentType::UICanvas,
+        ComponentPropertyId::UICanvasMatchWidthOrHeight,
+        ComponentPropertyValue{data.match_width_or_height},
+        ComponentPropertyValue{match}, match_edited);
+    int sort_order = data.sort_order;
+    const bool sort_edited = ImGui::DragInt("Sort Order", &sort_order, 1.0f);
+    process_component_property_item(object, ComponentType::UICanvas,
+        ComponentPropertyId::UICanvasSortOrder,
+        ComponentPropertyValue{data.sort_order},
+        ComponentPropertyValue{sort_order}, sort_edited);
+    ImGui::TextDisabled("Screen Space Overlay; Image children render in Game View.");
+    ImGui::PopID();
+}
+
+void EditorLayer::draw_ui_rect_component(
+    GameObject& object, UIRectComponent& rect) {
+    using nexus::scene::ComponentPropertyId;
+    using nexus::scene::ComponentPropertyValue;
+    if (!draw_component_header(object, ComponentType::UIRect, "UI Rect")) return;
+    ImGui::PushID("UIRect");
+    const auto& data = rect.data();
+    bool enabled = data.enabled;
+    const bool enabled_edited = ImGui::Checkbox("Enabled", &enabled);
+    process_component_property_item(object, ComponentType::UIRect,
+        ComponentPropertyId::UIRectEnabled, ComponentPropertyValue{data.enabled},
+        ComponentPropertyValue{enabled}, enabled_edited);
+    const auto edit_vec2 = [&](const char* label, ComponentPropertyId property,
+            nexus::runtime::ui::UiVec2 current, float speed,
+            float min, float max) {
+        float candidate[2]{current.x, current.y};
+        const bool edited = ImGui::DragFloat2(label, candidate, speed, min, max);
+        process_component_property_item(object, ComponentType::UIRect, property,
+            ComponentPropertyValue{glm::vec2(current.x, current.y)},
+            ComponentPropertyValue{glm::vec2(candidate[0], candidate[1])}, edited);
+    };
+    edit_vec2("Anchor Min", ComponentPropertyId::UIRectAnchorMin,
+        data.anchor_min, 0.005f, 0.0f, 1.0f);
+    edit_vec2("Anchor Max", ComponentPropertyId::UIRectAnchorMax,
+        data.anchor_max, 0.005f, 0.0f, 1.0f);
+    edit_vec2("Pivot", ComponentPropertyId::UIRectPivot,
+        data.pivot, 0.005f, 0.0f, 1.0f);
+    edit_vec2("Anchored Position", ComponentPropertyId::UIRectAnchoredPosition,
+        data.anchored_position, 1.0f, -100000.0f, 100000.0f);
+    edit_vec2("Size Delta", ComponentPropertyId::UIRectSizeDelta,
+        data.size_delta, 1.0f, -100000.0f, 100000.0f);
+    edit_vec2("Minimum Size", ComponentPropertyId::UIRectMinimumSize,
+        data.minimum_size, 1.0f, 0.0f, 100000.0f);
+    ImGui::TextDisabled("Layout requires an active Canvas; add UI Image for a visible rectangle.");
+    ImGui::PopID();
+}
+
+void EditorLayer::draw_ui_image_component(
+    GameObject& object, UIImageComponent& image) {
+    using nexus::scene::ComponentPropertyId;
+    using nexus::scene::ComponentPropertyValue;
+    if (!draw_component_header(object, ComponentType::UIImage, "UI Image")) return;
+    ImGui::PushID("UIImage");
+    const auto& data = image.data();
+    const auto assign_texture = [&](const std::string& uuid) {
+        const auto& registry = scene_->asset_manager().asset_registry();
+        if (!uuid.empty()) {
+            const auto* entry = registry.find_by_uuid(uuid);
+            if (!entry || entry->type != nexus::assets::AssetType::Texture) {
+                NEXUS_WARN("UI Image rejected non-Texture resource UUID '{}'", uuid);
+                return;
+            }
+        }
+        if (uuid == data.texture_ref.uuid) return;
+        auto context = command_context();
+        finish_active_edit_session_before_begin(context);
+        const auto result = command_stack_.execute(
+            std::make_unique<nexus::editor::ComponentPropertyCommand>(
+                context.project_id, context.scene_id,
+                context.scene_generation, object.id(), ComponentType::UIImage,
+                ComponentPropertyId::UIImageTextureReference,
+                ComponentPropertyValue{nexus::scene::ComponentAssetUuid{
+                    nexus::scene::ComponentAssetReferenceKind::Texture,
+                    data.texture_ref.uuid}},
+                ComponentPropertyValue{nexus::scene::ComponentAssetUuid{
+                    nexus::scene::ComponentAssetReferenceKind::Texture, uuid}},
+                std::string{}), context);
+        if (!result.success && !result.reported)
+            NEXUS_ERROR("Cannot assign UI Image Texture: {}", result.error);
+    };
+    const auto& registry = scene_->asset_manager().asset_registry();
+    const auto* texture_entry = data.texture_ref.valid()
+        ? registry.find_by_uuid(data.texture_ref.uuid) : nullptr;
+    const std::string texture_label = data.texture_ref.uuid.empty() ? "None"
+        : texture_entry && texture_entry->type == nexus::assets::AssetType::Texture &&
+            !texture_entry->missing
+            ? nexus::core::path_to_utf8(texture_entry->relative_path.filename())
+            : "Missing Texture";
+    ImGui::Text("Texture: %s", texture_label.c_str());
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+                EditorProjectPanel::kProjectAssetDragPayload)) {
+            const char* raw_path = static_cast<const char*>(payload->Data);
+            if (raw_path) {
+                const std::filesystem::path path(raw_path);
+                const auto relative = path.lexically_relative(
+                    project_context_.assets_root);
+                const auto* dropped = relative.empty() ||
+                    (!relative.empty() && *relative.begin() == "..")
+                    ? nullptr : registry.find_by_path(relative);
+                if (dropped && dropped->type == nexus::assets::AssetType::Texture)
+                    assign_texture(dropped->handle.uuid);
+                else
+                    NEXUS_WARN("UI Image drop rejected: '{}' is not a registered Texture",
+                        path.string());
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (ImGui::Button("Select Texture...")) {
+        auto context = command_context();
+        finish_active_edit_session_before_begin(context);
+        ImGui::OpenPopup("UIImageTexturePicker");
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(data.texture_ref.uuid.empty());
+    if (ImGui::Button("Clear Texture")) assign_texture({});
+    ImGui::EndDisabled();
+    if (ImGui::BeginPopup("UIImageTexturePicker")) {
+        if (ImGui::Selectable("None", data.texture_ref.uuid.empty())) {
+            assign_texture({});
+            ImGui::CloseCurrentPopup();
+        }
+        bool found_texture = false;
+        for (const auto& entry : registry.entries()) {
+            if (entry.type != nexus::assets::AssetType::Texture || entry.missing)
+                continue;
+            found_texture = true;
+            const auto label = nexus::core::path_to_utf8(entry.relative_path);
+            ImGui::PushID(entry.handle.uuid.c_str());
+            if (ImGui::Selectable(label.c_str(),
+                    entry.handle.uuid == data.texture_ref.uuid)) {
+                assign_texture(entry.handle.uuid);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopID();
+        }
+        if (!found_texture) ImGui::TextDisabled("No Texture assets found");
+        ImGui::EndPopup();
+    }
+    if (!data.texture_ref.uuid.empty() &&
+        (!texture_entry || texture_entry->missing ||
+         texture_entry->type != nexus::assets::AssetType::Texture)) {
+        draw_missing_asset_warning("Texture", data.texture_ref.uuid,
+            "UI missing-texture placeholder");
+    }
+    bool enabled = data.enabled;
+    const bool enabled_edited = ImGui::Checkbox("Enabled", &enabled);
+    process_component_property_item(object, ComponentType::UIImage,
+        ComponentPropertyId::UIImageEnabled, ComponentPropertyValue{data.enabled},
+        ComponentPropertyValue{enabled}, enabled_edited);
+    float color[4]{data.color.r, data.color.g, data.color.b, data.color.a};
+    const bool color_edited = ImGui::ColorEdit4("Tint Color", color);
+    process_component_property_item(object, ComponentType::UIImage,
+        ComponentPropertyId::UIImageColor,
+        ComponentPropertyValue{glm::vec4(data.color.r, data.color.g,
+            data.color.b, data.color.a)},
+        ComponentPropertyValue{glm::vec4(color[0], color[1], color[2], color[3])},
+        color_edited);
+    float opacity = data.opacity;
+    const bool opacity_edited = ImGui::SliderFloat("Opacity", &opacity, 0.0f, 1.0f);
+    process_component_property_item(object, ComponentType::UIImage,
+        ComponentPropertyId::UIImageOpacity, ComponentPropertyValue{data.opacity},
+        ComponentPropertyValue{opacity}, opacity_edited);
+    bool maintain_aspect = data.maintain_aspect;
+    const bool aspect_edited = ImGui::Checkbox("Maintain Aspect", &maintain_aspect);
+    process_component_property_item(object, ComponentType::UIImage,
+        ComponentPropertyId::UIImageMaintainAspect,
+        ComponentPropertyValue{data.maintain_aspect},
+        ComponentPropertyValue{maintain_aspect}, aspect_edited);
+    bool raycast_target = data.raycast_target;
+    const bool raycast_edited = ImGui::Checkbox("Raycast Target", &raycast_target);
+    process_component_property_item(object, ComponentType::UIImage,
+        ComponentPropertyId::UIImageRaycastTarget,
+        ComponentPropertyValue{data.raycast_target},
+        ComponentPropertyValue{raycast_target}, raycast_edited);
+    ImGui::TextDisabled("Tint multiplies the Texture; Raycast Target is reserved for UI input.");
+    ImGui::PopID();
+}
+
+void EditorLayer::draw_ui_button_component(GameObject& object, UIButtonComponent& button) {
+    using nexus::scene::ComponentPropertyId;
+    using nexus::scene::ComponentPropertyValue;
+    if (!draw_component_header(object, ComponentType::UIButton, "UI Button")) return;
+    ImGui::PushID("UIButton");
+    const auto& data = button.data();
+    bool enabled = data.enabled;
+    bool changed = ImGui::Checkbox("Enabled", &enabled);
+    process_component_property_item(object, ComponentType::UIButton,
+        ComponentPropertyId::UIButtonEnabled, ComponentPropertyValue{data.enabled},
+        ComponentPropertyValue{enabled}, changed);
+    bool interactable = data.interactable;
+    changed = ImGui::Checkbox("Interactable", &interactable);
+    process_component_property_item(object, ComponentType::UIButton,
+        ComponentPropertyId::UIButtonInteractable,
+        ComponentPropertyValue{data.interactable},
+        ComponentPropertyValue{interactable}, changed);
+    constexpr std::array property_ids{
+        ComponentPropertyId::UIButtonNormalColor,
+        ComponentPropertyId::UIButtonHoveredColor,
+        ComponentPropertyId::UIButtonPressedColor,
+        ComponentPropertyId::UIButtonDisabledColor};
+    constexpr std::array labels{"Normal Color", "Hovered Color",
+        "Pressed Color", "Disabled Color"};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto& c = data.state_colors[i];
+        float value[4]{c.r, c.g, c.b, c.a};
+        changed = ImGui::ColorEdit4(labels[i], value);
+        process_component_property_item(object, ComponentType::UIButton,
+            property_ids[i], ComponentPropertyValue{glm::vec4(c.r, c.g, c.b, c.a)},
+            ComponentPropertyValue{glm::vec4(value[0], value[1], value[2], value[3])},
+            changed);
+    }
+    if (play_mode_active_)
+        ImGui::Text("Runtime Clicks: %llu",
+            static_cast<unsigned long long>(ui_button_click_counts_[object.id()]));
+    else
+        ImGui::TextDisabled("Click count is available during Play; C# callback is not connected.");
+    ImGui::PopID();
+}
+
+void EditorLayer::draw_ui_text_component(GameObject& object, UITextComponent& text) {
+    using nexus::scene::ComponentPropertyId;
+    using nexus::scene::ComponentPropertyValue;
+    using nexus::scene::ComponentPropertyEnumType;
+    using nexus::scene::ComponentPropertyEnumValue;
+    if (!draw_component_header(object, ComponentType::UIText, "UI Text")) return;
+    ImGui::PushID("UIText");
+    const auto& data = text.data();
+    bool enabled = data.enabled;
+    bool changed = ImGui::Checkbox("Enabled", &enabled);
+    process_component_property_item(object, ComponentType::UIText,
+        ComponentPropertyId::UITextEnabled, ComponentPropertyValue{data.enabled},
+        ComponentPropertyValue{enabled}, changed);
+    std::array<char, 65537> buffer{};
+    std::memcpy(buffer.data(), data.utf8_text.data(),
+        std::min(data.utf8_text.size(), buffer.size() - 1));
+    changed = ImGui::InputTextMultiline("Text", buffer.data(), buffer.size(),
+        ImVec2(-1.0f, ImGui::GetTextLineHeight() * 4));
+    process_component_property_item(object, ComponentType::UIText,
+        ComponentPropertyId::UITextContent, ComponentPropertyValue{data.utf8_text},
+        ComponentPropertyValue{std::string(buffer.data())}, changed);
+    const auto& registry = scene_->asset_manager().asset_registry();
+    const auto* current_font = data.font_ref.valid()
+        ? registry.find_by_uuid(data.font_ref.uuid) : nullptr;
+    const std::string font_label = data.font_ref.uuid.empty() ? "Default (Inter)"
+        : current_font && current_font->type == nexus::assets::AssetType::Font &&
+            !current_font->missing
+            ? nexus::core::path_to_utf8(current_font->relative_path.filename())
+            : "Missing Font (default fallback)";
+    if (ImGui::BeginCombo("Font", font_label.c_str())) {
+        const auto assign_font = [&](const std::string& uuid) {
+            if (uuid == data.font_ref.uuid) return;
+            auto context = command_context();
+            finish_active_edit_session_before_begin(context);
+            const auto result = command_stack_.execute(
+                std::make_unique<nexus::editor::ComponentPropertyCommand>(
+                    context.project_id, context.scene_id, context.scene_generation,
+                    object.id(), ComponentType::UIText,
+                    ComponentPropertyId::UITextFontUuid,
+                    ComponentPropertyValue{data.font_ref.uuid},
+                    ComponentPropertyValue{uuid},
+                    "ui-text-font:" + object.id().value()), context);
+            if (!result.success && !result.reported)
+                NEXUS_ERROR("Cannot assign UI font: {}", result.error);
+        };
+        if (ImGui::Selectable("Default (Inter)", data.font_ref.uuid.empty()))
+            assign_font({});
+        for (const auto& font : registry.entries()) {
+            if (font.type != nexus::assets::AssetType::Font || font.missing) continue;
+            const auto name = nexus::core::path_to_utf8(font.relative_path.filename());
+            if (ImGui::Selectable(name.c_str(), data.font_ref.uuid == font.handle.uuid))
+                assign_font(font.handle.uuid);
+        }
+        ImGui::EndCombo();
+    }
+    if (data.font_ref.valid() && !current_font)
+        ImGui::TextDisabled("Font UUID: %s", data.font_ref.uuid.c_str());
+    float size = data.font_size;
+    changed = ImGui::DragFloat("Font Size", &size, 0.25f, 1.0f, 256.0f);
+    process_component_property_item(object, ComponentType::UIText,
+        ComponentPropertyId::UITextFontSize, ComponentPropertyValue{data.font_size},
+        ComponentPropertyValue{size}, changed);
+    float color[4]{data.color.r, data.color.g, data.color.b, data.color.a};
+    changed = ImGui::ColorEdit4("Color", color);
+    process_component_property_item(object, ComponentType::UIText,
+        ComponentPropertyId::UITextColor,
+        ComponentPropertyValue{glm::vec4(data.color.r, data.color.g, data.color.b, data.color.a)},
+        ComponentPropertyValue{glm::vec4(color[0], color[1], color[2], color[3])}, changed);
+    constexpr const char* horizontal[] = {"Left", "Center", "Right"};
+    int h = static_cast<int>(data.horizontal_align);
+    changed = ImGui::Combo("Horizontal", &h, horizontal, 3);
+    process_component_property_item(object, ComponentType::UIText,
+        ComponentPropertyId::UITextHorizontalAlign,
+        ComponentPropertyValue{ComponentPropertyEnumValue{ComponentPropertyEnumType::UITextHorizontalAlign,
+            static_cast<int>(data.horizontal_align)}},
+        ComponentPropertyValue{ComponentPropertyEnumValue{ComponentPropertyEnumType::UITextHorizontalAlign, h}},
+        changed);
+    constexpr const char* vertical[] = {"Top", "Middle", "Bottom"};
+    int v = static_cast<int>(data.vertical_align);
+    changed = ImGui::Combo("Vertical", &v, vertical, 3);
+    process_component_property_item(object, ComponentType::UIText,
+        ComponentPropertyId::UITextVerticalAlign,
+        ComponentPropertyValue{ComponentPropertyEnumValue{ComponentPropertyEnumType::UITextVerticalAlign,
+            static_cast<int>(data.vertical_align)}},
+        ComponentPropertyValue{ComponentPropertyEnumValue{ComponentPropertyEnumType::UITextVerticalAlign, v}},
+        changed);
+    bool wrap = data.wrap;
+    changed = ImGui::Checkbox("Wrap", &wrap);
+    process_component_property_item(object, ComponentType::UIText,
+        ComponentPropertyId::UITextWrap, ComponentPropertyValue{data.wrap},
+        ComponentPropertyValue{wrap}, changed);
+    bool clip = data.clip;
+    changed = ImGui::Checkbox("Clip", &clip);
+    process_component_property_item(object, ComponentType::UIText,
+        ComponentPropertyId::UITextClip, ComponentPropertyValue{data.clip},
+        ComponentPropertyValue{clip}, changed);
+    ImGui::TextDisabled("UTF-8 text; rich text and input editing are not supported.");
+    ImGui::PopID();
+}
+
 void EditorLayer::draw_rigidbody_component(
     GameObject& object, RigidbodyComponent& body) {
     using nexus::scene::ComponentPropertyId;
@@ -6764,6 +7286,16 @@ void EditorLayer::draw_inspector() {
         draw_collider_component(*component_object, *collider);
     if (auto* body = component_object->component<RigidbodyComponent>())
         draw_rigidbody_component(*component_object, *body);
+    if (auto* canvas = component_object->component<UICanvasComponent>())
+        draw_ui_canvas_component(*component_object, *canvas);
+    if (auto* rect = component_object->component<UIRectComponent>())
+        draw_ui_rect_component(*component_object, *rect);
+    if (auto* image = component_object->component<UIImageComponent>())
+        draw_ui_image_component(*component_object, *image);
+    if (auto* text = component_object->component<UITextComponent>())
+        draw_ui_text_component(*component_object, *text);
+    if (auto* button = component_object->component<UIButtonComponent>())
+        draw_ui_button_component(*component_object, *button);
     if (nexus::scene::BehaviorComponent* behavior =
             component_object->component<nexus::scene::BehaviorComponent>()) {
         if (draw_component_header(
@@ -8037,7 +8569,7 @@ void EditorLayer::draw_input_actions_editor() {
                 if(ImGui::Button("+ 1D Composite"))input_actions_editor_.add_composite(input_actions_selected_map_,input_actions_selected_action_,InputCompositeType::Axis1D);ImGui::SameLine();
                 if(ImGui::Button("+ 2D Composite"))input_actions_editor_.add_composite(input_actions_selected_map_,input_actions_selected_action_,InputCompositeType::Vector2D);
                 if(ImGui::BeginPopup("Control Picker")){
-                    constexpr const char* paths[]={"<Keyboard>/w","<Keyboard>/a","<Keyboard>/s","<Keyboard>/d","<Keyboard>/space","<Keyboard>/enter","<Keyboard>/escape","<Keyboard>/leftShift","<Mouse>/leftButton","<Mouse>/rightButton","<Mouse>/position","<Mouse>/delta","<Mouse>/scroll"};
+                    constexpr const char* paths[]={"<Keyboard>/w","<Keyboard>/a","<Keyboard>/s","<Keyboard>/d","<Keyboard>/upArrow","<Keyboard>/downArrow","<Keyboard>/leftArrow","<Keyboard>/rightArrow","<Keyboard>/space","<Keyboard>/enter","<Keyboard>/escape","<Keyboard>/leftShift","<Mouse>/leftButton","<Mouse>/rightButton","<Mouse>/position","<Mouse>/delta","<Mouse>/scroll"};
                     for(const char* path:paths)if(ImGui::MenuItem(path)){input_actions_selected_binding_=input_actions_editor_.add_binding(input_actions_selected_map_,input_actions_selected_action_,path);}
                     ImGui::EndPopup();
                 }
@@ -8366,6 +8898,32 @@ void EditorLayer::draw_hierarchy_create_menu(
     if (ImGui::MenuItem(nexus::editor::i18n::text("Directional Light")))
         create_hierarchy_game_object(
             GameObjectSnapshotKind::DirectionalLight, target);
+    if (ImGui::BeginMenu("UI")) {
+        if (ImGui::MenuItem("Canvas"))
+            create_hierarchy_game_object(GameObjectSnapshotKind::UICanvas, target);
+        bool under_canvas = false;
+        if (scene_ != nullptr) {
+            GameObjectId ancestor = target.parent_id;
+            while (ancestor.valid()) {
+                const GameObject* object = scene_->game_object(ancestor);
+                if (object == nullptr) break;
+                if (object->component<UICanvasComponent>() != nullptr) {
+                    under_canvas = true;
+                    break;
+                }
+                ancestor = object->parent_id();
+            }
+        }
+        if (ImGui::MenuItem("Empty UI Object", nullptr, false, under_canvas))
+            create_hierarchy_game_object(GameObjectSnapshotKind::UIEmpty, target);
+        if (ImGui::MenuItem("Image", nullptr, false, under_canvas))
+            create_hierarchy_game_object(GameObjectSnapshotKind::UIImage, target);
+        if (ImGui::MenuItem("Text", nullptr, false, under_canvas))
+            create_hierarchy_game_object(GameObjectSnapshotKind::UIText, target);
+        if (ImGui::MenuItem("Button", nullptr, false, under_canvas))
+            create_hierarchy_game_object(GameObjectSnapshotKind::UIButton, target);
+        ImGui::EndMenu();
+    }
     ImGui::EndMenu();
 }
 
@@ -8384,6 +8942,23 @@ void EditorLayer::create_hierarchy_game_object(
         return;
     }
     if (kind == GameObjectSnapshotKind::Primitive && !primitive_type) return;
+    if (kind == GameObjectSnapshotKind::UIEmpty ||
+        kind == GameObjectSnapshotKind::UIImage ||
+        kind == GameObjectSnapshotKind::UIText ||
+        kind == GameObjectSnapshotKind::UIButton) {
+        bool under_canvas = false;
+        GameObjectId ancestor = target.parent_id;
+        while (ancestor.valid()) {
+            const GameObject* object = scene_->game_object(ancestor);
+            if (object == nullptr) break;
+            if (object->component<UICanvasComponent>() != nullptr) {
+                under_canvas = true;
+                break;
+            }
+            ancestor = object->parent_id();
+        }
+        if (!under_canvas) return;
+    }
     GameObjectSnapshot snapshot = scene_->make_game_object_snapshot(
         kind, target.parent_id);
     if (primitive_type) {

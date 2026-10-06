@@ -8,6 +8,7 @@
 #include "ScriptDiagnostic.h"
 #include "../physics/PhysicsContactEvent.h"
 #include "../physics/PhysicsScriptApi.h"
+#include "ui/RuntimeUIPointerEventSystem.h"
 
 #include <cstdint>
 #include <string>
@@ -128,6 +129,7 @@ struct RuntimeBehaviorContext {
     IRuntimeMutation* runtime_mutation = nullptr;
     nexus::physics::IRuntimePhysics* runtime_physics = nullptr;
     const nexus::physics::PhysicsContactEvent* physics_contact = nullptr;
+    const ui::UIPointerEvent* ui_pointer_event = nullptr;
 
     bool valid() const noexcept {
         return !project_uuid.empty() && scene_identity.valid() &&
@@ -187,6 +189,18 @@ struct RuntimeBehaviorContext {
         request.value = enabled;
         return submit_runtime_mutation(std::move(request));
     }
+    RuntimeBehaviorResult set_runtime_ui_property(
+        GameObjectId id, ComponentType type,
+        nexus::scene::ComponentPropertyId property,
+        nexus::scene::ComponentPropertyValue value) {
+        RuntimeMutationRequest request;
+        request.kind = RuntimeMutationRequest::Kind::SetValue;
+        request.target_id = std::move(id);
+        request.component_type = type;
+        request.property_id = static_cast<std::uint32_t>(property);
+        request.value = std::move(value);
+        return submit_runtime_mutation(std::move(request));
+    }
 };
 
 class IRuntimeBehavior {
@@ -198,6 +212,8 @@ public:
     virtual RuntimeBehaviorResult on_fixed_update(RuntimeBehaviorContext&) { return {}; }
     virtual RuntimeBehaviorResult on_update(RuntimeBehaviorContext&) { return {}; }
     virtual RuntimeBehaviorResult on_late_update(RuntimeBehaviorContext&) { return {}; }
+    virtual RuntimeBehaviorResult on_ui_pointer_event(RuntimeBehaviorContext&,
+        const ui::UIPointerEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_collision_enter(RuntimeBehaviorContext&,
         const nexus::physics::PhysicsContactEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_collision_stay(RuntimeBehaviorContext&,
@@ -238,6 +254,8 @@ public:
     RuntimeBehaviorResult late_update(RuntimeBehaviorContext& context) noexcept;
     RuntimeBehaviorResult physics_event(RuntimeBehaviorContext& context,
         const nexus::physics::PhysicsContactEvent& event) noexcept;
+    RuntimeBehaviorResult ui_pointer_event(RuntimeBehaviorContext& context,
+        const ui::UIPointerEvent& event) noexcept;
     RuntimeBehaviorResult destroy(RuntimeBehaviorContext& context) noexcept;
 
     const RuntimeBehaviorLifecycleState& state() const noexcept { return state_; }

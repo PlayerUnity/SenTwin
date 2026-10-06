@@ -196,6 +196,8 @@ public:
     RuntimeBehaviorWorldResult dispatch_physics_events(Scene& scene,
         std::span<const nexus::physics::PhysicsContactEvent> events,
         nexus::physics::PhysicsGeneration expected_generation);
+    RuntimeBehaviorWorldResult dispatch_ui_pointer_events(Scene& scene,
+        std::span<const ui::UIPointerEvent> events);
     RuntimeBehaviorWorldResult end_frame(
         Scene& scene,
         const RuntimeBehaviorRegistry& registry);

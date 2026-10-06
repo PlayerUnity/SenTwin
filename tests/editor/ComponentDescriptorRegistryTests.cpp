@@ -27,8 +27,42 @@ int main() {
     static_assert(static_cast<std::uint32_t>(
         ComponentStableTypeId::Camera) == 0x00040001);
 
-    passed &= require(component_descriptors().size() == 10,
-        "Registry must contain the registered component set including Physics");
+    passed &= require(component_descriptors().size() == 15,
+        "Registry must contain the registered component set including UI Button");
+    constexpr std::array transform_for_ui{ComponentType::Transform};
+    constexpr std::array transform_rect{ComponentType::Transform,
+        ComponentType::UIRect};
+    constexpr std::array transform_rect_image{ComponentType::Transform,
+        ComponentType::UIRect, ComponentType::UIImage};
+    passed &= require(can_add_component(transform_for_ui, ComponentType::UIImage).code ==
+            ComponentConstraintCode::MissingDependency &&
+        can_add_component(transform_rect, ComponentType::UIImage).allowed() &&
+        can_add_component(transform_rect_image, ComponentType::UIImage).code ==
+            ComponentConstraintCode::AlreadyPresent &&
+        can_remove_component(transform_rect_image, ComponentType::UIImage).allowed() &&
+        can_remove_component(transform_rect_image, ComponentType::UIRect).code ==
+            ComponentConstraintCode::RequiredByOther,
+        "UI Image requires a Rect and must reject duplicate components");
+    constexpr std::array transform_rect_text{ComponentType::Transform,
+        ComponentType::UIRect, ComponentType::UIText};
+    passed &= require(can_add_component(transform_for_ui, ComponentType::UIText).code ==
+            ComponentConstraintCode::MissingDependency &&
+        can_add_component(transform_rect, ComponentType::UIText).allowed() &&
+        can_add_component(transform_rect_text, ComponentType::UIText).code ==
+            ComponentConstraintCode::AlreadyPresent &&
+        can_remove_component(transform_rect_text, ComponentType::UIRect).code ==
+            ComponentConstraintCode::RequiredByOther,
+        "UI Text requires a Rect and must reject duplicate components");
+    constexpr std::array transform_rect_image_button{ComponentType::Transform,
+        ComponentType::UIRect, ComponentType::UIImage, ComponentType::UIButton};
+    passed &= require(can_add_component(transform_rect, ComponentType::UIButton).code ==
+            ComponentConstraintCode::MissingDependency &&
+        can_add_component(transform_rect_image, ComponentType::UIButton).allowed() &&
+        can_add_component(transform_rect_image_button, ComponentType::UIButton).code ==
+            ComponentConstraintCode::AlreadyPresent &&
+        can_remove_component(transform_rect_image_button, ComponentType::UIImage).code ==
+            ComponentConstraintCode::RequiredByOther,
+        "UI Button requires Image and must reject duplicate components");
     constexpr std::array transform_only{ComponentType::Transform};
     constexpr std::array transform_body{ComponentType::Transform,
         ComponentType::Rigidbody};

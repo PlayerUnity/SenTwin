@@ -3,6 +3,7 @@
 #include "GameObject.h"
 #include "MeshRendererComponent.h"
 #include "ModelComponent.h"
+#include "UIImageComponent.h"
 #include "Scene.h"
 
 #include <array>
@@ -11,7 +12,7 @@
 namespace nexus::scene {
 namespace {
 
-constexpr std::array<AssetReferenceSlot, 3> kSlots{{
+constexpr std::array<AssetReferenceSlot, 4> kSlots{{
     {ComponentType::MeshRenderer,
      ComponentPropertyId::MeshRendererMaterialReference, 0,
      AssetReferenceType::Material},
@@ -20,6 +21,8 @@ constexpr std::array<AssetReferenceSlot, 3> kSlots{{
      AssetReferenceType::Mesh},
     {ComponentType::Model, ComponentPropertyId::ModelReference, 0,
      AssetReferenceType::Model},
+    {ComponentType::UIImage, ComponentPropertyId::UIImageTextureReference, 0,
+     AssetReferenceType::Texture},
 }};
 
 std::optional<AssetReferenceType> reference_type(
@@ -31,6 +34,8 @@ std::optional<AssetReferenceType> reference_type(
         return AssetReferenceType::Mesh;
     case nexus::assets::AssetType::Model:
         return AssetReferenceType::Model;
+    case nexus::assets::AssetType::Texture:
+        return AssetReferenceType::Texture;
     default:
         return std::nullopt;
     }
@@ -90,6 +95,9 @@ AssetReferenceResult read_asset_reference(
     if (slot.property_id == ComponentPropertyId::ModelReference)
         return AssetReferenceResult::ok(AssetReferenceValue{
             object->component<ModelComponent>()->model_ref().uuid});
+    if (slot.property_id == ComponentPropertyId::UIImageTextureReference)
+        return AssetReferenceResult::ok(AssetReferenceValue{
+            object->component<UIImageComponent>()->data().texture_ref.uuid});
     const auto* renderer = object->component<MeshRendererComponent>();
     if (slot.property_id ==
         ComponentPropertyId::MeshRendererMeshReference)
@@ -146,6 +154,13 @@ AssetReferenceResult write_asset_reference(
     if (slot.property_id == ComponentPropertyId::ModelReference) {
         object->component<ModelComponent>()->set_model_ref(
             AssetHandle{value.uuid});
+    } else if (slot.property_id == ComponentPropertyId::UIImageTextureReference) {
+        auto data = object->component<UIImageComponent>()->data();
+        data.texture_ref.uuid = value.uuid;
+        if (!object->component<UIImageComponent>()->set_data(data))
+            return AssetReferenceResult::failed(
+                AssetReferenceError::RuntimeNotificationFailed,
+                "UI Image rejected Texture reference data");
     } else if (slot.property_id ==
                ComponentPropertyId::MeshRendererMeshReference) {
         object->component<MeshRendererComponent>()->mesh().handle.uuid =
@@ -174,6 +189,9 @@ AssetReferenceResult notify_asset_reference_changed(
             scene, object_id, slot, before, after, request_generation);
     case AssetReferenceType::Model:
         return adapter.model_reference_changed(
+            scene, object_id, slot, before, after, request_generation);
+    case AssetReferenceType::Texture:
+        return adapter.texture_reference_changed(
             scene, object_id, slot, before, after, request_generation);
     }
     return AssetReferenceResult::failed(

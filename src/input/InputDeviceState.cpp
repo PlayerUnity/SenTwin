@@ -53,6 +53,16 @@ InputDeviceState InputDeviceState::without_button_edges() const {
     return result;
 }
 
+InputDeviceState InputDeviceState::without_mouse_button(NexusMouseButton button) const {
+    InputDeviceState result = *this;
+    const auto index = static_cast<std::size_t>(button);
+    if (index < result.current_mouse_.size()) {
+        result.current_mouse_[index] = false;
+        result.previous_mouse_[index] = false;
+    }
+    return result;
+}
+
 bool InputDeviceState::set_key(NexusKey key, bool down) noexcept {
     if (!valid_key(key)) return false;
     current_keys_[static_cast<std::size_t>(key)] = down;

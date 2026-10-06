@@ -21,6 +21,9 @@
 #include "assets/AsyncRequestIdentity.h"
 #include "rhi/vulkan/VulkanHiZPyramid.h"
 #include "rhi/vulkan/VulkanDirectionalShadowSystem.h"
+#include "rhi/vulkan/ui/RuntimeUIRenderPass.h"
+#include "runtime/ui/RuntimeFont.h"
+#include "runtime/ui/UIRuntimeLayoutSystem.h"
 #include "scene/Scene.h"
 #include "scene/DirectionalShadowViewBuilder.h"
 #include "scene/DirectionalShadowMaterial.h"
@@ -74,6 +77,9 @@ public:
     void register_mesh_preload(
         std::shared_ptr<nexus::rhi::vulkan::GpuMesh> mesh);
     void unregister_mesh_preload(const std::string& mesh_uuid);
+    // Frame-local authoring/runtime visual input; no Scene or GPU pointer is retained.
+    void submit_runtime_ui_solid_rect(
+        nexus::runtime::ui::UiSolidRectVisual visual);
 
 private:
     struct PendingModelUpload;
@@ -122,6 +128,7 @@ private:
         VkCommandBuffer command_buffer, uint32_t image_index);
     void record_scene_view_pass(VkCommandBuffer command_buffer, uint32_t image_index);
     void record_game_view_pass(VkCommandBuffer command_buffer, uint32_t image_index);
+    void record_runtime_ui_pass(VkCommandBuffer command_buffer);
     void record_view_render_statistics(
         bool scene_required,
         bool game_required);
@@ -366,6 +373,24 @@ private:
     nexus::rhi::vulkan::VulkanTextureSystem texture_system_;
     nexus::rhi::vulkan::VulkanVisibilitySystem visibility_system_;
     nexus::rhi::vulkan::VulkanModelDrawPass model_draw_pass_;
+    nexus::rhi::vulkan::RuntimeUIRenderPass runtime_ui_render_pass_;
+    std::shared_ptr<nexus::runtime::ui::RuntimeFontFace> runtime_ui_font_primary_;
+    std::shared_ptr<nexus::runtime::ui::RuntimeFontFace> runtime_ui_font_fallback_;
+    std::unique_ptr<nexus::runtime::ui::RuntimeGlyphAtlas> runtime_ui_glyph_atlas_;
+    nexus::runtime::ui::UITextDrawCache runtime_ui_text_cache_;
+    struct RuntimeUiFontAsset {
+        std::uint32_t font_index = 0;
+        std::filesystem::path relative_path;
+        std::filesystem::file_time_type modified{};
+        bool missing = true;
+        bool load_failed = false;
+    };
+    std::unordered_map<std::string, RuntimeUiFontAsset> runtime_ui_font_assets_;
+    std::string runtime_ui_font_project_uuid_;
+    std::uint64_t runtime_ui_font_atlas_epoch_ = 1;
+    nexus::runtime::ui::UIRuntimeLayoutSystem runtime_ui_layout_;
+    std::vector<nexus::runtime::ui::UiSolidRectVisual> runtime_ui_visuals_;
+    bool runtime_ui_validation_visual_ = false;
     // Shadow image ownership and retirement stay inside the subsystem.
     nexus::rhi::vulkan::VulkanDirectionalShadowSystem directional_shadow_system_;
     nexus::scene::DirectionalShadowView current_directional_shadow_view_;

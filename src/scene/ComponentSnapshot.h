@@ -6,6 +6,11 @@
 #include "BehaviorComponent.h"
 #include "ScriptComponent.h"
 #include "RigidbodyComponent.h"
+#include "UICanvasComponent.h"
+#include "UIRectComponent.h"
+#include "UIImageComponent.h"
+#include "UITextComponent.h"
+#include "UIButtonComponent.h"
 #include "../assets/AssetHandle.h"
 
 #include <cstddef>
@@ -100,6 +105,31 @@ struct RigidbodySnapshot {
     float max_linear_velocity = 500.0f;
     float max_angular_velocity = 47.12389f;
 };
+struct UICanvasSnapshot {
+    nexus::runtime::ui::UiCanvasData data{};
+    std::uint32_t data_version = UICanvasComponent::kDataVersion;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct UIRectSnapshot {
+    nexus::runtime::ui::UiRectData data{};
+    std::uint32_t data_version = UIRectComponent::kDataVersion;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct UIImageSnapshot {
+    nexus::runtime::ui::UiImageData data{};
+    std::uint32_t data_version = UIImageComponent::kDataVersion;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct UITextSnapshot {
+    nexus::runtime::ui::UiTextData data{};
+    std::uint32_t data_version = UITextComponent::kDataVersion;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct UIButtonSnapshot {
+    nexus::runtime::ui::UiButtonData data{};
+    std::uint32_t data_version = UIButtonComponent::kDataVersion;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
 
 using ComponentSnapshot = std::variant<
     TransformSnapshot,
@@ -111,7 +141,12 @@ using ComponentSnapshot = std::variant<
     ScriptSnapshot,
     BoxColliderSnapshot,
     SphereColliderSnapshot,
-    RigidbodySnapshot>;
+    RigidbodySnapshot,
+    UICanvasSnapshot,
+    UIRectSnapshot,
+    UIImageSnapshot,
+    UITextSnapshot,
+    UIButtonSnapshot>;
 
 ComponentType component_type(const ComponentSnapshot& snapshot) noexcept;
 

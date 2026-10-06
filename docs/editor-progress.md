@@ -1,5 +1,34 @@
 # Nexus Engine 当前进度与交接说明
 
+## 2026-10-06 Runtime UI MVP 收敛检查
+
+当前已接入 Canvas/Rect/Image/Text/Button 的 Scene 与组件快照、Hierarchy/
+Inspector 命令入口、Game View Overlay、Pointer/Keyboard Button Click，以及
+C# 稳定对象引用订阅和 Runtime 修改；Stop 使用原 Authoring Snapshot 恢复。
+相关纯值/Scene/Command/Managed 测试覆盖了布局、命中、Click、组件约束、
+快照和桥接。此次修正了 ComponentDescriptorRegistry 测试仍按 14 个组件
+计数的问题：UIButton 已是第 15 个登记项，并补了其依赖/重复约束断言。
+
+Debug Editor 与全部测试目标已构建，全量 CTest 为 **144/144 通过**；
+其中原先 HubApplicationTest 要求异步 TemplateScan 必定写日志，
+与立即关闭存在竞态，已改为检查同步完成的 Startup 记录。
+正式 Editor ZIP 构建及包布局校验通过，已核对 6 个 Runtime UI Shader
+和 Inter/OFL 文件。真实编辑器已启动；Debug 日志确认启用
+`VK_LAYER_KHRONOS_validation`，`NEXUS_VALIDATE_UI_OVERLAY=1` 的独立
+矩形探针记录 `Draws=1`，本次日志未检出 VUID。探针不覆盖真实 Texture、
+Font Atlas、Button 与 GPU 退休竞态；验证进程退出码为 1，未拿到明确的
+正常 Shutdown 记录，故不宣称 GPU Shutdown 完整通过。自动测试也不能代替用户
+在 Game View 中亲自确认中文、纹理、Button、Pause/Step/Stop、重启、
+Resize、删除/Reimport、Hub 项目及 GPU Shutdown 竞态。
+
+包布局现在明确要求 6 个 Runtime UI Shader SPIR-V 和 Inter/OFL 文件；
+资源目录由 EditorRuntimeContext 从安装根解析，不依赖源码工作目录。
+但安装包未包含许可明确的 CJK 字体，Windows 会尝试系统黑体，跨平台
+独立分发的中文回退尚未完成。可见项目字体首次加载仍可能阻塞渲染线程。
+Layout/Text 局部缓存已存在，但 Renderer/输入路由依旧每帧采集 Scene UI，
+海量静止控件的无全量遍历性能目标尚未达成，也无真实大场景帧率验收。
+此处不增加 Scroll View、Input Field、World Space Canvas、动画或复杂布局。
+
 ## 2026-10-04 Physics MVP 最终收敛
 
 基础物理包含独立 Play Session World、Box/Sphere Collider、Dynamic/Kinematic

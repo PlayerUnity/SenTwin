@@ -148,6 +148,17 @@ public:
     void notify_game_object_reparented(
         const nexus::scene::GameObjectReparentPlan& plan);
     bool game_object_active_in_hierarchy(const GameObjectId& id) const;
+    void set_runtime_ui_button_presentation(
+        std::vector<nexus::runtime::ui::UiButtonPresentation> values) {
+        runtime_ui_button_presentation_ = std::move(values);
+    }
+    void clear_runtime_ui_button_presentation() noexcept {
+        runtime_ui_button_presentation_.clear();
+    }
+    const std::vector<nexus::runtime::ui::UiButtonPresentation>&
+        runtime_ui_button_presentation() const noexcept {
+        return runtime_ui_button_presentation_;
+    }
     bool set_game_object_layer(const GameObjectId& id, std::uint8_t layer);
     const std::vector<std::unique_ptr<GameObject>>& game_objects() const;
     // Runtime-only reconciliation. It preserves the serialized UUID and does
@@ -353,6 +364,8 @@ private:
     std::unordered_map<GameObjectId, nexus::scene::PrefabInstanceLink>
         prefab_instance_links_;
     std::vector<PendingParentBinding> pending_parent_bindings_;
+    // Transient render presentation: stable IDs and values, never serialized.
+    std::vector<nexus::runtime::ui::UiButtonPresentation> runtime_ui_button_presentation_;
     ModelInstanceDeletionObserver model_instance_deletion_observer_;
     size_t last_model_cleanup_queued_ = 0;
     uint64_t last_model_cleanup_queued_bytes_ = 0;

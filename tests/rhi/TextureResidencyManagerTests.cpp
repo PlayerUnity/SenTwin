@@ -164,6 +164,10 @@ int main() {
     passed &= require(
         snapshot && snapshot->key == reimported,
         "Reimport did not replace the old Texture cache key");
+    passed &= require(
+        !manager.mark_uploading(key) &&
+            !manager.mark_resident(key, source->data.size(), source->mip_count),
+        "Expired pre-Reimport upload replaced the current Texture generation");
 
     TextureResidencyManager missing;
     const TextureResidencyKey missing_key{

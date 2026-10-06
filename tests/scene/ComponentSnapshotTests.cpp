@@ -6,6 +6,10 @@
 #include "../../src/scene/ModelComponent.h"
 #include "../../src/scene/ScriptComponent.h"
 #include "../../src/scene/ColliderComponent.h"
+#include "../../src/scene/UICanvasComponent.h"
+#include "../../src/scene/UIRectComponent.h"
+#include "../../src/scene/UIImageComponent.h"
+#include "../../src/scene/UIButtonComponent.h"
 
 #include <cmath>
 #include <iostream>
@@ -30,6 +34,87 @@ int main() {
     static_assert(!std::is_pointer_v<MeshRendererSnapshot>);
     static_assert(!std::is_pointer_v<ModelSnapshot>);
     static_assert(!std::is_pointer_v<ComponentSnapshot>);
+    static_assert(!std::is_pointer_v<UICanvasSnapshot>);
+    static_assert(!std::is_pointer_v<UIRectSnapshot>);
+    static_assert(!std::is_pointer_v<UIImageSnapshot>);
+    static_assert(!std::is_pointer_v<UIButtonSnapshot>);
+    UIButtonComponent button;
+    auto button_data = button.data();
+    button_data.state_colors[2] = {0.3f, 0.2f, 0.1f, 1.0f};
+    passed &= require(button.set_data(button_data), "Button rejected valid colors");
+    auto button_snapshot = capture_component_snapshot(button);
+    UIButtonComponent restored_button;
+    passed &= require(button_snapshot &&
+        component_type(*button_snapshot) == ComponentType::UIButton &&
+        validate_component_snapshot(*button_snapshot).success &&
+        restore_component_snapshot(restored_button, *button_snapshot).success &&
+        restored_button.data() == button_data,
+        "Button snapshot roundtrip lost state colors");
+    UIButtonSnapshot invalid_button;
+    invalid_button.data.state_colors[1].a = 2.0f;
+    passed &= require(!validate_component_snapshot(invalid_button).success,
+        "Invalid Button state color was accepted");
+    UIImageComponent image;
+    auto image_data = image.data();
+    image_data.color = {0.1f, 0.2f, 0.3f, 0.6f};
+    image_data.opacity = 0.4f;
+    image_data.texture_ref.uuid = "texture:missing-ui";
+    image_data.maintain_aspect = false;
+    passed &= require(image.set_data(image_data), "Image rejected valid data");
+    auto image_snapshot = capture_component_snapshot(image);
+    UIImageComponent restored_image;
+    passed &= require(image_snapshot &&
+        validate_component_snapshot(*image_snapshot).success &&
+        restore_component_snapshot(restored_image, *image_snapshot).success &&
+        restored_image.data().color == image_data.color &&
+        restored_image.data().opacity == image_data.opacity &&
+        restored_image.data().texture_ref.uuid == image_data.texture_ref.uuid &&
+        restored_image.data().maintain_aspect == image_data.maintain_aspect &&
+        estimate_memory_bytes(*image_snapshot) >=
+            sizeof(UIImageSnapshot) + image_data.texture_ref.uuid.capacity(),
+        "Image snapshot roundtrip failed");
+    UIImageSnapshot invalid_image;
+    invalid_image.data.opacity = 2.0f;
+    passed &= require(!validate_component_snapshot(invalid_image).success,
+        "Invalid Image opacity was accepted");
+    UIRectComponent rect;
+    auto rect_data = rect.data();
+    rect_data.anchor_min = {0.1f, 0.2f};
+    rect_data.minimum_size = {24.0f, 12.0f};
+    passed &= require(rect.set_data(rect_data) && rect.layout_dirty() &&
+        rect.layout_generation() > 1, "Rect data did not advance layout generation");
+    auto rect_snapshot = capture_component_snapshot(rect);
+    UIRectComponent restored_rect;
+    passed &= require(rect_snapshot &&
+        validate_component_snapshot(*rect_snapshot).success &&
+        restore_component_snapshot(restored_rect, *rect_snapshot).success &&
+        restored_rect.data().anchor_min == rect_data.anchor_min &&
+        restored_rect.data().minimum_size == rect_data.minimum_size,
+        "Rect snapshot roundtrip lost persistent data");
+    UIRectSnapshot invalid_rect;
+    invalid_rect.data.anchor_min.x = 2.0f;
+    passed &= require(!validate_component_snapshot(invalid_rect).success,
+        "Invalid Rect anchors were accepted");
+    UICanvasComponent canvas;
+    auto canvas_data = canvas.data();
+    canvas_data.reference_resolution = {1600.0f, 900.0f};
+    canvas_data.sort_order = -3;
+    passed &= require(canvas.set_data(canvas_data), "Valid Canvas data was rejected");
+    auto canvas_snapshot = capture_component_snapshot(canvas);
+    passed &= require(canvas_snapshot &&
+        component_type(*canvas_snapshot) == ComponentType::UICanvas &&
+        validate_component_snapshot(*canvas_snapshot).success,
+        "Canvas snapshot capture failed");
+    UICanvasComponent restored_canvas;
+    passed &= require(canvas_snapshot &&
+        restore_component_snapshot(restored_canvas, *canvas_snapshot).success &&
+        restored_canvas.data().reference_resolution.x == 1600.0f &&
+        restored_canvas.data().sort_order == -3,
+        "Canvas snapshot restore lost data");
+    auto invalid_canvas = UICanvasSnapshot{};
+    invalid_canvas.data_version = 2;
+    passed &= require(!validate_component_snapshot(invalid_canvas).success,
+        "Future Canvas data version was accepted");
     static_assert(!std::is_pointer_v<BehaviorSnapshot>);
     static_assert(!std::is_pointer_v<ScriptSnapshot>);
     static_assert(std::is_same_v<decltype(ModelSnapshot::model_ref), AssetHandle>);

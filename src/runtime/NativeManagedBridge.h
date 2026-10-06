@@ -11,7 +11,7 @@
 
 extern "C" {
 
-static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ABI_VERSION = 4;
+static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ABI_VERSION = 5;
 static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ERROR_CAPACITY = 512;
 
 enum NexusManagedBridgeStatus : std::int32_t {
@@ -38,6 +38,7 @@ enum NexusRuntimeMutationKind : std::uint32_t {
     NexusRuntimeMutationKind_None = 0,
     NexusRuntimeMutationKind_SetProperty = 1,
     NexusRuntimeMutationKind_InvokeCommand = 2,
+    NexusRuntimeMutationKind_SetUiProperty = 3,
 };
 
 struct NexusUtf8StringView {
@@ -147,6 +148,13 @@ struct NexusManagedContactSnapshot {
     std::uint32_t IsTrigger;
 };
 
+struct NexusManagedUiClickSnapshot {
+    std::uint32_t Size;
+    std::uint32_t AbiVersion;
+    NexusUtf8StringView TargetGameObjectId;
+    std::uint64_t FrameSequence;
+};
+
 enum NexusInputActionSnapshotFlags : std::uint32_t {
     NexusInputActionSnapshotFlag_GameViewFocused = 1u << 0,
 };
@@ -252,6 +260,7 @@ using NexusManagedInvokeFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
     std::uint64_t tick,
     const NexusInputActionSnapshotView* input,
     const NexusManagedContactSnapshot* contact,
+    const NexusManagedUiClickSnapshot* ui_click,
     NexusManagedBridgeError* error);
 using NexusManagedReleaseInstanceFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
     std::uint64_t instance_handle,

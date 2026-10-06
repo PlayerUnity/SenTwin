@@ -7,6 +7,8 @@
 #include "core/Log.h"
 #include "scene/ModelComponent.h"
 #include "scene/TransformComponent.h"
+#include "scene/UICanvasComponent.h"
+#include "scene/UIRectComponent.h"
 #include "editor/SceneRevisionState.h"
 #include "physics/PhysicsRuntimeSession.h"
 
@@ -36,6 +38,8 @@ int main() {
         Transform{{3.0f, 4.0f, 5.0f}});
     authored.add_component<ModelComponent>(
         AssetHandle{"model-authoring-uuid"}, nullptr);
+    authored.add_component<UICanvasComponent>();
+    authored.add_component<UIRectComponent>();
     const GameObjectId authored_id = authored.id();
     scene.begin_play_runtime(7, 9);
     passed &= require(scene.runtime_updates_enabled() &&
@@ -97,6 +101,12 @@ int main() {
     scene.game_object(authored_id)->set_name("Runtime mutation");
     scene.game_object(authored_id)->component<TransformComponent>()->
         local_transform().set_euler_degrees(glm::vec3(0.0f, 90.0f, 0.0f));
+    auto runtime_canvas = scene.game_object(authored_id)->component<UICanvasComponent>()->data();
+    runtime_canvas.sort_order = 99;
+    scene.game_object(authored_id)->component<UICanvasComponent>()->set_data(runtime_canvas);
+    auto runtime_rect = scene.game_object(authored_id)->component<UIRectComponent>()->data();
+    runtime_rect.anchored_position.x = 250.0f;
+    scene.game_object(authored_id)->component<UIRectComponent>()->set_data(runtime_rect);
     const GameObjectId runtime_created_id =
         GameObjectId::from_string("runtime:9:1");
     passed &= require(scene.create_runtime_game_object(
@@ -156,6 +166,8 @@ int main() {
                 component<TransformComponent>()->local_transform().rotation.y) <
                 0.001f &&
             scene.game_object(runtime_created_id) == nullptr &&
+            scene.game_object(authored_id)->component<UICanvasComponent>()->data().sort_order == 0 &&
+            scene.game_object(authored_id)->component<UIRectComponent>()->data().anchored_position.x == 0.0f &&
             scene.model_runtime_generation(authored_id) > 0,
         "Finalize did not retain data and request restored Runtime resources");
     passed &= require(rebuilt == 1 && requested == 1 && retired == 1 &&

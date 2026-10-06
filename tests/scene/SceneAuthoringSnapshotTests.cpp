@@ -1,4 +1,7 @@
 #include "scene/SceneAuthoringSnapshot.h"
+#include "scene/UICanvasComponent.h"
+#include "scene/UIRectComponent.h"
+#include "scene/UIImageComponent.h"
 
 #include "scene/CameraComponent.h"
 #include "scene/DirectionalLightComponent.h"
@@ -57,6 +60,16 @@ int main() {
     composite.add_component<CameraComponent>(61.0f, 0.2f, 500.0f);
     composite.add_component<DirectionalLightComponent>(
         glm::vec3(0.4f, 0.5f, 0.6f), 2.0f);
+    auto* canvas = composite.add_component<UICanvasComponent>();
+    auto canvas_data = canvas->data();
+    canvas_data.sort_order = 17;
+    canvas->set_data(canvas_data);
+    composite.add_component<UIRectComponent>();
+    auto* image = composite.add_component<UIImageComponent>();
+    auto image_data = image->data();
+    image_data.color = {0.2f, 0.3f, 0.4f, 0.7f};
+    image_data.opacity = 0.6f;
+    image->set_data(image_data);
     scene.notify_component_changed(composite_id, ComponentType::Camera,
         ComponentPropertyChangeImpact::Camera);
     scene.notify_component_changed(composite_id,
@@ -75,8 +88,20 @@ int main() {
         "Snapshot did not preserve hierarchy location");
     const auto* composite_snapshot = find_object(snapshot, composite_id);
     passed &= require(composite_snapshot &&
-            composite_snapshot->components.size() == 5,
+            composite_snapshot->components.size() == 8,
         "Snapshot did not capture the complete Component set");
+    bool captured_canvas = false;
+    bool captured_image = false;
+    if (composite_snapshot) {
+        for (const auto& component : composite_snapshot->components) {
+            if (const auto* value = std::get_if<UICanvasSnapshot>(&component))
+                captured_canvas = value->data.sort_order == 17;
+            if (const auto* value = std::get_if<UIImageSnapshot>(&component))
+                captured_image = value->data.opacity == 0.6f;
+        }
+    }
+    passed &= require(captured_canvas && captured_image,
+        "Play authoring snapshot did not preserve UI Canvas/Image settings");
     passed &= require(
         snapshot.configuration.active_camera_id == composite_id &&
             snapshot.configuration.directional_light_id == composite_id,

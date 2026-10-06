@@ -8,8 +8,19 @@
 #include "../../src/scene/TransformComponent.h"
 #include "../../src/scene/ColliderComponent.h"
 #include "../../src/scene/GameObjectSubtreeSnapshot.h"
+#include "../../src/scene/UICanvasComponent.h"
+#include "../../src/scene/UIImageComponent.h"
+#include "../../src/scene/UITextComponent.h"
+#include "../../src/scene/UIButtonComponent.h"
+#include "../../src/runtime/ui/UICanvasCollector.h"
+#include "../../src/runtime/ui/SceneUIImageVisuals.h"
+#include "../../src/runtime/ui/SceneUIButtonHitRouting.h"
+#include "../../src/runtime/ui/SceneUIRectResolver.h"
+#include "../../src/runtime/ui/SceneUILayoutSnapshot.h"
 
 #include <filesystem>
+#include <array>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -352,6 +363,9 @@ int main() {
     passed &= require(reopened_scene.load_from_file(scene_path),
         "Saved component Scene could not be reopened");
     GameObject* reopened = reopened_scene.game_object(composite_id);
+    passed &= require(reopened && !reopened->component<UICanvasComponent>() &&
+        !reopened->component<UIRectComponent>(),
+        "Legacy Scene without UI components did not load unchanged");
     const auto* reopened_camera = reopened
         ? reopened->component<CameraComponent>() : nullptr;
     const auto* reopened_light = reopened
@@ -508,6 +522,368 @@ int main() {
     std::filesystem::remove(collider_path, collider_remove_error);
     collider_reopened.cleanup();
     collider_scene.cleanup();
+
+    Scene canvas_scene;
+    canvas_scene.create_empty_scene();
+    auto& canvas_a = canvas_scene.create_game_object("Canvas A");
+    const auto canvas_a_id = canvas_a.id();
+    canvas_a.add_component<TransformComponent>();
+    auto canvas_add = canvas_scene.add_component(canvas_a_id, ComponentType::UICanvas);
+    passed &= require(canvas_add.success(), "UI Canvas could not be added");
+    nexus::runtime::ui::UiCanvasData canvas_data;
+    canvas_data.reference_resolution = {1280.0f, 720.0f};
+    canvas_data.sort_order = 5;
+    canvas_data.match_width_or_height = 0.25f;
+    passed &= require(canvas_a.component<UICanvasComponent>()->set_data(canvas_data),
+        "UI Canvas rejected valid data");
+    auto& canvas_b = canvas_scene.create_game_object("Canvas B");
+    const auto canvas_b_id = canvas_b.id();
+    canvas_b.add_component<TransformComponent>();
+    canvas_b.add_component<UICanvasComponent>();
+    auto& child = canvas_scene.create_game_object("Inactive Child Canvas");
+    const auto child_id = child.id();
+    child.add_component<TransformComponent>();
+    child.add_component<UICanvasComponent>();
+    auto& rect_child = canvas_scene.create_game_object("Rect Child");
+    const auto rect_child_id = rect_child.id();
+    rect_child.add_component<TransformComponent>();
+    rect_child.add_component<UIRectComponent>();
+    auto* image = rect_child.add_component<UIImageComponent>();
+    auto* text = rect_child.add_component<UITextComponent>();
+    auto text_data = text->data();
+    text_data.utf8_text = "\xE4\xB8\xAD\xE6\x96\x87 UI\nLine 2";
+    text_data.font_ref.uuid = "missing-font-uuid";
+    text_data.horizontal_align = nexus::runtime::ui::UiTextHorizontalAlign::Center;
+    passed &= require(text->set_data(text_data), "UI Text rejected valid persistent values");
+    auto image_data = image->data();
+    image_data.color = {0.25f, 0.5f, 0.75f, 0.8f};
+    image_data.opacity = 0.5f;
+    image_data.texture_ref.uuid = "texture:missing-ui";
+    image_data.maintain_aspect = false;
+    passed &= require(image->set_data(image_data), "UI Image rejected valid color");
+    passed &= require(canvas_scene.set_game_object_parent(child_id, canvas_a_id),
+        "UI Canvas test parent setup failed");
+    passed &= require(canvas_scene.set_game_object_parent(rect_child_id, canvas_a_id),
+        "Rect test parent setup failed");
+    auto child_rect_data = rect_child.component<UIRectComponent>()->data();
+    child_rect_data.anchor_min = {0.0f, 0.0f};
+    child_rect_data.anchor_max = {1.0f, 1.0f};
+    child_rect_data.size_delta = {-100.0f, -50.0f};
+    child_rect_data.minimum_size = {32.0f, 24.0f};
+    passed &= require(rect_child.component<UIRectComponent>()->set_data(child_rect_data),
+        "Rect test data rejected");
+    auto layout = nexus::runtime::ui::resolve_scene_rect(
+        canvas_scene, rect_child_id, {1280.0f, 720.0f});
+    passed &= require(layout.valid() &&
+        layout.logical_rect.size.x == 1180.0f &&
+        layout.logical_rect.size.y == 670.0f,
+        "Stretched child Rect ignored Canvas resolution or negative Size Delta");
+    passed &= require(nexus::runtime::ui::resolve_scene_rect(
+            canvas_scene, rect_child_id, {0.0f, 720.0f}).status ==
+            nexus::runtime::ui::UiRectLayoutStatus::ZeroViewport,
+        "Zero Game View width was not rejected safely");
+    auto parent_rect = canvas_a.add_component<UIRectComponent>();
+    auto parent_rect_data = parent_rect->data();
+    parent_rect_data.anchor_min = {0.0f, 0.0f};
+    parent_rect_data.anchor_max = {0.0f, 0.0f};
+    parent_rect_data.pivot = {0.0f, 0.0f};
+    parent_rect_data.size_delta = {600.0f, 400.0f};
+    passed &= require(parent_rect->set_data(parent_rect_data),
+        "Parent Rect setup failed");
+    layout = nexus::runtime::ui::resolve_scene_rect(
+        canvas_scene, rect_child_id, {1280.0f, 720.0f});
+    passed &= require(layout.valid() && layout.logical_rect.min.x == 50.0f &&
+        layout.logical_rect.min.y == 25.0f &&
+        layout.logical_rect.size.x == 500.0f &&
+        layout.logical_rect.size.y == 350.0f,
+        "Child Rect did not follow parent Rect or Pivot");
+    const auto original_layout_fingerprint = layout.dependency_fingerprint;
+    const auto resized_rect_layout = nexus::runtime::ui::resolve_scene_rect(
+        canvas_scene, rect_child_id, {2560.0f, 1440.0f});
+    passed &= require(resized_rect_layout.valid() &&
+        resized_rect_layout.dependency_fingerprint != original_layout_fingerprint,
+        "Game View resize did not invalidate Rect layout identity");
+    const auto resized_canvas = nexus::runtime::ui::canvas_layout(
+        canvas_data, {2560.0f, 1440.0f});
+    passed &= require(resized_canvas.valid() && resized_canvas.canvas_scale == 2.0f &&
+        resized_canvas.logical_rect.size.x == 1280.0f,
+        "Canvas scale did not react to Game View resize");
+    auto pixel_canvas = canvas_data;
+    pixel_canvas.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize;
+    const auto pixel_layout = nexus::runtime::ui::canvas_layout(
+        pixel_canvas, {2560.0f, 1440.0f});
+    passed &= require(pixel_layout.valid() && pixel_layout.canvas_scale == 1.0f &&
+        pixel_layout.logical_rect.size.x == 2560.0f,
+        "Constant Pixel Size did not preserve 1:1 logical dimensions");
+    parent_rect_data.size_delta.x = 700.0f;
+    parent_rect->set_data(parent_rect_data);
+    layout = nexus::runtime::ui::resolve_scene_rect(
+        canvas_scene, rect_child_id, {1280.0f, 720.0f});
+    passed &= require(layout.valid() && layout.logical_rect.size.x == 600.0f,
+        "Parent Rect change did not invalidate child result");
+    passed &= require(layout.dependency_fingerprint != original_layout_fingerprint,
+        "Parent Rect change did not advance dependency fingerprint");
+    parent_rect_data.size_delta.x = 600.0f;
+    parent_rect->set_data(parent_rect_data);
+    child_rect_data.size_delta = {-1000.0f, -1000.0f};
+    rect_child.component<UIRectComponent>()->set_data(child_rect_data);
+    layout = nexus::runtime::ui::resolve_scene_rect(
+        canvas_scene, rect_child_id, {1280.0f, 720.0f});
+    passed &= require(layout.valid() && layout.logical_rect.size.x == 32.0f &&
+        layout.logical_rect.size.y == 24.0f,
+        "Negative resolved Rect size did not clamp to Minimum Size");
+    rect_child.component<UIRectComponent>()->set_data(
+        [&] { auto data = child_rect_data; data.size_delta = {-100.0f, -50.0f}; return data; }());
+    auto& orphan_rect = canvas_scene.create_game_object("Orphan Rect");
+    const auto orphan_id = orphan_rect.id();
+    orphan_rect.add_component<TransformComponent>();
+    orphan_rect.add_component<UIRectComponent>();
+    passed &= require(nexus::runtime::ui::resolve_scene_rect(
+            canvas_scene, orphan_id, {1280.0f, 720.0f}).status ==
+            nexus::runtime::ui::UiRectLayoutStatus::NoCanvas,
+        "Rect without Canvas did not report NoCanvas");
+    canvas_a.set_active(false);
+    passed &= require(nexus::runtime::ui::capture_scene_ui_image_visuals(
+            canvas_scene).empty(),
+        "Inactive Canvas parent still produced Image visual");
+    passed &= require(nexus::runtime::ui::resolve_scene_rect(
+            canvas_scene, rect_child_id, {1280.0f, 720.0f}).status ==
+            nexus::runtime::ui::UiRectLayoutStatus::Inactive,
+        "Inactive parent did not disable child Rect layout");
+    auto collected = nexus::runtime::ui::collect_active_canvases(canvas_scene);
+    passed &= require(collected.size() == 1 && collected.front().game_object_id == canvas_b_id,
+        "Inactive parent did not exclude child Canvas");
+    canvas_a.set_active(true);
+    auto image_visuals = nexus::runtime::ui::capture_scene_ui_image_visuals(canvas_scene);
+    passed &= require(image_visuals.size() == 1 &&
+        image_visuals.front().game_object_id == rect_child_id &&
+        image_visuals.front().color.a == 0.4f &&
+        image_visuals.front().texture_ref.uuid == "texture:missing-ui" &&
+        !image_visuals.front().maintain_aspect,
+        "Image color/opacity was not collected as a value-only visual");
+    image_data.enabled = false;
+    image->set_data(image_data);
+    passed &= require(nexus::runtime::ui::capture_scene_ui_image_visuals(
+            canvas_scene).empty(), "Disabled Image still produced a visual");
+    image_data.enabled = true;
+    image->set_data(image_data);
+    collected = nexus::runtime::ui::collect_active_canvases(canvas_scene);
+    passed &= require(collected.size() == 3 &&
+        collected[0].game_object_id == std::min(canvas_b_id, child_id) &&
+        collected[1].game_object_id == std::max(canvas_b_id, child_id) &&
+        collected[2].game_object_id == canvas_a_id,
+        "Canvas collection order is not stable by sort order and GameObjectId");
+    auto* duplicate_canvas = canvas_scene.duplicate_game_object(canvas_a_id);
+    passed &= require(duplicate_canvas && duplicate_canvas->id() != canvas_a_id &&
+        duplicate_canvas->component<UICanvasComponent>() &&
+        duplicate_canvas->component<UICanvasComponent>()->data().sort_order == 5,
+        "Duplicating a Canvas lost persistent settings");
+    auto removed_canvas = canvas_scene.remove_component(canvas_a_id, ComponentType::UICanvas);
+    passed &= require(removed_canvas.success() &&
+        !canvas_scene.game_object(canvas_a_id)->component<UICanvasComponent>() &&
+        canvas_scene.restore_component(canvas_a_id, *removed_canvas.removed_snapshot).success(),
+        "Canvas remove/restore did not preserve snapshot");
+    auto canvas_subtree = capture_subtree(canvas_scene, canvas_a_id);
+    passed &= require(canvas_subtree && canvas_scene.remove_game_object(canvas_a_id) &&
+        !canvas_scene.game_object(canvas_a_id) &&
+        restore_subtree(canvas_scene, *canvas_subtree, {},
+            canvas_subtree->original_sibling_index).success &&
+        canvas_scene.game_object(canvas_a_id)->component<UICanvasComponent>() &&
+        canvas_scene.game_object(child_id)->component<UICanvasComponent>() &&
+        canvas_scene.game_object(rect_child_id)->component<UIRectComponent>() &&
+        canvas_scene.game_object(rect_child_id)->component<UIImageComponent>() &&
+        canvas_scene.game_object(rect_child_id)->component<UITextComponent>(),
+        "Deleting/restoring a Canvas subtree lost components or stable IDs");
+    auto button_created = canvas_scene.make_game_object_snapshot(
+        GameObjectSnapshotKind::UIButton, canvas_a_id);
+    const GameObjectId button_id = button_created.id;
+    passed &= require(canvas_scene.restore_game_object_snapshot(button_created) &&
+        canvas_scene.game_object(button_id) &&
+        canvas_scene.game_object(button_id)->component<UIRectComponent>() &&
+        canvas_scene.game_object(button_id)->component<UIImageComponent>() &&
+        canvas_scene.game_object(button_id)->component<UIButtonComponent>() &&
+        button_created.children.size() == 1 &&
+        canvas_scene.game_object(button_created.children[0].id)->component<UITextComponent>(),
+        "Button creation did not reuse Rect/Image/Text child");
+    auto button_removed = canvas_scene.remove_component(button_id, ComponentType::UIButton);
+    passed &= require(button_removed.success() &&
+        canvas_scene.restore_component(button_id, *button_removed.removed_snapshot).success(),
+        "Button Remove/Undo restore failed");
+    auto* button_duplicate = canvas_scene.duplicate_game_object(button_id);
+    passed &= require(button_duplicate && button_duplicate->id() != button_id &&
+        button_duplicate->component<UIButtonComponent>(),
+        "Button Duplicate lost its component");
+    const std::array<nexus::runtime::ui::UiButtonPresentation, 1> pressed_button{{
+        {button_id, nexus::runtime::ui::UiButtonVisualState::Pressed}}};
+    const auto pressed_visuals = nexus::runtime::ui::capture_scene_ui_image_visuals(
+        canvas_scene, pressed_button);
+    const auto pressed_visual = std::ranges::find_if(pressed_visuals,
+        [&](const auto& visual) { return visual.game_object_id == button_id; });
+    passed &= require(pressed_visual != pressed_visuals.end() &&
+        pressed_visual->color.r < 0.25f,
+        "Pressed Button did not tint its existing Image");
+    std::array<nexus::runtime::ui::UIDrawCommand, 2> button_hits{};
+    button_hits[0].game_object_id = button_id;
+    button_hits[1].game_object_id = button_created.children[0].id;
+    nexus::runtime::ui::route_button_hit_targets(canvas_scene, button_hits);
+    passed &= require(button_hits[0].game_object_id == button_id &&
+        button_hits[1].game_object_id == button_id &&
+        button_hits[0].raycast_target && button_hits[1].raycast_target,
+        "Button and child Text did not resolve to one event target");
+    auto* button_component = canvas_scene.game_object(button_id)->component<UIButtonComponent>();
+    auto disabled_data = button_component->data();
+    disabled_data.interactable = false;
+    button_component->set_data(disabled_data);
+    button_hits[0].game_object_id = button_id;
+    button_hits[0].raycast_target = true;
+    nexus::runtime::ui::route_button_hit_targets(canvas_scene,
+        std::span<nexus::runtime::ui::UIDrawCommand>(button_hits.data(), 1));
+    passed &= require(!button_hits[0].raycast_target,
+        "Disabled Button remained hit-testable");
+    disabled_data.interactable = true;
+    disabled_data.state_colors[static_cast<std::size_t>(
+        nexus::runtime::ui::UiButtonVisualState::Hovered)] =
+        {0.2f, 0.4f, 0.6f, 1.0f};
+    button_component->set_data(disabled_data);
+    canvas_scene.game_object(canvas_a_id)->set_active(false);
+    button_hits[0].game_object_id = button_id;
+    button_hits[0].raycast_target = true;
+    nexus::runtime::ui::route_button_hit_targets(canvas_scene,
+        std::span<nexus::runtime::ui::UIDrawCommand>(button_hits.data(), 1));
+    passed &= require(!button_hits[0].raycast_target,
+        "Inactive parent left child Button hit-testable");
+    canvas_scene.game_object(canvas_a_id)->set_active(true);
+    const auto canvas_path = std::filesystem::temp_directory_path() / "NexusUICanvasRoundtrip.nscene";
+    passed &= require(canvas_scene.save_to_file(canvas_path), "Canvas Scene save failed");
+    Scene canvas_loaded;
+    passed &= require(canvas_loaded.load_from_file(canvas_path), "Canvas Scene load failed");
+    const auto* loaded_canvas_object = canvas_loaded.game_object(canvas_a_id);
+    const auto* loaded_canvas = loaded_canvas_object
+        ? loaded_canvas_object->component<UICanvasComponent>() : nullptr;
+    passed &= require(loaded_canvas &&
+        loaded_canvas->data().reference_resolution.x == 1280.0f &&
+        loaded_canvas->data().sort_order == 5 &&
+        loaded_canvas->data().match_width_or_height == 0.25f,
+        "Canvas Scene roundtrip lost data");
+    const auto* loaded_child = canvas_loaded.game_object(rect_child_id);
+    passed &= require(loaded_child && loaded_child->component<UIRectComponent>() &&
+        loaded_child->component<UIRectComponent>()->data().minimum_size.x == 32.0f,
+        "Scene roundtrip lost child Rect data");
+    passed &= require(loaded_child && loaded_child->component<UIImageComponent>() &&
+        loaded_child->component<UIImageComponent>()->data().color.g == 0.5f &&
+        loaded_child->component<UIImageComponent>()->data().opacity == 0.5f &&
+        loaded_child->component<UIImageComponent>()->data().texture_ref.uuid ==
+            "texture:missing-ui" &&
+        !loaded_child->component<UIImageComponent>()->data().maintain_aspect,
+        "Scene roundtrip lost UI Image color, opacity, Texture UUID, or aspect mode");
+    passed &= require(loaded_child && loaded_child->component<UITextComponent>() &&
+        loaded_child->component<UITextComponent>()->data().utf8_text == text_data.utf8_text &&
+        loaded_child->component<UITextComponent>()->data().font_ref.uuid ==
+            "missing-font-uuid" &&
+        loaded_child->component<UITextComponent>()->data().horizontal_align ==
+            nexus::runtime::ui::UiTextHorizontalAlign::Center,
+        "Scene roundtrip lost UTF-8 Text, alignment, or Missing Font UUID");
+    passed &= require(canvas_loaded.game_object(button_id) &&
+        canvas_loaded.game_object(button_id)->component<UIButtonComponent>() &&
+        canvas_loaded.game_object(button_created.children[0].id) &&
+        canvas_loaded.game_object(button_created.children[0].id)->component<UITextComponent>() &&
+        canvas_loaded.game_object(button_id)->component<UIButtonComponent>()->data()
+            .state_colors[static_cast<std::size_t>(
+                nexus::runtime::ui::UiButtonVisualState::Hovered)].g == 0.4f,
+        "Scene roundtrip lost Button color or its Text child");
+    const auto captured_layout = nexus::runtime::ui::capture_scene_ui_layout_snapshot(
+        canvas_loaded, "project", "reopened-scene", canvas_loaded.lifetime_generation());
+    bool captured_canvas = false;
+    bool captured_rect = false;
+    for (const auto& node : captured_layout.nodes) {
+        if (node.id == canvas_a_id)
+            captured_canvas = node.canvas.has_value() &&
+                node.canvas->reference_resolution.x == 1280.0f;
+        if (node.id == rect_child_id)
+            captured_rect = node.rect.has_value() &&
+                node.parent_id == canvas_a_id &&
+                node.rect->minimum_size.x == 32.0f;
+    }
+    passed &= require(captured_canvas && captured_rect,
+        "Scene UI layout capture lost value-only Canvas/Rect hierarchy data");
+    std::error_code canvas_remove_error;
+    std::filesystem::remove(canvas_path, canvas_remove_error);
+    canvas_loaded.cleanup();
+    canvas_scene.cleanup();
+
+    Scene ui_create_scene;
+    ui_create_scene.create_empty_scene();
+    const auto canvas_create = ui_create_scene.make_game_object_snapshot(
+        GameObjectSnapshotKind::UICanvas, {});
+    const auto rect_create = ui_create_scene.make_game_object_snapshot(
+        GameObjectSnapshotKind::UIEmpty, canvas_create.id);
+    std::string ui_create_error;
+    passed &= require(ui_create_scene.restore_game_object_snapshot(
+        canvas_create, &ui_create_error) &&
+        ui_create_scene.restore_game_object_snapshot(rect_create, &ui_create_error),
+        "Hierarchy UI creation snapshots failed to restore");
+    passed &= require(ui_create_scene.game_object(canvas_create.id) &&
+        ui_create_scene.game_object(canvas_create.id)->component<UICanvasComponent>() &&
+        ui_create_scene.game_object(rect_create.id) &&
+        ui_create_scene.game_object(rect_create.id)->component<UIRectComponent>() &&
+        ui_create_scene.game_object(rect_create.id)->parent_id() == canvas_create.id,
+        "Hierarchy UI creation lost Canvas, Rect, or Parent");
+    auto ui_undo_snapshot = ui_create_scene.capture_game_object_subtree(canvas_create.id);
+    passed &= require(ui_undo_snapshot && ui_undo_snapshot->ui_canvas &&
+        ui_undo_snapshot->children.size() == 1 &&
+        ui_undo_snapshot->children.front().ui_rect &&
+        ui_create_scene.remove_game_object_for_command(canvas_create.id) &&
+        ui_create_scene.restore_game_object_snapshot(*ui_undo_snapshot, &ui_create_error) &&
+        ui_create_scene.game_object(rect_create.id)->parent_id() == canvas_create.id,
+        "Create command Undo/Redo snapshot lost UI components or stable IDs");
+    const auto image_create = ui_create_scene.make_game_object_snapshot(
+        GameObjectSnapshotKind::UIImage, canvas_create.id);
+    passed &= require(ui_create_scene.restore_game_object_snapshot(
+            image_create, &ui_create_error) &&
+        ui_create_scene.game_object(image_create.id)->component<UIRectComponent>() &&
+        ui_create_scene.game_object(image_create.id)->component<UIImageComponent>() &&
+        ui_create_scene.game_object(image_create.id)->parent_id() == canvas_create.id,
+        "Hierarchy Image creation did not create Rect and Image together");
+    const auto image_undo = ui_create_scene.capture_game_object_subtree(image_create.id);
+    passed &= require(image_undo && image_undo->ui_image && image_undo->ui_rect &&
+        ui_create_scene.remove_game_object_for_command(image_create.id) &&
+        ui_create_scene.restore_game_object_snapshot(*image_undo, &ui_create_error) &&
+        ui_create_scene.game_object(image_create.id)->component<UIImageComponent>(),
+        "Image Create Undo/Redo lost its stable ID or component data");
+    const auto text_create = ui_create_scene.make_game_object_snapshot(
+        GameObjectSnapshotKind::UIText, canvas_create.id);
+    passed &= require(ui_create_scene.restore_game_object_snapshot(
+            text_create, &ui_create_error) &&
+        ui_create_scene.game_object(text_create.id)->component<UIRectComponent>() &&
+        ui_create_scene.game_object(text_create.id)->component<UITextComponent>(),
+        "Hierarchy Text creation did not create Rect and Text together");
+    auto* ui_text = ui_create_scene.game_object(text_create.id)->component<UITextComponent>();
+    auto created_text_data = ui_text->data();
+    created_text_data.utf8_text = "\xE4\xB8\xAD\xE6\x96\x87 Text";
+    created_text_data.font_ref.uuid = "missing-font-uuid";
+    passed &= require(ui_text->set_data(created_text_data), "UI Text rejected UTF-8 data");
+    const auto text_undo = ui_create_scene.capture_game_object_subtree(text_create.id);
+    passed &= require(text_undo && text_undo->ui_text &&
+        ui_create_scene.remove_game_object_for_command(text_create.id) &&
+        ui_create_scene.restore_game_object_snapshot(*text_undo, &ui_create_error) &&
+        ui_create_scene.game_object(text_create.id)->component<UITextComponent>()->data().font_ref.uuid ==
+            "missing-font-uuid", "Text Create Undo/Redo lost missing font UUID");
+    auto other_canvas = ui_create_scene.make_game_object_snapshot(
+        GameObjectSnapshotKind::UICanvas, {});
+    passed &= require(ui_create_scene.restore_game_object_snapshot(
+        other_canvas, &ui_create_error) &&
+        ui_create_scene.set_game_object_parent(rect_create.id, other_canvas.id) &&
+        ui_create_scene.game_object(rect_create.id)->parent_id() == other_canvas.id &&
+        nexus::runtime::ui::resolve_scene_rect(ui_create_scene,
+            rect_create.id, {1280.0f, 720.0f}).valid(),
+        "UI object reparent did not use ordinary GameObject hierarchy");
+    passed &= require(ui_create_scene.remove_component(
+            other_canvas.id, ComponentType::UICanvas).success() &&
+        nexus::runtime::ui::resolve_scene_rect(ui_create_scene,
+            rect_create.id, {1280.0f, 720.0f}).status ==
+            nexus::runtime::ui::UiRectLayoutStatus::NoCanvas,
+        "Removing a Canvas did not leave child UI Rect in a safe state");
+    ui_create_scene.cleanup();
 
     scene.cleanup();
     Log::shutdown();

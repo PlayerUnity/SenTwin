@@ -75,6 +75,12 @@ public:
         Scene& scene, const GameObjectId& object_id,
         const AssetReferenceSlot& slot, const AssetReferenceValue& before,
         const AssetReferenceValue& after, std::uint64_t request_generation) = 0;
+    virtual AssetReferenceResult texture_reference_changed(
+        Scene&, const GameObjectId&, const AssetReferenceSlot&,
+        const AssetReferenceValue& before, const AssetReferenceValue& after,
+        std::uint64_t) {
+        return AssetReferenceResult::ok(after, false, before != after);
+    }
 };
 
 struct AssetReferenceCommandState {

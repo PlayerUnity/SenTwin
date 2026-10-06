@@ -5,6 +5,7 @@
 #include "Transform.h"
 #include "../PrimitiveMeshFactory.h"
 #include "../assets/AssetHandle.h"
+#include "../runtime/ui/RuntimeUiTypes.h"
 
 #include <cstddef>
 #include <optional>
@@ -17,6 +18,11 @@ enum class GameObjectSnapshotKind : uint8_t {
     Camera,
     DirectionalLight,
     Model,
+    UICanvas,
+    UIEmpty,
+    UIImage,
+    UIText,
+    UIButton,
 };
 
 struct PrimitiveComponentSnapshot {
@@ -51,5 +57,10 @@ struct GameObjectSnapshot {
     std::optional<CameraComponentSnapshot> camera;
     std::optional<DirectionalLightComponentSnapshot> directional_light;
     std::optional<ModelComponentSnapshot> model;
+    std::optional<nexus::runtime::ui::UiCanvasData> ui_canvas;
+    std::optional<nexus::runtime::ui::UiRectData> ui_rect;
+    std::optional<nexus::runtime::ui::UiImageData> ui_image;
+    std::optional<nexus::runtime::ui::UiTextData> ui_text;
+    std::optional<nexus::runtime::ui::UiButtonData> ui_button;
     std::vector<GameObjectSnapshot> children;
 };

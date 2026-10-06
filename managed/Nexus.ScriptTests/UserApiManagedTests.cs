@@ -19,6 +19,7 @@ internal static class UserApiManagedTests
         MissingActionReturnsSafeValueAndWarnsOnce();
         RigidbodyCommandsAndExpiredGeneration();
         PhysicsContactDispatchAndExceptionIsolation();
+        RuntimeUiClickSubscriptionsAndMutations();
     }
 
     private static unsafe void LifecycleSurfaceIsVirtualAndEmptyByDefault()
@@ -361,6 +362,78 @@ internal static class UserApiManagedTests
         public override void OnTriggerStay(Collider other) => TriggerCount++;
     }
 
+    private static unsafe void RuntimeUiClickSubscriptionsAndMutations()
+    {
+        var bridge = new TestRuntimeBridge();
+        using var installed = ScriptRuntimeApi.InstallBridge(bridge);
+        var behavior = new UiProbeBehaviour();
+        var handle = new GameObjectHandle("script-owner", 41, 1);
+        var input = new RuntimeInputSnapshot(1, 41, 1, 1, 1,
+            null, 0, true, Vector2.Zero);
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.Enable,
+            handle, default, input);
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.UIButtonClick,
+            handle, default, input, uiClickTarget: "button-A");
+        Require(behavior.Clicks == 1 && bridge.UiMutations.Count == 3,
+            "One Button Click must invoke one subscribed callback and queue three UI changes.");
+        Require(bridge.UiMutations[0].Target == "label" &&
+            bridge.UiMutations[1].Target == "image" &&
+            bridge.UiMutations[2].Target == "button-A",
+            "UI mutations lost their stable target identity.");
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.UIButtonClick,
+            handle, default, input, uiClickTarget: "button-B");
+        Require(behavior.Clicks == 1, "A different Button must not invoke the subscription.");
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.Disable,
+            handle, default, input);
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.UIButtonClick,
+            handle, default, input, uiClickTarget: "button-A");
+        Require(behavior.Clicks == 1, "Disable must clear Button subscriptions.");
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.Enable,
+            handle, default, input);
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.UIButtonClick,
+            handle, default, input, uiClickTarget: "button-A");
+        Require(behavior.Clicks == 2, "Re-enable must allow a fresh subscription.");
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.Destroy,
+            handle, default, input);
+        ScriptTypeCatalog.InvokeUserApi(behavior, ScriptLifecycleCallback.UIButtonClick,
+            handle, default, input, uiClickTarget: "button-A");
+        Require(behavior.Clicks == 2, "Destroy must clear Button subscriptions.");
+        var nextSessionInput = new RuntimeInputSnapshot(1, 42, 1, 1, 1,
+            null, 0, true, Vector2.Zero);
+        var oldReference = new StaleUiReferenceProbe { Button = behavior.LastButton };
+        RequireThrows<InvalidGameObjectHandleException>(() =>
+            ScriptTypeCatalog.InvokeUserApi(oldReference,
+                ScriptLifecycleCallback.Update,
+                new GameObjectHandle("new-scene-script", 42, 1), default,
+                nextSessionInput),
+            "A Button reference from an earlier Play Session reached a new Scene.");
+    }
+
+    private sealed class UiProbeBehaviour : NexusBehaviour
+    {
+        internal int Clicks;
+        internal UIButtonRef LastButton;
+        public override void OnEnable()
+        {
+            LastButton = RuntimeUI.Button("button-A");
+            LastButton.SubscribeClick(OnClick);
+            LastButton.SubscribeClick(OnClick);
+        }
+        private void OnClick()
+        {
+            ++Clicks;
+            RuntimeUI.Text("label").SetText("clicked");
+            RuntimeUI.Image("image").SetColor(Color.Red);
+            RuntimeUI.Button("button-A").SetInteractable(false);
+        }
+    }
+
+    private sealed class StaleUiReferenceProbe : NexusBehaviour
+    {
+        internal UIButtonRef Button;
+        public override void Update() => Button.SetInteractable(true);
+    }
+
     private sealed class FailingContactBehaviour : NexusBehaviour
     {
         public override void OnCollisionEnter(Collision collision) =>
@@ -399,6 +472,14 @@ internal static class UserApiManagedTests
 
     private sealed class TestRuntimeBridge : IScriptRuntimeBridge
     {
+        internal List<(string Target, string Property)> UiMutations { get; } = [];
+        public RuntimeApiResult SubmitUiMutation(in GameObjectHandle caller,
+            string targetId, string property, object value)
+        {
+            if (!Valid) return RuntimeApiResult.Fail("expired");
+            UiMutations.Add((targetId, property));
+            return RuntimeApiResult.Ok;
+        }
         internal bool Valid { get; set; } = true;
         internal ulong PhysicsGeneration { get; set; } = 9;
         internal List<PhysicsCommand> PhysicsCommands { get; } = [];

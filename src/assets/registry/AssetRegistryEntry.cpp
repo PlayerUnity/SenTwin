@@ -76,6 +76,7 @@ const char* asset_type_name(AssetType type) {
     case AssetType::CSharpScript: return "CSharpScript";
     case AssetType::ScriptAssembly: return "ScriptAssembly";
     case AssetType::InputAction: return "InputAction";
+    case AssetType::Font: return "Font";
     case AssetType::Unknown: return "Unknown";
     }
     return "Unknown";
@@ -97,6 +98,7 @@ AssetType asset_type_from_extension(std::string_view extension) {
     if (value == ".cs") return AssetType::CSharpScript;
     if (value == ".dll") return AssetType::ScriptAssembly;
     if (value == ".ninput") return AssetType::InputAction;
+    if (value == ".ttf" || value == ".otf") return AssetType::Font;
     return AssetType::Unknown;
 }
 

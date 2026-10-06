@@ -104,6 +104,26 @@ RuntimeBehaviorResult RuntimeBehaviorLifecycle::physics_event(
     return RuntimeBehaviorResult::failed("Unknown physics event type");
 }
 
+RuntimeBehaviorResult RuntimeBehaviorLifecycle::ui_pointer_event(
+    RuntimeBehaviorContext& context,
+    const ui::UIPointerEvent& event) noexcept {
+    if (!context.valid()) return RuntimeBehaviorResult::failed(
+        "ui_pointer_event: invalid RuntimeBehaviorContext",
+        RuntimeBehaviorStatus::InvalidContext);
+    if (state_.destroy_called) return RuntimeBehaviorResult::failed(
+        "Behavior is already destroyed", RuntimeBehaviorStatus::Destroyed);
+    if (!state_.enabled) return RuntimeBehaviorResult::no_change();
+    const auto started = ensure_started(context);
+    if (!started.success()) return started;
+    try {
+        return behavior_.on_ui_pointer_event(context, event);
+    } catch (const std::exception& error) {
+        return RuntimeBehaviorResult::failed(error.what());
+    } catch (...) {
+        return RuntimeBehaviorResult::failed("Unknown UI pointer callback exception");
+    }
+}
+
 #undef NEXUS_BEHAVIOR_TICK
 
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::destroy(

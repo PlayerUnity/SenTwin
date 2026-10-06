@@ -251,6 +251,12 @@ set(SHADER_SOURCES
     "${SHADER_SOURCE_DIR}/procedural_sky.frag"
     "${SHADER_SOURCE_DIR}/grid.vert"
     "${SHADER_SOURCE_DIR}/grid.frag"
+    "${SHADER_SOURCE_DIR}/runtime_ui_rect.vert"
+    "${SHADER_SOURCE_DIR}/runtime_ui_rect.frag"
+    "${SHADER_SOURCE_DIR}/runtime_ui_text.vert"
+    "${SHADER_SOURCE_DIR}/runtime_ui_text.frag"
+    "${SHADER_SOURCE_DIR}/runtime_ui_texture.vert"
+    "${SHADER_SOURCE_DIR}/runtime_ui_texture.frag"
     "${SHADER_SOURCE_DIR}/asset_preview_model.vert"
     "${SHADER_SOURCE_DIR}/asset_preview_model.frag"
     "${SHADER_SOURCE_DIR}/shadow_depth.vert"
@@ -670,6 +676,32 @@ set(NEXUS_VULKAN_SOURCES
     src/VulkanRenderer.cpp
 )
 
+set(NEXUS_RUNTIME_UI_SOURCES
+    src/runtime/ui/RuntimeUiTypes.h
+    src/runtime/ui/RuntimeUiTypes.cpp
+    src/runtime/ui/RuntimeUiContracts.h
+    src/runtime/ui/RuntimeUiSession.h
+    src/runtime/ui/RuntimeUiSession.cpp
+    src/runtime/ui/RuntimeFont.h
+    src/runtime/ui/RuntimeFont.cpp
+    src/runtime/ui/UITextLayout.h
+    src/runtime/ui/UITextLayout.cpp
+    src/runtime/ui/SceneUITextVisuals.h
+    src/runtime/ui/UIRuntimeLayoutSystem.h
+    src/runtime/ui/UIRuntimeLayoutSystem.cpp
+    src/runtime/ui/SceneUILayoutSnapshot.h)
+list(APPEND NEXUS_RUNTIME_UI_SOURCES
+    src/runtime/ui/SceneUIButtonHitRouting.h)
+list(APPEND NEXUS_RUNTIME_UI_SOURCES
+    src/runtime/ui/UIDrawCommand.h
+    src/runtime/ui/UIDrawCommand.cpp
+    src/runtime/ui/UIHitTester.h
+    src/runtime/ui/UIHitTester.cpp
+    src/runtime/ui/RuntimeUIPointerEventSystem.h
+    src/runtime/ui/RuntimeUIPointerEventSystem.cpp
+    src/runtime/ui/RuntimeUIKeyboardEventSystem.h
+    src/runtime/ui/RuntimeUIKeyboardEventSystem.cpp)
+
 set(NEXUS_PLATFORM_SOURCES
     src/platform/window/IWindow.h
     src/platform/window/GlfwWindow.h
@@ -693,6 +725,8 @@ if(WIN32)
 endif()
 
 set(NEXUS_RHI_SOURCES
+    src/rhi/vulkan/ui/RuntimeUIRenderPass.h
+    src/rhi/vulkan/ui/RuntimeUIRenderPass.cpp
     src/rhi/vulkan/preview/PreviewRenderTarget.h
     src/rhi/vulkan/preview/PreviewRenderTarget.cpp
     src/rhi/vulkan/preview/VulkanAssetPreviewRenderer.h
@@ -794,6 +828,7 @@ add_executable(NexusEditor
     ${NEXUS_INPUT_ASSET_SOURCES}
     ${NEXUS_ASSET_SOURCES}
     ${NEXUS_SCENE_SOURCES}
+    ${NEXUS_RUNTIME_UI_SOURCES}
     ${NEXUS_VULKAN_SOURCES}
     ${NEXUS_PLATFORM_SOURCES}
     ${NEXUS_RHI_SOURCES}
@@ -924,7 +959,10 @@ if(WIN32)
     target_link_libraries(NexusEditor PRIVATE comdlg32 shell32)
 endif()
 
-add_dependencies(NexusEditor CompileShaders)
+# The development Editor loads Nexus.ScriptHost directly from the managed build
+# output. Keep the native executable and managed ABI in one build transaction so
+# an incremental native rebuild cannot start against a stale ScriptHost DLL.
+add_dependencies(NexusEditor CompileShaders NexusManaged)
 
 target_compile_definitions(NexusEditor
     PRIVATE
@@ -1165,6 +1203,89 @@ add_custom_target(NexusEditorDistributionPackage
     VERBATIM)
 
 if(BUILD_TESTING)
+    add_executable(NexusUITextLayoutTests
+        tests/runtime/UITextLayoutTests.cpp
+        src/runtime/ui/RuntimeFont.cpp
+        src/runtime/ui/UITextLayout.cpp
+        src/scene/GameObjectId.cpp)
+    target_include_directories(NexusUITextLayoutTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_compile_definitions(NexusUITextLayoutTests PRIVATE
+        NEXUS_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_test(NAME NexusUITextLayoutTests COMMAND NexusUITextLayoutTests)
+
+    add_executable(NexusRuntimeFontTests
+        tests/runtime/RuntimeFontTests.cpp
+        src/runtime/ui/RuntimeFont.cpp)
+    target_include_directories(NexusRuntimeFontTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_compile_definitions(NexusRuntimeFontTests PRIVATE
+        NEXUS_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_test(NAME NexusRuntimeFontTests COMMAND NexusRuntimeFontTests)
+
+    add_executable(NexusRuntimeUIDrawCommandTests
+        tests/runtime/RuntimeUIDrawCommandTests.cpp
+        src/scene/GameObjectId.cpp
+        src/runtime/ui/UIDrawCommand.cpp
+        src/runtime/ui/RuntimeFont.cpp
+        src/runtime/ui/UITextLayout.cpp
+        src/rhi/vulkan/ui/RuntimeUIRenderPass.cpp
+        src/VulkanBufferUtils.cpp)
+    target_include_directories(NexusRuntimeUIDrawCommandTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(NexusRuntimeUIDrawCommandTests PRIVATE Vulkan::Vulkan)
+    add_test(NAME NexusRuntimeUIDrawCommandTests
+        COMMAND NexusRuntimeUIDrawCommandTests)
+
+    add_executable(NexusUIHitTesterTests
+        tests/runtime/UIHitTesterTests.cpp
+        src/scene/GameObjectId.cpp
+        src/runtime/ui/UIHitTester.cpp
+        src/runtime/ui/UIDrawCommand.cpp
+        src/runtime/ui/UIRuntimeLayoutSystem.cpp
+        src/input/InputRouter.cpp
+        src/input/InputDeviceState.cpp)
+    target_include_directories(NexusUIHitTesterTests PRIVATE src)
+    add_test(NAME NexusUIHitTesterTests COMMAND NexusUIHitTesterTests)
+
+    add_executable(NexusRuntimeUIPointerEventTests
+        tests/runtime/RuntimeUIPointerEventTests.cpp
+        src/scene/GameObjectId.cpp
+        src/runtime/ui/RuntimeUIPointerEventSystem.cpp
+        src/runtime/ui/UIHitTester.cpp
+        src/input/InputRouter.cpp
+        src/input/InputDeviceState.cpp)
+    target_include_directories(NexusRuntimeUIPointerEventTests PRIVATE src)
+    add_test(NAME NexusRuntimeUIPointerEventTests
+        COMMAND NexusRuntimeUIPointerEventTests)
+
+    add_executable(NexusRuntimeUIKeyboardEventTests
+        tests/runtime/RuntimeUIKeyboardEventTests.cpp
+        src/scene/GameObjectId.cpp
+        src/runtime/ui/RuntimeUIKeyboardEventSystem.cpp
+        src/input/InputActionRuntime.cpp
+        src/input/InputActionSnapshot.cpp
+        src/input/InputRouter.cpp
+        src/input/InputDeviceState.cpp)
+    target_include_directories(NexusRuntimeUIKeyboardEventTests PRIVATE src)
+    add_test(NAME NexusRuntimeUIKeyboardEventTests
+        COMMAND NexusRuntimeUIKeyboardEventTests)
+
+    add_executable(NexusUIRuntimeLayoutSystemTests
+        tests/runtime/UIRuntimeLayoutSystemTests.cpp
+        src/scene/GameObjectId.cpp
+        src/runtime/ui/UIRuntimeLayoutSystem.cpp
+        src/runtime/ui/UIDrawCommand.cpp)
+    target_include_directories(NexusUIRuntimeLayoutSystemTests PRIVATE src)
+    add_test(NAME NexusUIRuntimeLayoutSystemTests
+        COMMAND NexusUIRuntimeLayoutSystemTests)
+
+    add_executable(NexusRuntimeUiFoundationTests
+        tests/runtime/RuntimeUiFoundationTests.cpp
+        src/scene/GameObjectId.cpp
+        src/runtime/ui/RuntimeUiTypes.cpp
+        src/runtime/ui/RuntimeUiSession.cpp)
+    target_include_directories(NexusRuntimeUiFoundationTests PRIVATE src)
+    add_test(NAME NexusRuntimeUiFoundationTests
+        COMMAND NexusRuntimeUiFoundationTests)
+
     add_executable(NexusInputFoundationTests
         tests/input/InputFoundationTests.cpp
         ${NEXUS_INPUT_SOURCES})

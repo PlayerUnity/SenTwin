@@ -44,6 +44,7 @@ struct RoutedInputFrame {
     bool editor_shortcuts_allowed = false;
     bool scene_camera_allowed = false;
     bool runtime_allowed = false;
+    bool ui_pointer_allowed = false;
 };
 
 class InputRouter {

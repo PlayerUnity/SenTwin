@@ -9,6 +9,11 @@
 #include "Scene.h"
 #include "ColliderComponent.h"
 #include "RigidbodyComponent.h"
+#include "UICanvasComponent.h"
+#include "UIRectComponent.h"
+#include "UIImageComponent.h"
+#include "UITextComponent.h"
+#include "UIButtonComponent.h"
 
 #include <array>
 #include <cmath>
@@ -28,8 +33,22 @@ constexpr std::array<ComponentPropertyEnumOption, 2> kRigidbodyCollisionOptions{
     {{ComponentPropertyEnumType::RigidbodyCollisionDetection, 0}, "Discrete"},
     {{ComponentPropertyEnumType::RigidbodyCollisionDetection, 1}, "Continuous"},
 }};
+constexpr std::array<ComponentPropertyEnumOption, 2> kUICanvasScaleModeOptions{{
+    {{ComponentPropertyEnumType::UICanvasScaleMode, 0}, "Constant Pixel Size"},
+    {{ComponentPropertyEnumType::UICanvasScaleMode, 1}, "Scale With Screen Size"},
+}};
+constexpr std::array<ComponentPropertyEnumOption, 3> kUITextHorizontalOptions{{
+    {{ComponentPropertyEnumType::UITextHorizontalAlign, 0}, "Left"},
+    {{ComponentPropertyEnumType::UITextHorizontalAlign, 1}, "Center"},
+    {{ComponentPropertyEnumType::UITextHorizontalAlign, 2}, "Right"},
+}};
+constexpr std::array<ComponentPropertyEnumOption, 3> kUITextVerticalOptions{{
+    {{ComponentPropertyEnumType::UITextVerticalAlign, 0}, "Top"},
+    {{ComponentPropertyEnumType::UITextVerticalAlign, 1}, "Middle"},
+    {{ComponentPropertyEnumType::UITextVerticalAlign, 2}, "Bottom"},
+}};
 
-const std::array<ComponentPropertyDescriptor, 55> kProperties{{
+const std::array<ComponentPropertyDescriptor, 88> kProperties{{
     {ComponentPropertyId::CameraFieldOfViewDegrees, ComponentType::Camera,
      ComponentPropertyValueType::Float, "Field of View", true, true,
      ComponentPropertyValueRange{ComponentPropertyValue{1.0f},
@@ -274,6 +293,108 @@ const std::array<ComponentPropertyDescriptor, 55> kProperties{{
      ComponentPropertyValueType::Float, "Max Angular Velocity", true, true,
      ComponentPropertyValueRange{ComponentPropertyValue{0.001f}, ComponentPropertyValue{100000.0f}},
      {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasEnabled, ComponentType::UICanvas,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasReferenceResolution, ComponentType::UICanvas,
+     ComponentPropertyValueType::Vec2, "Reference Resolution", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasScaleMode, ComponentType::UICanvas,
+     ComponentPropertyValueType::Enum, "Scale Mode", true, true,
+     std::nullopt, kUICanvasScaleModeOptions, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasMatchWidthOrHeight, ComponentType::UICanvas,
+     ComponentPropertyValueType::Float, "Match Width Or Height", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f}, ComponentPropertyValue{1.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasSortOrder, ComponentType::UICanvas,
+     ComponentPropertyValueType::Int32, "Sort Order", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIRectEnabled, ComponentType::UIRect,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIRectAnchorMin, ComponentType::UIRect,
+     ComponentPropertyValueType::Vec2, "Anchor Min", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIRectAnchorMax, ComponentType::UIRect,
+     ComponentPropertyValueType::Vec2, "Anchor Max", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIRectPivot, ComponentType::UIRect,
+     ComponentPropertyValueType::Vec2, "Pivot", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIRectAnchoredPosition, ComponentType::UIRect,
+     ComponentPropertyValueType::Vec2, "Anchored Position", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIRectSizeDelta, ComponentType::UIRect,
+     ComponentPropertyValueType::Vec2, "Size Delta", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIRectMinimumSize, ComponentType::UIRect,
+     ComponentPropertyValueType::Vec2, "Minimum Size", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIImageEnabled, ComponentType::UIImage,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIImageColor, ComponentType::UIImage,
+     ComponentPropertyValueType::Vec4, "Color", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIImageOpacity, ComponentType::UIImage,
+     ComponentPropertyValueType::Float, "Opacity", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{0.0f}, ComponentPropertyValue{1.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIImageRaycastTarget, ComponentType::UIImage,
+     ComponentPropertyValueType::Bool, "Raycast Target", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIImageTextureReference, ComponentType::UIImage,
+     ComponentPropertyValueType::AssetUuid, "Texture", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIImageMaintainAspect, ComponentType::UIImage,
+     ComponentPropertyValueType::Bool, "Maintain Aspect", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextEnabled, ComponentType::UIText,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextContent, ComponentType::UIText,
+     ComponentPropertyValueType::String, "Text", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextFontUuid, ComponentType::UIText,
+     ComponentPropertyValueType::String, "Font UUID", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextFontSize, ComponentType::UIText,
+     ComponentPropertyValueType::Float, "Font Size", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{1.0f}, ComponentPropertyValue{256.0f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextColor, ComponentType::UIText,
+     ComponentPropertyValueType::Vec4, "Color", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextHorizontalAlign, ComponentType::UIText,
+     ComponentPropertyValueType::Enum, "Horizontal Align", true, true,
+     std::nullopt, kUITextHorizontalOptions, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextVerticalAlign, ComponentType::UIText,
+     ComponentPropertyValueType::Enum, "Vertical Align", true, true,
+     std::nullopt, kUITextVerticalOptions, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextWrap, ComponentType::UIText,
+     ComponentPropertyValueType::Bool, "Wrap", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UITextClip, ComponentType::UIText,
+     ComponentPropertyValueType::Bool, "Clip", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIButtonEnabled, ComponentType::UIButton,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIButtonInteractable, ComponentType::UIButton,
+     ComponentPropertyValueType::Bool, "Interactable", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIButtonNormalColor, ComponentType::UIButton,
+     ComponentPropertyValueType::Vec4, "Normal Color", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIButtonHoveredColor, ComponentType::UIButton,
+     ComponentPropertyValueType::Vec4, "Hovered Color", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIButtonPressedColor, ComponentType::UIButton,
+     ComponentPropertyValueType::Vec4, "Pressed Color", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIButtonDisabledColor, ComponentType::UIButton,
+     ComponentPropertyValueType::Vec4, "Disabled Color", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
 }};
 
 const nexus::scene::SerializedBehaviorProperty* behavior_property(
@@ -321,6 +442,12 @@ ComponentPropertyAccessResult locate(
 }
 
 bool finite(float value) noexcept { return std::isfinite(value); }
+glm::vec2 to_glm(nexus::runtime::ui::UiVec2 value) noexcept {
+    return {value.x, value.y};
+}
+nexus::runtime::ui::UiVec2 to_ui(glm::vec2 value) noexcept {
+    return {value.x, value.y};
+}
 bool finite(const glm::vec3& value) noexcept {
     return finite(value.x) && finite(value.y) && finite(value.z);
 }
@@ -586,6 +713,85 @@ ComponentPropertyAccessResult read_property(
         return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->max_linear_velocity());
     case ComponentPropertyId::RigidbodyMaxAngularVelocity:
         return ComponentPropertyAccessResult::ok(object->component<RigidbodyComponent>()->max_angular_velocity());
+    case ComponentPropertyId::UICanvasEnabled:
+        return ComponentPropertyAccessResult::ok(object->component<UICanvasComponent>()->data().enabled);
+    case ComponentPropertyId::UICanvasReferenceResolution:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UICanvasComponent>()->data().reference_resolution));
+    case ComponentPropertyId::UICanvasScaleMode:
+        return ComponentPropertyAccessResult::ok(ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::UICanvasScaleMode,
+            static_cast<std::int32_t>(object->component<UICanvasComponent>()->data().scale_mode)});
+    case ComponentPropertyId::UICanvasMatchWidthOrHeight:
+        return ComponentPropertyAccessResult::ok(object->component<UICanvasComponent>()->data().match_width_or_height);
+    case ComponentPropertyId::UICanvasSortOrder:
+        return ComponentPropertyAccessResult::ok(object->component<UICanvasComponent>()->data().sort_order);
+    case ComponentPropertyId::UIRectEnabled:
+        return ComponentPropertyAccessResult::ok(object->component<UIRectComponent>()->data().enabled);
+    case ComponentPropertyId::UIRectAnchorMin:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UIRectComponent>()->data().anchor_min));
+    case ComponentPropertyId::UIRectAnchorMax:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UIRectComponent>()->data().anchor_max));
+    case ComponentPropertyId::UIRectPivot:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UIRectComponent>()->data().pivot));
+    case ComponentPropertyId::UIRectAnchoredPosition:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UIRectComponent>()->data().anchored_position));
+    case ComponentPropertyId::UIRectSizeDelta:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UIRectComponent>()->data().size_delta));
+    case ComponentPropertyId::UIRectMinimumSize:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UIRectComponent>()->data().minimum_size));
+    case ComponentPropertyId::UIImageEnabled:
+        return ComponentPropertyAccessResult::ok(object->component<UIImageComponent>()->data().enabled);
+    case ComponentPropertyId::UIImageColor: {
+        const auto& c = object->component<UIImageComponent>()->data().color;
+        return ComponentPropertyAccessResult::ok(glm::vec4(c.r, c.g, c.b, c.a));
+    }
+    case ComponentPropertyId::UIImageOpacity:
+        return ComponentPropertyAccessResult::ok(object->component<UIImageComponent>()->data().opacity);
+    case ComponentPropertyId::UIImageRaycastTarget:
+        return ComponentPropertyAccessResult::ok(object->component<UIImageComponent>()->data().raycast_target);
+    case ComponentPropertyId::UIImageTextureReference:
+        return ComponentPropertyAccessResult::ok(ComponentAssetUuid{
+            ComponentAssetReferenceKind::Texture,
+            object->component<UIImageComponent>()->data().texture_ref.uuid});
+    case ComponentPropertyId::UIImageMaintainAspect:
+        return ComponentPropertyAccessResult::ok(object->component<UIImageComponent>()->data().maintain_aspect);
+    case ComponentPropertyId::UITextEnabled:
+        return ComponentPropertyAccessResult::ok(object->component<UITextComponent>()->data().enabled);
+    case ComponentPropertyId::UITextContent:
+        return ComponentPropertyAccessResult::ok(object->component<UITextComponent>()->data().utf8_text);
+    case ComponentPropertyId::UITextFontUuid:
+        return ComponentPropertyAccessResult::ok(object->component<UITextComponent>()->data().font_ref.uuid);
+    case ComponentPropertyId::UITextFontSize:
+        return ComponentPropertyAccessResult::ok(object->component<UITextComponent>()->data().font_size);
+    case ComponentPropertyId::UITextColor: {
+        const auto& c = object->component<UITextComponent>()->data().color;
+        return ComponentPropertyAccessResult::ok(glm::vec4(c.r, c.g, c.b, c.a));
+    }
+    case ComponentPropertyId::UITextHorizontalAlign:
+        return ComponentPropertyAccessResult::ok(ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::UITextHorizontalAlign,
+            static_cast<std::int32_t>(object->component<UITextComponent>()->data().horizontal_align)});
+    case ComponentPropertyId::UITextVerticalAlign:
+        return ComponentPropertyAccessResult::ok(ComponentPropertyEnumValue{
+            ComponentPropertyEnumType::UITextVerticalAlign,
+            static_cast<std::int32_t>(object->component<UITextComponent>()->data().vertical_align)});
+    case ComponentPropertyId::UITextWrap:
+        return ComponentPropertyAccessResult::ok(object->component<UITextComponent>()->data().wrap);
+    case ComponentPropertyId::UITextClip:
+        return ComponentPropertyAccessResult::ok(object->component<UITextComponent>()->data().clip);
+    case ComponentPropertyId::UIButtonEnabled:
+        return ComponentPropertyAccessResult::ok(object->component<UIButtonComponent>()->data().enabled);
+    case ComponentPropertyId::UIButtonInteractable:
+        return ComponentPropertyAccessResult::ok(object->component<UIButtonComponent>()->data().interactable);
+    case ComponentPropertyId::UIButtonNormalColor:
+    case ComponentPropertyId::UIButtonHoveredColor:
+    case ComponentPropertyId::UIButtonPressedColor:
+    case ComponentPropertyId::UIButtonDisabledColor: {
+        const auto index = static_cast<std::size_t>(property_id) -
+            static_cast<std::size_t>(ComponentPropertyId::UIButtonNormalColor);
+        const auto& c = object->component<UIButtonComponent>()->data().state_colors[index];
+        return ComponentPropertyAccessResult::ok(glm::vec4(c.r, c.g, c.b, c.a));
+    }
     }
     return ComponentPropertyAccessResult::failed(
         ComponentPropertyAccessError::PropertyMissing,
@@ -617,6 +823,24 @@ ComponentPropertyAccessResult validate_property_value(
             ComponentPropertyAccessError::OutOfRange,
             "Property value is outside its supported range");
 
+    if (property_id == ComponentPropertyId::UIImageTextureReference) {
+        const auto& reference = std::get<ComponentAssetUuid>(value);
+        if (reference.kind != ComponentAssetReferenceKind::Texture)
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::TypeMismatch,
+                "UI Image resource slot only accepts Texture UUIDs");
+        if (!reference.uuid.empty()) {
+            const auto* entry = scene.asset_manager().asset_registry().find_by_uuid(
+                reference.uuid);
+            if (!entry) entry = scene.asset_manager().artifact_registry().find_by_uuid(
+                reference.uuid);
+            if (entry && entry->type != nexus::assets::AssetType::Texture)
+                return ComponentPropertyAccessResult::failed(
+                    ComponentPropertyAccessError::TypeMismatch,
+                    "UI Image resource UUID resolves to a non-Texture asset");
+        }
+    }
+
     if (component_type == ComponentType::Camera) {
         const CameraComponent* camera = object->component<CameraComponent>();
         const float scalar = std::get<float>(value);
@@ -635,6 +859,120 @@ ComponentPropertyAccessResult validate_property_value(
         return ComponentPropertyAccessResult::failed(
             ComponentPropertyAccessError::InvalidValue,
             "Shadow resolution must be 1024, 2048, or 4096");
+    if (component_type == ComponentType::UIRect) {
+        UIRectComponent probe;
+        auto candidate = object->component<UIRectComponent>()->data();
+        switch (property_id) {
+        case ComponentPropertyId::UIRectEnabled: candidate.enabled = std::get<bool>(value); break;
+        case ComponentPropertyId::UIRectAnchorMin: candidate.anchor_min = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectAnchorMax: candidate.anchor_max = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectPivot: candidate.pivot = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectAnchoredPosition: candidate.anchored_position = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectSizeDelta: candidate.size_delta = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectMinimumSize: candidate.minimum_size = to_ui(std::get<glm::vec2>(value)); break;
+        default: break;
+        }
+        if (!probe.set_data(candidate))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue,
+                "UI Rect anchors, pivot, size and position must be finite and valid");
+    }
+    if (component_type == ComponentType::UIImage) {
+        UIImageComponent probe;
+        auto candidate = object->component<UIImageComponent>()->data();
+        switch (property_id) {
+        case ComponentPropertyId::UIImageEnabled: candidate.enabled = std::get<bool>(value); break;
+        case ComponentPropertyId::UIImageColor: {
+            const auto c = std::get<glm::vec4>(value);
+            candidate.color = {c.r, c.g, c.b, c.a};
+            break;
+        }
+        case ComponentPropertyId::UIImageOpacity: candidate.opacity = std::get<float>(value); break;
+        case ComponentPropertyId::UIImageRaycastTarget: candidate.raycast_target = std::get<bool>(value); break;
+        case ComponentPropertyId::UIImageTextureReference:
+            candidate.texture_ref.uuid = std::get<ComponentAssetUuid>(value).uuid; break;
+        case ComponentPropertyId::UIImageMaintainAspect:
+            candidate.maintain_aspect = std::get<bool>(value); break;
+        default: break;
+        }
+        if (!probe.set_data(candidate))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Image color or opacity");
+    }
+    if (component_type == ComponentType::UIText) {
+        UITextComponent probe;
+        auto candidate = object->component<UITextComponent>()->data();
+        switch (property_id) {
+        case ComponentPropertyId::UITextEnabled: candidate.enabled = std::get<bool>(value); break;
+        case ComponentPropertyId::UITextContent: candidate.utf8_text = std::get<std::string>(value); break;
+        case ComponentPropertyId::UITextFontUuid: candidate.font_ref.uuid = std::get<std::string>(value); break;
+        case ComponentPropertyId::UITextFontSize: candidate.font_size = std::get<float>(value); break;
+        case ComponentPropertyId::UITextColor: {
+            const auto c = std::get<glm::vec4>(value);
+            candidate.color = {c.r, c.g, c.b, c.a}; break;
+        }
+        case ComponentPropertyId::UITextHorizontalAlign: {
+            const auto e = std::get<ComponentPropertyEnumValue>(value);
+            if (e.type != ComponentPropertyEnumType::UITextHorizontalAlign || e.value < 0 || e.value > 2)
+                return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue,
+                    "Invalid horizontal text alignment");
+            candidate.horizontal_align = static_cast<nexus::runtime::ui::UiTextHorizontalAlign>(e.value); break;
+        }
+        case ComponentPropertyId::UITextVerticalAlign: {
+            const auto e = std::get<ComponentPropertyEnumValue>(value);
+            if (e.type != ComponentPropertyEnumType::UITextVerticalAlign || e.value < 0 || e.value > 2)
+                return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue,
+                    "Invalid vertical text alignment");
+            candidate.vertical_align = static_cast<nexus::runtime::ui::UiTextVerticalAlign>(e.value); break;
+        }
+        case ComponentPropertyId::UITextWrap: candidate.wrap = std::get<bool>(value); break;
+        case ComponentPropertyId::UITextClip: candidate.clip = std::get<bool>(value); break;
+        default: break;
+        }
+        if (!probe.set_data(candidate))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Text data");
+    }
+    if (component_type == ComponentType::UICanvas) {
+        UICanvasComponent probe;
+        auto candidate = object->component<UICanvasComponent>()->data();
+        switch (property_id) {
+        case ComponentPropertyId::UICanvasEnabled: candidate.enabled = std::get<bool>(value); break;
+        case ComponentPropertyId::UICanvasReferenceResolution: candidate.reference_resolution = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UICanvasScaleMode: {
+            const auto choice = std::get<ComponentPropertyEnumValue>(value);
+            if (choice.type != ComponentPropertyEnumType::UICanvasScaleMode ||
+                (choice.value != 0 && choice.value != 1))
+                return ComponentPropertyAccessResult::failed(
+                    ComponentPropertyAccessError::InvalidValue, "Invalid UI Canvas scale mode");
+            candidate.scale_mode = static_cast<nexus::runtime::ui::UiCanvasScaleMode>(choice.value);
+            break;
+        }
+        case ComponentPropertyId::UICanvasMatchWidthOrHeight: candidate.match_width_or_height = std::get<float>(value); break;
+        case ComponentPropertyId::UICanvasSortOrder: candidate.sort_order = std::get<std::int32_t>(value); break;
+        default: break;
+        }
+        if (!probe.set_data(candidate))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Canvas settings");
+    }
+    if (component_type == ComponentType::UIButton) {
+        UIButtonComponent probe;
+        auto candidate = object->component<UIButtonComponent>()->data();
+        if (property_id == ComponentPropertyId::UIButtonEnabled)
+            candidate.enabled = std::get<bool>(value);
+        else if (property_id == ComponentPropertyId::UIButtonInteractable)
+            candidate.interactable = std::get<bool>(value);
+        else {
+            const auto index = static_cast<std::size_t>(property_id) -
+                static_cast<std::size_t>(ComponentPropertyId::UIButtonNormalColor);
+            const auto c = std::get<glm::vec4>(value);
+            candidate.state_colors[index] = {c.r, c.g, c.b, c.a};
+        }
+        if (!probe.set_data(candidate))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Button data");
+    }
     if ((property_id == ComponentPropertyId::BoxColliderCenter ||
          property_id == ComponentPropertyId::SphereColliderCenter) &&
         !ColliderComponent::finite(std::get<glm::vec3>(value)))
@@ -865,6 +1203,136 @@ ComponentPropertyAccessResult write_property(
     case ComponentPropertyId::RigidbodyMaxAngularVelocity:
         object->component<RigidbodyComponent>()->set_max_angular_velocity(std::get<float>(value));
         break;
+    case ComponentPropertyId::UICanvasEnabled:
+    case ComponentPropertyId::UICanvasReferenceResolution:
+    case ComponentPropertyId::UICanvasScaleMode:
+    case ComponentPropertyId::UICanvasMatchWidthOrHeight:
+    case ComponentPropertyId::UICanvasSortOrder: {
+        auto* canvas = object->component<UICanvasComponent>();
+        auto data = canvas->data();
+        switch (property_id) {
+        case ComponentPropertyId::UICanvasEnabled: data.enabled = std::get<bool>(value); break;
+        case ComponentPropertyId::UICanvasReferenceResolution: data.reference_resolution = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UICanvasScaleMode: data.scale_mode = static_cast<nexus::runtime::ui::UiCanvasScaleMode>(std::get<ComponentPropertyEnumValue>(value).value); break;
+        case ComponentPropertyId::UICanvasMatchWidthOrHeight: data.match_width_or_height = std::get<float>(value); break;
+        case ComponentPropertyId::UICanvasSortOrder: data.sort_order = std::get<std::int32_t>(value); break;
+        default: break;
+        }
+        if (!canvas->set_data(data))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Canvas settings");
+        break;
+    }
+    case ComponentPropertyId::UIRectEnabled:
+    case ComponentPropertyId::UIRectAnchorMin:
+    case ComponentPropertyId::UIRectAnchorMax:
+    case ComponentPropertyId::UIRectPivot:
+    case ComponentPropertyId::UIRectAnchoredPosition:
+    case ComponentPropertyId::UIRectSizeDelta:
+    case ComponentPropertyId::UIRectMinimumSize: {
+        auto* rect = object->component<UIRectComponent>();
+        auto data = rect->data();
+        switch (property_id) {
+        case ComponentPropertyId::UIRectEnabled: data.enabled = std::get<bool>(value); break;
+        case ComponentPropertyId::UIRectAnchorMin: data.anchor_min = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectAnchorMax: data.anchor_max = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectPivot: data.pivot = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectAnchoredPosition: data.anchored_position = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectSizeDelta: data.size_delta = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectMinimumSize: data.minimum_size = to_ui(std::get<glm::vec2>(value)); break;
+        default: break;
+        }
+        if (!rect->set_data(data))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Rect data");
+        break;
+    }
+    case ComponentPropertyId::UIImageEnabled:
+    case ComponentPropertyId::UIImageColor:
+    case ComponentPropertyId::UIImageOpacity:
+    case ComponentPropertyId::UIImageRaycastTarget:
+    case ComponentPropertyId::UIImageTextureReference:
+    case ComponentPropertyId::UIImageMaintainAspect: {
+        auto* image = object->component<UIImageComponent>();
+        auto data = image->data();
+        switch (property_id) {
+        case ComponentPropertyId::UIImageEnabled: data.enabled = std::get<bool>(value); break;
+        case ComponentPropertyId::UIImageColor: {
+            const auto c = std::get<glm::vec4>(value);
+            data.color = {c.r, c.g, c.b, c.a};
+            break;
+        }
+        case ComponentPropertyId::UIImageOpacity: data.opacity = std::get<float>(value); break;
+        case ComponentPropertyId::UIImageRaycastTarget: data.raycast_target = std::get<bool>(value); break;
+        case ComponentPropertyId::UIImageTextureReference:
+            data.texture_ref.uuid = std::get<ComponentAssetUuid>(value).uuid; break;
+        case ComponentPropertyId::UIImageMaintainAspect:
+            data.maintain_aspect = std::get<bool>(value); break;
+        default: break;
+        }
+        if (!image->set_data(data))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Image data");
+        break;
+    }
+    case ComponentPropertyId::UITextEnabled:
+    case ComponentPropertyId::UITextContent:
+    case ComponentPropertyId::UITextFontUuid:
+    case ComponentPropertyId::UITextFontSize:
+    case ComponentPropertyId::UITextColor:
+    case ComponentPropertyId::UITextHorizontalAlign:
+    case ComponentPropertyId::UITextVerticalAlign:
+    case ComponentPropertyId::UITextWrap:
+    case ComponentPropertyId::UITextClip: {
+        auto* text = object->component<UITextComponent>();
+        auto data = text->data();
+        switch (property_id) {
+        case ComponentPropertyId::UITextEnabled: data.enabled = std::get<bool>(value); break;
+        case ComponentPropertyId::UITextContent: data.utf8_text = std::get<std::string>(value); break;
+        case ComponentPropertyId::UITextFontUuid: data.font_ref.uuid = std::get<std::string>(value); break;
+        case ComponentPropertyId::UITextFontSize: data.font_size = std::get<float>(value); break;
+        case ComponentPropertyId::UITextColor: {
+            const auto c = std::get<glm::vec4>(value);
+            data.color = {c.r, c.g, c.b, c.a}; break;
+        }
+        case ComponentPropertyId::UITextHorizontalAlign: data.horizontal_align =
+            static_cast<nexus::runtime::ui::UiTextHorizontalAlign>(
+                std::get<ComponentPropertyEnumValue>(value).value); break;
+        case ComponentPropertyId::UITextVerticalAlign: data.vertical_align =
+            static_cast<nexus::runtime::ui::UiTextVerticalAlign>(
+                std::get<ComponentPropertyEnumValue>(value).value); break;
+        case ComponentPropertyId::UITextWrap: data.wrap = std::get<bool>(value); break;
+        case ComponentPropertyId::UITextClip: data.clip = std::get<bool>(value); break;
+        default: break;
+        }
+        if (!text->set_data(data))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Text data");
+        break;
+    }
+    case ComponentPropertyId::UIButtonEnabled:
+    case ComponentPropertyId::UIButtonInteractable:
+    case ComponentPropertyId::UIButtonNormalColor:
+    case ComponentPropertyId::UIButtonHoveredColor:
+    case ComponentPropertyId::UIButtonPressedColor:
+    case ComponentPropertyId::UIButtonDisabledColor: {
+        auto* button = object->component<UIButtonComponent>();
+        auto data = button->data();
+        if (property_id == ComponentPropertyId::UIButtonEnabled)
+            data.enabled = std::get<bool>(value);
+        else if (property_id == ComponentPropertyId::UIButtonInteractable)
+            data.interactable = std::get<bool>(value);
+        else {
+            const auto index = static_cast<std::size_t>(property_id) -
+                static_cast<std::size_t>(ComponentPropertyId::UIButtonNormalColor);
+            const auto c = std::get<glm::vec4>(value);
+            data.state_colors[index] = {c.r, c.g, c.b, c.a};
+        }
+        if (!button->set_data(data))
+            return ComponentPropertyAccessResult::failed(
+                ComponentPropertyAccessError::InvalidValue, "Invalid UI Button data");
+        break;
+    }
     default:
         return ComponentPropertyAccessResult::failed(
             ComponentPropertyAccessError::NotWritable,

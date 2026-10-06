@@ -1,6 +1,11 @@
 #include "Scene.h"
 #include "ColliderComponent.h"
 #include "RigidbodyComponent.h"
+#include "UICanvasComponent.h"
+#include "UIRectComponent.h"
+#include "UIImageComponent.h"
+#include "UITextComponent.h"
+#include "UIButtonComponent.h"
 
 #include "../editor/ComponentDescriptorRegistry.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
@@ -423,6 +428,47 @@ GameObjectSnapshot Scene::make_game_object_snapshot(
         snapshot.name = make_unique_name("Model");
         snapshot.model = ModelComponentSnapshot{};
         break;
+    case GameObjectSnapshotKind::UICanvas:
+        snapshot.name = make_unique_name("Canvas");
+        snapshot.ui_canvas = nexus::runtime::ui::UiCanvasData{};
+        break;
+    case GameObjectSnapshotKind::UIEmpty:
+        snapshot.name = make_unique_name("UI Object");
+        snapshot.ui_rect = nexus::runtime::ui::UiRectData{};
+        break;
+    case GameObjectSnapshotKind::UIImage:
+        snapshot.name = make_unique_name("Image");
+        snapshot.ui_rect = nexus::runtime::ui::UiRectData{};
+        snapshot.ui_image = nexus::runtime::ui::UiImageData{};
+        break;
+    case GameObjectSnapshotKind::UIText:
+        snapshot.name = make_unique_name("Text");
+        snapshot.ui_rect = nexus::runtime::ui::UiRectData{};
+        snapshot.ui_text = nexus::runtime::ui::UiTextData{};
+        snapshot.ui_text->utf8_text = "Text";
+        break;
+    case GameObjectSnapshotKind::UIButton: {
+        snapshot.name = make_unique_name("Button");
+        snapshot.ui_rect = nexus::runtime::ui::UiRectData{};
+        snapshot.ui_image = nexus::runtime::ui::UiImageData{};
+        snapshot.ui_image->color = {0.25f, 0.35f, 0.52f, 1.0f};
+        snapshot.ui_button = nexus::runtime::ui::UiButtonData{};
+        GameObjectSnapshot label;
+        label.id = GameObjectId::generate();
+        label.parent_id = snapshot.id;
+        label.name = "Text";
+        label.kind = GameObjectSnapshotKind::UIText;
+        label.ui_rect = nexus::runtime::ui::UiRectData{};
+        label.ui_rect->anchor_min = {0.0f, 0.0f};
+        label.ui_rect->anchor_max = {1.0f, 1.0f};
+        label.ui_rect->size_delta = {0.0f, 0.0f};
+        label.ui_text = nexus::runtime::ui::UiTextData{};
+        label.ui_text->utf8_text = "Button";
+        label.ui_text->horizontal_align = nexus::runtime::ui::UiTextHorizontalAlign::Center;
+        label.ui_text->vertical_align = nexus::runtime::ui::UiTextVerticalAlign::Middle;
+        snapshot.children.push_back(std::move(label));
+        break;
+    }
     }
     return snapshot;
 }
@@ -445,6 +491,18 @@ bool Scene::restore_game_object_snapshot(
 bool Scene::restore_game_object_snapshot_recursive(
     const GameObjectSnapshot& snapshot,
     std::string* error) {
+    if (snapshot.ui_image && !snapshot.ui_rect) {
+        if (error) *error = "UI Image snapshot requires UI Rect data";
+        return false;
+    }
+    if (snapshot.ui_text && !snapshot.ui_rect) {
+        if (error) *error = "UI Text snapshot requires UI Rect data";
+        return false;
+    }
+    if (snapshot.ui_button && (!snapshot.ui_rect || !snapshot.ui_image)) {
+        if (error) *error = "UI Button snapshot requires UI Rect and Image data";
+        return false;
+    }
     if (game_objects_.find(snapshot.id) != nullptr) {
         if (error) *error = "GameObject snapshot contains a duplicate ID";
         return false;
@@ -501,6 +559,46 @@ bool Scene::restore_game_object_snapshot_recursive(
     }
     if (snapshot.model)
         object.add_component<ModelComponent>(snapshot.model->model_ref, nullptr);
+    if (snapshot.ui_canvas) {
+        auto* canvas = object.add_component<UICanvasComponent>();
+        if (!canvas || !canvas->set_data(*snapshot.ui_canvas)) {
+            game_objects_.remove(object.id());
+            if (error) *error = "Invalid UI Canvas snapshot";
+            return false;
+        }
+    }
+    if (snapshot.ui_rect) {
+        auto* rect = object.add_component<UIRectComponent>();
+        if (!rect || !rect->set_data(*snapshot.ui_rect)) {
+            game_objects_.remove(object.id());
+            if (error) *error = "Invalid UI Rect snapshot";
+            return false;
+        }
+    }
+    if (snapshot.ui_image) {
+        auto* image = object.add_component<UIImageComponent>();
+        if (!image || !image->set_data(*snapshot.ui_image)) {
+            game_objects_.remove(object.id());
+            if (error) *error = "Invalid UI Image snapshot";
+            return false;
+        }
+    }
+    if (snapshot.ui_text) {
+        auto* text = object.add_component<UITextComponent>();
+        if (!text || !text->set_data(*snapshot.ui_text)) {
+            game_objects_.remove(object.id());
+            if (error) *error = "Invalid UI Text snapshot";
+            return false;
+        }
+    }
+    if (snapshot.ui_button) {
+        auto* button = object.add_component<UIButtonComponent>();
+        if (!button || !button->set_data(*snapshot.ui_button)) {
+            game_objects_.remove(object.id());
+            if (error) *error = "Invalid UI Button snapshot";
+            return false;
+        }
+    }
     if (snapshot.parent_id.valid() &&
         !game_objects_.set_parent(
             object.id(), snapshot.parent_id, false)) {
@@ -560,6 +658,26 @@ std::optional<GameObjectSnapshot> Scene::capture_game_object_subtree(
                    object->component<ModelComponent>()) {
         snapshot.kind = GameObjectSnapshotKind::Model;
         snapshot.model = ModelComponentSnapshot{model->model_ref()};
+    }
+    if (const auto* canvas = object->component<UICanvasComponent>()) {
+        snapshot.kind = GameObjectSnapshotKind::UICanvas;
+        snapshot.ui_canvas = canvas->data();
+    }
+    if (const auto* rect = object->component<UIRectComponent>()) {
+        if (!snapshot.ui_canvas) snapshot.kind = GameObjectSnapshotKind::UIEmpty;
+        snapshot.ui_rect = rect->data();
+    }
+    if (const auto* image = object->component<UIImageComponent>()) {
+        snapshot.kind = GameObjectSnapshotKind::UIImage;
+        snapshot.ui_image = image->data();
+    }
+    if (const auto* text = object->component<UITextComponent>()) {
+        snapshot.kind = GameObjectSnapshotKind::UIText;
+        snapshot.ui_text = text->data();
+    }
+    if (const auto* button = object->component<UIButtonComponent>()) {
+        snapshot.kind = GameObjectSnapshotKind::UIButton;
+        snapshot.ui_button = button->data();
     }
     for (const GameObjectId& child_id : object->children()) {
         if (auto child = capture_game_object_subtree(child_id))
@@ -1053,6 +1171,16 @@ std::unique_ptr<Component> make_default_component(ComponentType type) {
         return std::make_unique<SphereColliderComponent>();
     case ComponentType::Rigidbody:
         return std::make_unique<RigidbodyComponent>();
+    case ComponentType::UICanvas:
+        return std::make_unique<UICanvasComponent>();
+    case ComponentType::UIRect:
+        return std::make_unique<UIRectComponent>();
+    case ComponentType::UIImage:
+        return std::make_unique<UIImageComponent>();
+    case ComponentType::UIText:
+        return std::make_unique<UITextComponent>();
+    case ComponentType::UIButton:
+        return std::make_unique<UIButtonComponent>();
     default:
         return nullptr;
     }
@@ -2344,6 +2472,70 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"max_angular_velocity", body->max_angular_velocity()},
                     {"enabled", body->enabled()}});
             }
+            if (const auto* canvas = object->component<UICanvasComponent>()) {
+                const auto& data = canvas->data();
+                object_json["components"].push_back({
+                    {"type", "UICanvas"}, {"data_version", UICanvasComponent::kDataVersion},
+                    {"enabled", data.enabled},
+                    {"reference_resolution", nlohmann::json::array({
+                        data.reference_resolution.x, data.reference_resolution.y})},
+                    {"scale_mode", data.scale_mode == nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize
+                        ? "ConstantPixelSize" : "ScaleWithScreenSize"},
+                    {"match_width_or_height", data.match_width_or_height},
+                    {"sort_order", data.sort_order}});
+            }
+            if (const auto* rect = object->component<UIRectComponent>()) {
+                const auto& data = rect->data();
+                const auto vec2 = [](nexus::runtime::ui::UiVec2 v) {
+                    return nlohmann::json::array({v.x, v.y});
+                };
+                object_json["components"].push_back({
+                    {"type", "UIRect"}, {"data_version", UIRectComponent::kDataVersion},
+                    {"enabled", data.enabled},
+                    {"anchor_min", vec2(data.anchor_min)},
+                    {"anchor_max", vec2(data.anchor_max)},
+                    {"pivot", vec2(data.pivot)},
+                    {"anchored_position", vec2(data.anchored_position)},
+                    {"size_delta", vec2(data.size_delta)},
+                    {"minimum_size", vec2(data.minimum_size)}});
+            }
+            if (const auto* image = object->component<UIImageComponent>()) {
+                const auto& data = image->data();
+                object_json["components"].push_back({
+                    {"type", "UIImage"}, {"data_version", UIImageComponent::kDataVersion},
+                    {"enabled", data.enabled},
+                    {"color", nlohmann::json::array({data.color.r, data.color.g,
+                        data.color.b, data.color.a})},
+                    {"opacity", data.opacity},
+                    {"texture_uuid", data.texture_ref.uuid},
+                    {"maintain_aspect", data.maintain_aspect},
+                    {"raycast_target", data.raycast_target}});
+            }
+            if (const auto* text = object->component<UITextComponent>()) {
+                const auto& data = text->data();
+                object_json["components"].push_back({
+                    {"type", "UIText"}, {"data_version", UITextComponent::kDataVersion},
+                    {"enabled", data.enabled}, {"text", data.utf8_text},
+                    {"font_uuid", data.font_ref.uuid}, {"font_size", data.font_size},
+                    {"color", nlohmann::json::array({data.color.r, data.color.g,
+                        data.color.b, data.color.a})},
+                    {"horizontal_align", static_cast<int>(data.horizontal_align)},
+                    {"vertical_align", static_cast<int>(data.vertical_align)},
+                    {"wrap", data.wrap}, {"clip", data.clip},
+                    {"raycast_target", data.raycast_target}});
+            }
+            if (const auto* button = object->component<UIButtonComponent>()) {
+                const auto& data = button->data();
+                nlohmann::json colors = nlohmann::json::array();
+                for (const auto& color : data.state_colors)
+                    colors.push_back(nlohmann::json::array({
+                        color.r, color.g, color.b, color.a}));
+                object_json["components"].push_back({
+                    {"type", "UIButton"}, {"data_version", UIButtonComponent::kDataVersion},
+                    {"enabled", data.enabled}, {"interactable", data.interactable},
+                    {"target_graphic_id", data.target_graphic_id.value()},
+                    {"state_colors", std::move(colors)}});
+            }
             if (const nexus::scene::BehaviorComponent* behavior =
                     object->component<nexus::scene::BehaviorComponent>()) {
                 nlohmann::json properties = nlohmann::json::array();
@@ -2951,6 +3143,97 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                         else
                             snapshot = nexus::scene::SphereColliderSnapshot{
                                 common, component.value("radius", 0.5f)};
+                    } else if (type == "UIImage") {
+                        nexus::scene::UIImageSnapshot value;
+                        value.data_version = component.value("data_version", UIImageComponent::kDataVersion);
+                        value.data.enabled = component.value("enabled", true);
+                        const auto color = component.value("color",
+                            nlohmann::json::array({1.0f, 1.0f, 1.0f, 1.0f}));
+                        if (!color.is_array() || color.size() != 4) return false;
+                        value.data.color = {color.at(0).get<float>(),
+                            color.at(1).get<float>(), color.at(2).get<float>(),
+                            color.at(3).get<float>()};
+                        value.data.opacity = component.value("opacity", 1.0f);
+                        value.data.texture_ref.uuid = component.value(
+                            "texture_uuid", std::string{});
+                        value.data.maintain_aspect = component.value(
+                            "maintain_aspect", true);
+                        value.data.raycast_target = component.value("raycast_target", true);
+                        snapshot = value;
+                    } else if (type == "UIText") {
+                        nexus::scene::UITextSnapshot value;
+                        value.data_version = component.value("data_version", UITextComponent::kDataVersion);
+                        value.data.enabled = component.value("enabled", true);
+                        value.data.utf8_text = component.value("text", std::string{});
+                        value.data.font_ref.uuid = component.value("font_uuid", std::string{});
+                        value.data.font_size = component.value("font_size", 24.0f);
+                        const auto color = component.value("color",
+                            nlohmann::json::array({1.0f, 1.0f, 1.0f, 1.0f}));
+                        if (!color.is_array() || color.size() != 4) return false;
+                        value.data.color = {color.at(0).get<float>(), color.at(1).get<float>(),
+                            color.at(2).get<float>(), color.at(3).get<float>()};
+                        value.data.horizontal_align = static_cast<nexus::runtime::ui::UiTextHorizontalAlign>(
+                            component.value("horizontal_align", 0));
+                        value.data.vertical_align = static_cast<nexus::runtime::ui::UiTextVerticalAlign>(
+                            component.value("vertical_align", 0));
+                        value.data.wrap = component.value("wrap", true);
+                        value.data.clip = component.value("clip", true);
+                        value.data.raycast_target = component.value("raycast_target", false);
+                        snapshot = value;
+                    } else if (type == "UIButton") {
+                        nexus::scene::UIButtonSnapshot value;
+                        value.data_version = component.value("data_version", UIButtonComponent::kDataVersion);
+                        value.data.enabled = component.value("enabled", true);
+                        value.data.interactable = component.value("interactable", true);
+                        value.data.target_graphic_id = GameObjectId::from_string(
+                            component.value("target_graphic_id", std::string{}));
+                        const auto colors = component.value("state_colors", nlohmann::json::array());
+                        if (!colors.is_array() || colors.size() != 4) return false;
+                        for (std::size_t i = 0; i < 4; ++i) {
+                            const auto& color = colors.at(i);
+                            if (!color.is_array() || color.size() != 4) return false;
+                            value.data.state_colors[i] = {color.at(0).get<float>(),
+                                color.at(1).get<float>(), color.at(2).get<float>(),
+                                color.at(3).get<float>()};
+                        }
+                        snapshot = value;
+                    } else if (type == "UIRect") {
+                        nexus::scene::UIRectSnapshot value;
+                        value.data_version = component.value("data_version", UIRectComponent::kDataVersion);
+                        const auto read_vec2 = [&](const char* key, nexus::runtime::ui::UiVec2 fallback) {
+                            const auto json = component.value(key,
+                                nlohmann::json::array({fallback.x, fallback.y}));
+                            if (!json.is_array() || json.size() != 2)
+                                throw std::runtime_error("Invalid UI Rect vector");
+                            return nexus::runtime::ui::UiVec2{
+                                json.at(0).get<float>(), json.at(1).get<float>()};
+                        };
+                        value.data.enabled = component.value("enabled", true);
+                        value.data.anchor_min = read_vec2("anchor_min", value.data.anchor_min);
+                        value.data.anchor_max = read_vec2("anchor_max", value.data.anchor_max);
+                        value.data.pivot = read_vec2("pivot", value.data.pivot);
+                        value.data.anchored_position = read_vec2("anchored_position", value.data.anchored_position);
+                        value.data.size_delta = read_vec2("size_delta", value.data.size_delta);
+                        value.data.minimum_size = read_vec2("minimum_size", value.data.minimum_size);
+                        snapshot = value;
+                    } else if (type == "UICanvas") {
+                        nexus::scene::UICanvasSnapshot value;
+                        value.data_version = component.value("data_version", UICanvasComponent::kDataVersion);
+                        value.data.enabled = component.value("enabled", true);
+                        const auto resolution = component.value("reference_resolution",
+                            nlohmann::json::array({1920.0f, 1080.0f}));
+                        if (!resolution.is_array() || resolution.size() != 2) return false;
+                        value.data.reference_resolution = {
+                            resolution.at(0).get<float>(), resolution.at(1).get<float>()};
+                        const std::string scale = component.value("scale_mode", "ScaleWithScreenSize");
+                        if (scale == "ConstantPixelSize")
+                            value.data.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize;
+                        else if (scale == "ScaleWithScreenSize")
+                            value.data.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize;
+                        else return false;
+                        value.data.match_width_or_height = component.value("match_width_or_height", 0.5f);
+                        value.data.sort_order = component.value("sort_order", 0);
+                        snapshot = value;
                     } else if (type == "Rigidbody") {
                         nexus::scene::RigidbodySnapshot value;
                         const std::string motion = component.value("motion_type", "Dynamic");
@@ -3289,6 +3572,7 @@ void Scene::refresh_material_references() {
 }
 
 void Scene::clear() {
+    runtime_ui_button_presentation_.clear();
     render_data_cache_dirty_ = true;
     ++content_generation_;
     ++camera_generation_;

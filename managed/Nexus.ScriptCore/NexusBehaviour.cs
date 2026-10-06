@@ -7,6 +7,8 @@ namespace Nexus.ScriptCore;
 public abstract class NexusBehaviour
 {
     private GameObjectHandle _gameObject;
+    private readonly Dictionary<string, HashSet<Action>> _buttonClicks =
+        new(StringComparer.Ordinal);
 
     public GameObjectHandle GameObject
     {
@@ -35,6 +37,41 @@ public abstract class NexusBehaviour
     public virtual void OnTriggerStay(Collider other) { }
     public virtual void OnTriggerExit(Collider other) { }
 
+    internal IDisposable SubscribeButtonClick(string targetId, Action callback)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
+        ArgumentNullException.ThrowIfNull(callback);
+        if (!_buttonClicks.TryGetValue(targetId, out var callbacks))
+            _buttonClicks[targetId] = callbacks = [];
+        callbacks.Add(callback); // Repeated subscriptions of the same delegate are idempotent.
+        return new ButtonClickSubscription(this, targetId, callback);
+    }
+
+    internal void DispatchButtonClick(string targetId)
+    {
+        if (_buttonClicks.TryGetValue(targetId, out var callbacks))
+            foreach (var callback in callbacks.ToArray())
+                if (callbacks.Contains(callback)) callback();
+    }
+
+    internal void ClearUiSubscriptions() => _buttonClicks.Clear();
+
+    private sealed class ButtonClickSubscription(
+        NexusBehaviour owner, string targetId, Action callback) : IDisposable
+    {
+        private bool _disposed;
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (owner._buttonClicks.TryGetValue(targetId, out var callbacks))
+            {
+                callbacks.Remove(callback);
+                if (callbacks.Count == 0) owner._buttonClicks.Remove(targetId);
+            }
+        }
+    }
+
     internal IDisposable EnterCallback(
         GameObjectHandle gameObject,
         RuntimeTickSnapshot time,
@@ -42,6 +79,6 @@ public abstract class NexusBehaviour
     {
         _gameObject = gameObject;
         ScriptRuntimeApi.EnsureValid(gameObject);
-        return ScriptRuntimeApi.EnterInvocation(gameObject, time, input);
+        return ScriptRuntimeApi.EnterInvocation(this, gameObject, time, input);
     }
 }

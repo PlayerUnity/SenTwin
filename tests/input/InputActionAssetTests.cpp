@@ -103,7 +103,9 @@ bool test_round_trip_and_explicit_template(
             loaded.maps[0].name == "Gameplay" &&
             loaded.maps[0].actions.size() == 4 &&
             loaded.maps[1].name == "UI" &&
-            loaded.maps[1].actions.size() == 2,
+            loaded.maps[1].actions.size() == 3 &&
+            loaded.maps[1].actions[0].name == "Navigate" &&
+            loaded.maps[1].actions[0].bindings.size() == 4,
         "default template must contain Gameplay and UI actions");
     passed &= require(loaded.maps[0].actions[0].bindings.size() == 4 &&
             loaded.maps[0].actions[0].bindings[0].composite_type ==

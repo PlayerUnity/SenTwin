@@ -581,6 +581,50 @@ VulkanTextureHandle VulkanTextureSystem::request_material(
     return create_material_handle(demand);
 }
 
+VulkanUiTextureBinding VulkanTextureSystem::request_ui_image(
+    const AssetHandle& texture_ref) {
+    VulkanUiTextureBinding result;
+    result.generation = binding_generation_;
+    if (!texture_ref.valid()) return result;
+    if (!asset_manager_) {
+        result.state = VulkanUiTextureState::Failed;
+        return result;
+    }
+    const auto* source = asset_manager_->asset_registry().find_by_uuid(
+        texture_ref.uuid);
+    const auto* artifact = asset_manager_->artifact_registry().find_by_uuid(
+        texture_ref.uuid);
+    const auto valid_entry = [](const nexus::assets::AssetRegistryEntry* entry) {
+        return entry && !entry->missing &&
+            entry->type == nexus::assets::AssetType::Texture;
+    };
+    if ((!source && !artifact) ||
+        ((source && (source->missing ||
+            source->type != nexus::assets::AssetType::Texture)) &&
+         !valid_entry(artifact))) {
+        result.handle = fallback_handle_;
+        result.state = VulkanUiTextureState::Missing;
+        return result;
+    }
+
+    VulkanMaterialTextureDemand demand;
+    demand.texture_refs[0] = texture_ref;
+    result.handle = request_material(demand);
+    if (const auto cpu = residency_.cpu_asset(texture_ref.uuid)) {
+        result.width = cpu->width;
+        result.height = cpu->height;
+    }
+    if (gpu_cache_.contains(texture_ref.uuid))
+        result.state = VulkanUiTextureState::Ready;
+    else if (const auto snapshot = residency_.find(texture_ref.uuid);
+             snapshot && snapshot->state == TextureResidencyState::Failed)
+        result.state = VulkanUiTextureState::Failed;
+    else
+        result.state = VulkanUiTextureState::Loading;
+    result.generation = binding_generation_;
+    return result;
+}
+
 void VulkanTextureSystem::touch_descriptor(
     VkDescriptorSet descriptor_set) {
     if (descriptor_set == VK_NULL_HANDLE) return;

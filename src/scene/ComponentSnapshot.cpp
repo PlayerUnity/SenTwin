@@ -70,6 +70,16 @@ ComponentType component_type(const ComponentSnapshot& snapshot) noexcept {
             return ComponentType::BoxCollider;
         else if constexpr (std::is_same_v<T, SphereColliderSnapshot>)
             return ComponentType::SphereCollider;
+        else if constexpr (std::is_same_v<T, UICanvasSnapshot>)
+            return ComponentType::UICanvas;
+        else if constexpr (std::is_same_v<T, UIRectSnapshot>)
+            return ComponentType::UIRect;
+        else if constexpr (std::is_same_v<T, UIImageSnapshot>)
+            return ComponentType::UIImage;
+        else if constexpr (std::is_same_v<T, UITextSnapshot>)
+            return ComponentType::UIText;
+        else if constexpr (std::is_same_v<T, UIButtonSnapshot>)
+            return ComponentType::UIButton;
         else
             return ComponentType::Rigidbody;
     }, snapshot);
@@ -143,6 +153,26 @@ std::optional<ComponentSnapshot> capture_component_snapshot(
                 value->allow_sleep(), value->interpolation(), value->collision_detection(),
                 value->max_linear_velocity(), value->max_angular_velocity()};
         break;
+    case ComponentType::UICanvas:
+        if (const auto* value = dynamic_cast<const UICanvasComponent*>(&component))
+            return UICanvasSnapshot{value->data()};
+        break;
+    case ComponentType::UIRect:
+        if (const auto* value = dynamic_cast<const UIRectComponent*>(&component))
+            return UIRectSnapshot{value->data()};
+        break;
+    case ComponentType::UIImage:
+        if (const auto* value = dynamic_cast<const UIImageComponent*>(&component))
+            return UIImageSnapshot{value->data()};
+        break;
+    case ComponentType::UIText:
+        if (const auto* value = dynamic_cast<const UITextComponent*>(&component))
+            return UITextSnapshot{value->data()};
+        break;
+    case ComponentType::UIButton:
+        if (const auto* value = dynamic_cast<const UIButtonComponent*>(&component))
+            return UIButtonSnapshot{value->data()};
+        break;
     default:
         break;
     }
@@ -213,6 +243,31 @@ ComponentSnapshotResult validate_component_snapshot(
                 return ComponentSnapshotResult::failed(
                     "Sphere Collider radius must be finite and positive");
             }
+        } else if constexpr (std::is_same_v<T, UICanvasSnapshot>) {
+            UICanvasComponent probe;
+            if (value.data_version != UICanvasComponent::kDataVersion ||
+                !probe.set_data(value.data))
+                return ComponentSnapshotResult::failed("UI Canvas snapshot contains invalid values or version");
+        } else if constexpr (std::is_same_v<T, UIRectSnapshot>) {
+            UIRectComponent probe;
+            if (value.data_version != UIRectComponent::kDataVersion ||
+                !probe.set_data(value.data))
+                return ComponentSnapshotResult::failed("UI Rect snapshot contains invalid values or version");
+        } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
+            UIImageComponent probe;
+            if (value.data_version != UIImageComponent::kDataVersion ||
+                !probe.set_data(value.data))
+                return ComponentSnapshotResult::failed("UI Image snapshot contains invalid values or version");
+        } else if constexpr (std::is_same_v<T, UITextSnapshot>) {
+            UITextComponent probe;
+            if (value.data_version != UITextComponent::kDataVersion ||
+                !probe.set_data(value.data))
+                return ComponentSnapshotResult::failed("UI Text snapshot contains invalid values or version");
+        } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
+            UIButtonComponent probe;
+            if (value.data_version != UIButtonComponent::kDataVersion ||
+                !probe.set_data(value.data))
+                return ComponentSnapshotResult::failed("UI Button snapshot contains invalid values or version");
         } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
             if ((value.motion_type != RigidbodyMotionType::Dynamic &&
                  value.motion_type != RigidbodyMotionType::Kinematic) ||
@@ -340,6 +395,26 @@ ComponentSnapshotResult restore_component_snapshot(
                 target->set_size(value.size);
             else
                 target->set_radius(value.radius);
+        } else if constexpr (std::is_same_v<T, UICanvasSnapshot>) {
+            auto* target = dynamic_cast<UICanvasComponent*>(&component);
+            if (!target || !target->set_data(value.data))
+                return ComponentSnapshotResult::failed("Component type does not match UI Canvas snapshot");
+        } else if constexpr (std::is_same_v<T, UIRectSnapshot>) {
+            auto* target = dynamic_cast<UIRectComponent*>(&component);
+            if (!target || !target->set_data(value.data))
+                return ComponentSnapshotResult::failed("Component type does not match UI Rect snapshot");
+        } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
+            auto* target = dynamic_cast<UIImageComponent*>(&component);
+            if (!target || !target->set_data(value.data))
+                return ComponentSnapshotResult::failed("Component type does not match UI Image snapshot");
+        } else if constexpr (std::is_same_v<T, UITextSnapshot>) {
+            auto* target = dynamic_cast<UITextComponent*>(&component);
+            if (!target || !target->set_data(value.data))
+                return ComponentSnapshotResult::failed("Component type does not match UI Text snapshot");
+        } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
+            auto* target = dynamic_cast<UIButtonComponent*>(&component);
+            if (!target || !target->set_data(value.data))
+                return ComponentSnapshotResult::failed("Component type does not match UI Button snapshot");
         } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
             auto* target = dynamic_cast<RigidbodyComponent*>(&component);
             if (!target) return ComponentSnapshotResult::failed(
@@ -375,6 +450,12 @@ std::size_t estimate_memory_bytes(
             bytes += value.material.texture_slot.capacity();
         } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
             bytes += value.model_ref.uuid.capacity();
+        } else if constexpr (std::is_same_v<T, UITextSnapshot>) {
+            bytes += value.data.utf8_text.capacity() + value.data.font_ref.uuid.capacity();
+        } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
+            bytes += value.data.texture_ref.uuid.capacity();
+        } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
+            bytes += value.data.target_graphic_id.value().capacity();
         } else if constexpr (std::is_same_v<T, BehaviorSnapshot> ||
                              std::is_same_v<T, ScriptSnapshot>) {
             if constexpr (std::is_same_v<T, BehaviorSnapshot>)
