@@ -389,11 +389,11 @@ void ImGuiLayer::render(VkCommandBuffer command_buffer) {
 }
 
 ImVec2 ImGuiLayer::scene_viewport_size() const {
-    return editor_layer_.scene_viewport_size();
+    return editor_layer_.scene_viewport_requested_size();
 }
 
 ImVec2 ImGuiLayer::game_viewport_size() const {
-    return editor_layer_.game_viewport_size();
+    return editor_layer_.game_viewport_requested_size();
 }
 
 bool ImGuiLayer::scene_view_render_required() const {

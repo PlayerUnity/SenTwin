@@ -4,8 +4,9 @@
 
 #include <algorithm>
 
-void VulkanContext::init(GLFWwindow* window) {
+void VulkanContext::init(GLFWwindow* window, const char* application_name) {
     window_ = window;
+    application_name_ = application_name;
 
     create_instance();
     create_surface();
@@ -72,7 +73,7 @@ void VulkanContext::create_instance() {
 
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app_info.pApplicationName = "Nexus Editor";
+    app_info.pApplicationName = application_name_;
     app_info.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
     app_info.pEngineName = "Nexus Engine";
     app_info.engineVersion = VK_MAKE_VERSION(0, 1, 0);

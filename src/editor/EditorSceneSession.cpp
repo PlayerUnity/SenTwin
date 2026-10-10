@@ -5,6 +5,7 @@
 #include "../core/Utf8Path.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <vector>
@@ -210,6 +211,15 @@ EditorSessionLoadResult EditorSceneSession::load(
         }
         result.state.panel_layout =
             document.value("panel_layout", std::string{});
+        result.state.ui_editor_open = document.value("ui_editor_open", false);
+        if (document.contains("ui_canvas_positions") && document["ui_canvas_positions"].is_array()) {
+            for (const auto& item : document["ui_canvas_positions"]) {
+                if (result.state.ui_canvas_positions.size() >= 4096) break;
+                EditorSessionState::CanvasPlacement p{item.value("object_id", std::string{}), item.value("x", 0.f), item.value("y", 0.f)};
+                if (!p.object_id.empty() && std::isfinite(p.x) && std::isfinite(p.y) && std::abs(p.x) <= 10000000 && std::abs(p.y) <= 10000000)
+                    result.state.ui_canvas_positions.push_back(std::move(p));
+            }
+        }
         result.state.ui_locale = document.value("ui_locale", std::string{"zh"});
         if (result.state.ui_locale != "en" && result.state.ui_locale != "zh")
             result.state.ui_locale = "zh";
@@ -256,12 +266,18 @@ bool EditorSceneSession::save(
             recent.push_back(relative);
         if (recent.size() == 10) break;
     }
+    nlohmann::json canvas_positions = nlohmann::json::array();
+    for (const auto& p : state.ui_canvas_positions)
+        if (!p.object_id.empty() && std::isfinite(p.x) && std::isfinite(p.y))
+            canvas_positions.push_back({{"object_id", p.object_id}, {"x", p.x}, {"y", p.y}});
     const nlohmann::json document{
         {"schema_version", EditorSessionState::kSchemaVersion},
         {"project_uuid", context.project_uuid},
         {"current_scene", to_assets_relative(context, state.current_scene)},
         {"recent_scenes", recent},
         {"panel_layout", state.panel_layout},
+        {"ui_editor_open", state.ui_editor_open},
+        {"ui_canvas_positions", canvas_positions},
         {"ui_locale", state.ui_locale == "en" ? "en" : "zh"},
         {"scene_camera", {
             {"position", state.scene_camera.position},

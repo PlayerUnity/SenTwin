@@ -1,5 +1,162 @@
 # Nexus Engine 架构说明
 
+## Runtime UI 2D 旋转
+
+UIRect 保存有限的 `rotation_degrees`，绕 Pivot 旋转并组合父级变换。
+布局四角、凸多边形裁剪、命中、Image/Texture/字形绘制使用共享几何；
+Game View 与 Player 复用相同 Vulkan UI Pass。旧 Scene/Prefab 缺字段默认 0°。
+Inspector 通过 ComponentPropertyRegistry 和命令事务编辑角度。
+旋转手柄尚未实现；继承旋转的元素不使用原轴对齐鼠标 Move/Resize。
+详细语义、验证范围与限制见 [Runtime UI 旋转](runtime-ui-rotation.md)。
+
+资产扩展名、序列化类型与旧格式兼容规则见[资产命名规范](asset-naming.md)。
+
+## UI Editor 设计画布与编辑态选择
+
+UI Editor 同时显示当前 Scene 中启用、有效 Active、参考尺寸合法且未隐藏的 Canvas。
+工作区按 Sort Order、稳定 GameObjectId 绘制；重叠命中使用相同规则的逆序。
+每个 Canvas 有标题、参考尺寸和独立边界，标题拖动只改变观察布局，不改变 Scene
+Transform、Canvas Sort Order、Rect、Dirty 或 Undo。Fit 当前与 Fit 全部共用观察变换；
+完整取景允许低于通常的 5% 缩放，以容纳大工作区。
+观察位置按 Canvas GameObjectId 保存到项目 Editor Session，不进入 `.scene`；仅恢复
+Session 对应的当前 Scene，删除、Scene/Project 切换会清理失效 ID。静止时复用
+Canvas 列表与 Scene UI 值快照，按内容 Generation/字体 Generation 更新每 Canvas
+布局和绘制缓存；离屏 Canvas/控件跳过绘制与纹理预览查询。字体 Registry 元数据
+最多每秒检查一次，字体加载仍在后台。此实现不新增 Runtime UI 对象树或 RenderPass。
+
+UIEditorViewport 的纯 authoring 数学提供网格与父级/同级 Rect 边缘、中心吸附。
+设计坐标网格默认 8，可设 1～256；网格默认关、对齐默认开。对齐优先于网格，
+触发容差为 6 DPI 像素除以观察 Zoom，Alt 临时绕过两种吸附。Resize 只改变移动
+边/中心，保留固定对边与 Minimum Size。候选 Rect 在手势开始时从有效布局捕获
+为值，辅助线只在手势期间绘制，不进入 Scene 序列化或 Runtime RenderPass。
+聚焦 UI Editor 且无文本输入、弹窗、Ctrl/Alt/Super、鼠标手势时，方向键每次
+1 设计单位、Shift 为 10；使用按键重复事件和现有属性命令自动合并，松键/失焦/
+切换选择断开合并。现有 Editor 快捷键优先，工作区屏蔽全局路由时复用原有
+Undo/Redo 入口；不增加 Runtime Input 绑定。
+
+工具栏“创建”和画布右键共用 Canvas/Image/Text/Button/Empty UI Object 入口。
+创建仍使用 Scene 的 GameObjectSnapshot 与 CreateGameObjectCommand：Canvas 明确
+创建在 Scene Root；控件挂在当前 Canvas 或属于它的选中有效 UIRect 下。工具栏
+使用可见工作区中心，右键使用点击位置；共享 Rect 计算把坐标转换为 Anchored
+Position，并限制到父级裁剪与可见画布交集。跨帧菜单只保存作用域、稳定 ID 和
+坐标，提交时校验旧 Scene Generation、已删除/失活/改挂父级。无 Canvas 明确
+提供创建 Canvas，不自动生成隐藏根节点。所有结构修改推迟到画布遍历结束。
+创建/Redo 后共用选择回调并展开 Hierarchy 祖先路径；编辑菜单和聚焦快捷键
+复用已有 Delete/Duplicate 命令与 Hierarchy 剪贴板，UI 粘贴指定明确父级，
+Hierarchy 保留原有同级粘贴语义。删除不涉及 Project 纹理/字体文件。
+
+UI Editor 在选中 Canvas 的 Reference Resolution 下复用 UIRuntimeLayoutSystem、
+SceneUIImageVisuals 和 UITextDrawCache，显示 Image、中文 Text 与 Button 配色。
+编辑器只对最终布局像素坐标作统一面板适配，不另写 Anchor/Pivot 公式；
+纹理通过已有 AssetPreviewService 安全 Handle，字体路径由 EditorRuntimeContext/
+AssetRegistry 解析并后台加载。Game View/Player 保留 RuntimeUIRenderPass。
+支持按最终层级/控件绘制顺序点击选择，稳定 GameObjectId 共用 EditorSelection、
+Hierarchy 和 Inspector；Hierarchy 新选择自动切换对应 Canvas，选框复用布局与裁剪。
+编辑态命中不使用 Runtime RaycastTarget/Button 冒泡，也不触发 Pointer/Click；
+按钮文字子对象选中 Text 自身。空白仅清除 GameObject 选择，保留 Project 资产选择。
+隐藏/失活/删除节点及旧 Scene 作用域不可命中。左键拖动通过共享 Canvas Scale
+和观察 Zoom 转换为 Anchored Position，使用现有组件属性 EditSession 预览，
+释放只提交一条 Undo。Escape、失焦、删除、切换或画布观察变换变化取消；
+四角和四边手柄通过固定对边公式调整 Size Delta 与 Anchored Position，二者
+合成一个属性命令；最小可见尺寸遵守 Minimum Size（编辑手柄安全下限 0.001）。
+手柄仅属于 Editor Overlay，Text 不新增 ResizeMode。缩略纹理/编辑器字形抗锯齿不是正式 Shader 的
+像素级等价。详见 [Runtime UI 架构](runtime-ui-mvp-architecture.md)。
+
+UIEditorViewport 在布局输出之后负责 5%～200% 指针锚定缩放、观察平移、Fit 和
+100%；仅为编辑器内存状态。Resize/DPI 保持可见画布，不修改 Scene 数据。
+InputRouter 的工作区所有权显式屏蔽 Scene/Game/Runtime 输入，捕获与失焦边界
+由现有窗口输入状态控制；不新增 GLFW 回调或消息循环。
+
+## Scene/Game 交互式视口 Resize
+
+Scene/Game 的尺寸请求在下一安全帧边界直接采用最新值，不再等待尺寸停止变化
+125ms。面板请求尺寸与实际图片显示 Rect 分离：过渡帧按现有 Render Target
+比例居中显示，Picking、Gizmo、Game 输入与 UI Hit Test 使用实际图片 Rect。
+尺寸变化保留兼容的主 Graphics Pipeline 和 Hi-Z Compute Pipeline，仅重建
+尺寸相关目标、Hi-Z Image/Descriptor/查询资源，并失效旧深度历史。
+
+当前仍等待 Scene/Game 纹理使用者的全部 In-Flight Frame Fence 后才释放旧资源；
+完成该等待的视口路径不再重复调用 vkDeviceWaitIdle。Swapchain/其他调用保留原安全
+路径。此实现消除防抖饥饿与过渡拉伸，但尚不是完全异步的 Render Target 退休系统，
+重 GPU 负载下 Resize 仍可能受 Fence 等待影响。
+
+## 2026-10-08 Windows x64 Player MVP 回归边界
+
+Build Settings 持有有序 Scene UUID 列表及 Startup Scene；后台
+`PlayerBuildService` 按 Preflight → 依赖收集 → Data/Manifest 构建 → 校验 →
+原子发布处理构建。`NexusPlayer` 从自身安装根读取只读 Manifest 和 Data，
+按 UUID 加载单个启动 Scene；Renderer、Input、C#、Physics 和 Runtime UI
+使用 Player Session，不初始化 EditorLayer、ImGui 编辑器 Dock 或 Scene Undo。
+便携 ZIP 及其解压目录可通过 `VerifyPlayerPackage` 校验 Manifest 文件大小、
+SHA-256、包内路径与禁带文件。运行日志写入用户数据目录。
+
+本轮完整 Debug/Release CTest 各 159 项、Debug/Release Editor 与 Player 构建及带 Camera/Cube/UI
+的真实 Player 窗口检查，分别验证了自动契约和一条实际渲染/关闭路径；
+**不能由此推断所有资产组合、交互、GPU 驱动或异机发布均已验收**。
+特别是项目级 Build/Build & Run 按钮、Hub 新建项目、复杂工业 Model、
+方向光阴影视觉效果和脚本驱动 UI 仍需真实项目逐项手测。
+本机 Editor 直接打开中文空格路径测试项目时还发现并修复了关闭顺序问题：
+项目级 C# 编译服务销毁后，ProjectPanel 必须使用事先缓存的任务视图，
+不能再通过悬空服务指针查询。修复后 Play/Pause/Step/Stop 和窗口关闭冒烟通过。
+Windows x64 单启动 Scene 是当前 MVP；Linux/麒麟、运行时 Scene 切换、
+安装向导、增量补丁、加密和在线发布尚未实现。完整证据和操作清单见
+[打包与最终验收](packaging.md)。
+
+## 2026-10-07 Player 独立 Vulkan 场景输出
+
+`NexusPlayer` 的 Scene 模式现在从包内 `PlayerManifest`/UUID 索引建立只读
+`PlayerSceneSession`，再把其 Scene 绑定到 `VulkanRenderer::init_player`。后者复用
+Editor 已有的 Artifact 流送、模型批处理、Chunk/LOD/Meshlet、Hi-Z、方向光阴影和
+Runtime UI 绘制路径；最终 Game Render Target 通过 Player 专属全屏呈现管线输出到
+Swapchain，不经过 EditorLayer 或 ImGui。Runtime Tick 仅由 Player 主循环调用一次，
+Renderer 不重复更新 Scene。Player 使用 Game Camera；没有有效 Camera 时沿用现有
+安全视图回退。
+
+窗口最小化/零尺寸时不提交 Vulkan 帧；恢复和 Resize 通过现有 Swapchain 重建路径。
+重建和关闭先等待 GPU 使用结束，再退休呈现 Descriptor、Render Target、UI Buffer、
+Font Atlas 与 Texture；普通 Texture/Model 上传沿用帧内上传与缓存生命周期。
+Scene UI 点击通过 InputRouter 的 Player 输入快照、Layout/Hit Test、Pointer/Keyboard
+事件系统处理，不读取 ImGui 全局输入。Scene 模式包必须携带渲染 SPIR-V 与
+`Data/Fonts/Inter-Regular.otf`；缺失时启动给出明确错误，旧格式 Model Artifact
+给出 Reimport 诊断，不伪装为已绘制。隐藏窗口的现行格式工业 Model Artifact
+检查记录了模型 Draw，且修复了初次 Hi-Z Descriptor 布局和 Scene RenderProxy
+清理时的 GPU Mesh 引用残留。包内 UI Texture Artifact 也经过真实 GPU 上传；
+失败纹理保持安全占位并等待失效/Reimport，而不逐帧重试。实际画面、鼠标点击、窗口重建及正式发布包仍需
+用户桌面验收；自动/隐藏窗口 GPU 检查不替代这些验证。
+
+## 2026-10-07 Player 输入宿主与固定 Runtime Tick
+
+Player GLFW 窗口通过 InputSystem 驱动唯一输入帧，项目 Action、C# Behavior 和
+Physics 使用独立 Session 身份。Player-only 路由不依赖 Editor/ImGui；暂停、单步、
+固定步 Mutation 安全点和退出清理不调用 Editor Undo 或 Stop Snapshot 恢复。
+具体顺序及未接通的图形边界见 [Player Runtime 输入](player-runtime-input.md)。
+
+## 2026-10-07 Player Startup Scene 生命周期
+
+Player 新增只读包索引、UUID Startup Scene 加载和 PlayerSceneSession，持有 Input、
+Physics、Behavior、可选包内 C# Host 与 UI Session/Layout；不建立 Editor 项目。
+日志写入 LocalAppData，失败回滚/重复关闭不保存包内 Scene。
+此节记录当时的清屏阶段；模型 GPU 和 Scene/UI 提交的当前状态见本文顶部。
+格式、顺序、验证和当前限制见 [Player Scene lifecycle](player-scene-lifecycle.md)。
+
+## 2026-10-06 独立 Player 清屏入口
+
+新增 Windows x64 `NexusPlayer` 目标、PlayerMain、PlayerRuntimeContext 和参数解析。
+默认只从 exe 同目录解析包；显式 `--build-output` 仅作为开发内容覆盖。
+复用底层 GLFW/Vulkan Context/Swapchain，不启动任何 Editor 面板或 ImGui。
+此节记录最初的 `ClearOnly` 引导阶段；当前 Scene 模式见本文顶部。
+构建、包布局、缺失依赖及手动验证边界见 [Player bootstrap](player-bootstrap.md)。
+
+## 2026-10-06 Player / Editor 公共运行时边界
+
+公共身份、资源路径、已发布脚本程序集查询和初始化/释放顺序已提取到
+`src/runtime/`；Runtime Scene Mutation 应用实现不再位于 EditorLayer。
+AssetManager 提供不扫描、不 Import、不修复/保存 Registry 的冷启动快照入口；
+InputRouter 提供无 ImGui 的 Player 路由。Editor 保留原启动与 Play/Stop 行为。
+此节记录当时的 Editor 宿主依赖；Scene 模式现由独立 Player 初始化同一 Renderer。
+具体调用链、初始化顺序、已拆除与待拆分部分见
+[Player 运行时边界](player-runtime-boundary.md)。
+
 ## 2026-10-06 Runtime UI MVP 现状与边界
 
 Runtime UI 复用 Scene 的 `GameObjectId`、层级、组件快照与命令体系；
@@ -414,7 +571,7 @@ SceneRenderData
 
 **部分实现**
 
-- Play/Pause/Step/Stop、内置 Runtime Behavior 与 C# Script MVP 已形成同一 `RuntimeBehaviorWorld` 生命周期闭环；当时尚未实现物理，独立 Runtime Player 至今未实现。
+- Play/Pause/Step/Stop、内置 Runtime Behavior 与 C# Script MVP 已形成同一 `RuntimeBehaviorWorld` 生命周期闭环。此处原为物理和 Player 接入前的阶段记录；当前已具备 Physics MVP 与 Windows x64 单启动 Scene Player，验收边界见本文顶部。
 - 通用 Add/Remove Component、Prefab MVP 与 ScriptComponent Inspector 已接入；多选组件编辑仍未形成。
 - Project Asset 文件删除（包括 `.meta` 与 Artifact）不属于 Scene Undo/Redo；当前删除历史只覆盖 Scene GameObject。
 - 场景资源管理仍以默认场景和打开/保存操作为主，不是完整的多场景工作流。
@@ -438,7 +595,7 @@ SceneRenderData
 
 **已实现**
 
-- `Library/ArtifactRegistry.nregistry` 持久化 Artifact 身份和来源关系。
+- `Library/ArtifactRegistry.registry` 持久化 Artifact 身份和来源关系。
 - 保存 Artifact UUID、类型、相对路径、Source UUID、Source Path、依赖和格式版本。
 - 建立依赖与反向依赖索引。
 - 支持 Valid、SourceMissing、ArtifactMissing、Orphaned、ImportFailed 生命周期状态。
@@ -957,7 +1114,7 @@ Runtime 数据。
 
 Prefab Asset 使用稳定 `AssetUuid`，Prefab 文档内部节点使用稳定
 `PrefabNodeId`；Scene 实例继续使用 `GameObjectId`，二者通过实例节点映射关联，
-不按名称或兄弟顺序猜测身份。`.nprefab` 保存 Name、Active、Local Transform、
+不按名称或兄弟顺序猜测身份。`.prefab` 保存 Name、Active、Local Transform、
 可序列化组件及 Model/Mesh/Material UUID，不保存 Asset、Component、ModelInstance、
 GPU 对象、Vulkan Handle、Job 或 Upload Ticket。
 
@@ -967,7 +1124,7 @@ Project 拖入通过单条实例化命令恢复完整子树，Redo 复用首次�
 所以 Missing Prefab 时仍保留可恢复 Scene 数据，不伪造磁盘资产。
 
 Authoring 对象可通过 Hierarchy 对象行的“保存为 Prefab”，或把 Hierarchy
-`NEXUS_GAME_OBJECT` 拖到 Project 的有效 Assets 目录/当前网格空白区域创建 `.nprefab`。
+`NEXUS_GAME_OBJECT` 拖到 Project 的有效 Assets 目录/当前网格空白区域创建 `.prefab`。
 两个入口共享 `PrefabCreationService`：完整捕获子树、写临时文件、重新加载验证、原子发布，
 随后通过 `ProjectAssetEventQueue` 增量提交 AssetRegistry 和 ProjectDirectoryCache；不执行
 全量资产扫描。发布和 Registry 提交成功后，源对象使用构建阶段产生的
@@ -976,10 +1133,10 @@ Authoring 对象可通过 Hierarchy 对象行的“保存为 Prefab”，或把 
 Mutation，并推进 Scene Revision。文件发布后若 Registry 或关联失败，文件保留用于 Refresh
 修复，源对象保持普通对象，禁止留下半关联身份。
 
-Project 中的 `.nprefab` 拖回 Scene/Hierarchy 仍走 `InstantiatePrefabCommand`：每个实例生成
+Project 中的 `.prefab` 拖回 Scene/Hierarchy 仍走 `InstantiatePrefabCommand`：每个实例生成
 独立 GameObjectId，单次创建形成一条 Scene Undo/Redo，Redo 复用首次 ID。Prefab 创建会
 规范化 Windows 文件名并生成唯一文件名；同一个对象进行两次独立拖放会有意创建两个
-Prefab Asset（例如 `Cube.nprefab`、`Cube (1).nprefab`），而一次 Drop Delivery 只提交一次。
+Prefab Asset（例如 `Cube.prefab`、`Cube (1).prefab`），而一次 Drop Delivery 只提交一次。
 
 Prefab 更新使用源基线、当前实例值和新 Prefab 的三方同步。Name、Active、Camera、
 DirectionalLight、Behavior 标量属性及 ModelRef、MeshRef、MaterialRef 按
@@ -1057,7 +1214,7 @@ contract-regression seam; the integrated C# path deliberately promises only
 conservative Stop-boundary reload, not in-Play seamless hot reload.
 `ScriptComponent` persists only Script Asset UUID, stable Script Type ID,
 Enabled and typed serialized properties. Component/Authoring snapshots,
-subtree cloning and `.nscene` save/load include those values; runtime handles,
+subtree cloning and `.scene` save/load include those values; runtime handles,
 diagnostics and module state are excluded. Load results map to Ready, Missing,
 Failed or Expired by request generation, and Inspector can report that state.
 
@@ -1090,7 +1247,7 @@ Play 使用新的程序集代际。运行中的 Scene、托管实例和旧代际
 
 Scene 的 Script 数据严格限定为 Script Asset UUID、Script TypeId、Enabled 和类型化序列化
 属性。`ScriptComponent` 的 Runtime State/Diagnostic 仅是瞬态编辑器反馈；Managed Object、
-`GCHandle`、`AssemblyLoadContext`、模块代际和 Runtime Handle 都不得写入 `.nscene`、Prefab、
+`GCHandle`、`AssemblyLoadContext`、模块代际和 Runtime Handle 都不得写入 `.scene`、Prefab、
 Component Snapshot 或 Undo/Redo。现有 generation-qualified `ScriptInstanceHandle` 只用于
 运行期适配与过期结果隔离。
 
@@ -1366,7 +1523,7 @@ Asset generation. `RuntimeBehaviorWorld` and all C# behaviors share that snapsho
 the Native/Managed boundary exposes only a callback-scoped POD array, never Scene,
 GameObject, Component, managed-object or platform-window pointers.
 
-`.ninput` reads run asynchronously and publish only after Project/asset/request
+`.input` reads run asynchronously and publish only after Project/asset/request
 generation validation. Move/rename resolves through Asset UUID. Delete selects an
 empty runtime asset and reports once. Project close invalidates outstanding results
 before ProjectContext release. Stop, Scene/Project changes and focus loss invalidate
@@ -1380,7 +1537,7 @@ Action-evaluation/snapshot path reuses compiled bindings and preallocated snapsh
 storage; the 1000-Action regression verifies stable capacity and resolution state.
 
 Implemented: Keyboard/Mouse, Button/Axis1D/Axis2D, Action Maps, Actions, Bindings,
-1D/2D composites, Press interaction, Game View routing, `.ninput` editor and C#
+1D/2D composites, Press interaction, Game View routing, `.input` editor and C#
 queries. Not implemented: Gamepad, Touch/XR, local-player device pairing, runtime
 rebind UI, Tap/Hold/MultiTap, recording/replay, vibration or a complete Unity
 PlayerInput equivalent. See `csharp-input-api.md` for script-facing behavior.

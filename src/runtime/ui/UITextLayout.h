@@ -26,6 +26,8 @@ struct UiTextGlyphDraw {
     std::int32_t canvas_sort_order = 0;
     std::uint64_t paint_order = 0;
     std::int32_t control_order = 1;
+    UiTransform2D transform{};
+    std::vector<UiVec2> clip_polygon;
 };
 
 // One codepoint at a time; explicit newlines and simple advance-based wrapping.

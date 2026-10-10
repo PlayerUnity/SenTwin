@@ -17,7 +17,7 @@ int main() {
     bool ok = true;
     nexus::core::EditorRuntimeContext context;
     context.font_root = NEXUS_TEST_FONT_ROOT;
-    const auto paths = development_font_sources(context);
+    const auto paths = runtime_font_sources(context.runtime_resources());
     auto primary = RuntimeFontFace::load(paths.primary);
     std::shared_ptr<RuntimeFontFace> fallback;
     if (std::filesystem::is_regular_file(paths.cjk_fallback))
@@ -38,6 +38,14 @@ int main() {
     auto glyphs = build_ui_text_glyphs({&entry, 1}, {&visual, 1}, atlas);
     ok &= check(glyphs.size() >= 12 && glyphs.front().glyph.rendered_codepoint == U'H',
         "English/digit/punctuation glyph layout failed");
+    for (float angle:{90.f,37.f}) {
+        auto rotated=entry;rotated.transform=ui_rotation(angle,{75,40});
+        const auto corners=ui_corners(rotated.screen_rect,rotated.transform);
+        rotated.clip_polygon.assign(corners.begin(),corners.end());rotated.clip_rect=ui_polygon_bounds(corners);
+        const auto draws=build_ui_text_glyphs({&rotated,1},{&visual,1},atlas);
+        ok &= check(!draws.empty() && draws.front().transform==rotated.transform &&
+            draws.front().clip_polygon==rotated.clip_polygon,"Text lost shared rotated geometry");
+    }
     visual.data.utf8_text = "A\nB";
     glyphs = build_ui_text_glyphs({&entry, 1}, {&visual, 1}, atlas);
     ok &= check(glyphs.size() == 2 && glyphs[1].screen_rect.min.y >

@@ -40,9 +40,9 @@ rejected with `StaleInputSnapshotException`.
 - ImGui text entry blocks conflicting Runtime keyboard input.
 - Pause does not advance Action state. Step consumes one deterministic snapshot;
   the same pressed edge is not replayed by multiple fixed updates.
-- Stop, focus loss, Scene/Project changes and `.ninput` reloads advance the input
+- Stop, focus loss, Scene/Project changes and `.input` reloads advance the input
   generation. Old snapshots cannot enter the next Runtime session.
-- Deleting the active `.ninput` switches Runtime to empty input and reports one
+- Deleting the active `.input` switches Runtime to empty input and reports one
   warning. Moving or renaming the asset retains identity through its Asset UUID.
 
 `Input.GameViewFocused` and `Input.MoveAxis` remain temporary compatibility APIs
@@ -51,7 +51,7 @@ and are deprecated. New scripts should use Input Actions.
 ## Current feature boundary
 
 Implemented: Keyboard, Mouse, Button, Axis1D, Axis2D, Action Maps, Actions,
-Bindings, 1D/2D composites, Press interaction, `.ninput` assets/editor, Game View
+Bindings, 1D/2D composites, Press interaction, `.input` assets/editor, Game View
 routing, stable UUID references and the C# queries above.
 
 Not implemented: Gamepad, Touch, XR, local multiplayer device pairing, runtime

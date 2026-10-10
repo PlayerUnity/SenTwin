@@ -37,12 +37,15 @@ bool read_sidecar_source_entry(const std::filesystem::path& path,
         if (error) *error = "Source extension does not match its Asset type.";
         return false;
     }
-    const std::filesystem::path meta = path.string() + ".meta";
+    auto meta = path;
+    meta += ".meta";
     try {
+        if (!std::filesystem::is_regular_file(path))
+            throw std::runtime_error("Source asset is not a regular file.");
         if (!std::filesystem::exists(meta)) {
             const auto uuid = generate_asset_uuid();
-            const std::filesystem::path temporary =
-                meta.string() + "." + uuid + ".tmp";
+            auto temporary = meta;
+            temporary += "." + uuid + ".tmp";
             {
                 std::ofstream output(temporary, std::ios::binary);
                 output << nlohmann::json{{"version", 1},
@@ -106,6 +109,13 @@ bool read_font_source_entry(const std::filesystem::path& path,
         "Font", entry, error);
 }
 
+bool read_scene_source_entry(const std::filesystem::path& path,
+    const std::filesystem::path& root, AssetRegistryEntry& entry,
+    std::string* error) {
+    return read_sidecar_source_entry(path, root, AssetType::Scene,
+        "Scene", entry, error);
+}
+
 AssetRegistryScanResult scan_asset_registry(
     const std::filesystem::path& asset_root,
     std::string_view expected_project_uuid) {
@@ -143,8 +153,10 @@ AssetRegistryScanResult scan_asset_registry(
             ++result.visited_file_count;
             const auto type=asset_type_from_extension(entry.path().extension().string());
             if (entry.path().extension() == MaterialAssetSerializer::kFileExtension ||
+                entry.path().extension() == ".nmat" || entry.path().extension() == ".nmaterial" ||
                 type == AssetType::Prefab ||
                 type == AssetType::InputAction ||
+                type == AssetType::Scene ||
                 type == AssetType::CSharpScript ||
                 type == AssetType::Font ||
                 (type==AssetType::Texture && entry.path().extension()!=".texture" && entry.path().extension()!=".ntexture")) {
@@ -174,6 +186,21 @@ AssetRegistryScanResult scan_asset_registry(
     result.candidate_asset_count = candidates.size();
 
     for (const std::filesystem::path& path : candidates) {
+        if (asset_type_from_extension(path.extension().string()) == AssetType::Scene) {
+            AssetRegistryEntry scene;
+            std::string issue;
+            const bool read = read_scene_source_entry(path, asset_root, scene, &issue);
+            const auto registration = read
+                ? result.registry.register_asset(std::move(scene), &issue)
+                : AssetRegistrationResult::InvalidEntry;
+            if (!read || registration != AssetRegistrationResult::Added)
+                result.issues.push_back({path,
+                    registration == AssetRegistrationResult::DuplicateUuid
+                        ? "AssetRegistry.DuplicateUuid" : "AssetRegistry.InvalidSceneSource",
+                    issue});
+            else ++result.registered_asset_count;
+            continue;
+        }
         if (asset_type_from_extension(path.extension().string()) == AssetType::Font) {
             AssetRegistryEntry font;
             std::string issue;
@@ -212,7 +239,7 @@ AssetRegistryScanResult scan_asset_registry(
             else ++result.registered_asset_count;
             continue;
         }
-        if (path.extension() == ".nprefab") {
+        if (path.extension() == ".prefab" || path.extension() == ".nprefab") {
             std::string uuid;
             std::string issue;
             if (!read_prefab_asset_identity(path, uuid, &issue)) {
@@ -235,7 +262,7 @@ AssetRegistryScanResult scan_asset_registry(
             else ++result.registered_asset_count;
             continue;
         }
-        if (path.extension() == ".ninput") {
+        if (path.extension() == ".input" || path.extension() == ".ninput") {
             std::string uuid;
             std::string issue;
             if (!read_input_action_asset_identity(

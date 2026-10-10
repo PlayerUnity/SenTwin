@@ -19,7 +19,7 @@ UiScope authoring(const char* project = "project-A", const char* scene = "scene-
     UiScope result;
     result.project_uuid = project;
     result.scene_identity.value = scene;
-    result.authoring_generation = nexus::editor::AuthoringScopeGeneration(generation);
+    result.authoring_generation = nexus::runtime::AuthoringScopeGeneration(generation);
     return result;
 }
 }
@@ -71,8 +71,8 @@ int main() {
         session.accepts(edit), "Authoring UI lifecycle failed");
     const auto authoring_generation = edit.authoring_generation;
     auto play = edit;
-    play.play_session_generation = nexus::editor::PlaySessionGeneration(10);
-    play.runtime_epoch = nexus::editor::RuntimeEpoch(20);
+    play.play_session_generation = nexus::runtime::PlaySessionGeneration(10);
+    play.runtime_epoch = nexus::runtime::RuntimeEpoch(20);
     auto wrong = play;
     wrong.project_uuid = "project-B";
     passed &= require(session.begin_play(wrong).code == UiSessionResultCode::InvalidScope &&

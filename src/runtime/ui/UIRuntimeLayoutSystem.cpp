@@ -43,6 +43,7 @@ std::uint64_t source_fingerprint(const UiLayoutNodeSnapshot& node) {
         hash = mix_vec(hash, value.anchored_position);
         hash = mix_vec(hash, value.size_delta);
         hash = mix_vec(hash, value.minimum_size);
+        hash = mix(hash, std::bit_cast<std::uint32_t>(value.rotation_degrees));
     }
     return hash;
 }
@@ -217,6 +218,8 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
         UiCalculatedRect parent_clip;
         float scale;
         std::uint64_t parent_generation;
+        UiTransform2D transform{};
+        std::vector<UiVec2> clip_polygon;
     };
     std::vector<Pending> pending;
     for (const auto canvas_index : canvases) {
@@ -230,6 +233,8 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
         }
         pending.push_back({canvas_index, canvas_result.logical_rect,
             viewport, canvas_result.canvas_scale, 0});
+        const auto viewport_corners=ui_corners(viewport);
+        pending.back().clip_polygon.assign(viewport_corners.begin(),viewport_corners.end());
         while (!pending.empty()) {
             const Pending current = pending.back();
             pending.pop_back();
@@ -240,6 +245,8 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
             UiCalculatedRect logical = current.parent_logical;
             UiCalculatedRect clip = current.parent_clip;
             std::uint64_t dependency_generation = current.parent_generation;
+            auto transform=current.transform;
+            auto clip_polygon=current.clip_polygon;
             if (node.rect || current.index == canvas_index) {
                 const auto fingerprint = source_fingerprint(node);
                 auto found = cache_.find(node.id);
@@ -258,7 +265,11 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
                         logical = calculated.logical_rect;
                     }
                     const auto screen = to_screen(logical, current.scale);
-                    clip = intersect(current.parent_clip, screen);
+                    if (node.rect) transform=ui_compose(current.transform,ui_rotation(node.rect->rotation_degrees,
+                        {screen.min.x+screen.size.x*node.rect->pivot.x,screen.min.y+screen.size.y*node.rect->pivot.y}));
+                    const auto corners=ui_corners(screen,transform);
+                    clip_polygon=ui_clip_polygon(corners,current.clip_polygon);
+                    clip = ui_polygon_bounds(clip_polygon);
                     if (!finite_rect(screen) || !finite_rect(clip)) {
                         ++result.statistics.invalid_subtrees;
                         continue;
@@ -268,6 +279,8 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
                     cached.parent_layout_generation = current.parent_generation;
                     cached.entry = {node.id, canvas_node.id, screen, clip,
                         canvas_node.canvas->sort_order, 0, ++node_generation_};
+                    cached.entry.transform=transform;
+                    cached.entry.clip_polygon=clip_polygon;
                     found = cache_.insert_or_assign(node.id, std::move(cached)).first;
                     ++result.statistics.recalculated_nodes;
                 } else {
@@ -277,6 +290,8 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
                                {screen.size.x / current.scale,
                                 screen.size.y / current.scale}};
                     clip = found->second.entry.clip_rect;
+                    transform=found->second.entry.transform;
+                    clip_polygon=found->second.entry.clip_polygon;
                     ++result.statistics.reused_nodes;
                 }
                 dependency_generation = found->second.entry.layout_generation;
@@ -287,7 +302,7 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
             const auto& descendants = children[current.index];
             for (auto it = descendants.rbegin(); it != descendants.rend(); ++it)
                 pending.push_back({*it, logical, clip, current.scale,
-                    dependency_generation});
+                    dependency_generation,transform,clip_polygon});
         }
     }
     // Do not retain a previous visible layout for disabled, detached, or

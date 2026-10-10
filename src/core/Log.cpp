@@ -114,7 +114,7 @@ std::filesystem::path Log::trace_log_path_;
 
 void Log::init(
     const std::filesystem::path& logs_root,
-    std::string_view application_name) {
+    std::string_view application_name, bool editor_messages) {
     if (logs_root.empty() || !logs_root.is_absolute())
         throw std::invalid_argument(
             "Log root must be an absolute runtime context path");
@@ -123,18 +123,21 @@ void Log::init(
         (std::string(application_name) + "-" + timestamp_for_filename() +
          ".log")).lexically_normal();
     auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-    auto editor_sink = std::make_shared<EditorLogSink>();
     auto file_sink = std::make_shared<Utf8PathFileSink>(trace_log_path_);
     console_sink->set_level(spdlog::level::info);
-    editor_sink->set_level(spdlog::level::info);
     file_sink->set_level(spdlog::level::trace);
-    core_logger_ = std::make_shared<spdlog::logger>(
-        "Nexus", spdlog::sinks_init_list{console_sink, editor_sink, file_sink});
+    std::vector<spdlog::sink_ptr> sinks{console_sink, file_sink};
+    if (editor_messages) {
+        auto editor_sink = std::make_shared<EditorLogSink>();
+        editor_sink->set_level(spdlog::level::info);
+        sinks.insert(sinks.begin() + 1, std::move(editor_sink));
+    }
+    core_logger_ = std::make_shared<spdlog::logger>("Nexus", sinks.begin(), sinks.end());
     spdlog::register_logger(core_logger_);
     core_logger_->set_pattern("[%H:%M:%S.%e] [%^%l%$] %v");
     core_logger_->set_level(spdlog::level::trace);
     core_logger_->flush_on(spdlog::level::warn);
-    core_logger_->info("Full trace log file: {}", trace_log_path_.string());
+    core_logger_->info("Full trace log file: {}", nexus::core::path_to_utf8(trace_log_path_));
 }
 
 void Log::shutdown() { core_logger_.reset(); spdlog::shutdown(); }

@@ -1,6 +1,7 @@
 #include "../../src/rhi/vulkan/ViewRenderPolicy.h"
 #include "../../src/rhi/vulkan/ResizeDebounce.h"
 #include "../../src/rhi/vulkan/DescriptorSetRetirementQueue.h"
+#include "../../src/editor/ViewportImageLayout.h"
 
 #include <iostream>
 
@@ -16,6 +17,32 @@ bool require(bool condition, const char* message) {
 int main() {
 using namespace nexus::rhi::vulkan;
     bool passed = true;
+    ResizeDebounce interactive(0);
+    DebouncedExtent applied{800, 600};
+    for (uint64_t frame = 0; frame < 120; ++frame) {
+        const DebouncedExtent requested{static_cast<uint32_t>(801 + frame), 600};
+        const auto ready = interactive.update(requested, applied, frame * 16);
+        passed &= require(ready && *ready == requested && !interactive.pending(),
+            "Interactive resize deferred a continuously changing extent");
+        if (ready) applied = *ready;
+    }
+    passed &= require(!interactive.update(applied, applied, 2000) &&
+        !interactive.update({0, 0}, applied, 2016) &&
+        !interactive.update({1, 1}, applied, 2032),
+        "Interactive resize rebuilt an unchanged/hidden/zero-size view");
+    const auto restored = interactive.update({640, 480}, applied, 2048);
+    passed &= require(restored && restored->width == 640,
+        "Restored viewport did not resize immediately");
+    const auto wide = nexus::editor::fit_viewport_image(1000, 600, 800, 600);
+    const auto tall = nexus::editor::fit_viewport_image(800, 800, 800, 600);
+    const auto matching = nexus::editor::fit_viewport_image(800, 600, 800, 600);
+    passed &= require(wide.width == 800 && wide.height == 600 && wide.offset_x == 100 &&
+        tall.width == 800 && tall.height == 600 && tall.offset_y == 100 &&
+        matching.offset_x == 0 && matching.offset_y == 0,
+        "Viewport presentation stretched the old projection or shifted matching input bounds");
+    passed &= require(nexus::editor::fit_viewport_image(0, 600, 800, 600).width == 0 &&
+        nexus::editor::fit_viewport_image(800, 600, 0, 0).width == 800,
+        "Invalid viewport/texture extent was not handled safely");
     passed &= require(
         classify_view_render_mode(true, false) ==
             ViewRenderMode::SceneOnly,

@@ -215,7 +215,7 @@ This host reports two stale Steam implicit-layer JSON paths as loader/environmen
 errors, separately from Vulkan resource/synchronization validation errors.
 
 **Manual acceptance remains required:** open a project with registered Texture
-assets (`.texture`/`.ntexture`), expose those rows in Project, wait for the real
+assets (`.texture`), expose those rows in Project, wait for the real
 image, scroll away/back, then test replacement/reimport and project close/reopen.
 Source PNG/JPEG registration is supplied by the routing correction above. Inspector
 uses the same controlled resolver. Material now uploads CPU spheres through that
@@ -241,7 +241,7 @@ unsupported by this CPU adapter; no artifact format change is introduced.
 
 When an explicitly registered source is available, artifact failure falls back
 to the existing stb decoder (PNG/JPEG/TGA/BMP/HDR capability). This does not add
-an Artifact import pipeline. An `.ntexture`/`.texture` registry path
+an Artifact import pipeline. A `.texture` registry path
 is treated as an artifact, never fed to the source image decoder. If no source
 is registered, failure remains explicit rather than guessing an old disk path.
 Source fallback may decode the full image: it has a 64 MiB encoded-file budget
@@ -447,7 +447,7 @@ Prefer an appropriate existing mip or generate a bounded thumbnail on a worker. 
 
 ### Material
 
-Capture material factors and texture UUID bindings. Dependency UUID/content changes invalidate the material preview. Render a preview-only sphere with a fixed camera, neutral environment, and deterministic light. Missing textures use the existing semantic fallback and return ReadyWithFallback rather than mutating the material. No `.nmat` or production pipeline format change is required.
+Capture material factors and texture UUID bindings. Dependency UUID/content changes invalidate the material preview. Render a preview-only sphere with a fixed camera, neutral environment, and deterministic light. Missing textures use the existing semantic fallback and return ReadyWithFallback rather than mutating the material. No `.mat` or production pipeline format change is required.
 
 ### Mesh and Model
 

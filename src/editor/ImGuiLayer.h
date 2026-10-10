@@ -58,6 +58,9 @@ public:
 
     ImVec2 scene_viewport_size() const;
     ImVec2 game_viewport_size() const;
+    void set_view_texture_sizes(ImVec2 scene_size, ImVec2 game_size) {
+        editor_layer_.set_view_texture_sizes(scene_size, game_size);
+    }
     bool scene_view_render_required() const;
     bool game_view_render_required() const;
     bool is_scene_viewport_hovered() const;
@@ -98,6 +101,8 @@ public:
         editor_layer_.set_asset_preview_gpu_consumer(std::move(consumer));
     }
     bool request_close() { return editor_layer_.request_close(); }
+    bool ui_diagnostics_enabled() const { return editor_layer_.ui_diagnostics_enabled(); }
+    void set_ui_diagnostics(nexus::runtime::ui::UiVisibilityDiagnostics value) { editor_layer_.set_ui_diagnostics(value); }
     nexus::editor::preview::AssetPreviewApplicationSession& asset_preview_session() { return editor_layer_.asset_preview_session(); }
     uint64_t register_preview_texture(VkSampler sampler, VkImageView view);
     void remove_preview_texture(uint64_t descriptor);

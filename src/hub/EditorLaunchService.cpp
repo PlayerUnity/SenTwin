@@ -74,7 +74,7 @@ EditorLaunchResult default_launch(const std::filesystem::path& executable,
     if (CreateProcessW(executable.c_str(), mutable_command.data(), nullptr,
             nullptr, FALSE, 0, nullptr, nullptr, &startup, &process) == FALSE) {
         return fail(EditorLaunchError::LaunchFailed, executable, arguments,
-            "Windows could not start NexusEditor",
+            "Windows could not start Editor",
             std::to_string(GetLastError()));
     }
     CloseHandle(process.hThread);
@@ -97,7 +97,7 @@ EditorLaunchResult default_launch(const std::filesystem::path& executable,
         &process, executable.c_str(), nullptr, nullptr, argv.data(), environ);
     if (code != 0)
         return fail(EditorLaunchError::LaunchFailed, executable, arguments,
-            "The operating system could not start NexusEditor",
+            "The operating system could not start Editor",
             std::to_string(code));
     EditorLaunchResult result;
     result.success = true;
@@ -139,15 +139,15 @@ bool default_focus(uint64_t process_id, std::string* error) {
         return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
     if (search.window == nullptr) {
-        if (error) *error = "No visible NexusEditor window was found";
+        if (error) *error = "No visible Editor window was found";
         return false;
     }
     if (IsIconic(search.window)) ShowWindow(search.window, SW_RESTORE);
     if (SetForegroundWindow(search.window) != FALSE) return true;
-    if (error) *error = "Windows did not allow NexusEditor to receive focus";
+    if (error) *error = "Windows did not allow Editor to receive focus";
     return false;
 #else
-    if (error) *error = "Focusing NexusEditor is not implemented on this platform";
+    if (error) *error = "Focusing Editor is not implemented on this platform";
     return false;
 #endif
 }
@@ -186,7 +186,7 @@ EditorLaunchResult EditorLaunchService::launch(
         !std::filesystem::is_regular_file(executable, filesystem_error)) {
         return fail(EditorLaunchError::InvalidEditorExecutable,
             executable, arguments,
-            "NexusEditor executable is missing or invalid",
+            "Editor executable is missing or invalid",
             filesystem_error.message());
     }
     refresh_process_states();
@@ -199,7 +199,7 @@ EditorLaunchResult EditorLaunchService::launch(
         if (existing != processes_.end()) {
             auto result = fail(EditorLaunchError::AlreadyRunning,
                 executable, arguments,
-                "This Project is already open in NexusEditor");
+                "This Project is already open in Editor");
             result.existing_process = *existing;
             return result;
         }
@@ -232,7 +232,7 @@ bool EditorLaunchService::focus_existing(
                 record.state == EditorProcessState::Running;
         });
     if (process == processes_.rend()) {
-        if (error) *error = "No running NexusEditor process was found for this Project";
+        if (error) *error = "No running Editor process was found for this Project";
         return false;
     }
     return focus_(process->process_id, error);

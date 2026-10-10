@@ -50,8 +50,42 @@ void AssetManager::init(const nexus::core::ProjectContext& project_context) {
 
 void AssetManager::begin_init(
     const nexus::core::ProjectContext& project_context) {
+    runtime_registry_read_only_ = false;
     project_context_ = project_context;
     default_material_asset();
+}
+
+bool AssetManager::install_runtime_registry_snapshot(
+    const nexus::core::ProjectContext& project_context,
+    nexus::assets::RuntimeAssetRegistrySnapshot snapshot,
+    std::string* error) {
+    auto fail = [&](const std::string& message) { if (error) *error = message; return false; };
+    std::string context_error;
+    if (!project_context.valid(&context_error) || snapshot.project_uuid != project_context.project_uuid)
+        return fail("Runtime Asset registry belongs to another/invalid Project. " + context_error);
+    if (!project_context_.project_root.empty())
+        return fail("Runtime Asset snapshot must be installed on a cold AssetManager.");
+    const auto valid_path = [](const std::filesystem::path& path) {
+        if (path.empty() || path.is_absolute() || path.has_root_name()) return false;
+        const auto normalized = path.lexically_normal();
+        return normalized != "." && *normalized.begin() != "..";
+    };
+    for (const auto* registry : {&snapshot.assets, &snapshot.artifacts})
+        for (const auto& entry : registry->entries())
+            if (!valid_path(entry.relative_path)) return fail("Runtime Asset path escapes its package root.");
+    for (const auto& [uuid, entry] : snapshot.dependencies.entries())
+        if (!valid_path(entry.relative_path)) return fail("Runtime Artifact dependency path escapes its package root.");
+    project_context_ = project_context;
+    asset_registry_ = std::move(snapshot.assets);
+    runtime_registry_read_only_ = true;
+    artifact_registry_ = std::move(snapshot.artifacts);
+    persistent_artifact_registry_ = std::move(snapshot.dependencies);
+    default_material_asset();
+    artifact_registry_generation_.fetch_add(1);
+    // Read only already-indexed source materials; no scan/import or registry
+    // write. Artifact payloads remain demand-loaded by existing CPU readers.
+    load_registered_material_assets(project_context_.assets_root);
+    return true;
 }
 
 void AssetManager::initialize_asset_registry() {
@@ -302,7 +336,8 @@ bool AssetManager::apply_project_asset_created_or_modified(
     const bool csharp_source =
         source_type == nexus::assets::AssetType::CSharpScript;
     const bool font_source = source_type == nexus::assets::AssetType::Font;
-    if (texture_source || csharp_source || font_source) {
+    const bool scene_source = source_type == nexus::assets::AssetType::Scene;
+    if (texture_source || csharp_source || font_source || scene_source) {
         nexus::assets::AssetRegistryEntry entry;
         const bool read = texture_source
             ? nexus::assets::read_texture_source_entry(
@@ -310,8 +345,11 @@ bool AssetManager::apply_project_asset_created_or_modified(
             : csharp_source
                 ? nexus::assets::read_csharp_script_source_entry(
                     path, project_context_.assets_root, entry, error)
-                : nexus::assets::read_font_source_entry(
-                    path, project_context_.assets_root, entry, error);
+                : scene_source
+                    ? nexus::assets::read_scene_source_entry(
+                        path, project_context_.assets_root, entry, error)
+                    : nexus::assets::read_font_source_entry(
+                        path, project_context_.assets_root, entry, error);
         if (!read) return false;
         nexus::assets::AssetRegistryChange change;
         change.current = entry;
@@ -329,7 +367,7 @@ bool AssetManager::apply_project_asset_created_or_modified(
            result!=nexus::assets::AssetRegistrationResult::Unchanged)return false;
         last_asset_registry_changes_={std::move(change)};return true;
     }
-    if (path.extension() == ".nprefab") {
+    if (path.extension() == ".prefab" || path.extension() == ".nprefab") {
         std::string uuid;
         if (!nexus::assets::read_prefab_asset_identity(path, uuid, error)) return false;
         nexus::assets::AssetRegistryEntry entry;
@@ -359,7 +397,7 @@ bool AssetManager::apply_project_asset_created_or_modified(
         last_asset_registry_changes_ = {std::move(change)};
         return true;
     }
-    if (path.extension() == ".ninput") {
+    if (path.extension() == ".input" || path.extension() == ".ninput") {
         std::string uuid;
         if (!nexus::assets::read_input_action_asset_identity(
                 path, project_context_.project_uuid, uuid, error))
@@ -400,7 +438,8 @@ bool AssetManager::apply_project_asset_created_or_modified(
         last_asset_registry_changes_ = {std::move(change)};
         return true;
     }
-    if (path.extension() != MaterialAssetSerializer::kFileExtension)
+    if (path.extension() != MaterialAssetSerializer::kFileExtension &&
+        path.extension() != ".nmat" && path.extension() != ".nmaterial")
         return true;
     MaterialAsset material;
     if (!MaterialAssetSerializer::load(path, material, error))
@@ -526,10 +565,13 @@ bool AssetManager::apply_project_asset_moved(
             (moved.type == nexus::assets::AssetType::Texture &&
              source.extension() != ".texture" && source.extension() != ".ntexture") ||
             moved.type == nexus::assets::AssetType::CSharpScript ||
-            moved.type == nexus::assets::AssetType::Font;
+            moved.type == nexus::assets::AssetType::Font ||
+            moved.type == nexus::assets::AssetType::Scene;
         if (sidecar_source) {
-            const std::filesystem::path before_meta=source.string()+".meta";
-            const std::filesystem::path after_meta=destination.string()+".meta";
+            auto before_meta = source;
+            before_meta += ".meta";
+            auto after_meta = destination;
+            after_meta += ".meta";
             std::error_code meta_error;
             if(std::filesystem::exists(before_meta) && !std::filesystem::exists(after_meta)) {
                 std::filesystem::rename(before_meta,after_meta,meta_error);
@@ -542,8 +584,11 @@ bool AssetManager::apply_project_asset_moved(
                 : moved.type == nexus::assets::AssetType::Font
                     ? nexus::assets::read_font_source_entry(
                         destination, project_context_.assets_root, identity, error)
-                    : nexus::assets::read_texture_source_entry(
-                        destination, project_context_.assets_root, identity, error);
+                    : moved.type == nexus::assets::AssetType::Scene
+                        ? nexus::assets::read_scene_source_entry(
+                            destination, project_context_.assets_root, identity, error)
+                        : nexus::assets::read_texture_source_entry(
+                            destination, project_context_.assets_root, identity, error);
             if(!read ||
                identity.handle.uuid!=moved.handle.uuid) {
                 if(error && error->empty())*error="Source Asset move would change its UUID.";return false;
@@ -802,6 +847,9 @@ nexus::assets::CpuAssetCache& AssetManager::cpu_asset_cache() {
 }
 
 void AssetManager::refresh_asset_registry(const std::filesystem::path& asset_root) {
+    // Scene loading/material fallback also call refresh. Published runtime
+    // indices must never fall through to Editor disk discovery or .meta writes.
+    if (runtime_registry_read_only_) return;
     nexus::assets::AssetRegistryScanResult scan =
         nexus::assets::scan_asset_registry(
             asset_root, project_context_.project_uuid);
@@ -840,6 +888,7 @@ void AssetManager::refresh_asset_registry(const std::filesystem::path& asset_roo
 
 void AssetManager::refresh_artifact_registry(
     const std::filesystem::path& artifact_root) {
+    if (runtime_registry_read_only_) return;
     nexus::assets::AssetRegistryScanResult scan =
         nexus::assets::scan_artifact_registry(artifact_root);
     for (const nexus::assets::AssetRegistryScanIssue& issue : scan.issues) {
@@ -863,7 +912,7 @@ void AssetManager::refresh_artifact_registry(
     artifact_registry_generation_.fetch_add(1);
     std::string persistent_error;
     const std::filesystem::path persistent_path =
-        artifact_root.parent_path() / "ArtifactRegistry.nregistry";
+        artifact_root.parent_path() / "ArtifactRegistry.registry";
     const bool persistent_loaded =
         persistent_artifact_registry_.load(
             persistent_path, &persistent_error);

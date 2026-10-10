@@ -82,13 +82,13 @@ std::vector<UiTextGlyphDraw> build_ui_text_glyphs(
                     glyph.handle.metrics.y0},
                     {static_cast<float>(glyph.handle.metrics.width),
                      static_cast<float>(glyph.handle.metrics.height)}};
-                const auto clip = data.clip
-                    ? intersect(entry.clip_rect, entry.screen_rect) : entry.clip_rect;
-                if (intersect(rect, clip).size.x <= 0 ||
-                    intersect(rect, clip).size.y <= 0) continue;
+                const auto clip = entry.clip_rect;
+                if (ui_clipped_quad(rect,entry.transform,entry.clip_polygon,clip).size()<3) continue;
                 output.push_back({entry.game_object_id, entry.canvas_id, rect, clip,
                     data.color, glyph.handle, entry.canvas_sort_order,
                     entry.paint_order, visual.control_order});
+                output.back().transform=entry.transform;
+                output.back().clip_polygon=entry.clip_polygon;
             }
         }
     }

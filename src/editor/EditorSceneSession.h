@@ -30,6 +30,9 @@ struct EditorSessionState {
     std::filesystem::path current_scene;
     std::vector<std::filesystem::path> recent_scenes;
     std::string panel_layout;
+    bool ui_editor_open = false;
+    struct CanvasPlacement { std::string object_id; float x = 0, y = 0; };
+    std::vector<CanvasPlacement> ui_canvas_positions;
     EditorSceneCameraSession scene_camera;
     std::string selected_game_object_uuid;
     std::filesystem::path project_directory;

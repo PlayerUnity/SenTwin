@@ -1,5 +1,49 @@
 # Nexus Engine 当前路线图
 
+## 2026-10-09 UI 旋转边界
+
+数据和运行时旋转、嵌套变换、裁剪、命中、保存加载及 Inspector 角度编辑
+已接入共享路径。旋转手柄与旋转坐标下的鼠标 Move/Resize 属于后续独立
+工具步骤，等待用户验收后再决定；不得添加仅编辑器可见的假旋转。
+不扩展 World Space Canvas、动画或复杂布局。详见 runtime-ui-rotation.md。
+
+后续资产类型遵循[资产命名规范](asset-naming.md)：不将 `Nexus` 或 `n` 前缀用作资产身份、扩展名或默认名称。
+
+## 2026-10-08 Player MVP 验收与后续
+
+Windows x64 的单启动 Scene Player、Build Settings 后台构建、私有运行依赖和
+便携 ZIP 已具备；完整 Debug/Release CTest 各 159/159 通过，Debug/Release Editor/Player
+目标构建及样包校验通过。真实 Player 窗口已显示测试 Cube 和 UI，但这不等于
+真实用户项目全链路通过。下一步按[打包与最终验收](packaging.md)中的清单，
+在已安装 Editor 的 Hub 项目里完成两 Scene/Startup、Build & Run/Cancel/重试、
+Prefab→Model→Material→Texture 依赖、C#/Input/Physics、阴影、UI 点击、
+ProjectA/B 隔离和 Editor Play/Stop 手测，再在另一台 Windows x64 电脑测试 ZIP。
+直接启动的中文空格路径测试项目已完成 Editor Play/Pause/Step/Stop/关闭冒烟，
+并修复项目关闭时 C# 编译服务的悬空指针；仍须在真实 Hub 项目复核。
+
+本阶段不把 Linux/麒麟、运行时 Scene 切换、安装向导、增量补丁、加密或在线发布
+算作已支持。后续开发应先解决手测发现的问题，不因单元测试通过扩大功能声明。
+
+## 2026-10-07 Build Settings 后台构建交互验收
+
+Build / Build & Run 已接入后台服务；下一步在 Editor 中逐项实测正常构建、取消、失败重试、切项目、C# 项目与真实输出运行。目录当前需手动输入绝对路径；不支持覆盖已有目录，系统目录选择器与正式安装包发布仍属后续工作。自动测试不代表真实按钮验收。
+
+## 2026-10-07 Player 场景绘制后的验收
+
+独立窗口的 Vulkan Scene/方向光阴影/Runtime UI 提交路径已接通，不再只有清屏。
+下一步先用真实发布包手动核对模型与材质纹理、Chunk/LOD/Meshlet/Hi-Z、UI 命中、
+窗口 Resize/最小化恢复及关闭时 Validation。现行格式工业 Model Artifact 已在
+隐藏窗口完成 GPU 上传、Draw 和安全关闭；包内 UI Texture Artifact 也已上传就绪。
+但隐藏窗口无法证明最终像素、材质外观、鼠标命中或交互式窗口重建正确。
+正式构建输出由 PlayerBuildService 生成，开发目录中的测试包不是发行包。
+
+## 2026-10-07 Player 运行时边界
+
+Startup Scene UUID 解析、只读包索引、运行时服务调度和失败/关闭清理已接通。
+此段是渲染接入前的阶段记录；当前模型/纹理 GPU 加载与 Scene/UI 帧提交状态
+见本文顶部。当前开发输出仍默认是 ClearOnly fixture，不自动复制开发项目。
+本阶段没有实现完整 Scene 切换 API，不继续扩展功能。
+
 ## 2026-10-06 Runtime UI MVP 验收余项
 
 Canvas、Rect、Image、Text、Button 的基础 Scene/Inspector/Game View/Play
@@ -269,7 +313,7 @@ MVP，不含嵌套、Variant、Apply、组件增删和结构覆盖；完整多�
 
 ## 已完成：Prefab MVP
 
-- `.nprefab` 使用稳定 AssetUuid 和 PrefabNodeId，支持原子保存、Registry 移动/改名识别、
+- `.prefab` 使用稳定 AssetUuid 和 PrefabNodeId，支持原子保存、Registry 移动/改名识别、
   损坏数据拒绝及 Missing 资源 UUID 保留。
 - Hierarchy 右键 Save As Prefab 与 Hierarchy GameObject 拖入 Project 目录/网格空白均已接入；
   两者共享创建、增量 Registry 提交和源对象原地关联流程。文件创建是 Project 磁盘操作，
@@ -375,7 +419,7 @@ infrastructure must not be presented as a production Asset Browser.
 ## Input Action status and next stage — 2026-09-30
 
 The Keyboard/Mouse Input Action MVP is complete: Button, Axis1D, Axis2D, stable
-Action Maps/Actions/Bindings, 1D/2D composites, `.ninput` asset/editor, Game View
+Action Maps/Actions/Bindings, 1D/2D composites, `.input` asset/editor, Game View
 routing and C# query APIs are connected. Runtime snapshots are generation-scoped
 and shared without exposing native ownership across the managed boundary.
 
@@ -383,6 +427,6 @@ Deferred deliberately: Gamepad, Touch/XR, local multiplayer device pairing,
 runtime rebinding UI, Tap/Hold/MultiTap, input recording/replay, vibration and full
 Unity PlayerInput parity.
 
-Recommended next stage: add an Input diagnostics panel showing the active `.ninput`,
+Recommended next stage: add an Input diagnostics panel showing the active `.input`,
 routing owner, current Action values and generations. This improves debugging of
 focus/binding problems without broadening the supported device or interaction set.

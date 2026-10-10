@@ -33,6 +33,18 @@ UiSolidRectVisual visual(const char* id, bool raycast = true,
 
 int main() {
     bool passed = true;
+    for (const float angle : {0.f,90.f,37.f}) {
+        UIDrawCommand rotated; rotated.game_object_id=GameObjectId::from_string("rotated");
+        rotated.screen_rect={{60,80},{80,40}}; rotated.transform=ui_rotation(angle,{100,100});
+        const auto corners=ui_corners(rotated.screen_rect,rotated.transform);
+        rotated.clip_polygon.assign(corners.begin(),corners.end()); rotated.clip_rect=ui_polygon_bounds(corners);
+        const std::array list{rotated};
+        passed &= check(UIHitTester::hit_test(list,{100,100},{200,200})==rotated.game_object_id,"Rotated center not hittable");
+        const auto inside=rotated.transform.apply({65,85});
+        passed &= check(UIHitTester::hit_test(list,inside,{200,200})==rotated.game_object_id,"Rotated interior not hittable");
+        const auto outside=rotated.transform.apply({55,85});
+        passed &= check(!UIHitTester::hit_test(list,outside,{200,200}).valid(),"Rotation AABB produced false hit");
+    }
     // The later canvas wins; within a canvas, the later paint/control order
     // wins. A future Button visual uses the same command and hit path.
     const std::vector<UiLayoutEntry> layout{

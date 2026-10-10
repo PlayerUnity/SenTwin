@@ -30,7 +30,7 @@ EditorProjectScriptServices::create(
         editor_context, project_context, project_generation,
         std::move(artifact_publisher));
 
-    const auto initialized = dotnet_host.initialize(editor_context);
+    const auto initialized = dotnet_host.initialize(editor_context.runtime_resources());
     if (!initialized.success()) {
         if (error) *error = std::string("Cannot initialize .NET Runtime [") +
             nexus::runtime::dotnet_host_error_name(initialized.error) +

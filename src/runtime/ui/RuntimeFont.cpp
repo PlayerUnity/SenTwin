@@ -1,5 +1,4 @@
 #include "runtime/ui/RuntimeFont.h"
-#include "core/EditorRuntimeContext.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include <stb_truetype.h>
@@ -12,13 +11,11 @@
 
 namespace nexus::runtime::ui {
 
-RuntimeFontSources development_font_sources(const core::EditorRuntimeContext& context) {
+RuntimeFontSources runtime_font_sources(const RuntimeResourcePaths& context) {
     RuntimeFontSources result{context.font_root / "Inter-Regular.otf", {}};
     const auto bundled_cjk = context.font_root / "NotoSansSC-Regular.otf";
     if (std::filesystem::is_regular_file(bundled_cjk)) result.cjk_fallback = bundled_cjk;
-#ifdef _WIN32
-    else result.cjk_fallback = "C:/Windows/Fonts/simhei.ttf";
-#endif
+    else result.cjk_fallback = context.development_cjk_fallback;
     return result;
 }
 

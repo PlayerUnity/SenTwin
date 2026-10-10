@@ -253,8 +253,8 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
 }
 
 bool RuntimeBehaviorWorld::current_session(
-    nexus::editor::PlaySessionGeneration play_session,
-    nexus::editor::RuntimeEpoch runtime_epoch) const noexcept {
+    nexus::runtime::PlaySessionGeneration play_session,
+    nexus::runtime::RuntimeEpoch runtime_epoch) const noexcept {
     return initialized_ && play_session == identity_.play_session_generation &&
         runtime_epoch == identity_.runtime_epoch;
 }
@@ -262,8 +262,8 @@ bool RuntimeBehaviorWorld::current_session(
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::begin_frame(
     Scene& scene,
     const RuntimeBehaviorRegistry& registry,
-    nexus::editor::PlaySessionGeneration play_session,
-    nexus::editor::RuntimeEpoch runtime_epoch) {
+    nexus::runtime::PlaySessionGeneration play_session,
+    nexus::runtime::RuntimeEpoch runtime_epoch) {
     if (!current_session(play_session, runtime_epoch)) {
         ++statistics_.rejected_expired_requests;
         return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
@@ -317,7 +317,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::capture_input_snapshot() {
             identity_.play_session_generation.value();
     if (captured.input_generation == 0) captured.input_generation = 1;
     // The managed bridge treats zero as malformed. A session with no selected
-    // .ninput asset still has a valid empty Action layout generation.
+    // An Input Action asset still has a valid empty Action layout generation.
     if (captured.action_asset_generation == 0)
         captured.action_asset_generation = 1;
     if (!captured.game_view_focused) captured.move_axis = {};
@@ -325,8 +325,8 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::capture_input_snapshot() {
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::fixed_update(
-    nexus::editor::PlaySessionGeneration play_session,
-    nexus::editor::RuntimeEpoch runtime_epoch,
+    nexus::runtime::PlaySessionGeneration play_session,
+    nexus::runtime::RuntimeEpoch runtime_epoch,
     float fixed_delta_time) {
     if (!current_session(play_session, runtime_epoch)) {
         ++statistics_.rejected_expired_requests;
@@ -337,8 +337,8 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::fixed_update(
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::update(
-    nexus::editor::PlaySessionGeneration play_session,
-    nexus::editor::RuntimeEpoch runtime_epoch,
+    nexus::runtime::PlaySessionGeneration play_session,
+    nexus::runtime::RuntimeEpoch runtime_epoch,
     float delta_time) {
     if (!current_session(play_session, runtime_epoch)) {
         ++statistics_.rejected_expired_requests;
@@ -352,8 +352,8 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::update(
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::late_update(
-    nexus::editor::PlaySessionGeneration play_session,
-    nexus::editor::RuntimeEpoch runtime_epoch,
+    nexus::runtime::PlaySessionGeneration play_session,
+    nexus::runtime::RuntimeEpoch runtime_epoch,
     float delta_time) {
     if (!current_session(play_session, runtime_epoch)) {
         ++statistics_.rejected_expired_requests;

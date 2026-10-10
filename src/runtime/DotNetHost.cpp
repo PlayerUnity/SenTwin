@@ -193,7 +193,7 @@ DotNetHost::DotNetHost() : impl_(std::make_unique<Impl>()) {}
 DotNetHost::~DotNetHost() = default;
 
 DotNetHostResult DotNetHost::initialize(
-    const nexus::core::EditorRuntimeContext& context,
+    const RuntimeResourcePaths& context,
     std::uint32_t requested_bridge_abi_version) {
     if (impl_->ready) {
         if (impl_->dotnet_root != context.dotnet_root ||
@@ -201,7 +201,7 @@ DotNetHostResult DotNetHost::initialize(
             impl_->assembly != context.script_host_assembly ||
             impl_->bridge.abi_version() != requested_bridge_abi_version) {
             return failed(DotNetHostError::VersionMismatch,
-                "CoreCLR is already initialized with a different Editor runtime or bridge ABI",
+                "CoreCLR is already initialized with a different host runtime or bridge ABI",
                 NexusManagedBridgeStatus_AbiVersionMismatch);
         }
         return {DotNetHostError::None, 0,
@@ -211,17 +211,17 @@ DotNetHostResult DotNetHost::initialize(
     if (!context.dotnet_root.is_absolute() ||
         !std::filesystem::is_directory(context.dotnet_root))
         return failed(DotNetHostError::RuntimeMissing,
-            "Editor-specified .NET Runtime root is missing: " +
+            "Host-specified .NET Runtime root is missing: " +
             nexus::core::path_to_utf8(context.dotnet_root));
     if (!std::filesystem::is_directory(
             context.dotnet_root / "shared" / "Microsoft.NETCore.App"))
         return failed(DotNetHostError::RuntimeMissing,
-            "Editor-specified CoreCLR shared framework is missing: " +
+            "Host-specified CoreCLR shared framework is missing: " +
             nexus::core::path_to_utf8(context.dotnet_root));
     if (!context.hostfxr_path.is_absolute() ||
         !std::filesystem::is_regular_file(context.hostfxr_path))
         return failed(DotNetHostError::HostFxrMissing,
-            "Editor-specified hostfxr is missing: " +
+            "Host-specified hostfxr is missing: " +
             nexus::core::path_to_utf8(context.hostfxr_path));
     if (!context.script_host_runtime_config.is_absolute() ||
         !std::filesystem::is_regular_file(context.script_host_runtime_config))
@@ -239,16 +239,16 @@ DotNetHostResult DotNetHost::initialize(
         context.dotnet_root, resolve_status);
     if (resolved_hostfxr.empty())
         return failed(DotNetHostError::HostFxrMissing,
-            "nethost could not resolve hostfxr from the Editor-specified Runtime" +
+            "nethost could not resolve hostfxr from the Host-specified Runtime" +
             status_suffix(resolve_status), resolve_status);
     if (!same_file(resolved_hostfxr, context.hostfxr_path))
         return failed(DotNetHostError::VersionMismatch,
-            "nethost resolved a hostfxr outside the Editor-selected hostfxr: " +
+            "nethost resolved a hostfxr outside the Host-selected hostfxr: " +
             nexus::core::path_to_utf8(resolved_hostfxr));
 
     if (!impl_->hostfxr_library.load(context.hostfxr_path))
         return failed(DotNetHostError::HostFxrMissing,
-            "Cannot load Editor-specified hostfxr: " +
+            "Cannot load Host-specified hostfxr: " +
             nexus::core::path_to_utf8(context.hostfxr_path));
 
     const auto initialize = impl_->hostfxr_library.symbol<
@@ -264,7 +264,7 @@ DotNetHostResult DotNetHost::initialize(
         impl_->close == nullptr) {
         impl_->reset_host_state();
         return failed(DotNetHostError::InternalError,
-            "Editor-specified hostfxr is missing required Hosting API exports");
+            "Host-specified hostfxr is missing required Hosting API exports");
     }
 
     std::string host_diagnostic;

@@ -197,7 +197,7 @@ int main() {
             0.3f, 7}},
         UIRectSnapshot{{true, {0.0f, 0.0f}, {1.0f, 1.0f},
             {0.5f, 0.5f}, {12.0f, 8.0f}, {-10.0f, -10.0f},
-            {25.0f, 20.0f}}},
+            {25.0f, 20.0f}, 37.0f}},
         UIImageSnapshot{{true, AssetHandle{"missing-ui-texture-uuid"},
             {0.2f, 0.3f, 0.4f, 0.8f}, 0.5f, false, true}},
         UIButtonSnapshot{}};
@@ -304,7 +304,7 @@ int main() {
         fs::u8path(u8"中文目录"), AssetHandle{"created-prefab-uuid"});
     PrefabData reloaded_created;
     passed &= require(created_prefab.success() &&
-        created_prefab.final_path.filename() == fs::u8path(u8"中文立方体.nprefab") &&
+        created_prefab.final_path.filename() == fs::u8path(u8"中文立方体.prefab") &&
         fs::exists(created_prefab.final_path) &&
         assets::PrefabAssetSerializer::load(created_prefab.final_path,
             reloaded_created, &error) &&
@@ -390,7 +390,7 @@ int main() {
         creation_project, builder_scene, builder_root.id(),
         fs::u8path(u8"中文目录"), AssetHandle{"created-prefab-uuid-2"});
     passed &= require(same_name.success() && same_name.final_path != created_prefab.final_path &&
-        same_name.final_path.filename() == fs::u8path(u8"中文立方体 (1).nprefab"),
+        same_name.final_path.filename() == fs::u8path(u8"中文立方体 (1).prefab"),
         "PrefabCreationService silently overwrote an existing file");
 
     ProjectAssetEventQueue failed_registration_events;
@@ -410,7 +410,7 @@ int main() {
         "Registry failure did not preserve the saved Prefab and provide repair guidance");
 
     const fs::path moved_created_prefab =
-        created_prefab.final_path.parent_path() / fs::u8path(u8"移动后的预制体.nprefab");
+        created_prefab.final_path.parent_path() / fs::u8path(u8"移动后的预制体.prefab");
     fs::rename(created_prefab.final_path, moved_created_prefab, ec);
     std::string move_error;
     creation_directory_cache.move(created_prefab.final_path, moved_created_prefab);
@@ -428,23 +428,23 @@ int main() {
         creation_project, builder_scene, builder_root.id(), {},
         AssetHandle{"sanitized-prefab-uuid"});
     passed &= require(sanitized_name.success() &&
-        sanitized_name.final_path.filename() == "CON_.nprefab",
+        sanitized_name.final_path.filename() == "CON_.prefab",
         "PrefabCreationService did not sanitize a Windows reserved filename");
     builder_root.set_name("中文立方体");
     const auto duplicate_uuid = assets::PrefabCreationService::create(
         creation_project, builder_scene, builder_root.id(),
-        fs::u8path(u8"中文目录/Other.nprefab"), AssetHandle{"created-prefab-uuid"});
+        fs::u8path(u8"中文目录/Other.prefab"), AssetHandle{"created-prefab-uuid"});
     passed &= require(duplicate_uuid.status == assets::PrefabCreationStatus::AssetUuidConflict,
         "PrefabCreationService allowed an existing Prefab UUID to be replaced");
     const auto escaped = assets::PrefabCreationService::create(
         creation_project, builder_scene, builder_root.id(),
-        creation_project_root / "outside.nprefab");
+        creation_project_root / "outside.prefab");
     passed &= require(escaped.status == assets::PrefabCreationStatus::OutsideAssetsRoot,
         "PrefabCreationService allowed a path outside AssetsRoot");
     const auto wrong_extension = assets::PrefabCreationService::create(
         creation_project, builder_scene, builder_root.id(), "wrong.scene");
     passed &= require(wrong_extension.status == assets::PrefabCreationStatus::InvalidExtension,
-        "PrefabCreationService accepted a non-.nprefab target");
+        "PrefabCreationService accepted a non-.prefab target");
 
     const fs::path readonly_dir = creation_project.assets_root / "ReadOnly";
     fs::create_directories(readonly_dir, ec);
@@ -452,7 +452,7 @@ int main() {
         fs::perm_options::replace, ec);
     const auto readonly_result = assets::PrefabCreationService::create(
         creation_project, builder_scene, builder_root.id(),
-        readonly_dir / "ReadOnly.nprefab");
+        readonly_dir / "ReadOnly.prefab");
     passed &= require(readonly_result.status == assets::PrefabCreationStatus::DirectoryNotWritable,
         "PrefabCreationService did not reject a read-only target directory");
     fs::permissions(readonly_dir, fs::perms::owner_all,
@@ -462,7 +462,7 @@ int main() {
     { std::ofstream blocked(blocked_parent, std::ios::binary); blocked << "file"; }
     const auto temporary_failure = assets::PrefabCreationService::create(
         creation_project, builder_scene, builder_root.id(),
-        blocked_parent / "CannotWrite.nprefab");
+        blocked_parent / "CannotWrite.prefab");
     passed &= require(temporary_failure.status ==
             assets::PrefabCreationStatus::TemporaryWriteFailed,
         "PrefabCreationService did not report temporary path failure");
@@ -470,10 +470,10 @@ int main() {
     behavior->serialized_properties().push_back({"invalid_utf8", std::string(1, '\xFF')});
     const auto serialization_failure = assets::PrefabCreationService::create(
         creation_project, builder_scene, builder_root.id(),
-        "InvalidUtf8.nprefab", AssetHandle{"invalid-utf8-prefab"});
+        "InvalidUtf8.prefab", AssetHandle{"invalid-utf8-prefab"});
     passed &= require(serialization_failure.status ==
             assets::PrefabCreationStatus::SerializationFailed &&
-        !fs::exists(creation_project.assets_root / "InvalidUtf8.nprefab"),
+        !fs::exists(creation_project.assets_root / "InvalidUtf8.prefab"),
         "PrefabCreationService left output after serialization failure");
     behavior->serialized_properties().pop_back();
     creation_asset_manager.cleanup();
@@ -502,6 +502,7 @@ int main() {
         std::get<UICanvasSnapshot>(loaded.nodes[0].components[9]).data.sort_order == 7 &&
         std::get<UICanvasSnapshot>(loaded.nodes[0].components[9]).data.reference_resolution.x == 1440.0f &&
         std::get<UIRectSnapshot>(loaded.nodes[0].components[10]).data.minimum_size.x == 25.0f &&
+        std::get<UIRectSnapshot>(loaded.nodes[0].components[10]).data.rotation_degrees == 37.0f &&
         std::get<UIImageSnapshot>(loaded.nodes[0].components[11]).data.color.b == 0.4f &&
         std::get<UIImageSnapshot>(loaded.nodes[0].components[11]).data.opacity == 0.5f &&
         std::get<UIImageSnapshot>(loaded.nodes[0].components[11]).data.texture_ref.uuid ==
@@ -531,6 +532,14 @@ int main() {
         passed &= require(file.path().filename().string().find(".tmp.") == std::string::npos,
             "Failed Prefab save left a temporary file");
     auto original_json = nlohmann::json::parse(std::ifstream(moved));
+    passed &= require(original_json.value("asset_type", std::string{}) == "Prefab",
+        "new Prefab assets must not serialize a product-prefixed type");
+    auto legacy_json = original_json;
+    legacy_json["asset_type"] = "Nexus.Prefab";
+    PrefabData legacy_prefab;
+    passed &= require(assets::PrefabAssetSerializer::deserialize_from_utf8(
+            legacy_json.dump(), legacy_prefab, &error),
+        "legacy Prefab asset_type must remain readable");
     const auto check_damaged = [&](nlohmann::json doc, const char* message) {
         const fs::path broken = root_path / "broken.nprefab";
         { std::ofstream out(broken, std::ios::binary | std::ios::trunc); out << doc.dump(); }

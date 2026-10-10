@@ -12,8 +12,8 @@ void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
 
-nexus::core::EditorRuntimeContext valid_context() {
-    nexus::core::EditorRuntimeContext context;
+nexus::runtime::RuntimeResourcePaths valid_context() {
+    nexus::runtime::RuntimeResourcePaths context;
     context.installation_root = std::filesystem::path(
         NEXUS_TEST_EDITOR_EXECUTABLE).parent_path();
     context.dotnet_root = NEXUS_TEST_DOTNET_ROOT;

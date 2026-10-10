@@ -22,7 +22,7 @@ The local Infernux implementation informed teardown ordering and the need to kee
 
 `BoxColliderComponent` and `SphereColliderComponent` are mutually exclusive on one GameObject. Both persist Enabled, local-space Center, IsTrigger, Layer (0–31), and ContactEnabled. Box persists Size (default 1×1×1 m); Sphere persists Radius (default 0.5 m). Nexus uses 1 world unit = 1 metre. Values must be finite and each size/radius axis at least 0.001 m. At Play body construction, Box world half-extents use the absolute world scale, while Sphere uses the largest absolute world-scale axis, including under negative or non-uniform scaling. Neither component stores a Jolt handle or creates a body in Edit Mode. Colliders on Model GameObjects are opt-in; import never creates per-ModelNode, Chunk, or Meshlet shapes.
 
-The data participates in Component descriptors, snapshots, Add/Remove and property Undo/Redo, `.nscene`, Prefab capture/serialization/instantiation, and Play authoring-snapshot restore. Capsule, Mesh, compound shapes, C# collision callbacks, and automatic Collider generation remain unsupported. Dynamic bodies do support Jolt gravity as described below.
+The data participates in Component descriptors, snapshots, Add/Remove and property Undo/Redo, `.scene`, Prefab capture/serialization/instantiation, and Play authoring-snapshot restore. Capsule, Mesh, compound shapes, C# collision callbacks, and automatic Collider generation remain unsupported. Dynamic bodies do support Jolt gravity as described below.
 
 ## Rigidbody and Scene body bridge
 

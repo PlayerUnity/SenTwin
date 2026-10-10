@@ -37,7 +37,7 @@ bool validate_authoring_record(const UiAuthoringRecord& record) noexcept {
         } else if constexpr (std::is_same_v<T, UiRectData>) {
             return normalized(value.anchor_min) && normalized(value.anchor_max) &&
                 normalized(value.pivot) && finite(value.anchored_position) &&
-                finite(value.size_delta) && finite(value.minimum_size) &&
+                finite(value.size_delta) && finite(value.minimum_size) && std::isfinite(value.rotation_degrees) &&
                 value.minimum_size.x >= 0.0f && value.minimum_size.y >= 0.0f &&
                 value.anchor_min.x <= value.anchor_max.x &&
                 value.anchor_min.y <= value.anchor_max.y;

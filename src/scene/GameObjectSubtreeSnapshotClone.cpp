@@ -176,7 +176,7 @@ bool same_component(
                 a.enabled == b.enabled && a.anchor_min == b.anchor_min &&
                 a.anchor_max == b.anchor_max && a.pivot == b.pivot &&
                 a.anchored_position == b.anchored_position &&
-                a.size_delta == b.size_delta && a.minimum_size == b.minimum_size;
+                a.size_delta == b.size_delta && a.minimum_size == b.minimum_size && a.rotation_degrees == b.rotation_degrees;
         } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
             return left_value.data_version == right_value->data_version &&
                 left_value.data.enabled == right_value->data.enabled &&

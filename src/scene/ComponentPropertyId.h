@@ -74,6 +74,7 @@ enum class ComponentPropertyId : std::uint32_t {
     UIRectAnchoredPosition = 0x000C'0005,
     UIRectSizeDelta = 0x000C'0006,
     UIRectMinimumSize = 0x000C'0007,
+    UIRectRotation = 0x000C'0008,
     UIImageEnabled = 0x000D'0001,
     UIImageColor = 0x000D'0002,
     UIImageOpacity = 0x000D'0003,

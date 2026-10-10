@@ -308,7 +308,7 @@ CSharpScriptModule::CSharpScriptModule(
 
 CSharpScriptRuntime::CSharpScriptRuntime(
     std::string project_uuid,
-    const nexus::editor::IScriptCompilationQuery& compilation_query,
+    const nexus::runtime::IScriptCompilationQuery& compilation_query,
     std::shared_ptr<ICSharpScriptHost> host)
     : project_uuid_(std::move(project_uuid)),
       compilation_query_(&compilation_query), host_(std::move(host)),
@@ -480,7 +480,7 @@ RuntimeBehaviorResult CSharpScriptRuntime::synchronize_compilation() {
 }
 
 RuntimeBehaviorResult CSharpScriptRuntime::observe_compilation(
-    const nexus::editor::ScriptCompilationSnapshot& snapshot,
+    const nexus::runtime::ScriptCompilationSnapshot& snapshot,
     bool load_in_edit_mode) {
     if (!snapshot.available)
         return snapshot.latest_failed
@@ -544,7 +544,7 @@ RuntimeBehaviorResult CSharpScriptRuntime::observe_compilation(
 }
 
 RuntimeBehaviorResult CSharpScriptRuntime::load_generation(
-    const nexus::editor::ScriptCompilationSnapshot& snapshot) {
+    const nexus::runtime::ScriptCompilationSnapshot& snapshot) {
     if (!host_)
         return diagnosed_failure(ScriptDiagnosticCategory::RuntimeMissing,
             "Managed C# Script host is unavailable");

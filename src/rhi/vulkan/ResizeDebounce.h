@@ -30,6 +30,12 @@ public:
             pending_.reset();
             return std::nullopt;
         }
+        // Interactive viewports commit the latest request at each safe frame
+        // boundary. A zero delay must also accept the first changed sample.
+        if (stable_milliseconds_ == 0) {
+            pending_.reset();
+            return requested;
+        }
         if (!pending_ || *pending_ != requested) {
             pending_ = requested;
             last_change_milliseconds_ = now_milliseconds;

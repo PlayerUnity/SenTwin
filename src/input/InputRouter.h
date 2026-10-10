@@ -19,6 +19,7 @@ enum class RuntimeInputInvalidationReason : std::uint8_t {
 struct InputRoutingFrameContext {
     bool editor_window_valid = false;
     bool imgui_text_input_active = false;
+    bool editor_workspace_input_captured = false;
     bool scene_view_visible = false;
     bool scene_view_hovered = false;
     bool scene_view_focused = false;
@@ -47,6 +48,17 @@ struct RoutedInputFrame {
     bool ui_pointer_allowed = false;
 };
 
+struct PlayerInputRoutingContext {
+    bool viewport_visible = true;
+    bool viewport_size_valid = false;
+    bool runtime_active = false;
+    bool paused = false;
+    bool stepping = false;
+    bool cursor_locked = false;
+    std::uint64_t session_generation = 0;
+    InputVector2 pointer_position_pixels; // Host converts logical/DPI coordinates.
+};
+
 class InputRouter {
 public:
     void set_enabled(InputRoutingContext context, bool enabled) noexcept;
@@ -56,6 +68,8 @@ public:
         InputRoutingContext context, const InputDeviceState& source) const;
     [[nodiscard]] const RoutedInputFrame& route_frame(
         const InputDeviceState& source, const InputRoutingFrameContext& context);
+    [[nodiscard]] const RoutedInputFrame& route_player_frame(
+        const InputDeviceState& source, const PlayerInputRoutingContext& context);
     [[nodiscard]] std::optional<RoutedInputFrame> consume_runtime_frame(
         std::uint64_t expected_play_session_generation);
     void invalidate_runtime(RuntimeInputInvalidationReason reason) noexcept;

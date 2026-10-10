@@ -21,15 +21,16 @@ bool read_prefab_asset_identity(const std::filesystem::path& path,
     std::string& uuid, std::string* error) {
     uuid.clear();
     try {
-        if (path.extension() != ".nprefab")
-            return fail(error, "Prefab extension must be .nprefab");
+        if (path.extension() != ".prefab" && path.extension() != ".nprefab")
+            return fail(error, "Prefab extension must be .prefab");
         if (std::filesystem::file_size(path) > 64ull * 1024 * 1024)
             return fail(error, "Prefab file exceeds 64 MiB");
         std::ifstream file(path, std::ios::binary);
         if (!file) return fail(error, "Cannot open Prefab file");
         nlohmann::json root;
         file >> root;
-        if (!root.is_object() || root.at("asset_type") != "Nexus.Prefab" ||
+        if (!root.is_object() ||
+            (root.at("asset_type") != "Prefab" && root.at("asset_type") != "Nexus.Prefab") ||
             !root.at("format_version").is_number_unsigned() ||
             root.at("format_version").get<std::uint32_t>() != 1 ||
             !root.at("asset_uuid").is_string() ||

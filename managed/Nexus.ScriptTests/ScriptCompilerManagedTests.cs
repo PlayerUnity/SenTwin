@@ -105,6 +105,10 @@ internal static class ScriptCompilerManagedTests
                     "ScriptManifest did not record serialized Script properties.");
                 Require(manifest.GetProperty("assemblySha256").GetString()?.Length == 64,
                     "ScriptManifest assembly hash is missing.");
+                Require(manifest.GetProperty("scriptApiVersion").GetUInt32() == ScriptApi.Version &&
+                        manifest.GetProperty("scriptCoreSha256").GetString()?.Length == 64 &&
+                        manifest.GetProperty("pdbSha256").GetString()?.Length == 64,
+                    "Player publication API/Core/PDB provenance is missing.");
                 Require(manifest.GetProperty("sources").EnumerateArray().All(source =>
                         source.GetProperty("sha256").GetString()?.Length == 64),
                     "ScriptManifest source hashes are missing.");

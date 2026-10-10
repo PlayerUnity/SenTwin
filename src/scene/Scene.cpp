@@ -2332,6 +2332,7 @@ std::uint64_t Scene::mesh_reference_request_generation(
 
 
 bool Scene::save_to_file(const std::filesystem::path& path) const {
+    if (project_context_.runtime_read_only) return false;
     try {
         std::filesystem::create_directories(path.parent_path());
 
@@ -2497,7 +2498,7 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"pivot", vec2(data.pivot)},
                     {"anchored_position", vec2(data.anchored_position)},
                     {"size_delta", vec2(data.size_delta)},
-                    {"minimum_size", vec2(data.minimum_size)}});
+                    {"minimum_size", vec2(data.minimum_size)}, {"rotation_degrees", data.rotation_degrees}});
             }
             if (const auto* image = object->component<UIImageComponent>()) {
                 const auto& data = image->data();
@@ -3215,6 +3216,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                         value.data.anchored_position = read_vec2("anchored_position", value.data.anchored_position);
                         value.data.size_delta = read_vec2("size_delta", value.data.size_delta);
                         value.data.minimum_size = read_vec2("minimum_size", value.data.minimum_size);
+                        value.data.rotation_degrees = component.value("rotation_degrees", 0.0f);
                         snapshot = value;
                     } else if (type == "UICanvas") {
                         nexus::scene::UICanvasSnapshot value;
@@ -3573,6 +3575,9 @@ void Scene::refresh_material_references() {
 
 void Scene::clear() {
     runtime_ui_button_presentation_.clear();
+    // RenderProxyMeshRange owns GpuMesh references. Release them before the
+    // runtime ModelInstances and before the renderer retires its page pool.
+    render_data_cache_ = {};
     render_data_cache_dirty_ = true;
     ++content_generation_;
     ++camera_generation_;

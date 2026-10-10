@@ -731,7 +731,18 @@ int main() {
         root/"ArtifactRegistry.nregistry", &error), error);
     PersistentArtifactRegistry loaded_registry;
     passed &= require(loaded_registry.load(
-        root/"ArtifactRegistry.nregistry", &error), error);
+        root/"ArtifactRegistry.registry", &error), error);
+    passed &= require(loaded_registry.entries().size() == registry.entries().size(),
+        "Canonical Registry path did not read the existing legacy Registry");
+    passed &= require(loaded_registry.save(root/"ArtifactRegistry.registry", &error), error);
+    {
+        std::ofstream corrupt(root/"ArtifactRegistry.registry", std::ios::trunc);
+        corrupt << "{corrupt";
+    }
+    PersistentArtifactRegistry corrupt_registry;
+    passed &= require(!corrupt_registry.load(root/"ArtifactRegistry.registry", &error),
+        "A corrupt canonical Registry must not silently load the legacy copy");
+    passed &= require(loaded_registry.save(root/"ArtifactRegistry.registry", &error), error);
     const PersistentArtifactEntry* model_entry =
         loaded_registry.find(model.handle.uuid);
     passed &= require(

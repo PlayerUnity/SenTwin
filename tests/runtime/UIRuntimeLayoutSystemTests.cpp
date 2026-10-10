@@ -47,6 +47,25 @@ UiLayoutSceneSnapshot scene_snapshot() {
 
 int main() {
     bool passed = true;
+    {
+        auto rotated=scene_snapshot(); UIRuntimeLayoutSystem system;
+        for (const float angle : {0.f,90.f,37.f}) {
+            rotated.nodes[1].rect->rotation_degrees=angle;
+            system.update(rotated,{1920,1080});
+            const auto* p=find(system,"parent"); const auto* c=find(system,"child");
+            const auto center=p->transform.apply({960,540});
+            passed &= check(std::abs(center.x-960)<.001f && std::abs(center.y-540)<.001f,"Rotation moved Pivot");
+            const auto a=ui_corners(p->screen_rect,p->transform);
+            const auto bounds=ui_polygon_bounds(a);
+            if (angle==90) passed &= check(std::abs(bounds.size.x-300)<.01f && std::abs(bounds.size.y-400)<.01f,"90 degree geometry incorrect");
+            passed &= check(c->transform==p->transform,"Nested Rect did not inherit rotation");
+            const auto vertices=ui_clipped_quad(c->screen_rect,c->transform,c->clip_polygon,c->clip_rect);
+            for (auto v:vertices) passed &= check(ui_polygon_contains(p->clip_polygon,v.pixel),"Rotated parent clipping leaks");
+        }
+        rotated.nodes[2].rect->rotation_degrees=-37;
+        system.update(rotated,{1920,1080});
+        passed &= check(std::abs(find(system,"child")->transform.x.x-1)<.001f,"Nested local rotations do not compose");
+    }
     auto scene = scene_snapshot();
     UIRuntimeLayoutSystem layout;
     auto result = layout.update(scene, {1920.0f, 1080.0f});

@@ -9,8 +9,9 @@
 void VulkanOffscreenRenderTarget::init(
     VulkanContext* context,
     uint32_t width,
-    uint32_t height) {
+    uint32_t height, bool enable_readback) {
     context_ = context;
+    enable_readback_ = enable_readback;
     extent_.width = std::max(width, 1u);
     extent_.height = std::max(height, 1u);
     depth_format_ = find_depth_format();
@@ -92,6 +93,13 @@ void VulkanOffscreenRenderTarget::recreate(uint32_t width, uint32_t height) {
     }
 
     vkDeviceWaitIdle(context_->device());
+    recreate_after_gpu_completion(width, height);
+}
+
+void VulkanOffscreenRenderTarget::recreate_after_gpu_completion(uint32_t width, uint32_t height) {
+    width = std::max(width, 1u);
+    height = std::max(height, 1u);
+    if (extent_.width == width && extent_.height == height) return;
     cleanup();
 
     extent_.width = width;
@@ -103,7 +111,7 @@ void VulkanOffscreenRenderTarget::recreate(uint32_t width, uint32_t height) {
     create_sampler();
     create_framebuffer();
 
-    NEXUS_INFO("Offscreen render target recreated: {} x {}",
+    NEXUS_TRACE("Offscreen render target recreated: {} x {}",
         extent_.width,
         extent_.height);
 }
@@ -155,6 +163,8 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
     dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
     dependencies[0].dstAccessMask =
+        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
@@ -197,6 +207,8 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
     attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     attachments[1].initialLayout =
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    // LOAD needs attachment READ scopes; both compatible passes deliberately
+    // use identical dependencies (including the framebuffer's CLEAR pass).
     check_vk(vkCreateRenderPass(
         context_->device(), &create_info, nullptr, &load_render_pass_),
         "Failed to create offscreen load render pass");
@@ -210,7 +222,8 @@ void VulkanOffscreenRenderTarget::create_color_resources() {
         extent_.height,
         color_format_,
         VK_IMAGE_TILING_OPTIMAL,
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+            (enable_readback_ ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         color_image_,
         color_image_memory_);

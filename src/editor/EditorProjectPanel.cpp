@@ -227,8 +227,10 @@ void EditorProjectPanel::set_script_compilation_context(
 void EditorProjectPanel::detach_script_compilation_service_after_close(
     bool success, std::string diagnostic) {
     nexus::editor::EditorTaskViewModel task;
-    if (auto current = script_compilation_service_->task_view())
-        task = std::move(*current);
+    // EditorProjectLifecycle may already have destroyed the project-owned
+    // service. begin_project_close() captured its last task view beforehand.
+    if (closing_script_task_)
+        task = std::move(*closing_script_task_);
     else {
         task.task_id = "project:script-compilation";
         task.task_type = nexus::editor::EditorTaskType::ScriptCompilation;
@@ -515,6 +517,16 @@ std::uint64_t EditorProjectPanel::resolve_asset_preview_texture(
     nexus::editor::preview::AssetPreviewHandle handle) const {
     return asset_preview_texture_resolver_
         ? asset_preview_texture_resolver_(handle) : 0;
+}
+
+std::optional<nexus::editor::preview::AssetPreviewRequest>
+EditorProjectPanel::texture_preview_request(const std::string& uuid, std::uint32_t extent) const {
+    if (!asset_manager_ || project_closing_) return std::nullopt;
+    const auto* entry = asset_manager_->asset_registry().find_by_uuid(uuid);
+    if (!entry || entry->missing || entry->type != nexus::assets::AssetType::Texture) return std::nullopt;
+    auto request = build_asset_preview_request(root_path_ / entry->relative_path, extent, extent, 1);
+    if (request) request->priority = nexus::editor::preview::AssetPreviewPriority::Inspector;
+    return request;
 }
 
 bool EditorProjectPanel::save_selected_material(std::string* error) {
@@ -1347,10 +1359,10 @@ void EditorProjectPanel::create_input_action_asset() {
     }
 
     std::filesystem::path asset_path =
-        directory / "Default Input Actions.ninput";
+        directory / "Default Input Actions.input";
     for (int suffix = 1; std::filesystem::exists(asset_path); ++suffix) {
         asset_path = directory /
-            ("Default Input Actions " + std::to_string(suffix) + ".ninput");
+            ("Default Input Actions " + std::to_string(suffix) + ".input");
     }
 
     auto created = nexus::editor::InputActionAssetCreationService::create_default(
@@ -2360,18 +2372,20 @@ void EditorProjectPanel::synchronize_asset_selection(std::span<const ProjectDire
     if (path.empty()) { selected_asset_path_.clear(); selected_material_.reset(); return; }
     if (path == selected_asset_path_ && selected_material_) return;
     selected_asset_path_ = path; selected_material_.reset();
-    if (path.extension() == MaterialAssetSerializer::kFileExtension) select_material(path,false,false);
+    if (path.extension() == MaterialAssetSerializer::kFileExtension ||
+        path.extension() == ".nmat" || path.extension() == ".nmaterial") select_material(path,false,false);
 }
 
 void EditorProjectPanel::draw_entry(
     const ProjectDirectoryDisplayEntry& entry, std::span<const ProjectDirectoryDisplayEntry> entries) {
     const auto& path = entry.path;
     const auto& name = entry.name;
-    const bool is_material = path.extension() == MaterialAssetSerializer::kFileExtension;
+    const bool is_material = path.extension() == MaterialAssetSerializer::kFileExtension ||
+        path.extension() == ".nmat" || path.extension() == ".nmaterial";
     const bool is_model = is_model_source(path);
     const bool is_scene = path.extension() == ".scene" || path.extension() == ".nscene";
-    const bool is_prefab = path.extension() == ".nprefab";
-    const bool is_input_actions = path.extension() == ".ninput";
+    const bool is_prefab = path.extension() == ".prefab" || path.extension() == ".nprefab";
+    const bool is_input_actions = path.extension() == ".input" || path.extension() == ".ninput";
     const bool is_script =
         nexus::assets::asset_type_from_extension(path.extension().string()) ==
         nexus::assets::AssetType::CSharpScript;
@@ -2396,7 +2410,7 @@ void EditorProjectPanel::draw_entry(
     if (!entry.directory && nexus::assets::asset_type_from_extension(path.extension().string()) == nexus::assets::AssetType::Texture)
         cell.placeholder = nexus::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
     cell.state = entry.directory ? "Directory" :
-        is_prefab ? "Prefab (instantiation not available)" : "Preview not requested";
+        is_prefab ? "Prefab" : "Preview not requested";
     if (!entry.directory && !project_closing_ && asset_preview_query_) {
         const auto extent = asset_cell_preview_extent(layout.thumbnail_size);
         if (auto request = build_asset_preview_request(path,extent,extent,1)) {

@@ -1,4 +1,5 @@
 #include "HubApplication.h"
+#include "HubCreateProjectForm.h"
 
 #include "../core/Log.h"
 #include "../core/Utf8Path.h"
@@ -6,6 +7,10 @@
 #include <algorithm>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace nexus::hub {
 namespace {
@@ -87,17 +92,17 @@ int HubApplication::run() {
         std::string error;
         if (!runtime_context_.user_data.valid(&error) ||
             !runtime_context_.user_data.ensure_writable_directories(&error))
-            return fail("Cannot initialize Nexus Hub user data: " + error, 1);
+            return fail("Cannot initialize Hub user data: " + error, 1);
         const auto legacy_editor_data =
             runtime_context_.user_data.root.parent_path() / "Editor";
         if (!runtime_context_.user_data.migrate_recognized_legacy_files(
                 legacy_editor_data, &error))
-            return fail("Cannot migrate Nexus Hub user data: " + error, 1);
+            return fail("Cannot migrate Hub user data: " + error, 1);
         std::error_code directory_error;
         std::filesystem::create_directories(
             runtime_context_.hub_logs_root, directory_error);
         if (directory_error)
-            return fail("Cannot initialize Nexus Hub logs: " +
+            return fail("Cannot initialize Hub logs: " +
                 directory_error.message(), 1);
         Log::init(runtime_context_.hub_logs_root, "NexusHub");
         log_initialized_ = true;
@@ -106,7 +111,7 @@ int HubApplication::run() {
             core::path_to_utf8(Log::trace_log_path()));
         if (!runtime_context_.valid(&error) ||
             !runtime_context_.ensure_writable_directories(&error))
-            return fail("Cannot initialize Nexus Hub runtime: " + error, 1);
+            return fail("Cannot initialize Hub runtime: " + error, 1);
 
         settings_ = load_settings();
 
@@ -150,21 +155,21 @@ int HubApplication::run() {
             add_notice(
                 HubNoticeSeverity::Warning,
                 "Recent projects could not be loaded",
-                "The saved recent-project list is damaged. Nexus Hub started with an empty list.");
+                "The saved recent-project list is damaged. Hub started with an empty list.");
         }
         NEXUS_INFO("Hub.RecentProjects: loaded count={} file='{}'",
             project_controller_.projects().size(),
             core::path_to_utf8(runtime_context_.user_data.recent_projects_file));
 
         if (!platform_.create_window(settings_.width, settings_.height, &error))
-            return fail("Cannot create Nexus Hub window: " + error, 2);
+            return fail("Cannot create Hub window: " + error, 2);
         window_created_ = true;
         HubUiInitialization ui_initialization;
         ui_initialization.font_file =
             runtime_context_.hub_resources_root / "fonts" / "Inter-Regular.otf";
         ui_initialization.dark_theme = settings_.dark_theme;
         if (!platform_.initialize_ui(ui_initialization, &error))
-            return fail("Cannot initialize Nexus Hub UI: " + error, 3);
+            return fail("Cannot initialize Hub UI: " + error, 3);
         ui_initialized_ = true;
 
         const auto template_root = runtime_context_.project_template_catalog_root;
@@ -247,7 +252,7 @@ int HubApplication::run() {
         return 0;
     } catch (const std::exception& exception) {
         return fail(
-            "Nexus Hub encountered an unexpected error: " +
+            "Hub encountered an unexpected error: " +
             std::string(exception.what()), 4);
     }
 }
@@ -258,6 +263,8 @@ HubApplication::WindowSettings HubApplication::load_settings() const {
     if (!stream) return settings;
     try {
         const auto document = nlohmann::json::parse(stream);
+        if (document.value("FormatVersion", 1) != 1)
+            throw std::runtime_error("unsupported Hub settings format version");
         settings.width = document.value("WindowWidth", settings.width);
         settings.height = document.value("WindowHeight", settings.height);
         settings.language = document.value("Language", settings.language);
@@ -278,7 +285,8 @@ HubApplication::WindowSettings HubApplication::load_settings() const {
 
 bool HubApplication::save_settings(
     const WindowSettings& settings, std::string* error) const {
-    const auto temporary = runtime_context_.hub_settings_file.string() + ".tmp";
+    auto temporary = runtime_context_.hub_settings_file;
+    temporary += ".tmp";
     try {
         nlohmann::json document{
             {"FormatVersion", 1},
@@ -294,11 +302,14 @@ bool HubApplication::save_settings(
             if (!stream) throw std::runtime_error("cannot write temporary file");
         }
         std::error_code filesystem_error;
-        std::filesystem::remove(
-            runtime_context_.hub_settings_file, filesystem_error);
-        filesystem_error.clear();
+#ifdef _WIN32
+        if (!MoveFileExW(temporary.c_str(), runtime_context_.hub_settings_file.c_str(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            filesystem_error = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+#else
         std::filesystem::rename(
             temporary, runtime_context_.hub_settings_file, filesystem_error);
+#endif
         if (filesystem_error) throw std::runtime_error(filesystem_error.message());
         return true;
     } catch (const std::exception& exception) {
@@ -564,6 +575,7 @@ void HubApplication::process_project_operations() {
         if (!failure.underlying_error.empty())
             detail += "\nReason: " + failure.underlying_error;
         create_project_.validation_message = detail;
+        create_project_.validation_field = creation_error_field(failure.error);
         create_project_.can_create = true;
         status_text_ = "Project creation failed";
         error_presenter_.present(failure);
@@ -865,10 +877,10 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
         std::string error;
         if (editor_launch_service_.focus_existing(
                 pending_duplicate_launch_->project.project_uuid, &error))
-            status_text_ = "Focused existing NexusEditor";
+            status_text_ = "Focused existing Editor";
         else
             add_notice(HubNoticeSeverity::Error,
-                "Could not focus NexusEditor", error);
+                "Could not focus Editor", error);
         pending_duplicate_launch_.reset();
         editor_already_running_ = {};
     }
@@ -955,7 +967,7 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
         create_project_.template_name = "Empty";
         create_project_.editor_installation_id.clear();
         refresh_create_project_preview();
-        status_text_ = "Create a new Nexus Project";
+        status_text_ = "Create a new Project";
     }
     if (actions.close_create_project_requested &&
         !create_project_.task_running) {
@@ -986,6 +998,7 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
             refresh_create_project_preview();
         } else if (!error.empty()) {
             create_project_.validation_message = error;
+            create_project_.validation_field = HubCreateProjectField::ParentDirectory;
             create_project_.can_create = false;
         }
     }
@@ -995,6 +1008,7 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
         if (!creation_editor) {
             create_project_.can_create = false;
             create_project_.validation_message = "Select a valid Editor version";
+            create_project_.validation_field = HubCreateProjectField::Editor;
             return;
         }
         core::ProjectCreationRequest request;
@@ -1168,7 +1182,7 @@ bool HubApplication::launch_editor(const core::ProjectContext& project,
         result.success ? 1.0f : 0.0f,
         result.success ? std::string{} : result.message);
     if (result.success) {
-        status_text_ = "NexusEditor started: " + project.project_name;
+        status_text_ = "Editor started: " + project.project_name;
         NEXUS_INFO("Hub.EditorProcess: launched pid={} executable='{}' project='{}'",
             result.process_id,
             core::path_to_utf8(result.editor_executable),
@@ -1225,6 +1239,7 @@ bool HubApplication::launch_editor(const core::ProjectContext& project,
 }
 
 void HubApplication::refresh_create_project_preview() {
+    create_project_.validation_field = HubCreateProjectField::None;
     core::ProjectCreationRequest request;
     request.parent_directory = create_project_.parent_directory;
     request.project_name = create_project_.project_name;
@@ -1236,6 +1251,7 @@ void HubApplication::refresh_create_project_preview() {
         create_project_.can_create = false;
         create_project_.validation_message =
             "No valid Editor version is selected";
+        create_project_.validation_field = HubCreateProjectField::Editor;
         return;
     }
     request.editor_version = creation_editor->editor_version;
@@ -1246,6 +1262,7 @@ void HubApplication::refresh_create_project_preview() {
         create_project_.validation_message = project_template == nullptr
             ? "The selected Project template is not installed"
             : project_template->error_message;
+        create_project_.validation_field = HubCreateProjectField::Template;
         if (project_template != nullptr) {
             error_presenter_.present(*project_template);
             NEXUS_ERROR("Hub.TemplateScan: template unavailable id='{}' root='{}' reason='{}'",
@@ -1264,6 +1281,7 @@ void HubApplication::refresh_create_project_preview() {
         core::EngineVersionCompatibility::Incompatible) {
         create_project_.can_create = false;
         create_project_.validation_message = template_compatibility.reason;
+        create_project_.validation_field = HubCreateProjectField::Template;
         return;
     }
     const auto creation_runtime = core::EditorRuntimeContext::discover(
@@ -1272,6 +1290,9 @@ void HubApplication::refresh_create_project_preview() {
     const auto preview = core::ProjectCreationService::validate_request(
         request, creation_runtime);
     create_project_.can_create = preview.success;
+    create_project_.validation_field = preview.success
+        ? (preview.sanitized_project_name == request.project_name ? HubCreateProjectField::None : HubCreateProjectField::Name)
+        : creation_error_field(preview.error);
     create_project_.validation_message = preview.success
         ? (preview.sanitized_project_name == request.project_name
             ? "Ready to create"
@@ -1318,7 +1339,7 @@ int HubApplication::fail(const std::string& message, int exit_code) {
         Log::shutdown();
         log_initialized_ = false;
     }
-    platform_.show_error("Nexus Hub", message);
+    platform_.show_error("Hub", message);
     return exit_code;
 }
 

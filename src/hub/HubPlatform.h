@@ -6,6 +6,7 @@
 #include "HubTaskQueue.h"
 #include "HubErrorPresenter.h"
 #include "EditorInstallation.h"
+#include "HubShellLayout.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -47,6 +48,7 @@ struct HubEditorInstallationViewModel {
     bool managed_installation = false;
 };
 
+enum class HubCreateProjectField { None, Name, ParentDirectory, Editor, Template, General };
 struct HubCreateProjectViewModel {
     bool visible = false;
     std::string template_name = "Empty";
@@ -55,6 +57,7 @@ struct HubCreateProjectViewModel {
     std::filesystem::path project_root;
     std::filesystem::path project_file;
     std::string validation_message;
+    HubCreateProjectField validation_field = HubCreateProjectField::None;
     bool can_create = false;
     bool task_running = false;
     std::string task_state;
@@ -248,7 +251,7 @@ public:
         std::string* error) override;
 
 private:
-    enum class Page : uint8_t { Home, Projects, Installs, Settings };
+    using Page = HubPage;
     static void framebuffer_resize_callback(
         void* user_data, uint32_t width, uint32_t height);
     static void window_refresh_callback(void* user_data);
@@ -257,7 +260,7 @@ private:
     class Impl;
     Impl* impl_ = nullptr;
     bool ui_initialized_ = false;
-    Page current_page_ = Page::Home;
+    HubNavigationState navigation_;
     char search_buffer_[256]{};
     char project_name_buffer_[256]{};
     float dpi_scale_ = 1.0f;

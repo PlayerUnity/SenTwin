@@ -70,6 +70,8 @@ void EditorTheme::apply(float dpi_scale) {
     current_metrics.scene_tool_size = 20.0f * scale;
     current_metrics.scene_tool_gap = 2.0f * scale;
     current_metrics.scene_overlay_rounding = 4.0f * scale;
+    current_metrics.ui_resize_handle_radius = 4.0f * scale;
+    current_metrics.ui_alignment_tolerance = 6.0f * scale;
     current_metrics.warning_height = 72.0f * scale;
     current_metrics.search_width = 220.0f * scale;
     current_metrics.asset_grid_padding = 5.0f * scale;
@@ -169,6 +171,10 @@ const char* EditorTheme::asset_icon(const char* extension, bool directory) {
         std::strcmp(extension, ".nscene") == 0) return "[S]";
     if (std::strcmp(extension, ".mat") == 0 ||
         std::strcmp(extension, ".nmat") == 0) return "[MAT]";
+    if (std::strcmp(extension, ".prefab") == 0 ||
+        std::strcmp(extension, ".nprefab") == 0) return "[P]";
+    if (std::strcmp(extension, ".input") == 0 ||
+        std::strcmp(extension, ".ninput") == 0) return "[I]";
     if (std::strcmp(extension, ".fbx") == 0 || std::strcmp(extension, ".obj") == 0 ||
         std::strcmp(extension, ".gltf") == 0 || std::strcmp(extension, ".glb") == 0) return "[M]";
     if (std::strcmp(extension, ".texture") == 0 || std::strcmp(extension, ".png") == 0 ||

@@ -36,7 +36,7 @@ Library/Artifacts/
     abcdef...uuid.mesh
   cd/
     cdef01...uuid.texture
-Library/ArtifactRegistry.nregistry
+Library/ArtifactRegistry.registry
 ```
 
 前两位目录仅用于分散文件数量。Registry 保存 `UUID -> 相对路径、类型、版本、依赖、状态`，不是

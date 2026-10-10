@@ -187,6 +187,13 @@ endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_library(NexusRuntimeHostServices STATIC
+    src/runtime/RuntimeIdentity.h
+    src/runtime/RuntimeResourcePaths.h
+    src/runtime/ScriptAssemblyCatalog.h
+    src/runtime/RuntimeServiceLifecycle.h
+    src/runtime/RuntimeServiceLifecycle.cpp)
+target_include_directories(NexusRuntimeHostServices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(MSVC)
     # Visual Studio may compile several translation units from one target in
     # parallel even when the outer build uses -j 1. Serialize access to each
@@ -245,6 +252,8 @@ endif()
 set(SHADER_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 set(SHADER_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_SOURCES
+    "${SHADER_SOURCE_DIR}/player_present.vert"
+    "${SHADER_SOURCE_DIR}/player_present.frag"
     "${SHADER_SOURCE_DIR}/mesh.vert"
     "${SHADER_SOURCE_DIR}/mesh.frag"
     "${SHADER_SOURCE_DIR}/procedural_sky.vert"
@@ -293,6 +302,9 @@ set(NEXUS_CORE_SOURCES
     src/core/ProjectContext.cpp
     src/core/ProjectSettingsService.h
     src/core/ProjectSettingsService.cpp
+    src/core/BuildSettings.h
+    src/core/BuildSettingsService.h
+    src/core/BuildSettingsService.cpp
     src/core/ProjectDescriptor.h
     src/core/ProjectDescriptor.cpp
     src/core/EngineVersionCompatibility.h
@@ -320,11 +332,43 @@ set(NEXUS_CORE_SOURCES
     src/Camera.cpp
 )
 
-set(NEXUS_EDITOR_SOURCES
+set(NEXUS_SHARED_RUNTIME_SOURCES
     src/physics/PhysicsSceneBridge.h
     src/physics/PhysicsSceneBridge.cpp
     src/physics/PhysicsScriptAccess.h
     src/physics/PhysicsScriptAccess.cpp
+    src/runtime/RuntimeBehavior.h
+    src/runtime/RuntimeBehavior.cpp
+    src/runtime/ScriptDiagnostic.h
+    src/runtime/RuntimeBehaviorRegistry.h
+    src/runtime/RuntimeBehaviorRegistry.cpp
+    src/runtime/RuntimeBehaviorWorld.h
+    src/runtime/RuntimeBehaviorWorld.cpp
+    src/runtime/RotatorBehavior.h
+    src/runtime/RotatorBehavior.cpp
+    src/runtime/ValidationBehaviors.h
+    src/runtime/ValidationBehaviors.cpp
+    src/runtime/ScriptRuntime.h
+    src/runtime/ScriptRuntime.cpp
+    src/runtime/CSharpScriptRuntime.h
+    src/runtime/CSharpScriptRuntime.cpp
+)
+
+set(NEXUS_EDITOR_SOURCES
+    src/build/PlayerBuildPreflight.h
+    src/build/PlayerBuildPreflight.cpp
+    src/build/PlayerDependencyCollector.h
+    src/build/PlayerDependencyCollector.cpp
+    src/build/PlayerDataBuilder.h
+    src/build/PlayerDataBuilder.cpp
+    src/build/PlayerBuildService.h
+    src/build/PlayerBuildService.cpp
+    src/editor/BuildSettingsWindowModel.h
+    src/editor/BuildSettingsWindowModel.cpp
+    src/editor/BuildSettingsPanel.h
+    src/editor/BuildSettingsPanel.cpp
+    src/editor/BuildSettingsBuildController.h
+    src/editor/BuildSettingsBuildController.cpp
     src/core/PlatformShell.h
     src/core/PlatformShell.cpp
     src/editor/preview/AssetPreviewTypes.h
@@ -378,6 +422,8 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/ScriptInspectorModel.cpp
     src/editor/EditorLayer.h
     src/editor/EditorLayer.cpp
+    src/editor/EditorUIEditorPanel.cpp
+    src/editor/UIEditorPreview.cpp
     src/editor/EditorInspectorModel.h
     src/editor/EditorInspectorModel.cpp
     src/editor/EditorTransformEditTransaction.h
@@ -397,21 +443,6 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/PlayEnterPreflight.h
     src/editor/PlayEnterPreflight.cpp
     src/editor/EditorPlaySessionSnapshot.h
-    src/runtime/RuntimeBehavior.h
-    src/runtime/RuntimeBehavior.cpp
-    src/runtime/ScriptDiagnostic.h
-    src/runtime/RuntimeBehaviorRegistry.h
-    src/runtime/RuntimeBehaviorRegistry.cpp
-    src/runtime/RuntimeBehaviorWorld.h
-    src/runtime/RuntimeBehaviorWorld.cpp
-    src/runtime/RotatorBehavior.h
-    src/runtime/RotatorBehavior.cpp
-    src/runtime/ValidationBehaviors.h
-    src/runtime/ValidationBehaviors.cpp
-    src/runtime/ScriptRuntime.h
-    src/runtime/ScriptRuntime.cpp
-    src/runtime/CSharpScriptRuntime.h
-    src/runtime/CSharpScriptRuntime.cpp
     src/scene/ScriptComponent.h
     src/scene/ScriptComponent.cpp
     src/scene/SceneRestoreTransaction.h
@@ -563,6 +594,8 @@ set(NEXUS_INPUT_ASSET_SOURCES
 )
 
 set(NEXUS_SCENE_SOURCES
+    src/runtime/SceneRuntimeMutation.h
+    src/runtime/SceneRuntimeMutation.cpp
     src/assets/prefab/PrefabAssetSerializer.h
     src/assets/prefab/PrefabAssetSerializer.cpp
     src/assets/prefab/PrefabCreationService.h
@@ -823,6 +856,7 @@ target_link_libraries(NexusPhysics PRIVATE Jolt::Jolt)
 add_executable(NexusEditor
     src/main.cpp
     ${NEXUS_CORE_SOURCES}
+    ${NEXUS_SHARED_RUNTIME_SOURCES}
     ${NEXUS_EDITOR_SOURCES}
     ${NEXUS_INPUT_SOURCES}
     ${NEXUS_INPUT_ASSET_SOURCES}
@@ -834,6 +868,191 @@ add_executable(NexusEditor
     ${NEXUS_RHI_SOURCES}
 )
 target_include_directories(NexusEditor PRIVATE ${STB_INCLUDE_DIR})
+
+# Standalone bootstrap: explicit source list, NOT the Editor/Core aggregate.
+# Independent Player host: published Scene services, no Editor layer/bootstrap.
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+   NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$" AND
+   NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]")
+    add_library(NexusPlayerPackage STATIC
+        src/player/PlayerManifest.h src/player/PlayerManifest.cpp
+        src/assets/registry/AssetRegistryEntry.cpp)
+    target_include_directories(NexusPlayerPackage PUBLIC src)
+    target_link_libraries(NexusPlayerPackage PUBLIC nlohmann_json::nlohmann_json PRIVATE bcrypt)
+    if(MSVC)
+        target_compile_options(NexusPlayerPackage PRIVATE /utf-8)
+    endif()
+    target_link_libraries(NexusEditor PRIVATE NexusPlayerPackage)
+    add_library(NexusPlayerStartup STATIC
+        src/player/PlayerRuntimeContext.h src/player/PlayerRuntimeContext.cpp)
+    target_include_directories(NexusPlayerStartup PUBLIC src)
+    target_link_libraries(NexusPlayerStartup PUBLIC NexusPlayerPackage PRIVATE nlohmann_json::nlohmann_json)
+    target_link_libraries(NexusEditor PRIVATE NexusPlayerStartup)
+    add_library(NexusPlayerSceneServices STATIC
+        src/player/PlayerSceneSession.cpp
+        src/assets/input/InputActionAssetSerializer.cpp
+        src/core/ProjectContext.cpp src/core/Log.cpp src/Camera.cpp src/PrimitiveMeshFactory.cpp
+        ${NEXUS_ASSET_SOURCES} ${NEXUS_SCENE_SOURCES} ${NEXUS_SHARED_RUNTIME_SOURCES}
+        ${NEXUS_RUNTIME_UI_SOURCES} ${NEXUS_INPUT_SOURCES}
+        src/rhi/vulkan/GpuBuffer.cpp src/rhi/vulkan/GpuMesh.cpp
+        src/rhi/vulkan/GpuPageAllocator.cpp src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp src/rhi/vulkan/VulkanBufferPagePool.cpp
+        src/VulkanBufferUtils.cpp src/VulkanMesh.cpp)
+    target_include_directories(NexusPlayerSceneServices PUBLIC src PRIVATE ${STB_INCLUDE_DIR})
+    target_link_libraries(NexusPlayerSceneServices PUBLIC NexusPlayerStartup NexusPhysics NexusDotNetHost
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog_header_only fmt::fmt-header-only nlohmann_json::nlohmann_json
+        NexusAssimpImporter Threads::Threads shell32 ole32 bcrypt)
+    add_executable(NexusPlayer
+        src/player/PlayerMain.cpp src/player/PlayerClearWindow.h src/player/PlayerClearWindow.cpp
+        src/VulkanContext.cpp src/VulkanSwapchain.cpp
+        src/platform/window/GlfwWindow.cpp)
+    # Same scene streaming/LOD/Chunk/Hi-Z/Shadow/UI implementation, with the
+    # Editor host partition compiled out. No ImGui or EditorLayer link.
+    set(NEXUS_PLAYER_RENDER_SOURCES ${NEXUS_RHI_SOURCES})
+    list(FILTER NEXUS_PLAYER_RENDER_SOURCES EXCLUDE REGEX "/preview/|/null/|VulkanRhiRenderer|GpuBuffer|GpuMesh\\.|GpuPageAllocator|GpuUploadQueue|StagingBufferPool|VulkanBufferPagePool")
+    target_sources(NexusPlayer PRIVATE ${NEXUS_PLAYER_RENDER_SOURCES}
+        src/VulkanRenderer.cpp src/VulkanOffscreenRenderTarget.cpp
+        src/editor/EditorCamera.cpp src/player/PlayerSceneWindow.cpp src/player/PlayerVulkanPresentation.cpp)
+    target_compile_definitions(NexusPlayer PRIVATE NEXUS_STANDALONE_RENDERER=1)
+    target_include_directories(NexusPlayer PRIVATE src)
+    target_link_libraries(NexusPlayer PRIVATE NexusPlayerSceneServices delayimp)
+    set_target_properties(NexusPlayer PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Player/$<CONFIG>"
+        VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:NexusPlayer>")
+    if(MSVC)
+        target_compile_options(NexusPlayer PRIVATE /utf-8)
+        target_compile_options(NexusPlayerStartup PRIVATE /utf-8)
+        target_link_options(NexusPlayer PRIVATE /DELAYLOAD:glfw3.dll /DELAYLOAD:vulkan-1.dll
+            /DELAYLOAD:nethost.dll)
+    endif()
+    configure_file(cmake/PlayerManifest.json.in "${CMAKE_CURRENT_BINARY_DIR}/PlayerManifest.ClearOnly.json" @ONLY)
+    get_filename_component(NEXUS_PLAYER_VULKAN_LIB_DIR "${Vulkan_LIBRARY}" DIRECTORY)
+    find_file(NEXUS_PLAYER_VULKAN_LOADER NAMES vulkan-1.dll
+        HINTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin"
+            "$ENV{VULKAN_SDK}/Bin" "${NEXUS_PLAYER_VULKAN_LIB_DIR}/../Bin"
+        NO_DEFAULT_PATH REQUIRED)
+    foreach(_player_license IN ITEMS glfw3 spdlog fmt vulkan-loader joltphysics)
+        set(_license_file "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/${_player_license}/copyright")
+        if(NOT EXISTS "${_license_file}")
+            message(FATAL_ERROR "Player runtime license notice is missing: ${_license_file}")
+        endif()
+    endforeach()
+    add_dependencies(NexusPlayer CompileShaders)
+    add_custom_command(TARGET NexusPlayer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:NexusPlayer>/Data/Shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/PlayerManifest.ClearOnly.json"
+            "$<TARGET_FILE_DIR:NexusPlayer>/PlayerManifest.json"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${SHADER_BINARY_DIR}"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Shaders"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:NexusPlayer>/Data/Fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts/Inter-Regular.otf"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Fonts"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts/Inter-OFL.txt"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/Inter-OFL.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/dotnet-LICENSE.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/dotnet-ThirdPartyNotices.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/glfw3/copyright"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/glfw3.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/spdlog/copyright"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/spdlog.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/fmt/copyright"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/fmt.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/vulkan-loader/copyright"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/vulkan-loader.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/joltphysics/copyright"
+            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/Jolt-MIT.txt"
+        # vcpkg applocal does not stage delay imports; copy them explicitly.
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:glfw>"
+            "$<TARGET_FILE:spdlog::spdlog>" "$<TARGET_FILE:fmt::fmt>" "${NEXUS_PLAYER_VULKAN_LOADER}"
+            "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
+            "$<TARGET_FILE_DIR:NexusPlayer>"
+        COMMENT "Staging standalone Player ClearOnly metadata and compiled shaders" VERBATIM)
+    if(BUILD_TESTING)
+        add_executable(NexusPlayerSceneSessionTests tests/player/PlayerSceneSessionTests.cpp)
+        target_link_libraries(NexusPlayerSceneSessionTests PRIVATE NexusPlayerSceneServices)
+        add_test(NAME NexusPlayerSceneSessionTests COMMAND NexusPlayerSceneSessionTests)
+        set_tests_properties(NexusPlayerSceneSessionTests PROPERTIES TIMEOUT 60)
+        if(NEXUS_DOTNET_EXECUTABLE)
+            add_dependencies(NexusPlayerSceneSessionTests NexusManaged)
+            target_compile_definitions(NexusPlayerSceneSessionTests PRIVATE
+                NEXUS_PLAYER_TEST_DOTNET="${NEXUS_DOTNET_EXECUTABLE}"
+                NEXUS_PLAYER_TEST_COMPILER="${CMAKE_SOURCE_DIR}/tools/Nexus.ScriptCompiler/bin/$<CONFIG>/net10.0/Nexus.ScriptCompiler.dll"
+                NEXUS_PLAYER_TEST_MANAGED="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptHost/bin/$<CONFIG>/net10.0"
+                NEXUS_PLAYER_TEST_RUNTIME="${NEXUS_DOTNET_RUNTIME_SOURCE_DIR}"
+                NEXUS_PLAYER_TEST_FXR="${NEXUS_DOTNET_HOSTFXR_SOURCE_DIR}"
+                NEXUS_PLAYER_TEST_RUNTIME_VERSION="${NEXUS_DOTNET_RUNTIME_VERSION}")
+            add_test(NAME NexusPlayerManagedLifecycleTests COMMAND NexusPlayerSceneSessionTests --managed)
+            set_tests_properties(NexusPlayerManagedLifecycleTests PROPERTIES TIMEOUT 120)
+        endif()
+        add_executable(NexusPlayerDependencyCollectorTests
+            tests/build/PlayerDependencyCollectorTests.cpp src/build/PlayerDependencyCollector.cpp)
+        target_link_libraries(NexusPlayerDependencyCollectorTests PRIVATE NexusPlayerSceneServices)
+        if(MSVC)
+            target_compile_options(NexusPlayerDependencyCollectorTests PRIVATE /utf-8)
+        endif()
+        add_test(NAME NexusPlayerDependencyCollectorTests COMMAND NexusPlayerDependencyCollectorTests)
+        set_tests_properties(NexusPlayerDependencyCollectorTests PROPERTIES TIMEOUT 60)
+        if(NEXUS_DOTNET_EXECUTABLE)
+            add_executable(NexusPlayerDataBuilderTests
+                tests/build/PlayerDataBuilderTests.cpp src/build/PlayerDataBuilder.cpp src/build/PlayerDependencyCollector.cpp)
+            target_link_libraries(NexusPlayerDataBuilderTests PRIVATE NexusPlayerSceneServices)
+            target_compile_options(NexusPlayerDataBuilderTests PRIVATE /utf-8)
+            add_dependencies(NexusPlayerDataBuilderTests NexusManaged)
+            add_test(NAME NexusPlayerDataBuilderTests COMMAND NexusPlayerDataBuilderTests
+                "${NEXUS_DOTNET_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/Nexus.ScriptCompiler/bin/$<CONFIG>/net10.0/Nexus.ScriptCompiler.dll"
+                "${CMAKE_CURRENT_SOURCE_DIR}/managed/Nexus.ScriptCore/bin/$<CONFIG>/net10.0/Nexus.ScriptCore.dll")
+            set_tests_properties(NexusPlayerDataBuilderTests PROPERTIES TIMEOUT 90)
+        endif()
+        add_executable(NexusPlayerStartupTests tests/player/PlayerStartupTests.cpp)
+        add_executable(NexusPlayerBuildServiceTests
+            tests/build/PlayerBuildServiceTests.cpp src/build/PlayerBuildService.cpp
+            src/build/PlayerBuildPreflight.cpp src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
+            src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
+        target_link_libraries(NexusPlayerBuildServiceTests PRIVATE NexusPlayerSceneServices)
+        target_compile_options(NexusPlayerBuildServiceTests PRIVATE /utf-8)
+        add_test(NAME NexusPlayerBuildServiceTests COMMAND NexusPlayerBuildServiceTests)
+        set_tests_properties(NexusPlayerBuildServiceTests PROPERTIES TIMEOUT 90)
+        add_executable(NexusBuildSettingsBuildControllerTests
+            tests/editor/BuildSettingsBuildControllerTests.cpp
+            src/editor/BuildSettingsBuildController.cpp
+            src/build/PlayerBuildService.cpp src/build/PlayerBuildPreflight.cpp
+            src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
+            src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
+        target_link_libraries(NexusBuildSettingsBuildControllerTests PRIVATE NexusPlayerSceneServices)
+        target_compile_options(NexusBuildSettingsBuildControllerTests PRIVATE /utf-8)
+        add_test(NAME NexusBuildSettingsBuildControllerTests COMMAND NexusBuildSettingsBuildControllerTests)
+        set_tests_properties(NexusBuildSettingsBuildControllerTests PROPERTIES TIMEOUT 30)
+        target_link_libraries(NexusPlayerStartupTests PRIVATE NexusPlayerStartup nlohmann_json::nlohmann_json)
+        if(MSVC)
+            target_compile_options(NexusPlayerStartupTests PRIVATE /utf-8)
+        endif()
+        add_test(NAME NexusPlayerStartupTests COMMAND NexusPlayerStartupTests)
+        add_test(NAME NexusPlayerHelp COMMAND NexusPlayer --help)
+        add_test(NAME NexusPlayerVersion COMMAND NexusPlayer --version)
+        set_tests_properties(NexusPlayerHelp NexusPlayerVersion PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 10)
+        add_test(NAME NexusPlayerInvalidArguments COMMAND NexusPlayer --not-an-option)
+        set_tests_properties(NexusPlayerInvalidArguments PROPERTIES WILL_FAIL TRUE TIMEOUT 10)
+        add_test(NAME NexusPlayerMissingPackage
+            COMMAND ${CMAKE_COMMAND} "-DPLAYER=$<TARGET_FILE:NexusPlayer>"
+                "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/player-startup-process-tests/$<CONFIG>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/player/PlayerStartupProcessTests.cmake")
+        set_tests_properties(NexusPlayerMissingPackage PROPERTIES TIMEOUT 20)
+    endif()
+endif()
 
 set(NEXUS_HUB_CORE_SOURCES
     src/core/Log.h
@@ -900,6 +1119,12 @@ add_executable(NexusHub
     src/hub/HubErrorPresenter.cpp
     src/hub/HubTheme.h
     src/hub/HubTheme.cpp
+    src/hub/HubWidgets.h
+    src/hub/HubWidgets.cpp
+    src/hub/HubProjectCard.cpp
+    src/hub/HubCreateProjectForm.cpp
+    src/hub/HubInstallsPage.cpp
+    src/hub/HubSettingsPage.cpp
     src/hub/HubLocalization.h
     src/hub/HubLocalization.cpp
     src/hub/HubPlatform.h
@@ -943,6 +1168,7 @@ set_property(TARGET NexusHub PROPERTY WIN32_EXECUTABLE TRUE)
 
 target_link_libraries(NexusEditor
     PRIVATE
+        NexusRuntimeHostServices
         NexusDotNetHost
         NexusPhysics
         Vulkan::Vulkan
@@ -956,7 +1182,7 @@ target_link_libraries(NexusEditor
         Threads::Threads
 )
 if(WIN32)
-    target_link_libraries(NexusEditor PRIVATE comdlg32 shell32)
+    target_link_libraries(NexusEditor PRIVATE comdlg32 shell32 bcrypt)
 endif()
 
 # The development Editor loads Nexus.ScriptHost directly from the managed build
@@ -1040,6 +1266,44 @@ if(WIN32)
         RUNTIME DESTINATION "Editors/${PROJECT_VERSION}"
         COMPONENT Editor
     )
+    # The Editor carries only a clean Player runtime template. Project Scenes,
+    # ScriptAssemblies and Artifacts are added later by PlayerBuildService.
+    set(_nexus_player_template "Editors/${PROJECT_VERSION}/Player")
+    install(TARGETS NexusPlayer RUNTIME DESTINATION "${_nexus_player_template}" COMPONENT Editor)
+    install(FILES
+        "$<TARGET_FILE:glfw>" "$<TARGET_FILE:spdlog::spdlog>" "$<TARGET_FILE:fmt::fmt>"
+        "${NEXUS_PLAYER_VULKAN_LOADER}"
+        "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
+        DESTINATION "${_nexus_player_template}" COMPONENT Editor)
+    foreach(_player_shader IN ITEMS
+            mesh.vert.spv mesh.frag.spv procedural_sky.vert.spv procedural_sky.frag.spv
+            grid.vert.spv grid.frag.spv runtime_ui_rect.vert.spv runtime_ui_rect.frag.spv
+            runtime_ui_text.vert.spv runtime_ui_text.frag.spv
+            runtime_ui_texture.vert.spv runtime_ui_texture.frag.spv
+            shadow_depth.vert.spv hiz_build.comp.spv occlusion_cull.comp.spv
+            player_present.vert.spv player_present.frag.spv)
+        install(FILES "${SHADER_BINARY_DIR}/${_player_shader}"
+            DESTINATION "${_nexus_player_template}/Data/Shaders" COMPONENT Editor)
+    endforeach()
+    install(FILES "${CMAKE_SOURCE_DIR}/assets/editor/fonts/Inter-Regular.otf"
+        DESTINATION "${_nexus_player_template}/Data/Fonts" COMPONENT Editor)
+    install(FILES "${CMAKE_SOURCE_DIR}/assets/editor/fonts/Inter-OFL.txt"
+        DESTINATION "${_nexus_player_template}/Data/Licenses" COMPONENT Editor)
+    install(FILES "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
+        DESTINATION "${_nexus_player_template}/Data/Licenses"
+        RENAME "dotnet-LICENSE.txt" COMPONENT Editor)
+    install(FILES "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
+        DESTINATION "${_nexus_player_template}/Data/Licenses"
+        RENAME "dotnet-ThirdPartyNotices.txt" COMPONENT Editor)
+    foreach(_player_license IN ITEMS glfw3 spdlog fmt vulkan-loader)
+        set(_license_file "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/${_player_license}/copyright")
+        install(FILES "${_license_file}"
+            DESTINATION "${_nexus_player_template}/Data/Licenses"
+            RENAME "${_player_license}.txt" COMPONENT Editor)
+    endforeach()
+    install(FILES "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/joltphysics/copyright"
+        DESTINATION "${_nexus_player_template}/Data/Licenses"
+        RENAME "Jolt-MIT.txt" COMPONENT Editor)
 else()
     if(APPLE)
         set(NEXUS_PACKAGE_PLATFORM "macos")
@@ -1200,6 +1464,22 @@ add_custom_target(NexusEditorDistributionPackage
         -P "${CMAKE_CURRENT_BINARY_DIR}/BuildEditorDistribution.cmake"
     DEPENDS NexusEditor CompileShaders NexusManagedDistribution
     COMMENT "Building validated Nexus Editor distribution ZIP"
+    VERBATIM)
+
+# The project-specific Player output is produced by PlayerBuildService. It is
+# never synthesized from the Editor installation or the entire project tree.
+set(NEXUS_PLAYER_BUILD_OUTPUT "" CACHE PATH "Validated PlayerBuildService output to package")
+set(NEXUS_PLAYER_ZIP_OUTPUT "" CACHE FILEPATH "New portable Player ZIP path")
+add_custom_target(VerifyPlayerPackage
+    COMMAND "${CMAKE_COMMAND}" -DPLAYER_PACKAGE_DIR=${NEXUS_PLAYER_BUILD_OUTPUT}
+        -P "${CMAKE_SOURCE_DIR}/cmake/VerifyPlayerPackage.cmake"
+    COMMENT "Verifying an explicitly selected Player build output"
+    VERBATIM)
+add_custom_target(NexusPlayerDistributionPackage
+    COMMAND "${CMAKE_COMMAND}" -DPLAYER_PACKAGE_DIR=${NEXUS_PLAYER_BUILD_OUTPUT}
+        -DPLAYER_ZIP_OUTPUT=${NEXUS_PLAYER_ZIP_OUTPUT}
+        -P "${CMAKE_SOURCE_DIR}/cmake/BuildPlayerDistribution.cmake"
+    COMMENT "Packaging verified PlayerBuildService output as a portable ZIP"
     VERBATIM)
 
 if(BUILD_TESTING)
@@ -1433,6 +1713,32 @@ if(BUILD_TESTING)
         bcrypt)
     add_test(NAME NexusEditorDistributionPackageTests
         COMMAND NexusEditorDistributionPackageTests)
+
+    add_executable(NexusHubThemeTests
+        tests/hub/HubThemeTests.cpp
+        src/hub/HubTheme.cpp)
+    target_link_libraries(NexusHubThemeTests PRIVATE imgui::imgui)
+    add_test(NAME NexusHubThemeTests COMMAND NexusHubThemeTests)
+
+    add_executable(NexusHubWidgetTests
+        tests/hub/HubWidgetTests.cpp
+        src/hub/HubTheme.cpp
+        src/hub/HubWidgets.cpp
+        src/hub/HubProjectCard.cpp
+        src/hub/HubCreateProjectForm.cpp
+        src/hub/HubInstallsPage.cpp
+        src/hub/HubSettingsPage.cpp
+        src/hub/HubLocalization.cpp)
+    target_link_libraries(NexusHubWidgetTests PRIVATE imgui::imgui)
+    target_compile_definitions(NexusHubWidgetTests PRIVATE NEXUS_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    add_test(NAME NexusHubWidgetTests COMMAND NexusHubWidgetTests)
+
+    add_executable(NexusHubNavigationTests
+        tests/hub/HubNavigationTests.cpp
+        src/hub/HubTheme.cpp
+        src/hub/HubLocalization.cpp)
+    target_link_libraries(NexusHubNavigationTests PRIVATE imgui::imgui)
+    add_test(NAME NexusHubNavigationTests COMMAND NexusHubNavigationTests)
 
     add_executable(NexusHubLocalizationTests
         tests/hub/HubLocalizationTests.cpp
@@ -1806,6 +2112,65 @@ if(BUILD_TESTING)
     add_test(NAME NexusProjectSettingsServiceTests
         COMMAND NexusProjectSettingsServiceTests)
 
+    add_executable(NexusBuildSettingsServiceTests
+        tests/core/BuildSettingsServiceTests.cpp
+        src/core/BuildSettingsService.cpp
+        src/core/ProjectContext.cpp
+        src/assets/AssetUuid.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/registry/AssetRegistry.cpp
+        src/assets/registry/AssetRegistryScanner.cpp
+        src/assets/prefab/PrefabAssetIdentity.cpp
+        src/assets/input/InputActionAssetIdentity.cpp
+        src/assets/MaterialAssetSerializer.cpp)
+    target_include_directories(NexusBuildSettingsServiceTests PRIVATE src)
+    target_link_libraries(NexusBuildSettingsServiceTests PRIVATE
+        nlohmann_json::nlohmann_json glm::glm)
+    add_test(NAME NexusBuildSettingsServiceTests COMMAND NexusBuildSettingsServiceTests)
+
+    add_executable(NexusBuildSettingsWindowTests
+        tests/editor/BuildSettingsWindowTests.cpp
+        src/editor/BuildSettingsWindowModel.cpp
+        src/core/BuildSettingsService.cpp
+        src/core/ProjectContext.cpp
+        src/assets/AssetUuid.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/registry/AssetRegistry.cpp)
+    target_include_directories(NexusBuildSettingsWindowTests PRIVATE src)
+    target_link_libraries(NexusBuildSettingsWindowTests PRIVATE nlohmann_json::nlohmann_json)
+    add_test(NAME NexusBuildSettingsWindowTests COMMAND NexusBuildSettingsWindowTests)
+
+    add_executable(NexusPlayerBuildPreflightTests
+        tests/build/PlayerBuildPreflightTests.cpp
+        src/build/PlayerBuildPreflight.cpp
+        src/core/BuildSettingsService.cpp
+        src/core/ProjectContext.cpp
+        src/core/ProjectDescriptor.cpp
+        src/assets/AssetUuid.cpp
+        src/assets/registry/AssetRegistryEntry.cpp
+        src/assets/registry/AssetRegistry.cpp
+        src/assets/artifact/ArtifactHeader.cpp
+        src/assets/MaterialAssetSerializer.cpp
+        src/assets/input/InputActionAssetSerializer.cpp
+        src/input/InputActionRuntime.cpp
+        src/input/InputDeviceState.cpp)
+    target_include_directories(NexusPlayerBuildPreflightTests PRIVATE src)
+    target_link_libraries(NexusPlayerBuildPreflightTests PRIVATE nlohmann_json::nlohmann_json glm::glm)
+    if(WIN32)
+        target_link_libraries(NexusPlayerBuildPreflightTests PRIVATE bcrypt)
+    endif()
+    add_test(NAME NexusPlayerBuildPreflightTests COMMAND NexusPlayerBuildPreflightTests)
+
+    add_executable(NexusRuntimeServiceBoundaryTests
+        tests/runtime/RuntimeServiceBoundaryTests.cpp
+        src/core/ProjectContext.cpp
+        src/input/InputRouter.cpp
+        src/input/InputDeviceState.cpp)
+    target_include_directories(NexusRuntimeServiceBoundaryTests PRIVATE src ${Vulkan_INCLUDE_DIRS})
+    target_link_libraries(NexusRuntimeServiceBoundaryTests PRIVATE NexusRuntimeHostServices glm::glm)
+    target_compile_definitions(NexusRuntimeServiceBoundaryTests PRIVATE NEXUS_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    add_test(NAME NexusRuntimeServiceBoundaryTests COMMAND NexusRuntimeServiceBoundaryTests)
+
     add_executable(NexusProjectStartupEndToEndTests
         tests/core/ProjectStartupEndToEndTests.cpp
         src/core/Log.cpp
@@ -2105,6 +2470,39 @@ if(BUILD_TESTING)
     add_test(
         NAME NexusEditorSceneManagementTests
         COMMAND NexusEditorSceneManagementTests)
+
+    add_executable(NexusUIEditorPanelStateTests
+        tests/editor/UIEditorPanelStateTests.cpp
+        src/scene/GameObjectId.cpp)
+    target_include_directories(NexusUIEditorPanelStateTests PRIVATE src)
+    target_link_libraries(NexusUIEditorPanelStateTests PRIVATE imgui::imgui)
+    add_test(NAME NexusUIEditorPanelStateTests COMMAND NexusUIEditorPanelStateTests)
+
+    add_executable(NexusUIEditorPreviewTests
+        tests/editor/UIEditorPreviewTests.cpp
+        src/input/InputDeviceState.cpp
+        src/input/InputRouter.cpp
+        src/editor/UIEditorPreview.cpp
+        src/runtime/ui/UIRuntimeLayoutSystem.cpp
+        src/runtime/ui/UIDrawCommand.cpp
+        src/runtime/ui/UITextLayout.cpp
+        src/runtime/ui/RuntimeFont.cpp
+        src/scene/GameObjectId.cpp)
+    target_include_directories(NexusUIEditorPreviewTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_compile_definitions(NexusUIEditorPreviewTests PRIVATE
+        NEXUS_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_test(NAME NexusUIEditorPreviewTests COMMAND NexusUIEditorPreviewTests)
+
+    add_executable(NexusRuntimeUIRotationValidationTests
+        tests/rhi/RuntimeUIRotationValidationTests.cpp
+        src/rhi/vulkan/ui/RuntimeUIRenderPass.cpp src/VulkanOffscreenRenderTarget.cpp src/VulkanBufferUtils.cpp
+        src/runtime/ui/RuntimeFont.cpp src/scene/GameObjectId.cpp src/core/Log.cpp)
+    target_include_directories(NexusRuntimeUIRotationValidationTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(NexusRuntimeUIRotationValidationTests PRIVATE Vulkan::Vulkan glfw glm::glm spdlog::spdlog)
+    target_compile_definitions(NexusRuntimeUIRotationValidationTests PRIVATE PREVIEW_SHADER_DIR="${SHADER_BINARY_DIR}" UI_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_dependencies(NexusRuntimeUIRotationValidationTests CompileShaders)
+    add_test(NAME NexusRuntimeUIRotationValidationTests COMMAND NexusRuntimeUIRotationValidationTests)
+    set_tests_properties(NexusRuntimeUIRotationValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
     add_executable(NexusPlayModeIdentityTests
         tests/editor/PlayModeIdentityTests.cpp
@@ -2705,6 +3103,10 @@ if(BUILD_TESTING)
 
     add_executable(NexusSceneComponentMutationTests
         tests/scene/SceneComponentMutationTests.cpp
+        src/runtime/ui/UIRuntimeLayoutSystem.cpp
+        src/runtime/ui/UIDrawCommand.cpp
+        src/runtime/ui/RuntimeFont.cpp
+        src/runtime/ui/UITextLayout.cpp
         src/PrimitiveMeshFactory.cpp
         ${NEXUS_CORE_SOURCES}
         ${NEXUS_ASSET_SOURCES}
@@ -2718,7 +3120,9 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
     target_include_directories(
-        NexusSceneComponentMutationTests PRIVATE ${STB_INCLUDE_DIR})
+        NexusSceneComponentMutationTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_compile_definitions(NexusSceneComponentMutationTests PRIVATE
+        NEXUS_TEST_FONT_ROOT="${CMAKE_SOURCE_DIR}/assets/editor/fonts")
     target_link_libraries(
         NexusSceneComponentMutationTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
@@ -3082,4 +3486,14 @@ if(BUILD_TESTING)
         NexusPhysics Vulkan::Vulkan glfw glm::glm spdlog::spdlog
         nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
     add_test(NAME NexusPhysicsSceneBridgeTests COMMAND NexusPhysicsSceneBridgeTests)
+endif()
+
+# Test sources use assert() for both checks and fixture setup. Keep those
+# expressions active in Release so CTest cannot silently skip setup or hang.
+# Apply this only to sources under tests/, not to product sources/targets.
+if(BUILD_TESTING AND MSVC)
+    file(GLOB_RECURSE NEXUS_TEST_CPP_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/tests/*.cpp")
+    set_source_files_properties(${NEXUS_TEST_CPP_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "$<$<CONFIG:Release>:/UNDEBUG>")
 endif()

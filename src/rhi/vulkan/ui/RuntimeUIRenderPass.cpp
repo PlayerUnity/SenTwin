@@ -13,20 +13,12 @@ namespace nexus::rhi::vulkan {
 namespace {
 
 struct alignas(16) UiPushConstants {
-    float rect[4];
+    float vertices[3][4]; // pixel xy, texture uv; CPU polygon clipping is shared with hit testing.
     float color[4];
     float viewport[2];
 };
-static_assert(sizeof(UiPushConstants) == 48);
-
-struct alignas(16) UiTextPushConstants {
-    float rect[4];
-    float color[4];
-    float viewport[2];
-    float unused[2];
-    float uv_rect[4];
-};
-static_assert(sizeof(UiTextPushConstants) == 64);
+static_assert(sizeof(UiPushConstants) == 80); // Within Vulkan's guaranteed 128-byte minimum.
+using UiTextPushConstants = UiPushConstants;
 
 std::vector<char> read_shader(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -429,6 +421,7 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
     std::span<const nexus::runtime::ui::UiTextGlyphDraw> text_glyphs,
     const nexus::runtime::ui::RuntimeGlyphAtlas* atlas,
     std::uint32_t frame_index, std::uint64_t atlas_epoch) {
+    last_image_draws_ = last_text_draws_ = 0;
     if (!ready() || command_buffer == VK_NULL_HANDLE ||
         (image_draws.empty() && text_glyphs.empty()) ||
         target.extent().width == 0 || target.extent().height == 0)
@@ -487,6 +480,22 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
     vkCmdSetViewport(command_buffer, 0, 1, &viewport);
     std::size_t draws = 0;
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    const auto emit = [&](const auto& geometry, VkPipelineLayout layout,
+        nexus::runtime::ui::UiColor color, std::array<float,4> uv) {
+        for (std::size_t i=1;i+1<geometry.size();++i) {
+            UiPushConstants constants{};
+            const std::array indices{std::size_t{0},i,i+1};
+            for (int v=0;v<3;++v) {
+                const auto& vertex=geometry[indices[v]];
+                constants.vertices[v][0]=vertex.pixel.x; constants.vertices[v][1]=vertex.pixel.y;
+                constants.vertices[v][2]=uv[0]+vertex.uv.x*uv[2]; constants.vertices[v][3]=uv[1]+vertex.uv.y*uv[3];
+            }
+            constants.color[0]=color.r; constants.color[1]=color.g; constants.color[2]=color.b; constants.color[3]=color.a;
+            constants.viewport[0]=viewport.width; constants.viewport[1]=viewport.height;
+            vkCmdPushConstants(command_buffer,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(constants),&constants);
+            vkCmdDraw(command_buffer,3,1,0,0); ++draws;
+        }
+    };
     for (const auto& item : items) {
         const auto clip = item.text ? text_glyphs[item.index].clip_rect :
             image_draws[item.index].command.clip_rect;
@@ -510,27 +519,11 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
                 page.revision != atlas->page_revision(glyph.glyph.page)) continue;
             vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 text_pipeline_layout_, 0, 1, &page.descriptor, 0, nullptr);
-            UiTextPushConstants constants{};
-            constants.rect[0] = glyph.screen_rect.min.x;
-            constants.rect[1] = glyph.screen_rect.min.y;
-            constants.rect[2] = glyph.screen_rect.size.x;
-            constants.rect[3] = glyph.screen_rect.size.y;
-            constants.color[0] = glyph.color.r;
-            constants.color[1] = glyph.color.g;
-            constants.color[2] = glyph.color.b;
-            constants.color[3] = glyph.color.a;
-            constants.viewport[0] = viewport.width;
-            constants.viewport[1] = viewport.height;
             const float inverse = 1.0f / static_cast<float>(atlas->page_size());
-            constants.uv_rect[0] = glyph.glyph.x * inverse;
-            constants.uv_rect[1] = glyph.glyph.y * inverse;
-            constants.uv_rect[2] = glyph.glyph.metrics.width * inverse;
-            constants.uv_rect[3] = glyph.glyph.metrics.height * inverse;
-            vkCmdPushConstants(command_buffer, text_pipeline_layout_,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0, sizeof(constants), &constants);
-            vkCmdDraw(command_buffer, 6, 1, 0, 0);
-            ++draws;
+            const auto geometry=nexus::runtime::ui::ui_clipped_quad(glyph.screen_rect,glyph.transform,glyph.clip_polygon,glyph.clip_rect);
+            emit(geometry,text_pipeline_layout_,glyph.color,{glyph.glyph.x*inverse,glyph.glyph.y*inverse,
+                glyph.glyph.metrics.width*inverse,glyph.glyph.metrics.height*inverse});
+            ++last_text_draws_;
             continue;
         }
         const auto& image_draw = image_draws[item.index];
@@ -539,23 +532,9 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
             vkCmdBindDescriptorSets(command_buffer,
                 VK_PIPELINE_BIND_POINT_GRAPHICS, texture_pipeline_layout_,
                 0, 1, &image_draw.texture_descriptor, 0, nullptr);
-        UiPushConstants constants{};
-        constants.rect[0] = command.screen_rect.min.x;
-        constants.rect[1] = command.screen_rect.min.y;
-        constants.rect[2] = command.screen_rect.size.x;
-        constants.rect[3] = command.screen_rect.size.y;
-        constants.color[0] = command.color.r;
-        constants.color[1] = command.color.g;
-        constants.color[2] = command.color.b;
-        constants.color[3] = command.color.a;
-        constants.viewport[0] = viewport.width;
-        constants.viewport[1] = viewport.height;
-        vkCmdPushConstants(command_buffer,
-            textured ? texture_pipeline_layout_ : pipeline_layout_,
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-            0, sizeof(constants), &constants);
-        vkCmdDraw(command_buffer, 6, 1, 0, 0);
-        ++draws;
+        const auto geometry=nexus::runtime::ui::ui_clipped_quad(command.screen_rect,command.transform,command.clip_polygon,command.clip_rect);
+        emit(geometry,textured?texture_pipeline_layout_:pipeline_layout_,command.color,{0,0,1,1});
+        ++last_image_draws_;
     }
     vkCmdEndRenderPass(command_buffer);
     return draws;

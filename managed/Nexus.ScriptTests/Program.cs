@@ -64,6 +64,8 @@ internal static class Program
         Require(NativeEntryPoints.HostAbiVersion ==
                 (int)NativeManagedBridge.AbiVersion,
             "ScriptHost entry-point ABI drifted from NativeManagedBridge ABI.");
+        Require(ScriptApi.Version == NativeManagedBridge.AbiVersion,
+            "Published Script API version drifted from the native/managed bridge contract.");
         Require(sizeof(NativeManagedBridge.Utf8StringView) == 24,
             "Managed UTF-8 view layout changed.");
         Require(sizeof(NativeManagedBridge.NativeHandle) == 24,

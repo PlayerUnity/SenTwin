@@ -16,6 +16,9 @@ struct ProjectContext {
     std::filesystem::path editor_session_file;
     std::string project_name;
     std::string project_uuid;
+    // Published Player data is immutable; no writable project bootstrap.
+    bool runtime_read_only = false;
+    std::filesystem::path packaged_artifact_root;
 
     static ProjectContext legacy_development(
         const std::filesystem::path& project_root,

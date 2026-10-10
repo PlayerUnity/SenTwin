@@ -5,9 +5,11 @@
 
 class VulkanOffscreenRenderTarget {
 public:
-    void init(VulkanContext* context, uint32_t width, uint32_t height);
+    void init(VulkanContext* context, uint32_t width, uint32_t height, bool enable_readback = false);
     void cleanup();
     void recreate(uint32_t width, uint32_t height);
+    // Caller must have completed all GPU uses (including ImGui texture users).
+    void recreate_after_gpu_completion(uint32_t width, uint32_t height);
 
     VkExtent2D extent() const { return extent_; }
     VkFormat color_format() const { return color_format_; }
@@ -15,6 +17,7 @@ public:
     VkRenderPass load_render_pass() const { return load_render_pass_; }
     VkFramebuffer framebuffer() const { return framebuffer_; }
     VkImageView color_image_view() const { return color_image_view_; }
+    VkImage color_image() const { return color_image_; }
     VkImage depth_image() const { return depth_image_; }
     VkImageView depth_image_view() const { return depth_image_view_; }
     VkFormat depth_format() const { return depth_format_; }
@@ -33,6 +36,7 @@ private:
 
 private:
     VulkanContext* context_ = nullptr;
+    bool enable_readback_ = false;
     VkExtent2D extent_{};
     VkFormat color_format_ = VK_FORMAT_R8G8B8A8_UNORM;
     VkFormat depth_format_ = VK_FORMAT_UNDEFINED;

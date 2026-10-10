@@ -106,4 +106,7 @@ public sealed record ScriptManifest(
     string AssemblyName,
     string AssemblySha256,
     IReadOnlyList<ScriptManifestSource> Sources,
-    IReadOnlyList<ScriptManifestType> Types);
+    IReadOnlyList<ScriptManifestType> Types,
+    uint ScriptApiVersion = 0,
+    string ScriptCoreSha256 = "",
+    string PdbSha256 = "");

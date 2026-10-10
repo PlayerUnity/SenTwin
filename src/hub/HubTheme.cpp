@@ -1,72 +1,143 @@
 #include "HubTheme.h"
-
 #include <algorithm>
+#include <cmath>
 
 namespace nexus::hub {
-
-float HubTheme::dpi_scale_ = 1.0f;
-bool HubTheme::dark_ = true;
-
-void HubTheme::apply(float dpi_scale, bool dark) {
-    dpi_scale_ = std::clamp(dpi_scale, 1.0f, 2.5f);
-    dark_ = dark;
-    ImGuiStyle& style = ImGui::GetStyle();
-    style = ImGuiStyle{};
-    style.WindowPadding = {px(16.0f), px(14.0f)};
-    style.FramePadding = {px(10.0f), px(7.0f)};
-    style.ItemSpacing = {px(10.0f), px(8.0f)};
-    style.ItemInnerSpacing = {px(6.0f), px(4.0f)};
-    style.WindowRounding = px(10.0f);
-    style.ChildRounding = px(10.0f);
-    style.FrameRounding = px(8.0f);
-    style.PopupRounding = px(6.0f);
-    style.ScrollbarRounding = px(8.0f);
-    style.GrabRounding = px(4.0f);
-    style.WindowBorderSize = 0.0f;
-    style.ChildBorderSize = 1.0f;
-    style.FrameBorderSize = 0.0f;
-    style.ScrollbarSize = px(12.0f);
-
-    auto& colors = style.Colors;
-    if (!dark) {
-        ImGui::StyleColorsLight(&style);
-        colors[ImGuiCol_WindowBg] = {0.91f, 0.925f, 0.945f, 1.0f};
-        colors[ImGuiCol_ChildBg] = {0.96f, 0.97f, 0.985f, 1.0f};
-        colors[ImGuiCol_PopupBg] = {0.98f, 0.985f, 0.995f, 0.99f};
-        colors[ImGuiCol_Border] = {0.69f, 0.73f, 0.79f, 1.0f};
-        colors[ImGuiCol_FrameBg] = {0.84f, 0.87f, 0.91f, 1.0f};
-        colors[ImGuiCol_Button] = {0.82f, 0.85f, 0.90f, 1.0f};
-        colors[ImGuiCol_ButtonHovered] = {0.70f, 0.79f, 0.90f, 1.0f};
-        colors[ImGuiCol_ButtonActive] = {0.15f, 0.43f, 0.78f, 1.0f};
-        colors[ImGuiCol_Header] = {0.20f, 0.48f, 0.82f, 1.0f};
-        colors[ImGuiCol_HeaderHovered] = {0.25f, 0.55f, 0.91f, 1.0f};
-        colors[ImGuiCol_HeaderActive] = {0.12f, 0.40f, 0.76f, 1.0f};
-        colors[ImGuiCol_CheckMark] = {0.10f, 0.39f, 0.78f, 1.0f};
-        return;
-    }
-    colors[ImGuiCol_Text] = {0.88f, 0.89f, 0.91f, 1.0f};
-    colors[ImGuiCol_TextDisabled] = {0.52f, 0.54f, 0.58f, 1.0f};
-    colors[ImGuiCol_WindowBg] = {0.018f, 0.047f, 0.086f, 1.0f};
-    colors[ImGuiCol_ChildBg] = {0.040f, 0.073f, 0.116f, 1.0f};
-    colors[ImGuiCol_PopupBg] = {0.045f, 0.078f, 0.12f, 0.99f};
-    colors[ImGuiCol_Border] = {0.12f, 0.19f, 0.27f, 1.0f};
-    colors[ImGuiCol_FrameBg] = {0.065f, 0.10f, 0.15f, 1.0f};
-    colors[ImGuiCol_FrameBgHovered] = {0.09f, 0.15f, 0.22f, 1.0f};
-    colors[ImGuiCol_FrameBgActive] = {0.11f, 0.21f, 0.33f, 1.0f};
-    colors[ImGuiCol_Button] = {0.065f, 0.105f, 0.16f, 1.0f};
-    colors[ImGuiCol_ButtonHovered] = {0.10f, 0.20f, 0.31f, 1.0f};
-    colors[ImGuiCol_ButtonActive] = {0.025f, 0.36f, 0.78f, 1.0f};
-    colors[ImGuiCol_Header] = {0.035f, 0.29f, 0.67f, 1.0f};
-    colors[ImGuiCol_HeaderHovered] = {0.04f, 0.38f, 0.85f, 1.0f};
-    colors[ImGuiCol_HeaderActive] = {0.05f, 0.43f, 0.94f, 1.0f};
-    colors[ImGuiCol_Separator] = {0.18f, 0.20f, 0.23f, 1.0f};
-    colors[ImGuiCol_TableHeaderBg] = {0.12f, 0.13f, 0.15f, 1.0f};
-    colors[ImGuiCol_TableRowBg] = {0.09f, 0.10f, 0.115f, 1.0f};
-    colors[ImGuiCol_TableRowBgAlt] = {0.105f, 0.115f, 0.13f, 1.0f};
-    colors[ImGuiCol_CheckMark] = {0.28f, 0.62f, 0.96f, 1.0f};
-    colors[ImGuiCol_ScrollbarBg] = {0.07f, 0.075f, 0.085f, 1.0f};
-    colors[ImGuiCol_ScrollbarGrab] = {0.25f, 0.27f, 0.31f, 1.0f};
-    colors[ImGuiCol_NavHighlight] = {0.28f, 0.62f, 0.96f, 1.0f};
+namespace {
+constexpr ImVec4 rgb(unsigned hex) {
+    return {float((hex >> 16) & 255) / 255, float((hex >> 8) & 255) / 255,
+            float(hex & 255) / 255, 1};
 }
-
+ImVec4 mix(ImVec4 a, ImVec4 b, float t) {
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+            a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t};
+}
+const HubThemeMetrics metrics_value{};
+const HubThemePalette dark_palette{
+    rgb(0x202124), rgb(0x292a2d), rgb(0x33363b), rgb(0x253b53), rgb(0x191b1f),
+    rgb(0x18191c), rgb(0x34373c), rgb(0x30343a), rgb(0x203c60),
+    rgb(0xf1f3f5), rgb(0xb8bec8), rgb(0x939ba8), rgb(0x3a3e45), rgb(0x606875),
+    rgb(0x2f80ed), rgb(0x4596ff), rgb(0x2266c5), rgb(0xffffff),
+    rgb(0x383c43), rgb(0x484e58), rgb(0x2c3037), rgb(0x272a30), rgb(0x777f8c),
+    rgb(0xf07178), rgb(0xe9b65c), rgb(0x72c896)};
+const HubThemePalette light_palette{
+    rgb(0xf3f4f6), rgb(0xffffff), rgb(0xedf1f6), rgb(0xe5effc), rgb(0xffffff),
+    rgb(0xe9ecf1), rgb(0xd4d9e1), rgb(0xdce3ec), rgb(0xcddff8),
+    rgb(0x22262e), rgb(0x535e6e), rgb(0x6d7785), rgb(0xd4d9e1), rgb(0x8d9aab),
+    rgb(0x1769c2), rgb(0x227cdb), rgb(0x10539e), rgb(0xffffff),
+    rgb(0xe5e9ef), rgb(0xd8dfe9), rgb(0xc9d3e0), rgb(0xe9ecf1), rgb(0x8993a1),
+    rgb(0xc43d49), rgb(0x896018), rgb(0x27754b)};
+}
+float HubTheme::dpi_scale_ = 1;
+bool HubTheme::dark_ = true;
+const HubThemeMetrics& HubTheme::metrics() { return metrics_value; }
+const HubThemePalette& HubTheme::palette(bool dark) { return dark ? dark_palette : light_palette; }
+float HubTheme::sanitize_scale(float scale) {
+    return std::isfinite(scale) && scale > 0 ? std::clamp(scale, 1.0f, 2.5f) : 1.0f;
+}
+HubTextStyle HubTheme::text_style(HubTextRole role, bool dark) {
+    const auto& p = palette(dark);
+    switch (role) {
+    case HubTextRole::PageTitle: return {27, 600, p.text};
+    case HubTextRole::Brand: return {23, 600, p.text};
+    case HubTextRole::DialogTitle: return {22, 600, p.text};
+    case HubTextRole::Navigation: return {14, 500, p.text_secondary};
+    case HubTextRole::CardName: return {15, 700, p.text};
+    case HubTextRole::CardPath: return {12, 400, p.text_secondary};
+    case HubTextRole::Caption: return {11, 400, p.text_muted};
+    case HubTextRole::Subtitle: return {13, 400, p.text_secondary};
+    case HubTextRole::FieldLabel: return {13, 600, p.text_secondary};
+    case HubTextRole::SectionTitle: return {15, 600, p.text};
+    default: return {13, 400, p.text};
+    }
+}
+HubControlStyle HubTheme::button_style(HubButtonKind kind, HubControlState state, bool dark) {
+    const auto& p = palette(dark);
+    if (state == HubControlState::Disabled) return {p.disabled, p.disabled_text, p.disabled};
+    const bool primary = kind == HubButtonKind::Primary;
+    ImVec4 bg = primary ? p.accent : p.button;
+    if (state == HubControlState::Hovered) bg = primary ? p.accent_hover : p.button_hover;
+    if (state == HubControlState::Pressed)
+        bg = primary ? p.accent_pressed : p.button_pressed;
+    if (state == HubControlState::Selected) bg = mix(p.button, p.accent, 0.25f);
+    if (kind == HubButtonKind::Danger) {
+        bg = mix(bg, p.danger, state == HubControlState::Pressed ? 0.4f : 0.16f);
+    }
+    return {bg, primary ? p.accent_text : (kind == HubButtonKind::Danger ? p.danger : p.text), bg};
+}
+HubControlStyle HubTheme::card_style(HubControlState state, bool dark) {
+    const auto& p = palette(dark);
+    if (state == HubControlState::Disabled) return {p.disabled, p.disabled_text, p.border};
+    if (state == HubControlState::Selected) return {p.surface_selected, p.text, p.accent};
+    if (state == HubControlState::Pressed) return {mix(p.surface_selected, p.accent, 0.1f), p.text, p.border_hover};
+    if (state == HubControlState::Hovered) return {p.surface_hover, p.text, p.border_hover};
+    return {p.surface, p.text, p.border};
+}
+HubControlStyle HubTheme::navigation_style(HubControlState state, bool dark) {
+    const auto& p = palette(dark);
+    if (state == HubControlState::Selected) return {p.navigation_selected, dark ? p.text : p.accent, p.accent};
+    if (state == HubControlState::Hovered || state == HubControlState::Pressed)
+        return {p.navigation_hover, p.text, p.sidebar_border};
+    return {p.sidebar, p.text_secondary, p.sidebar_border};
+}
+HubControlStyle HubTheme::input_style(HubControlState state, bool dark) {
+    const auto& p = palette(dark);
+    if (state == HubControlState::Disabled) return {p.disabled, p.disabled_text, p.disabled};
+    if (state == HubControlState::Selected) return {p.surface_selected, p.text, p.accent};
+    if (state == HubControlState::Pressed) return {mix(p.surface, p.accent, 0.08f), p.text, p.accent};
+    if (state == HubControlState::Hovered) return {p.surface_hover, p.text, p.border_hover};
+    return {p.input, p.text, p.border};
+}
+ImGuiStyle HubTheme::make_style(float dpi, bool dark) {
+    const auto& m = metrics(); const auto& p = palette(dark);
+    ImGuiStyle s{};
+    if (dark) ImGui::StyleColorsDark(&s); else ImGui::StyleColorsLight(&s);
+    // Preserve existing page spacing until the separate layout migration.
+    s.WindowPadding = {16, 14}; s.FramePadding = {10, 7};
+    s.ItemSpacing = m.item_spacing; s.ItemInnerSpacing = m.inner_spacing;
+    s.WindowRounding = s.ChildRounding = s.PopupRounding = m.surface_rounding;
+    s.FrameRounding = m.button_rounding; s.ScrollbarRounding = m.scrollbar_rounding;
+    s.GrabRounding = m.input_rounding; s.WindowBorderSize = 0;
+    s.ChildBorderSize = m.border_width; s.FrameBorderSize = 0;
+    s.ScrollbarSize = m.scrollbar_width; s.GrabMinSize = m.scrollbar_min_grab;
+    auto& c = s.Colors;
+    c[ImGuiCol_Text] = p.text; c[ImGuiCol_TextDisabled] = p.disabled_text;
+    c[ImGuiCol_WindowBg] = p.background; c[ImGuiCol_ChildBg] = p.surface;
+    c[ImGuiCol_PopupBg] = p.surface; c[ImGuiCol_Border] = p.border;
+    c[ImGuiCol_FrameBg] = p.input; c[ImGuiCol_FrameBgHovered] = p.surface_hover;
+    c[ImGuiCol_FrameBgActive] = p.surface_selected;
+    c[ImGuiCol_Button] = p.button; c[ImGuiCol_ButtonHovered] = p.button_hover;
+    c[ImGuiCol_ButtonActive] = p.button_pressed;
+    c[ImGuiCol_Header] = p.navigation_selected; c[ImGuiCol_HeaderHovered] = p.navigation_hover;
+    c[ImGuiCol_HeaderActive] = p.surface_selected;
+    c[ImGuiCol_Separator] = p.border; c[ImGuiCol_SeparatorHovered] = p.border_hover;
+    c[ImGuiCol_SeparatorActive] = p.accent; c[ImGuiCol_CheckMark] = p.accent;
+    c[ImGuiCol_ScrollbarBg] = {0, 0, 0, 0}; c[ImGuiCol_ScrollbarGrab] = p.border;
+    c[ImGuiCol_ScrollbarGrabHovered] = p.text_muted; c[ImGuiCol_ScrollbarGrabActive] = p.border_hover;
+    c[ImGuiCol_NavHighlight] = p.accent; c[ImGuiCol_SliderGrab] = p.accent;
+    c[ImGuiCol_SliderGrabActive] = p.accent_pressed;
+    c[ImGuiCol_TableHeaderBg] = p.surface_selected;
+    c[ImGuiCol_TableRowBg] = p.background; c[ImGuiCol_TableRowBgAlt] = p.surface;
+    s.ScaleAllSizes(sanitize_scale(dpi)); // Always fresh baseline, no cumulative scaling.
+    return s;
+}
+void HubTheme::apply(float dpi, bool dark) {
+    dpi_scale_ = sanitize_scale(dpi); dark_ = dark;
+    ImGui::GetStyle() = make_style(dpi_scale_, dark);
+}
+bool HubTheme::button(const char* label, HubButtonKind kind, bool enabled, ImVec2 size) {
+    if (size.x <= 0) size.x = std::max(metrics().button_size.x,
+        ImGui::CalcTextSize(label).x / scale() + 2 * metrics().frame_padding.x);
+    if (size.y <= 0) size.y = metrics().button_size.y;
+    const auto normal = button_style(kind, enabled ? HubControlState::Normal : HubControlState::Disabled, dark());
+    ImGui::PushStyleColor(ImGuiCol_Text, normal.text);
+    ImGui::PushStyleColor(ImGuiCol_Button, normal.background);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, button_style(kind, HubControlState::Hovered, dark()).background);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, button_style(kind, HubControlState::Pressed, dark()).background);
+    ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+    ImGui::BeginDisabled(!enabled);
+    const bool clicked = ImGui::Button(label, px(size));
+    ImGui::EndDisabled(); ImGui::PopStyleVar(); ImGui::PopStyleColor(4);
+    return clicked;
+}
 } // namespace nexus::hub

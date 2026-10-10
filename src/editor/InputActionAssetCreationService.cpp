@@ -20,7 +20,7 @@ InputActionAssetCreationService::create_default(
         status = nexus::assets::InputActionAssetResult::failed(
             nexus::assets::InputActionAssetError::EventQueueFailed,
             "Input Action Asset was saved but its project event could not be queued",
-            "Use Project Refresh to register the saved .ninput file");
+            "Use Project Refresh to register the saved .input file");
     return {std::move(status), path, std::move(asset_uuid)};
 }
 

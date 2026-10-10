@@ -16,7 +16,7 @@ void require(bool condition, const char* message) {
 
 PhysicsWorldScope scope(const char* project, std::uint64_t play) {
     return {project, {"scene-document"},
-        nexus::editor::PlaySessionGeneration(play), nexus::editor::RuntimeEpoch(play)};
+        nexus::runtime::PlaySessionGeneration(play), nexus::runtime::RuntimeEpoch(play)};
 }
 
 PhysicsBodyDescriptor box() { return {}; }

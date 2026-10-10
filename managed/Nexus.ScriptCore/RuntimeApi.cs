@@ -283,7 +283,7 @@ internal static class ScriptRuntimeApi
             if (!s_missingInputWarnings.Add(hash)) return;
         }
         _ = Bridge.EnqueueConsoleMessage(scope.GameObject, ScriptLogLevel.Warning,
-            $"Input Action '{identity}' does not exist in the active .ninput asset. " +
+            $"Input Action '{identity}' does not exist in the active Input Action asset. " +
             "The query returned a safe default value.");
     }
 

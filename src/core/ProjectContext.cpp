@@ -69,6 +69,29 @@ ProjectContext ProjectContext::legacy_development(
 }
 
 bool ProjectContext::valid(std::string* error) const {
+    if (runtime_read_only) {
+        if (!project_root.is_absolute() || project_uuid.empty() || project_name.empty() ||
+            !assets_root.is_absolute() || !logs_root.is_absolute() || !temp_root.is_absolute() ||
+            !packaged_artifact_root.is_absolute()) {
+            if (error) *error = "Read-only Player data context is incomplete";
+            return false;
+        }
+        for (const auto& path : {assets_root, packaged_artifact_root}) {
+            const auto relative = path.lexically_normal().lexically_relative(project_root.lexically_normal());
+            if (relative.empty() || *relative.begin() == "..") {
+                if (error) *error = "Packaged data escapes Player Data root";
+                return false;
+            }
+        }
+        for (const auto& writable : {logs_root, temp_root}) {
+            const auto relative = writable.lexically_normal().lexically_relative(project_root.lexically_normal());
+            if (!relative.empty() && !relative.is_absolute() && *relative.begin() != "..") {
+                if (error) *error = "Player writable paths must be outside Data";
+                return false;
+            }
+        }
+        return true;
+    }
     if (project_file.empty() || project_root.empty() || assets_root.empty() || library_root.empty() ||
         logs_root.empty() || temp_root.empty() || project_settings_root.empty()) {
         if (error) *error = "Project paths are incomplete";
@@ -98,6 +121,10 @@ bool ProjectContext::valid(std::string* error) const {
 }
 
 bool ProjectContext::ensure_writable_directories(std::string* error) const {
+    if (runtime_read_only) {
+        if (error) *error = "Player data is read-only; project directory creation is prohibited";
+        return false;
+    }
     if (!valid(error)) return false;
     for (const auto& path : {assets_root, artifact_root(), logs_root, temp_root,
                               project_settings_root}) {
@@ -107,11 +134,12 @@ bool ProjectContext::ensure_writable_directories(std::string* error) const {
 }
 
 std::filesystem::path ProjectContext::artifact_root() const {
+    if (runtime_read_only) return packaged_artifact_root;
     return library_root / "Artifacts";
 }
 
 std::filesystem::path ProjectContext::artifact_registry_path() const {
-    return library_root / "ArtifactRegistry.nregistry";
+    return library_root / "ArtifactRegistry.registry";
 }
 
 std::filesystem::path ProjectContext::editor_session_path() const {

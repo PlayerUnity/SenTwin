@@ -1,6 +1,7 @@
 #pragma once
 
 #include "UIRectLayout.h"
+#include "UIRotatedGeometry.h"
 #include "../../scene/GameObjectId.h"
 
 #include <cstddef>
@@ -38,6 +39,8 @@ struct UiLayoutEntry {
     std::int32_t canvas_sort_order = 0;
     std::uint64_t paint_order = 0;
     std::uint64_t layout_generation = 0;
+    UiTransform2D transform{};
+    std::vector<UiVec2> clip_polygon;
 };
 
 enum class UiLayoutUpdateStatus : std::uint8_t {

@@ -5,9 +5,15 @@
 #include "VulkanOffscreenRenderTarget.h"
 #include "VulkanSwapchain.h"
 #include "editor/EditorCamera.h"
+#ifndef NEXUS_STANDALONE_RENDERER
 #include "editor/ImGuiLayer.h"
+#endif
+#include "editor/EditorTaskViewModel.h"
+#include "runtime/RuntimeResourcePaths.h"
+#ifndef NEXUS_STANDALONE_RENDERER
 #include "editor/preview/TexturePreviewGpuBridge.h"
 #include "rhi/vulkan/preview/VulkanAssetPreviewRenderer.h"
+#endif
 #include "rhi/vulkan/GpuUploadQueue.h"
 #include "rhi/vulkan/GpuMeshCache.h"
 #include "rhi/vulkan/ChunkGpuUploadScheduler.h"
@@ -24,6 +30,7 @@
 #include "rhi/vulkan/ui/RuntimeUIRenderPass.h"
 #include "runtime/ui/RuntimeFont.h"
 #include "runtime/ui/UIRuntimeLayoutSystem.h"
+#include "runtime/ui/UIVisibilityDiagnostics.h"
 #include "scene/Scene.h"
 #include "scene/DirectionalShadowViewBuilder.h"
 #include "scene/DirectionalShadowMaterial.h"
@@ -61,6 +68,12 @@ struct UniformBufferObject {
 // the owning subsystem instead of being stored directly in VulkanRenderer.
 class VulkanRenderer {
 public:
+#ifdef NEXUS_STANDALONE_RENDERER
+    explicit VulkanRenderer(Scene& scene) : scene_(scene) {}
+    void init_player(GLFWwindow*, VulkanContext*, VulkanSwapchain*,
+        const nexus::runtime::RuntimeResourcePaths&, const nexus::core::ProjectContext&);
+#else
+    VulkanRenderer() : scene_(owned_scene_) {}
     void init(
         GLFWwindow* window,
         VulkanContext* context,
@@ -68,6 +81,7 @@ public:
         const nexus::core::EditorRuntimeContext& editor_context,
         const nexus::core::ProjectContext& project_context,
         nexus::editor::EditorProjectLifecycle* project_lifecycle = nullptr);
+#endif
     void cleanup();
     void begin_project_close();
     void wait_for_project_close();
@@ -129,6 +143,8 @@ private:
     void record_scene_view_pass(VkCommandBuffer command_buffer, uint32_t image_index);
     void record_game_view_pass(VkCommandBuffer command_buffer, uint32_t image_index);
     void record_runtime_ui_pass(VkCommandBuffer command_buffer);
+    void report_runtime_ui_diagnostics(nexus::runtime::ui::UiRenderStage stage,
+        std::size_t images = 0, std::size_t glyphs = 0, std::size_t draws = 0);
     void record_view_render_statistics(
         bool scene_required,
         bool game_required);
@@ -391,6 +407,7 @@ private:
     nexus::runtime::ui::UIRuntimeLayoutSystem runtime_ui_layout_;
     std::vector<nexus::runtime::ui::UiSolidRectVisual> runtime_ui_visuals_;
     bool runtime_ui_validation_visual_ = false;
+    nexus::runtime::ui::UiDiagnosticsThrottle runtime_ui_diagnostics_throttle_;
     // Shadow image ownership and retirement stay inside the subsystem.
     nexus::rhi::vulkan::VulkanDirectionalShadowSystem directional_shadow_system_;
     nexus::scene::DirectionalShadowView current_directional_shadow_view_;
@@ -408,24 +425,32 @@ private:
     EditorCamera editor_camera_;
     bool performance_baseline_enabled_ = false;
     std::filesystem::path performance_baseline_scene_;
+#ifdef NEXUS_STANDALONE_RENDERER
+    nexus::runtime::RuntimeResourcePaths editor_runtime_context_;
+#else
     nexus::core::EditorRuntimeContext editor_runtime_context_;
+#endif
     nexus::core::ProjectContext project_context_;
     VkExtent2D performance_baseline_extent_{1280, 720};
-    Scene scene_;
+    Scene owned_scene_;
+    Scene& scene_;
     VulkanOffscreenRenderTarget offscreen_render_target_;
     VulkanOffscreenRenderTarget game_render_target_;
     nexus::rhi::vulkan::ResizeDebounce
-        scene_resize_debounce_{125};
+        scene_resize_debounce_{0};
     nexus::rhi::vulkan::ResizeDebounce
-        game_resize_debounce_{125};
+        game_resize_debounce_{0};
     nexus::rhi::vulkan::VulkanHiZPyramid scene_hiz_;
     nexus::rhi::vulkan::VulkanHiZPyramid game_hiz_;
+#ifndef NEXUS_STANDALONE_RENDERER
     ImGuiLayer imgui_layer_;
+#endif
     double last_frame_time_ = 0.0;
 
     std::vector<VkSemaphore> image_available_semaphores_;
     std::vector<VkSemaphore> render_finished_semaphores_;
     std::vector<VkFence> in_flight_fences_;
+#ifndef NEXUS_STANDALONE_RENDERER
     std::unique_ptr<nexus::editor::preview::TexturePreviewGpuBridge> texture_preview_gpu_;
     std::unique_ptr<nexus::rhi::vulkan::preview::VulkanAssetPreviewRenderer> model_preview_gpu_;
     std::vector<std::pair<nexus::editor::preview::AssetPreviewCpuResult,uint64_t>> model_preview_requests_;
@@ -440,6 +465,19 @@ private:
     uint64_t next_model_preview_ticket_=1;
     void pump_model_previews();
     void record_model_previews(VkCommandBuffer);
+#else
+    void create_player_present_resources();
+    void cleanup_player_present_resources();
+    void record_player_present_pass(VkCommandBuffer, uint32_t);
+    VkDescriptorSetLayout player_present_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool player_present_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet player_present_set_ = VK_NULL_HANDLE;
+    VkPipelineLayout player_present_pipeline_layout_ = VK_NULL_HANDLE;
+    VkPipeline player_present_pipeline_ = VK_NULL_HANDLE;
+    std::uint64_t player_presented_frames_ = 0;
+    std::uint64_t player_model_draw_calls_ = 0;
+    std::uint64_t player_ui_draw_calls_ = 0;
+#endif
     std::array<uint64_t, kMaxFramesInFlight> preview_fence_frames_{};
     uint64_t preview_completed_frame_=0;
     std::vector<VkFence> images_in_flight_;

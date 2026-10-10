@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../core/EditorRuntimeContext.h"
+#include "RuntimeResourcePaths.h"
 #include "NativeManagedBridge.h"
 #include "ScriptDiagnostic.h"
 
@@ -50,7 +50,7 @@ public:
     DotNetHost& operator=(DotNetHost&&) = delete;
 
     DotNetHostResult initialize(
-        const nexus::core::EditorRuntimeContext& context,
+        const RuntimeResourcePaths& context,
         std::uint32_t requested_bridge_abi_version =
             NEXUS_MANAGED_BRIDGE_ABI_VERSION);
 

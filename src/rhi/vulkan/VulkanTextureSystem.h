@@ -192,6 +192,7 @@ private:
     std::unordered_map<std::string, DescriptorEntry> descriptors_;
     std::unordered_map<uintptr_t, std::string> descriptor_keys_;
     std::unordered_set<std::string> missing_warnings_;
+    std::unordered_set<std::string> ui_request_traced_;
     VulkanTextureHandle fallback_handle_;
     uint64_t cleanup_resources_ = 0;
     uint64_t cleanup_bytes_ = 0;

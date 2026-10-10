@@ -17,6 +17,8 @@ public:
         const std::filesystem::path& shader_root);
     void recreate(VkExtent2D extent, VkImageView depth_view);
     void cleanup();
+    // Establish the descriptor's GENERAL layout even before depth history is valid.
+    void record_prepare(VkCommandBuffer command_buffer);
     void record_build(
         VkCommandBuffer command_buffer,
         uint32_t image_index);
@@ -33,6 +35,7 @@ public:
     }
 
 private:
+    void cleanup_resources(bool preserve_pipeline);
     void create_resources(VkImageView depth_view);
     VkShaderModule create_shader_module(const std::vector<char>& bytes);
 

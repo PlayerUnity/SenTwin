@@ -120,8 +120,8 @@ int main() {
         loaded.module, std::move(component), 7, &diagnostic);
     Mutation mutation;
     RuntimeBehaviorContext context{
-        "project", {"scene"}, nexus::editor::PlaySessionGeneration{3},
-        nexus::editor::RuntimeEpoch{4}, GameObjectId::generate(),
+        "project", {"scene"}, nexus::runtime::PlaySessionGeneration{3},
+        nexus::runtime::RuntimeEpoch{4}, GameObjectId::generate(),
         0.016f, 0.02f, {}, &mutation};
     RuntimeBehaviorLifecycle lifecycle(*behavior);
     nexus::physics::PhysicsContactEvent contact;

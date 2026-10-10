@@ -1,0 +1,8 @@
+{
+  "FormatVersion": 1,
+  "EngineVersion": "@PROJECT_VERSION@",
+  "LaunchMode": "ClearOnly",
+  "ProductName": "Nexus Player - Clear Only",
+  "WindowWidth": 1280,
+  "WindowHeight": 720
+}

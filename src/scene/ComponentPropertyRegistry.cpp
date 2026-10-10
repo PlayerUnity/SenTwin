@@ -48,7 +48,7 @@ constexpr std::array<ComponentPropertyEnumOption, 3> kUITextVerticalOptions{{
     {{ComponentPropertyEnumType::UITextVerticalAlign, 2}, "Bottom"},
 }};
 
-const std::array<ComponentPropertyDescriptor, 88> kProperties{{
+const std::array<ComponentPropertyDescriptor, 89> kProperties{{
     {ComponentPropertyId::CameraFieldOfViewDegrees, ComponentType::Camera,
      ComponentPropertyValueType::Float, "Field of View", true, true,
      ComponentPropertyValueRange{ComponentPropertyValue{1.0f},
@@ -329,6 +329,9 @@ const std::array<ComponentPropertyDescriptor, 88> kProperties{{
      std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
     {ComponentPropertyId::UIRectMinimumSize, ComponentType::UIRect,
      ComponentPropertyValueType::Vec2, "Minimum Size", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIRectRotation, ComponentType::UIRect,
+     ComponentPropertyValueType::Float, "Rotation (degrees)", true, true,
      std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
     {ComponentPropertyId::UIImageEnabled, ComponentType::UIImage,
      ComponentPropertyValueType::Bool, "Enabled", true, true,
@@ -739,6 +742,8 @@ ComponentPropertyAccessResult read_property(
         return ComponentPropertyAccessResult::ok(to_glm(object->component<UIRectComponent>()->data().size_delta));
     case ComponentPropertyId::UIRectMinimumSize:
         return ComponentPropertyAccessResult::ok(to_glm(object->component<UIRectComponent>()->data().minimum_size));
+    case ComponentPropertyId::UIRectRotation:
+        return ComponentPropertyAccessResult::ok(object->component<UIRectComponent>()->data().rotation_degrees);
     case ComponentPropertyId::UIImageEnabled:
         return ComponentPropertyAccessResult::ok(object->component<UIImageComponent>()->data().enabled);
     case ComponentPropertyId::UIImageColor: {
@@ -870,6 +875,7 @@ ComponentPropertyAccessResult validate_property_value(
         case ComponentPropertyId::UIRectAnchoredPosition: candidate.anchored_position = to_ui(std::get<glm::vec2>(value)); break;
         case ComponentPropertyId::UIRectSizeDelta: candidate.size_delta = to_ui(std::get<glm::vec2>(value)); break;
         case ComponentPropertyId::UIRectMinimumSize: candidate.minimum_size = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectRotation: candidate.rotation_degrees = std::get<float>(value); break;
         default: break;
         }
         if (!probe.set_data(candidate))
@@ -1229,7 +1235,8 @@ ComponentPropertyAccessResult write_property(
     case ComponentPropertyId::UIRectPivot:
     case ComponentPropertyId::UIRectAnchoredPosition:
     case ComponentPropertyId::UIRectSizeDelta:
-    case ComponentPropertyId::UIRectMinimumSize: {
+    case ComponentPropertyId::UIRectMinimumSize:
+    case ComponentPropertyId::UIRectRotation: {
         auto* rect = object->component<UIRectComponent>();
         auto data = rect->data();
         switch (property_id) {
@@ -1240,6 +1247,7 @@ ComponentPropertyAccessResult write_property(
         case ComponentPropertyId::UIRectAnchoredPosition: data.anchored_position = to_ui(std::get<glm::vec2>(value)); break;
         case ComponentPropertyId::UIRectSizeDelta: data.size_delta = to_ui(std::get<glm::vec2>(value)); break;
         case ComponentPropertyId::UIRectMinimumSize: data.minimum_size = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UIRectRotation: data.rotation_degrees = std::get<float>(value); break;
         default: break;
         }
         if (!rect->set_data(data))

@@ -6,8 +6,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "../RuntimeResourcePaths.h"
 
-namespace nexus::core { struct EditorRuntimeContext; }
 
 namespace nexus::runtime::ui {
 
@@ -16,7 +16,7 @@ struct RuntimeFontSources {
     std::filesystem::path primary;
     std::filesystem::path cjk_fallback;
 };
-RuntimeFontSources development_font_sources(const core::EditorRuntimeContext& context);
+RuntimeFontSources runtime_font_sources(const RuntimeResourcePaths& context);
 
 struct FontGlyphMetrics {
     int advance = 0;

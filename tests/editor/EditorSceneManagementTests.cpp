@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -223,6 +224,8 @@ int main() {
         existing_scene,
         project.assets_root / "Scenes/Missing.scene"};
     editor_state.panel_layout = "[Docking][Data]\nDockSpace=42\n";
+    editor_state.ui_editor_open = true;
+    editor_state.ui_canvas_positions = {{"canvas-a", -100, 80}, {"canvas-b", 900, 32}};
     editor_state.ui_locale = "en";
     editor_state.scene_camera.position = {1.0f, 2.0f, 3.0f};
     editor_state.scene_camera.yaw_radians = 0.25f;
@@ -242,6 +245,10 @@ int main() {
             std::filesystem::absolute(existing_scene) &&
         editor_restored.state.recent_scenes.size() == 1 &&
         editor_restored.state.panel_layout == editor_state.panel_layout &&
+        editor_restored.state.ui_editor_open &&
+        editor_restored.state.ui_canvas_positions.size() == 2 &&
+        editor_restored.state.ui_canvas_positions[0].x == -100 &&
+        editor_restored.state.ui_canvas_positions[1].object_id == "canvas-b" &&
         editor_restored.state.ui_locale == "en" &&
         editor_restored.state.scene_camera.valid &&
         editor_restored.state.scene_camera.position[1] == 2.0f &&
@@ -250,6 +257,26 @@ int main() {
         editor_restored.state.project_directory ==
             std::filesystem::absolute(existing_directory),
         "Editor session must restore Scene, layout, camera, selection and directory");
+
+    editor_state.ui_editor_open = false;
+    passed &= require(EditorSceneSession::save(project, editor_state, error) &&
+        !EditorSceneSession::load(project).state.ui_editor_open,
+        "UI Editor closed preference must survive restart");
+    // Version 2 sessions written before this panel must remain compatible.
+    {
+        std::ifstream input(project.editor_session_path());
+        auto legacy_document = nlohmann::json::parse(input);
+        legacy_document.erase("ui_editor_open");
+        legacy_document.erase("ui_canvas_positions");
+        input.close();
+        std::ofstream output(project.editor_session_path(), std::ios::trunc);
+        output << legacy_document.dump(2); output.close();
+        const auto legacy_panel = EditorSceneSession::load(project);
+        passed &= require(legacy_panel.loaded && !legacy_panel.state.ui_editor_open &&
+            legacy_panel.state.ui_canvas_positions.empty() &&
+            legacy_panel.state.panel_layout == editor_state.panel_layout,
+            "Existing Dock layout must load without UI Editor field");
+    }
 
     nexus::core::ProjectContext other_project = project;
     other_project.project_uuid = "project-b-uuid";

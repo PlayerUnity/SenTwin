@@ -101,7 +101,7 @@ InputCompositePart read_part(std::string_view value) {
 }
 
 Json document(const ProjectContext& project, const InputActionAsset& asset) {
-    Json root{{"asset_type", "Nexus.InputAction"},
+    Json root{{"asset_type", "InputAction"},
         {"format_version", InputActionAssetSerializer::kFormatVersion},
         {"project_uuid", project.project_uuid},
         {"asset_uuid", asset.uuid}, {"name", asset.name},
@@ -131,8 +131,9 @@ Json document(const ProjectContext& project, const InputActionAsset& asset) {
 }
 
 InputActionAsset read_document(const ProjectContext& project, const Json& root) {
-    if (!root.is_object() || root.value("asset_type", std::string{}) != "Nexus.InputAction")
-        throw std::runtime_error("Not a Nexus Input Action Asset");
+    if (!root.is_object() || (root.value("asset_type", std::string{}) != "InputAction" &&
+            root.value("asset_type", std::string{}) != "Nexus.InputAction"))
+        throw std::runtime_error("Not an Input Action Asset");
     const auto version = root.at("format_version").get<std::uint32_t>();
     if (version != InputActionAssetSerializer::kFormatVersion)
         throw std::invalid_argument("Unsupported Input Action Asset format version");
@@ -199,10 +200,11 @@ InputActionAssetResult validate_path(
         return InputActionAssetResult::failed(
             InputActionAssetError::InvalidProject,
             "Current Project is invalid", project_error);
-    if (path.extension() != InputActionAssetSerializer::kFileExtension)
+    if (path.extension() != InputActionAssetSerializer::kFileExtension &&
+        path.extension() != InputActionAssetSerializer::kLegacyFileExtension)
         return InputActionAssetResult::failed(
             InputActionAssetError::InvalidExtension,
-            "Input Action Asset must use .ninput");
+            "Input Action Asset must use .input (legacy .ninput is also accepted)");
     if (!within(path, project.assets_root))
         return InputActionAssetResult::failed(
             InputActionAssetError::OutsideAssetsRoot,
@@ -300,6 +302,9 @@ InputActionAssetResult InputActionAssetSerializer::deserialize_from_utf8(
 InputActionAssetResult InputActionAssetSerializer::save(
     const ProjectContext& project, const InputActionAsset& asset,
     const std::filesystem::path& path, InputActionAssetSaveOptions options) {
+    if (project.runtime_read_only)
+        return InputActionAssetResult::failed(InputActionAssetError::InvalidProject,
+            "Published Player data is read-only");
     if (const auto valid_path = validate_path(project, path, &options);
         !valid_path.success()) return valid_path;
     std::string bytes;

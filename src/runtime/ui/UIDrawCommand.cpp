@@ -50,6 +50,8 @@ std::vector<UIDrawCommand> build_ui_draw_commands(
                 visual.control_order, visual.texture_ref,
                 visual.maintain_aspect, visual.raycast_target,
                 visual.active});
+            commands.back().transform=entry.transform;
+            commands.back().clip_polygon=entry.clip_polygon;
         }
     }
     return commands;

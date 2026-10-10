@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../editor/PlayModeIdentity.h"
+#include "RuntimeIdentity.h"
 #include "../scene/ComponentProperty.h"
 #include "../scene/GameObjectId.h"
 #include "../scene/Transform.h"
@@ -67,8 +67,8 @@ struct RuntimeMutationRequest {
 
     Kind kind = Kind::SetValue;
     std::uint64_t sequence = 0;
-    nexus::editor::PlaySessionGeneration play_session_generation;
-    nexus::editor::RuntimeEpoch runtime_epoch;
+    nexus::runtime::PlaySessionGeneration play_session_generation;
+    nexus::runtime::RuntimeEpoch runtime_epoch;
     GameObjectId target_id;
     GameObjectId parent_id;
     std::string name;
@@ -119,9 +119,9 @@ public:
 // and must not be retained by a Behavior beyond the callback.
 struct RuntimeBehaviorContext {
     std::string project_uuid;
-    nexus::editor::SceneIdentity scene_identity;
-    nexus::editor::PlaySessionGeneration play_session_generation;
-    nexus::editor::RuntimeEpoch runtime_epoch;
+    nexus::runtime::SceneIdentity scene_identity;
+    nexus::runtime::PlaySessionGeneration play_session_generation;
+    nexus::runtime::RuntimeEpoch runtime_epoch;
     GameObjectId game_object_id;
     float delta_time = 0.0f;
     float fixed_delta_time = 0.0f;

@@ -1,5 +1,222 @@
 # Nexus Engine 当前进度与交接说明
 
+## 2026-10-09 Hub 中性显示名称
+
+- Hub 窗口、侧栏、关于页、中英文文案、文件选择标题及启动错误提示移除
+  Nexus 品牌文字，显示名称统一为 Hub，编辑器称为 Editor/编辑器。
+- 不修改 NexusHub.exe/NexusEditor.exe 产品文件名、包识别协议、用户数据目录、
+  安装 Registry 或内部 API 名称，避免已有项目与安装记录失效。
+- Hub Debug 构建成功，相关 CTest 7/7 通过；新增中英文文本目录无 Nexus/NEXUS
+  品牌字符串回归检查。真实窗口外观仍待用户确认。
+
+## 2026-10-09 Hub 页面与配色调整
+
+- 正式导航只保留 Projects、Installs、Settings；Discussion 页面入口及绘制已移除。
+- HubTheme 改为中性深灰/蓝色强调，浅色主题对应白灰/蓝色；危险操作保留红色。
+  配色为 Unity 风格参考，不复制品牌资源，也不声明像素一致。
+- 项目创建/打开、安装、卸载和设置业务路径不变；本次不改变 Editor 主题。
+- NexusHub Debug 构建成功，主题、导航和控件 CTest 3/3 通过，覆盖中英文、
+  深浅主题与 100%～200% 逻辑 DPI；真实桌面外观仍待用户重新打开 Hub 验收。
+
+## 2026-10-09 Runtime UI 旋转闭环
+
+- NexusEditor 与 NexusPlayer Debug 构建成功；本步重新构建并执行的
+  11 项相关 CTest 全部通过（包含真实 GPU Validation 测试）。
+- 原实现缺少完整旋转语义，本次补齐 UIRect 角度、父子变换、四角、
+  多边形裁剪、命中、Vulkan Image/纹理/文字与编辑器只读预览。
+- Scene/Prefab 缺角度字段默认 0°，复制与 Snapshot 保留角度，Inspector
+  角度使用属性命令 Undo/Redo。Game View 与 Player 使用同一运行时绘制路径。
+- 真实 GPU 回读验证三种绘制各 0°/90°/37° 共九项通过，同步 Validation
+  错误为零；两条 Steam Layer JSON 缺失为环境 Loader 诊断。
+- 未添加旋转手柄，旋转元素的原轴对齐鼠标移动/缩放暂时禁用。
+  编辑器真实交互与发布 Player 外观未手动验证，不能以 GPU 测试替代。
+- 手动步骤及性能限制见 [旋转验收说明](runtime-ui-rotation.md)。
+
+## 2026-10-09 UI Editor 多 Canvas 工作区
+
+- NexusEditor Debug 构建成功，相关 CTest 19/19 通过；真实鼠标操作尚未验收。
+- 同时显示多个有效 Canvas 的标题、参考尺寸、边界和已有 UI 内容；下拉选择、
+  标题点击与 Hierarchy 选择确定当前 Canvas。Fit 当前和 Fit 全部均已接入。
+- 标题拖动只更新项目 Editor Session 的观察位置，不改变 GameObject Transform、
+  Canvas Sort Order、UI Rect、Scene Dirty 或 Undo。重叠绘制与命中按 Sort Order/ID。
+- 静止时复用 Canvas 列表、UI 内容快照及每 Canvas 绘制缓存；离屏 Canvas/控件
+  跳过绘制和纹理预览查询。内容改变后仍会重新提取 UI 快照，不宣称节点级增量。
+- 测试覆盖两个 Canvas、排序/重叠、切换、Fit All、负工作区位置、拖动边界不跳变、
+  Session JSON 往返与旧会话兼容、Scene/Project 切换和失效 Canvas ID 清理。
+- 手动待验收：创建两个不同尺寸/Sort Order 的 Canvas；Fit 全部后拖动标题，确认
+  Game View UI 位置和 Scene Dirty 不变；交叉选中两侧 UI；保存 Scene、关闭重开
+  确认位置恢复；切换 Scene/项目，确认不出现旧 Canvas。
+
+## 2026-10-09 UI Editor 吸附、辅助线与键盘微调
+
+- NexusEditor Debug 构建成功，相关 CTest 19/19 通过；真实操作待用户验收。
+- 网格/对齐独立开关，网格大小 1～256（默认 8）；Alt 临时关闭并在工具栏提示。
+  父 Rect 与有效同级 Rect 提供边缘和中心参考；屏幕容差按 DPI/Zoom 换算。
+- 移动和 Resize 复用纯设计坐标吸附，Resize 不移动固定对边；辅助线只在编辑
+  手势期间显示，不保存到 Scene、不进入 Game View 或 Player。
+- 聚焦且无文本输入/弹窗/冲突修饰键时方向键 1、Shift+方向键 10；按键重复
+  属性命令合并，同次持续按键一次 Undo，松键/失焦/换对象断开合并。
+- 自动测试覆盖父级/兄弟边缘中心、Zoom 容差、网格/Alt、固定边、输入策略和
+  连续微调 Undo/Redo；实际鼠标、键盘和不同 DPI 手感仍需用户手动验收。
+
+## 2026-10-09 UI Editor 创建工作流
+
+- NexusEditor Debug 构建成功；相关 CTest 19/19 通过。真实 UI 交互尚未验收。
+- 工具栏“创建”和画布右键提供 Canvas、Image、Text、Button、Empty UI Object；
+  无 Canvas 时有明确创建入口。Canvas 是普通 Scene 根对象，控件使用当前 Canvas
+  或同 Canvas 的选中有效 UI 父级；点击位置/可见中心转换复用 Runtime Rect 公式。
+- 复用 CreateGameObjectCommand，创建后选择并展开 Hierarchy 路径；Button 保留
+  默认 Text 子对象。删除/副本/复制粘贴沿用 Scene 命令和 Hierarchy 剪贴板，
+  UI Editor 聚焦且没有文本输入/弹窗时支持 Delete、Ctrl+D/C/V。
+- 自动测试覆盖创建位置、失效作用域/父级、稳定 ID、组件与子树复制、删除恢复、
+  Scene 保存重开及 Missing Font/Texture UUID；真实右键菜单和键盘鼠标尚未验证。
+- 手动：创建 Canvas，在画布右键创建 Button；确认 Text 子对象、Hierarchy 路径
+  展开与 Inspector 同步；Undo/Redo 后 ID/父级保持，保存重开后 Button 仍在。
+
+## 2026-10-09 UI Editor 尺寸手柄
+
+- NexusEditor Debug 构建成功，相关 CTest 16/16 通过；真实鼠标手动验收未执行。
+- 四角、四边中点八个可见手柄和边框命中，EditorTheme 管理 DPI 尺寸；
+  固定对边、按 Pivot/拉伸 Anchor 调整 Size Delta 与 Anchored Position。
+- 两属性合成一次 EditSession/Undo，失败或 Escape/失焦/删除/切换/Resize
+  安全取消。Text 只复用现有文本区域、换行与裁剪，无新的 ResizeMode。
+- 仅 UI Editor Overlay；没有修改 Runtime UI、Game View、Player 绘制。
+  未实现旋转、锁定宽高比或吸附；真实鼠标手动验收未执行。
+
+## 2026-10-09 UI Editor UIRect 拖动
+
+- NexusEditor Debug 构建成功，相关 CTest 16/16 通过；真实鼠标手动验收未执行。
+- 左键拖动更新 Anchored Position，复用 ComponentPropertyCommand 与共享
+  EditorEditSession；PreviewUpdate 走 Scene 属性通知，释放只提交一条 Undo。
+- 屏幕位移除以 Zoom 和共享 Canvas Scale；嵌套 Parent、Anchor、Pivot 不改动。
+  Escape、失焦、删除/禁用、Scene/Project 切换或 Resize/观察变换改变安全取消。
+- 无变化拖动不新增历史，Space+左键/中键保持观察平移；仅 Edit 允许持久拖动。
+- 真实 Image/Text 鼠标拖动和三方面板/Game View 同步尚未手动验证。
+
+## 2026-10-09 UI Editor 可视化选择
+
+- NexusEditor Debug 构建成功，相关 CTest 13/13 通过；真实 UI 手动验收未执行。
+- 点击 Image/Text/Button 视觉区域按共享绘制顺序选最上层有效 GameObjectId；
+  与 Hierarchy、Inspector 共用 EditorSelection，并绘制裁剪后的选框。
+- Hierarchy 新选择 UI 对象自动聚焦所属 Canvas；空白只清除 GameObject 选择，
+  不清除 Project 资产选择。按钮文字子对象选中 Text 自身，不触发 Runtime Click。
+- 编辑器隐藏/失活节点及其子树、透明/禁用视觉、删除和旧作用域安全排除；
+  Space+左键/中键仍用于观察平移。未实现控件拖动、调整尺寸。
+- 自动回归覆盖重叠/嵌套/裁剪、Canvas 隔离、文字身份、选择跟随、删除和作用域；
+  真实 UI 三方选择同步仍待用户手动验证，不能以自动测试代替。
+
+## 2026-10-09 UI Editor 工作区导航
+
+- NexusEditor Debug 构建成功，相关 CTest 13/13 通过；未执行真实编辑器鼠标验收。
+- 新增鼠标中心滚轮缩放（5%～200%）、中键和 Space+左键平移、Fit Canvas、100%。
+- 观察坐标层复用原预览输出，不修改 Rect/Scene/Dirty/Undo；Resize/DPI 后保留
+  可见画布。暂不跨重启保存 Zoom/Pan，Canvas/Scene/Project 切换重置。
+- InputRouter 明确隔离工作区和 Runtime；文本编辑、失焦及已有 Scene/Game
+  捕获时不开始导航。真实鼠标手感与 Play 下隔离仍待用户手动验收。
+
+## 2026-10-08 UI Editor 只读设计预览
+
+- NexusEditor Debug 构建成功，相关 CTest 12/12 通过（含新增
+  NexusUIEditorPreviewTests）；真实 UI Editor/Game View 截图对照尚未验证。
+- 所选 Canvas 按 Reference Resolution 显示，工作区中性背景、边界明确。
+- Image/Text/Button 使用 Runtime 布局、父链裁剪、层级顺序及视觉适配器；
+  字形位置与换行共用 Runtime 实现，中文及 Missing Font 回退使用现有字体核心。
+- Image UUID 复用 AssetPreviewService 的完成 Handle 和安全占位，字体文件后台
+  读取，Scene/Project/Generation 变化拒绝旧结果。未改动 Game/Player UI Pass。
+- 只读：不支持控件点击、拖动、缩放。纹理为 512 档预览，文字缩小抗锯齿可能
+  与 GPU Runtime UI 不同。UI Editor 与 Game View 的真实位置/外观对照仍需用户
+  手动测试，不能以单元测试代替。
+
+## 2026-10-08 Scene/Game Resize 修复
+
+- 移除 Scene/Game 125ms 停止拖动防抖，下一安全帧直接应用最新有效尺寸。
+- 过渡图片等比例居中；尺寸请求与图片/输入 Rect 分离，避免过渡拉伸与坐标漂移。
+- 分辨率变化复用 Hi-Z Compute Pipeline；保留 Frame Fence 安全等待，移除其后的
+  重复全设备等待；Resize 创建日志改为 Trace。
+- NexusEditor Debug 构建成功，11 项相关 CTest 通过。新增连续 120 帧尺寸变化、
+  隐藏/零尺寸/恢复、图片宽高比例和偏移测试。
+- 真实 UI 拖动与本轮 GPU Validation 尚未验证。手动检查 Scene/Game 分隔条连续
+  拖动、重新 Dock、Picking/Gizmo、Game UI 点击、隐藏恢复；重负载 Fence 等待仍存在。
+
+新建资产采用 `.scene`、`.prefab`、`.input`、`.mat` 等中性名称；旧 `n` 前缀扩展名仅作读取兼容。详见[资产命名规范](asset-naming.md)。
+
+本轮命名收敛完成 NexusEditor Debug 构建和 **11 项相关 CTest**（含 Managed）验证，覆盖
+Registry、Prefab、Input Action、资产编辑、Artifact 事务、项目隔离、Player 预检/依赖/数据构建与启动 Scene。
+15 个本地资产文档迁移后 UUID 和持久数据保持不变，无重复 UUID；未跟踪的开发 Prefab 与旧 Registry
+原件备份到 `.codex-temp/asset-naming-backup-20261008`。新 Player 包使用规范扩展名，保留原文件内容。
+本轮未进行原生保存窗口的实际点击验证。
+
+## 2026-10-08 Build Settings + NexusPlayer MVP 最终回归
+
+完整 Debug/Release 构建和两配置各 **159/159 CTest** 通过，包含 BuildSettings、Player 构建服务、
+依赖/包校验、Managed、Prefab、Input、Physics、阴影、Runtime UI 与 Editor Play
+相关测试。Debug/Release 的 NexusEditor 和 NexusPlayer 目标构建通过；
+Release 便携 Player 样包及其 ZIP 解压目录各通过 221 个 Manifest 文件校验。
+用当前 Debug Player 从非项目工作目录加载带 Camera/Cube/Canvas/Button/Text
+的开发样包，在真实窗口看到 Cube 和 UI，Khronos Validation 已启用；
+关闭返回 0，日志记录 7,764 帧、模型 7,764 次、UI 69,876 次绘制及
+`Active=0 Retired=0 ExternalReferences=0`。简单 Release ZIP 样包也从无关
+工作目录启动、最大化/最小化恢复并正常关闭；它没有 Camera，不能用于
+模型/UI 视觉验收。
+另用当前 Debug Player 的相同图形样包运行一次 Validation：最大化、最小化
+恢复后继续绘制，退出码 0；过滤的 stdout/stderr 未捕获 VUID 或
+Validation Error。拖拽 Resize、失焦输入及长时间 GPU 压力仍未验证。
+直接以 `--project` 打开 `build` 内中文空格路径的测试项目，真实点击
+Play → Pause → Step → Stop 后正常关闭。首次关闭暴露 ProjectPanel 在
+ProjectLifecycle 释放 C# 编译服务后解引用旧指针的访问冲突；改为使用关闭前
+缓存的任务视图后重测退出码 0。该样例是测试项目副本，不能替代 Hub 创建项目。
+
+这不是完整人工验收：本机 Hub 新建项目被“没有可用版本”阻挡；真实项目的
+Build/Build & Run/Cancel、中文空格路径、两 Scene 启动选择、复杂资产与脚本、
+失焦/拖拽 Resize、复杂场景的 Editor Play/Stop、跨项目切换、异机启动均需用户实测。
+自动测试覆盖相应数据/服务路径，不能代替这些 UI 与发布环境检查。
+Release 测试源此前在 `NDEBUG` 下把 `assert(...)` 内的 fixture 初始化一并跳过，
+导致测试异常/挂起；现仅对 `tests/` C++ 源保留 Release 断言，产品目标未改。
+详见 [打包与最终验收](packaging.md)。
+
+## 2026-10-07 Build Settings 按钮接入
+
+Build、Build & Run、Cancel Build 已连接后台 `PlayerBuildService`，显示阶段、进度、耗时和错误；Background Tasks 与 Console 收摘要，Trace 留路径详情。只有本次 Project/Generation 匹配、未取消且全部文件通过校验并原子发布时，Build & Run 才启动新的 NexusPlayer。项目切换和 Editor 关闭会取消旧请求。相关构建测试通过；系统目录选择器及真实 Editor 按钮点击/Player 启动仍待人工验收。
+
+## 2026-10-07 独立 Player 场景渲染阶段
+
+Scene 模式已接通包内 UUID Scene/Artifact 索引、现有 Vulkan 模型路径、阴影、
+Runtime UI Canvas/Image/Text/Button 与无 ImGui 的 Swapchain 呈现。开发测试包中
+含 Camera、Directional Light、Cube、Canvas/Button/Text，Khronos Validation
+启动并安全退出；130 帧记录 ModelDrawCalls=130、UiDrawCalls=1170，未见 VUID。
+相关 Player/Input/UI/Texture 等 CTest 18/18 通过；NexusPlayer 与 NexusEditor
+Debug 构建成功。
+旧 v1 Model Artifact 被明确拒绝并提示 Reimport；现行格式工业 Model Artifact
+在隐藏窗口完成 164.6 MiB GPU 上传，并记录 8274 次模型 Draw、3195 次 UI Draw；
+退出码 0，未见 VUID 或页池残留。真实画面、UI 点击、Resize/最小化恢复及正式
+分发包桌面操作仍需人工验证，不能用隐藏窗口统计代替视觉验收。
+另用包内 113 MiB `.texture` Artifact 验证 Runtime UIImage 的 UUID 解析与 GPU
+上传：Source=false、Artifact=true、TextureGpuEntries=7（含 6 个默认纹理），
+上传队列归零，退出码 0；这证明纹理资源就绪，不代替肉眼检查最终像素。
+
+## 2026-10-07 Player 输入与 Behavior/Physics 接入
+
+Player 窗口由 InputSystem 单点驱动 GLFW 与 Runtime-only 路由，加载包内项目
+Input Action；补齐独立 Session Generation、Pause/Resume/单步、固定步 Mutation
+提交和输入边沿消费、运行时对象创建/删除网关及退出解锁。不修改 Editor
+输入/Play 调用路径，不建立 Undo 或用于 Stop 恢复的 Scene Snapshot。
+
+Player/Editor Debug 构建成功，相关 CTest **29/29** 通过，包括真实包内私有 .NET、
+实际项目 C# 编译、生命周期、异常隔离、删除、Jolt 重力和碰撞。
+已有单 Cube 测试包的真实窗口启动/WM_CLOSE 冒烟退出码 0，Khronos Validation
+启用，没有捕获到 VUID/Validation Error。该窗口包无 C# 和输入资产，不能代替
+脚本输入的真实桌面手测。Alt-Tab、鼠标锁定/恢复和用户包手测尚未完成。
+此段记录输入宿主阶段；当前模型和 UI 绘制状态见本文顶部。详见 [Player Runtime 输入](player-runtime-input.md)。
+
+## 2026-10-07 Player 单 Scene 生命周期
+
+新增 `Scene` Manifest、只读 `Data/AssetIndex.json`、UUID Startup Scene 候选加载和
+PlayerSceneSession。Input/Physics/Behavior、可选已发布 C# Host 与 UI Session/Layout
+进入独立运行循环；日志使用 LocalAppData，不创建或保存 Editor 项目目录。
+Player/Editor Debug 构建成功，Player 相关 CTest 7/7 通过。
+此段记录单 Scene 生命周期阶段；当前独立绘制状态见本文顶部。真实画面和游戏程序集
+手动验收仍未完成。详见 [生命周期说明](player-scene-lifecycle.md)。
+
 ## 2026-10-06 Runtime UI MVP 收敛检查
 
 当前已接入 Canvas/Rect/Image/Text/Button 的 Scene 与组件快照、Hierarchy/
@@ -294,7 +511,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 ### 3.7 Artifact Registry
 
 - `.model`、`.mesh`、`.material`、`.texture`。
-- `Library/ArtifactRegistry.nregistry` 持久化 Registry。
+- `Library/ArtifactRegistry.registry` 持久化 Registry。
 - Source 到 Artifact 的依赖图和反向依赖。
 - Artifact Header、Content Hash、Format Version 和范围校验。
 - `.mesh` 二进制 Section 与 Chunk Payload Range。
@@ -762,7 +979,7 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
 - Added persistent `ScriptComponent` identity data with non-serialized runtime state.
 - Added lifecycle adapter and generation-expiry validation using a Fake Runtime.
 - Script identity/properties participate in Component/Authoring snapshots,
-  subtree clone and `.nscene` save/load; Inspector reports Missing/Failed state.
+  subtree clone and `.scene` save/load; Inspector reports Missing/Failed state.
 - C# behaviors now use the same RuntimeBehaviorWorld as built-in C++ behaviors; Roslyn compilation,
   CoreCLR hosting, managed type/instance dispatch and Stop-boundary reload are integrated.
 
@@ -941,7 +1158,7 @@ subasset workflow.
 
 ## Prefab MVP 最终回归（2026-09-22）
 
-已完成的代码与自动化范围：`.nprefab` 创建/往返与 Registry 识别、Project 实例化服务、
+已完成的代码与自动化范围：`.prefab` 创建/往返与 Registry 识别、Project 实例化服务、
 多个实例稳定 ID 隔离、Prefab 更新三方合并、属性覆盖优先级、Revert All、Unpack、
 Undo/Redo、Scene 保存重开、Missing Prefab/资源 UUID、Model Runtime Reference、项目生命周期、
 Play/Stop Authoring Snapshot 恢复和 Runtime Behavior 清理。Prefab 更新按属性合并，同一组件中
@@ -953,7 +1170,7 @@ PlayModeIdentity、EditorPlayModeController、SceneRestoreTransaction 以及三�
 测试。Debug Editor 已启动且窗口保持响应。
 
 当前自动化环境未暴露原生窗口输入，因此以下真实 UI 操作标记为 **未验证**：从 Project
-拖入真实 `.nprefab`、两个实例材质覆盖的可视结果、Inspector Revert/Unpack 点击、资源移动/
+拖入真实 `.prefab`、两个实例材质覆盖的可视结果、Inspector Revert/Unpack 点击、资源移动/
 删除期间的实时 UI、真实 Model Loading 中删除、Project 切换、连续 Play/Stop 画面以及带
 GPU 工作的 Editor Shutdown。自动测试结果不能替代这些手动项目验证。
 
@@ -967,7 +1184,7 @@ Project 磁盘 Asset 的创建、删除、移动、改名和 Reimport 不属于 
 DirectoryCache 提交和源对象关联流程。源子树完整保存稳定 PrefabNodeId、层级、兄弟顺序、
 持久组件与资源 UUID；源对象原地成为第一个实例，不改变 GameObjectId、Parent、Transform、
 Selection 或组件，初始 Override 为空。Project Prefab 拖回 Scene 支持多个独立实例，实例化、
-Revert 和 Unpack 使用现有 Scene 命令历史；创建磁盘 `.nprefab` 本身不属于 Scene Undo。
+Revert 和 Unpack 使用现有 Scene 命令历史；创建磁盘 `.prefab` 本身不属于 Scene Undo。
 
 失败契约经测试覆盖：构建/序列化失败不产生部分结果；临时文件失败或重新加载验证失败不
 发布最终文件；重复 AssetUuid 被拒绝；Registry 提交失败保留已发布文件并给出 Refresh 修复
@@ -1008,15 +1225,15 @@ Implemented and connected:
 - GLFW Keyboard/Mouse double-buffered input and focus/cursor reset.
 - Central Editor, Scene View, Game View and Runtime routing.
 - Button, Axis1D, Axis2D, Action Map, Action, Binding and 1D/2D Composite runtime.
-- UUID-backed `.ninput` serialization, Registry identity, asynchronous reload and
+- UUID-backed `.input` serialization, Registry identity, asynchronous reload and
   Project isolation.
-- Three-column `.ninput` editor with save/discard/cancel and dirty state.
+- Three-column `.input` editor with save/discard/cancel and dirty state.
 - Immutable Native/Managed snapshot plus C# name and UUID-reference queries.
 - Pause/Step edge isolation, Play/Stop generation invalidation, empty-input fallback
   after asset deletion and rate-limited performance Trace.
 
 The default Gameplay/UI definition is generated only when the user creates an
-Input Action Asset. A pre-authored valid `.ninput` is intentionally not copied into
+Input Action Asset. A pre-authored valid `.input` is intentionally not copied into
 the Empty project or Editor package because it would embed a fixed ProjectUuid and
 AssetUuid and pollute every new project. The creation service generates fresh stable
 identities and publishes the normal Project asset event.
@@ -1035,11 +1252,11 @@ Unity PlayerInput equivalent.
 Final automated run: NexusEditor Debug and Release builds succeeded. The same
 8-test Input/C#/ABI group passed in both configurations (16 configuration-specific
 runs total). It includes the managed Script tests, native/managed ABI, C# Runtime,
-Input Core/Router, Action evaluation, `.ninput` serialization/Registry/Generation,
+Input Core/Router, Action evaluation, `.input` serialization/Registry/Generation,
 and Input Actions editor model. The Release distribution ZIP built successfully;
 its layout verifier found the Editor, private managed runtime, ScriptCore/Host and
 Empty project template resources. `NexusEditor.exe --help` ran from the staged
-package. There is intentionally no static `.ninput` in the package: default content
+package. There is intentionally no static `.input` in the package: default content
 is generated with fresh Project/Asset/Map/Action/Binding identities only when the
 user chooses Create Input Actions.
 
@@ -1052,7 +1269,7 @@ Manual checklist still requiring a controllable Editor window:
 5. Stop, Play again, and confirm the previous session's held/pressed state is absent.
 6. Hide/collapse Game View and resize it to zero; confirm Runtime receives neutral input.
 7. Lock the Game View cursor, move outside it, then lose window focus; confirm unlock/reset.
-8. Modify/Reimport/delete the active `.ninput`; confirm reload or one empty-input warning.
+8. Modify/Reimport/delete the active `.input`; confirm reload or one empty-input warning.
 9. Open Project A then Project B with similarly named assets; confirm complete isolation.
 10. Close the Project and Editor while input/script work is active; inspect Trace for stale access.
 

@@ -36,8 +36,11 @@ public:
         std::uint32_t frame_index = 0,
         std::uint64_t atlas_epoch = 0);
     bool ready() const noexcept { return pipeline_ != VK_NULL_HANDLE; }
+    std::size_t last_image_draws() const noexcept { return last_image_draws_; }
+    std::size_t last_text_draws() const noexcept { return last_text_draws_; }
 
 private:
+    std::size_t last_image_draws_ = 0, last_text_draws_ = 0;
     VkDevice device_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;

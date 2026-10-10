@@ -166,15 +166,15 @@ PrefabCreationResult PrefabCreationService::create(
 
     std::filesystem::path target;
     if (requested_path.empty()) {
-        target = assets_root / std::filesystem::u8path(safe_filename(root->name()) + ".nprefab");
+        target = assets_root / std::filesystem::u8path(safe_filename(root->name()) + PrefabAssetSerializer::kFileExtension);
     } else {
         target = requested_path.is_absolute() ? requested_path : assets_root / requested_path;
         if (std::filesystem::is_directory(target, code))
-            target /= std::filesystem::u8path(safe_filename(root->name()) + ".nprefab");
+            target /= std::filesystem::u8path(safe_filename(root->name()) + PrefabAssetSerializer::kFileExtension);
     }
     if (target.extension() != PrefabAssetSerializer::kFileExtension)
         return fail(PrefabCreationStatus::InvalidExtension,
-            "Prefab 文件必须使用 .nprefab 扩展名。", target.string());
+            "Prefab 文件必须使用 .prefab 扩展名。", target.string());
     const auto installation_root = editor_installation_root();
     if (!installation_root.empty() && inside_root(installation_root, target))
         return fail(PrefabCreationStatus::InstallationRootRejected,
@@ -224,7 +224,7 @@ PrefabCreationResult PrefabCreationService::create(
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto temporary = target.parent_path() /
         (target.stem().native() + std::filesystem::path(".creating." +
-            std::to_string(nonce) + ".nprefab").native());
+            std::to_string(nonce) + PrefabAssetSerializer::kFileExtension).native());
     struct Cleanup {
         std::filesystem::path path;
         ~Cleanup() { if (!path.empty()) { std::error_code ignored; std::filesystem::remove(path, ignored); } }

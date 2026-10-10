@@ -85,6 +85,8 @@ public sealed class ScriptCompiler
 
             var sourceDocuments = await ReadSourcesAsync(
                 normalized, cancellationToken).ConfigureAwait(false);
+            var scriptCoreHash = await Sha256FileAsync(
+                normalized.ScriptCoreAssemblyPath, cancellationToken).ConfigureAwait(false);
             var references = CreateMetadataReferences(
                 normalized.ScriptCoreAssemblyPath);
             var compilation = CreateCompilation(
@@ -124,8 +126,12 @@ public sealed class ScriptCompiler
             cancellationToken.ThrowIfCancellationRequested();
             var assemblyHash = await Sha256FileAsync(
                 assemblyPath, cancellationToken).ConfigureAwait(false);
+            if (scriptCoreHash != await Sha256FileAsync(
+                    normalized.ScriptCoreAssemblyPath, cancellationToken).ConfigureAwait(false))
+                throw new IOException("Nexus.ScriptCore changed during compilation; retry with the current runtime.");
+            var pdbHash = await Sha256FileAsync(pdbPath, cancellationToken).ConfigureAwait(false);
             var manifestBuild = BuildManifest(
-                normalized, sourceDocuments, compilation, assemblyHash);
+                normalized, sourceDocuments, compilation, assemblyHash, scriptCoreHash, pdbHash);
             diagnostics = diagnostics.Concat(manifestBuild.Diagnostics).ToArray();
             if (manifestBuild.Diagnostics.Any(diagnostic =>
                     diagnostic.Severity == "Error"))
@@ -359,7 +365,7 @@ public sealed class ScriptCompiler
         ScriptCompilationRequest request,
         IReadOnlyList<SourceDocument> sources,
         CSharpCompilation compilation,
-        string assemblyHash)
+        string assemblyHash, string scriptCoreHash, string pdbHash)
     {
         var sourceByTree = sources.ToDictionary(source => source.SyntaxTree,
             source => (source.Input.AssetUuid, source.Input.Path));
@@ -376,7 +382,11 @@ public sealed class ScriptCompiler
                 source.Input.AssetUuid,
                 source.VirtualPath.TrimStart('/'),
                 source.Sha256)).ToArray(),
-            metadata.Types);
+            metadata.Types,
+            compilation.GetTypeByMetadataName("Nexus.ScriptCore.ScriptApi")?
+                .GetMembers("Version").OfType<IFieldSymbol>().FirstOrDefault()?.ConstantValue is uint apiVersion
+                    ? apiVersion : 0,
+            scriptCoreHash, pdbHash);
         return (manifest, metadata.Diagnostics);
     }
 

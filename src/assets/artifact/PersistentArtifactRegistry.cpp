@@ -38,9 +38,16 @@ bool PersistentArtifactRegistry::load(
     dependents_by_uuid_.clear();
     source_states_.clear();
     std::error_code filesystem_error;
-    if (!std::filesystem::exists(path, filesystem_error)) return true;
+    auto read_path = path;
+    if (!std::filesystem::exists(read_path, filesystem_error) &&
+        path.filename() == "ArtifactRegistry.registry") {
+        // Read legacy projects without changing their Artifact identities.
+        // Save still publishes to the caller's canonical .registry path.
+        read_path = path.parent_path() / "ArtifactRegistry.nregistry";
+    }
+    if (!std::filesystem::exists(read_path, filesystem_error)) return true;
     try {
-        std::ifstream file(path);
+        std::ifstream file(read_path);
         nlohmann::json root;
         file >> root;
         if (root.value("version", 0u) != kVersion ||

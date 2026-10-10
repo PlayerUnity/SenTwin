@@ -25,7 +25,7 @@ public:
         };
         if (!normalized(value.anchor_min) || !normalized(value.anchor_max) ||
             !normalized(value.pivot) || !finite(value.anchored_position) ||
-            !finite(value.size_delta) || !finite(value.minimum_size) ||
+            !finite(value.size_delta) || !finite(value.minimum_size) || !std::isfinite(value.rotation_degrees) ||
             value.anchor_min.x > value.anchor_max.x ||
             value.anchor_min.y > value.anchor_max.y ||
             value.minimum_size.x < 0.0f || value.minimum_size.y < 0.0f)
@@ -34,7 +34,7 @@ public:
             data_.anchor_max == value.anchor_max && data_.pivot == value.pivot &&
             data_.anchored_position == value.anchored_position &&
             data_.size_delta == value.size_delta &&
-            data_.minimum_size == value.minimum_size)
+            data_.minimum_size == value.minimum_size && data_.rotation_degrees == value.rotation_degrees)
             return true;
         data_ = value;
         dirty_ = true;

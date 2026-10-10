@@ -78,6 +78,16 @@ GameObjectSnapshot snapshot(
         result.ui_canvas = nexus::runtime::ui::UiCanvasData{};
     if (kind == GameObjectSnapshotKind::UIEmpty)
         result.ui_rect = nexus::runtime::ui::UiRectData{};
+    if (kind == GameObjectSnapshotKind::UIImage) {
+        result.ui_rect = nexus::runtime::ui::UiRectData{};
+        result.ui_image = nexus::runtime::ui::UiImageData{};
+        result.ui_image->texture_ref.uuid = "missing-texture";
+    }
+    if (kind == GameObjectSnapshotKind::UIText) {
+        result.ui_rect = nexus::runtime::ui::UiRectData{};
+        result.ui_text = nexus::runtime::ui::UiTextData{};
+        result.ui_text->font_ref.uuid = "missing-font";
+    }
     if (kind == GameObjectSnapshotKind::UIButton) {
         result.ui_rect = nexus::runtime::ui::UiRectData{};
         result.ui_image = nexus::runtime::ui::UiImageData{};
@@ -156,6 +166,8 @@ int main() {
             std::tuple{"model", "Model", GameObjectSnapshotKind::Model},
             std::tuple{"canvas", "Canvas", GameObjectSnapshotKind::UICanvas},
             std::tuple{"ui-empty", "UI Object", GameObjectSnapshotKind::UIEmpty},
+            std::tuple{"ui-image", "Image", GameObjectSnapshotKind::UIImage},
+            std::tuple{"ui-text", "Text", GameObjectSnapshotKind::UIText},
             std::tuple{"ui-button", "Button", GameObjectSnapshotKind::UIButton}}) {
         GameObjectSnapshot value = snapshot(id, name, kind);
         if (std::string(id) == "quad")
@@ -184,6 +196,16 @@ int main() {
                 restored.ui_image.has_value() && restored.ui_rect.has_value() &&
                 restored.children.size() == 1 && restored.children[0].ui_text.has_value(),
                 "Button create snapshot lost its graphics or Text child");
+        }
+        if (value.ui_rect) {
+            passed &= check(stack.undo(context).success && !resolver.objects.contains(value.id) &&
+                stack.redo(context).success && resolver.objects.contains(value.id),
+                "UI Create command Undo/Redo did not preserve stable identity");
+            const auto& restored = resolver.objects.at(value.id);
+            if (value.ui_image && !value.ui_image->texture_ref.uuid.empty())
+                passed &= check(restored.ui_image->texture_ref.uuid == "missing-texture", "UI Undo lost Missing Texture UUID");
+            if (value.ui_text)
+                passed &= check(restored.ui_text->font_ref.uuid == "missing-font", "UI Undo lost Missing Font UUID");
         }
     }
 

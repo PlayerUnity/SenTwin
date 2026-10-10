@@ -17,14 +17,20 @@
 #include "../../src/runtime/ui/SceneUIButtonHitRouting.h"
 #include "../../src/runtime/ui/SceneUIRectResolver.h"
 #include "../../src/runtime/ui/SceneUILayoutSnapshot.h"
+#include "../../src/runtime/ui/SceneUIVisibilityDiagnostics.h"
+#include "../../src/runtime/ui/SceneUITextVisuals.h"
+#include "../../src/runtime/ui/UITextLayout.h"
+#include "../../src/runtime/SceneRuntimeMutation.h"
 
 #include <filesystem>
+#include <cstdlib>
 #include <array>
 #include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <type_traits>
+#include <nlohmann/json.hpp>
 
 namespace {
 bool require(bool condition, const char* message) {
@@ -38,6 +44,50 @@ int main() {
     bool passed = true;
     Log::init(std::filesystem::temp_directory_path() /
               "NexusSceneComponentMutationTestLogs");
+
+    // Independent runtime host: value Registry install never scans/writes.
+    const auto runtime_root = std::filesystem::temp_directory_path() / ("NexusRuntimeAssets-" + GameObjectId::generate().value());
+    const auto runtime_project = nexus::core::ProjectContext::legacy_development(runtime_root, "Runtime", "project-runtime");
+    nexus::assets::RuntimeAssetRegistrySnapshot runtime_index;
+    runtime_index.project_uuid = runtime_project.project_uuid;
+    AssetManager runtime_manager;
+    std::string runtime_error;
+    passed &= require(runtime_manager.install_runtime_registry_snapshot(runtime_project, runtime_index, &runtime_error) &&
+        !std::filesystem::exists(runtime_root) && runtime_manager.default_material_asset() != nullptr,
+        "Runtime Asset initialization scanned or wrote the project");
+    passed &= require(!runtime_manager.install_runtime_registry_snapshot(runtime_project, runtime_index, &runtime_error),
+        "Runtime registry replaced a live AssetManager");
+    runtime_manager.reload_material_assets();
+    passed &= require(!std::filesystem::exists(runtime_root),
+        "Scene material reload escaped read-only Runtime registry mode");
+    AssetManager wrong_project_manager;
+    runtime_index.project_uuid = "project-other";
+    passed &= require(!wrong_project_manager.install_runtime_registry_snapshot(runtime_project, runtime_index, &runtime_error) &&
+        wrong_project_manager.project_context().project_root.empty(), "Cross-project runtime registry changed AssetManager");
+    runtime_manager.cleanup();
+
+    Scene runtime_scene;
+    runtime_scene.create_empty_scene();
+    runtime_scene.begin_play_runtime(5, 3);
+    auto& runtime_object = runtime_scene.create_game_object("Runtime mutation target");
+    runtime_object.add_component<TransformComponent>();
+    nexus::runtime::RuntimeMutationRequest runtime_request;
+    runtime_request.kind = nexus::runtime::RuntimeMutationRequest::Kind::SetTransform;
+    runtime_request.target_id = runtime_object.id();
+    runtime_request.play_session_generation = nexus::runtime::PlaySessionGeneration{3};
+    runtime_request.runtime_epoch = nexus::runtime::RuntimeEpoch{5};
+    Transform runtime_transform; runtime_transform.position = {2,3,4};
+    runtime_request.value = runtime_transform;
+    passed &= require(nexus::runtime::apply_scene_runtime_mutation(runtime_scene, runtime_request, true).success() &&
+        runtime_object.component<TransformComponent>()->local_transform().position == runtime_transform.position,
+        "Shared mutation gateway did not update Runtime Scene");
+    runtime_request.runtime_epoch = nexus::runtime::RuntimeEpoch{4};
+    passed &= require(!nexus::runtime::apply_scene_runtime_mutation(runtime_scene, runtime_request, true).success(),
+        "Shared mutation gateway accepted stale Runtime Epoch");
+    runtime_scene.begin_stop_runtime(6);
+    passed &= require(!nexus::runtime::apply_scene_runtime_mutation(runtime_scene, runtime_request, true).success(),
+        "Shared mutation gateway accepted work after Stop");
+    runtime_scene.cleanup();
 
     Scene scene;
     scene.create_empty_scene();
@@ -570,6 +620,7 @@ int main() {
     child_rect_data.anchor_max = {1.0f, 1.0f};
     child_rect_data.size_delta = {-100.0f, -50.0f};
     child_rect_data.minimum_size = {32.0f, 24.0f};
+    child_rect_data.rotation_degrees = 37.0f;
     passed &= require(rect_child.component<UIRectComponent>()->set_data(child_rect_data),
         "Rect test data rejected");
     auto layout = nexus::runtime::ui::resolve_scene_rect(
@@ -767,7 +818,8 @@ int main() {
         "Canvas Scene roundtrip lost data");
     const auto* loaded_child = canvas_loaded.game_object(rect_child_id);
     passed &= require(loaded_child && loaded_child->component<UIRectComponent>() &&
-        loaded_child->component<UIRectComponent>()->data().minimum_size.x == 32.0f,
+        loaded_child->component<UIRectComponent>()->data().minimum_size.x == 32.0f &&
+        loaded_child->component<UIRectComponent>()->data().rotation_degrees == 37.0f,
         "Scene roundtrip lost child Rect data");
     passed &= require(loaded_child && loaded_child->component<UIImageComponent>() &&
         loaded_child->component<UIImageComponent>()->data().color.g == 0.5f &&
@@ -802,10 +854,28 @@ int main() {
         if (node.id == rect_child_id)
             captured_rect = node.rect.has_value() &&
                 node.parent_id == canvas_a_id &&
-                node.rect->minimum_size.x == 32.0f;
+                node.rect->minimum_size.x == 32.0f && node.rect->rotation_degrees == 37.0f;
     }
     passed &= require(captured_canvas && captured_rect,
         "Scene UI layout capture lost value-only Canvas/Rect hierarchy data");
+    const auto source_subtree=nexus::scene::capture_subtree(canvas_scene,rect_child_id);
+    const auto copy=source_subtree ? nexus::scene::clone_subtree_snapshot(*source_subtree,"Rect copy") : std::nullopt;
+    passed &= require(copy && std::any_of(copy->snapshot.root.components.begin(),copy->snapshot.root.components.end(),
+        [](const auto& component){const auto* rect=std::get_if<nexus::scene::UIRectSnapshot>(&component);return rect && rect->data.rotation_degrees==37.f;}),
+        "Duplicate lost UI Rect rotation");
+    {
+        std::ifstream input(canvas_path);auto document=nlohmann::json::parse(input);input.close();
+        const auto strip=[&](auto&& self,nlohmann::json& value)->void {
+            if(value.is_object()) value.erase("rotation_degrees");
+            if(value.is_structured()) for(auto& child:value) self(self,child);
+        };
+        strip(strip,document);std::ofstream output(canvas_path);output<<document.dump(2);output.close();
+        Scene legacy;
+        passed &= require(legacy.load_from_file(canvas_path) && legacy.game_object(rect_child_id) &&
+            legacy.game_object(rect_child_id)->component<UIRectComponent>()->data().rotation_degrees==0.f,
+            "Legacy Scene without UI rotation did not default to zero");
+        legacy.cleanup();
+    }
     std::error_code canvas_remove_error;
     std::filesystem::remove(canvas_path, canvas_remove_error);
     canvas_loaded.cleanup();
@@ -883,8 +953,119 @@ int main() {
             rect_create.id, {1280.0f, 720.0f}).status ==
             nexus::runtime::ui::UiRectLayoutStatus::NoCanvas,
         "Removing a Canvas did not leave child UI Rect in a safe state");
+    // UI Editor consumes this exact Runtime visual adapter, including Button
+    // state tint; it must not invent a different Normal/Disabled appearance.
+    const auto button_preview = ui_create_scene.make_game_object_snapshot(
+        GameObjectSnapshotKind::UIButton, canvas_create.id);
+    passed &= require(ui_create_scene.restore_game_object_snapshot(button_preview, &ui_create_error),
+        "Preview Button creation failed");
+    const auto normal_visuals = nexus::runtime::ui::capture_scene_ui_image_visuals(ui_create_scene);
+    auto button_data = ui_create_scene.game_object(button_preview.id)->component<UIButtonComponent>()->data();
+    button_data.interactable = false;
+    ui_create_scene.game_object(button_preview.id)->component<UIButtonComponent>()->set_data(button_data);
+    const auto disabled_visuals = nexus::runtime::ui::capture_scene_ui_image_visuals(ui_create_scene);
+    bool preview_tint_ok = false;
+    for (const auto& normal : normal_visuals) if (normal.game_object_id == button_preview.id)
+        for (const auto& disabled : disabled_visuals) if (disabled.game_object_id == normal.game_object_id)
+            preview_tint_ok = disabled.color.a < normal.color.a && disabled.color.r < normal.color.r;
+    passed &= require(preview_tint_ok, "Shared UI Editor/Runtime Button visual state tint missing");
+    // UI Editor uses the same ordinary subtree clipboard, without copying/deleting assets.
+    auto copied_button = nexus::scene::capture_subtree(ui_create_scene, button_preview.id, &ui_create_error);
+    auto cloned_button = copied_button ? nexus::scene::clone_subtree_snapshot(ui_create_scene, *copied_button, &ui_create_error) :
+        std::optional<nexus::scene::ClonedGameObjectSubtreeSnapshot>{};
+    passed &= require(cloned_button && cloned_button->snapshot.root_id != button_preview.id &&
+        nexus::scene::restore_subtree(ui_create_scene, cloned_button->snapshot, canvas_create.id, 100).success,
+        "UI clipboard duplicate did not create independent stable IDs");
+    if (cloned_button) {
+        const auto duplicate_id = cloned_button->snapshot.root_id;
+        passed &= require(ui_create_scene.game_object(duplicate_id)->parent_id() == canvas_create.id &&
+            ui_create_scene.game_object(duplicate_id)->component<UIButtonComponent>() &&
+            ui_create_scene.game_object(duplicate_id)->children().size() == 1,
+            "UI duplicate lost parent, Button, or label subtree");
+        auto deleted = ui_create_scene.capture_game_object_subtree(duplicate_id);
+        passed &= require(deleted && ui_create_scene.remove_game_object_for_command(duplicate_id) &&
+            ui_create_scene.game_object(button_preview.id) &&
+            ui_create_scene.restore_game_object_snapshot(*deleted, &ui_create_error),
+            "UI delete/restore changed original or lost stable ID");
+    }
+    const auto ui_workflow_path = std::filesystem::temp_directory_path() /
+        ("ui-workflow-" + GameObjectId::generate().value() + ".scene");
+    passed &= require(ui_create_scene.save_to_file(ui_workflow_path), "UI creation Scene save failed");
+    Scene ui_workflow_loaded;
+    passed &= require(ui_workflow_loaded.load_from_file(ui_workflow_path) &&
+        ui_workflow_loaded.game_object(button_preview.id) &&
+        ui_workflow_loaded.game_object(button_preview.id)->parent_id() == canvas_create.id &&
+        ui_workflow_loaded.game_object(text_create.id)->component<UITextComponent>()->data().font_ref.uuid == "missing-font-uuid",
+        "UI creation Scene reopen lost stable parent or Missing Asset UUID");
+    ui_workflow_loaded.cleanup();
+    std::error_code ui_workflow_remove_error;
+    std::filesystem::remove(ui_workflow_path, ui_workflow_remove_error);
     ui_create_scene.cleanup();
 
+    // No Camera/mesh required: exercise the real Scene adapters through final
+    // image and UTF-8 text commands, not just hand-authored layout entries.
+    {
+        using namespace nexus::runtime::ui;
+        Scene minimal;
+        std::string error;
+        auto canvas = minimal.make_game_object_snapshot(GameObjectSnapshotKind::UICanvas, {});
+        canvas.ui_canvas->scale_mode = UiCanvasScaleMode::ConstantPixelSize;
+        passed &= require(minimal.restore_game_object_snapshot(canvas, &error), "Minimal Canvas creation failed");
+        auto image = minimal.make_game_object_snapshot(GameObjectSnapshotKind::UIImage, canvas.id);
+        image.ui_rect->size_delta = {320, 120};
+        image.ui_image->color = {1, 0, 0, 1};
+        passed &= require(minimal.restore_game_object_snapshot(image, &error), "Minimal red Image creation failed");
+        auto text = minimal.make_game_object_snapshot(GameObjectSnapshotKind::UIText, image.id);
+        text.ui_rect->anchor_min = {0, 0}; text.ui_rect->anchor_max = {1, 1};
+        text.ui_rect->size_delta = {0, 0};
+        text.ui_text->utf8_text = "中文 UI 验证";
+        text.ui_text->font_size = 32;
+        text.ui_text->horizontal_align = UiTextHorizontalAlign::Center;
+        text.ui_text->vertical_align = UiTextVerticalAlign::Middle;
+        passed &= require(minimal.restore_game_object_snapshot(text, &error), "Minimal Chinese Text creation failed");
+        // Optional real-editor fixture export; normal CTest never writes it.
+        if (const char* fixture = std::getenv("NEXUS_UI_SMOKE_SCENE"))
+            passed &= require(minimal.save_to_file(std::filesystem::u8path(fixture)), "Minimal UI fixture export failed");
+        UIRuntimeLayoutSystem system;
+        auto update = [&] { return system.update(capture_scene_ui_layout_snapshot(minimal, "test-project", "test-scene", minimal.lifetime_generation()), {640, 360}); };
+        passed &= require(update().status == UiLayoutUpdateStatus::Ready, "Minimal UI layout failed");
+        auto commands = build_ui_draw_commands(system.entries(), capture_scene_ui_image_visuals(minimal));
+        passed &= require(commands.size() == 1 && commands[0].color.r == 1 && commands[0].color.g == 0 &&
+            commands[0].screen_rect.min.x == 160 && commands[0].screen_rect.min.y == 120,
+            "Red rectangle not visible/centered in Game pixel coordinates");
+        auto primary = RuntimeFontFace::load(std::filesystem::path(NEXUS_TEST_FONT_ROOT) / "Inter-Regular.otf");
+        auto fallback = RuntimeFontFace::load("C:/Windows/Fonts/msyh.ttc");
+        passed &= require(primary && fallback, "Minimal test fonts unavailable");
+        RuntimeGlyphAtlas atlas(primary, fallback, 512, 2);
+        const auto glyphs = build_ui_text_glyphs(system.entries(), capture_scene_ui_text_visuals(minimal), atlas);
+        passed &= require(!glyphs.empty() && glyphs.front().glyph.rendered_codepoint == U'中', "Chinese Text did not reach real glyph commands");
+        UiVisibilityDiagnostics input; input.width = 640; input.height = 360;
+        input.stage = UiRenderStage::Recorded; input.font_ready = true;
+        auto diagnose = [&] { return collect_ui_visibility_diagnostics(minimal, system.entries(), input); };
+        auto report = diagnose();
+        passed &= require(report.canvases == 1 && report.enabled_canvases == 1 && report.valid_rects == 2 &&
+            std::ranges::all_of(report.rejected, [](auto count) { return count == 0; }), "Visible minimal UI wrongly rejected");
+        auto image_data = image.ui_image.value(); image_data.opacity = 0;
+        minimal.game_object(image.id)->component<UIImageComponent>()->set_data(image_data);
+        passed &= require(diagnose().rejected[static_cast<std::size_t>(UiVisibilityReason::Transparent)] == 1, "Transparent rejection not diagnosed");
+        image_data.opacity = 1; minimal.game_object(image.id)->component<UIImageComponent>()->set_data(image_data);
+        auto rect_data = image.ui_rect.value(); rect_data.anchored_position = {10000, 0};
+        minimal.game_object(image.id)->component<UIRectComponent>()->set_data(rect_data); update();
+        passed &= require(diagnose().rejected[static_cast<std::size_t>(UiVisibilityReason::Clipped)] == 2 &&
+            build_ui_draw_commands(system.entries(), capture_scene_ui_image_visuals(minimal)).empty(), "Offscreen UI not safely clipped/diagnosed");
+        minimal.game_object(image.id)->component<UIRectComponent>()->set_data(image.ui_rect.value()); update();
+        auto canvas_data = canvas.ui_canvas.value(); canvas_data.enabled = false;
+        minimal.game_object(canvas.id)->component<UICanvasComponent>()->set_data(canvas_data); update();
+        passed &= require(diagnose().rejected[static_cast<std::size_t>(UiVisibilityReason::DisabledLayout)] == 2,
+            "Disabled Canvas not diagnosed");
+        canvas_data.enabled = true; minimal.game_object(canvas.id)->component<UICanvasComponent>()->set_data(canvas_data);
+        minimal.remove_component(canvas.id, ComponentType::UICanvas); update();
+        passed &= require(diagnose().rejected[static_cast<std::size_t>(UiVisibilityReason::NoCanvas)] == 2, "Missing Canvas not diagnosed");
+        UiDiagnosticsThrottle throttle;
+        passed &= require(!throttle.sample(false, 0) && throttle.sample(true, 0) && !throttle.sample(true, 0.5) &&
+            throttle.sample(true, 1) && !throttle.sample(false, 2) && throttle.sample(true, 2), "Diagnostics not opt-in/rate limited");
+        minimal.cleanup();
+    }
     scene.cleanup();
     Log::shutdown();
     return passed ? 0 : 1;

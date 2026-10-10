@@ -7,6 +7,7 @@
 #include "import/ModelAssetDeletionService.h"
 #include "CpuAssetCache.h"
 #include "../core/ProjectContext.h"
+#include "RuntimeAssetRegistrySnapshot.h"
 
 #include <map>
 #include <atomic>
@@ -26,6 +27,12 @@ public:
     void initialize_asset_registry();
     void initialize_artifact_registry();
     void cleanup();
+    // Cold runtime initialization only. No scan, .meta creation, repair,
+    // import, registry save or filesystem mutation.
+    bool install_runtime_registry_snapshot(
+        const nexus::core::ProjectContext& project_context,
+        nexus::assets::RuntimeAssetRegistrySnapshot snapshot,
+        std::string* error = nullptr);
 
     std::shared_ptr<MeshAsset> get_or_create_primitive_mesh(PrimitiveMeshType type);
     std::shared_ptr<MeshAsset> mesh_asset(const std::string& id);
@@ -112,4 +119,5 @@ private:
     nexus::assets::CpuAssetCache cpu_asset_cache_;
     std::atomic_uint64_t artifact_registry_generation_{0};
     nexus::core::ProjectContext project_context_;
+    bool runtime_registry_read_only_ = false;
 };

@@ -19,8 +19,8 @@ bool read_input_action_asset_identity(
     std::string* error) {
     asset_uuid.clear();
     try {
-        if (path.extension() != ".ninput")
-            return fail(error, "Input Action Asset extension must be .ninput");
+        if (path.extension() != ".input" && path.extension() != ".ninput")
+            return fail(error, "Input Action Asset extension must be .input");
         if (std::filesystem::file_size(path) > 8ull * 1024 * 1024)
             return fail(error, "Input Action Asset exceeds 8 MiB");
         std::ifstream input(path, std::ios::binary);
@@ -28,7 +28,8 @@ bool read_input_action_asset_identity(
         nlohmann::json root;
         input >> root;
         if (!root.is_object() ||
-            root.value("asset_type", std::string{}) != "Nexus.InputAction" ||
+            (root.value("asset_type", std::string{}) != "InputAction" &&
+             root.value("asset_type", std::string{}) != "Nexus.InputAction") ||
             root.value("format_version", 0u) != 1u ||
             !root.contains("asset_uuid") || !root.at("asset_uuid").is_string() ||
             !root.contains("project_uuid") || !root.at("project_uuid").is_string() ||

@@ -33,11 +33,11 @@ struct TemporaryDirectory {
 };
 
 class CompilationQuery final
-    : public nexus::editor::IScriptCompilationQuery {
+    : public nexus::runtime::IScriptCompilationQuery {
 public:
-    nexus::editor::ScriptCompilationSnapshot
+    nexus::runtime::ScriptCompilationSnapshot
     script_compilation_snapshot() const override { return snapshot; }
-    nexus::editor::ScriptCompilationSnapshot snapshot;
+    nexus::runtime::ScriptCompilationSnapshot snapshot;
     int synchronous_compile_calls = 0;
 };
 
@@ -180,8 +180,8 @@ RuntimeBehaviorContext valid_context(Mutation& mutation) {
     RuntimeBehaviorContext context;
     context.project_uuid = "project-csharp";
     context.scene_identity = {"scene"};
-    context.play_session_generation = nexus::editor::PlaySessionGeneration{31};
-    context.runtime_epoch = nexus::editor::RuntimeEpoch{9};
+    context.play_session_generation = nexus::runtime::PlaySessionGeneration{31};
+    context.runtime_epoch = nexus::runtime::RuntimeEpoch{9};
     context.game_object_id = GameObjectId::generate();
     context.delta_time = 0.016f;
     context.fixed_delta_time = 0.02f;

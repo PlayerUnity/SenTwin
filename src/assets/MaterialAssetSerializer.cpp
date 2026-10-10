@@ -148,8 +148,8 @@ bool load(const std::filesystem::path& path, MaterialAsset& asset, std::string* 
     if (!read_string(root, "asset_type", asset_type, error)) {
         return false;
     }
-    if (asset_type != kAssetType) {
-        set_error(error, "Material asset_type must be Nexus.Material");
+    if (asset_type != kAssetType && asset_type != kLegacyAssetType) {
+        set_error(error, "Material asset_type must be Material");
         return false;
     }
 

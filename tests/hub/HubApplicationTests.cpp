@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -18,15 +19,16 @@ public:
         return true;
     }
     bool initialize_ui(
-        const nexus::hub::HubUiInitialization&,
+        const nexus::hub::HubUiInitialization& settings,
         std::string*) override {
         ui_initialize_called = true;
+        initialized_dark = settings.dark_theme;
         return true;
     }
     bool should_close() const override { return close_requested; }
     void process_events() override {
         process_called = true;
-        close_requested = true;
+        close_requested = ++event_count >= frames_to_run;
     }
     nexus::hub::HubUiActions render_ui(
         const nexus::hub::HubUiFrame& frame) override {
@@ -34,7 +36,11 @@ public:
         total_project_count = frame.total_project_count;
         notice_count = frame.notices == nullptr ? 0 : frame.notices->size();
         current_log_file = frame.current_log_file;
-        return {};
+        languages.push_back(frame.language);
+        themes.push_back(frame.dark_theme);
+        scans.push_back(frame.automatic_editor_scan);
+        const size_t index = languages.size() - 1;
+        return index < planned_actions.size() ? planned_actions[index] : nexus::hub::HubUiActions{};
     }
     void framebuffer_size(uint32_t& width, uint32_t& height) const override {
         width = 1024;
@@ -78,6 +84,11 @@ public:
     size_t total_project_count = 0;
     size_t notice_count = 0;
     std::filesystem::path current_log_file;
+    int frames_to_run = 1, event_count = 0;
+    bool initialized_dark = false;
+    std::vector<nexus::hub::HubUiActions> planned_actions;
+    std::vector<std::string> languages;
+    std::vector<bool> themes, scans;
 };
 
 void touch(const std::filesystem::path& path) {
@@ -194,6 +205,42 @@ int main() {
             std::string::npos);
     }
 
+    {
+        const auto settings_root = root / L"中文 Settings Persistence";
+        const auto settings_file = make_options(settings_root).user_data.root / "HubSettings.json";
+        FakeHubPlatform platform; platform.frames_to_run = 3;
+        nexus::hub::HubUiActions first, second;
+        first.language = "en"; first.dark_theme = false; first.automatic_editor_scan = false;
+        second.dark_theme = true;
+        platform.planned_actions = {first, second};
+        nexus::hub::HubApplication application(make_options(settings_root), platform);
+        assert(application.run() == 0);
+        assert(platform.languages == std::vector<std::string>({"zh", "en", "en"}));
+        assert(platform.themes == std::vector<bool>({true, false, true}));
+        assert(platform.scans == std::vector<bool>({true, false, false}));
+        std::ifstream saved(settings_file);
+        const auto document = nlohmann::json::parse(saved);
+        saved.close();
+        assert(document["Language"] == "en" && document["DarkTheme"] == true && document["AutomaticEditorScan"] == false);
+        assert(!std::filesystem::exists(std::filesystem::path(settings_file).concat(".tmp")));
+        FakeHubPlatform reopened;
+        nexus::hub::HubApplication reload(make_options(settings_root), reopened);
+        assert(reload.run() == 0);
+        assert(reopened.languages.front() == "en" && reopened.themes.front() && !reopened.scans.front());
+        assert(reopened.initialized_dark);
+    }
+    for (const std::string damaged : {std::string("{ invalid"), std::string("{\"FormatVersion\":99}"), std::string("{\"DarkTheme\":\"not-a-bool\"}")}) {
+        const auto case_root = root / ("DamagedSettings" + std::to_string(damaged.size()));
+        auto options = make_options(case_root);
+        const auto settings = options.user_data.root / "HubSettings.json";
+        std::filesystem::create_directories(settings.parent_path());
+        std::ofstream(settings) << damaged;
+        FakeHubPlatform platform;
+        nexus::hub::HubApplication application(std::move(options), platform);
+        assert(application.run() == 0);
+        assert(platform.languages.front() == "zh" && platform.themes.front() && platform.scans.front());
+        assert(platform.shown_error.empty());
+    }
     std::filesystem::remove_all(root);
     std::cout << "HubApplication tests passed\n";
     return 0;

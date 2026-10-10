@@ -2,12 +2,17 @@
 #include "runtime/ui/SceneUILayoutSnapshot.h"
 #include "runtime/ui/SceneUIImageVisuals.h"
 #include "runtime/ui/SceneUITextVisuals.h"
+#include "runtime/ui/SceneUIVisibilityDiagnostics.h"
+#ifndef NEXUS_STANDALONE_RENDERER
 #include "editor/preview/TexturePreviewProvider.h"
+#endif
 #include "rhi/vulkan/ViewRenderPolicy.h"
 #include "VulkanBufferUtils.h"
 #include "PrimitiveMeshFactory.h"
+#ifndef NEXUS_STANDALONE_RENDERER
 #include "editor/EditorSceneSession.h"
 #include "editor/EditorProjectScriptServices.h"
+#endif
 #include "assets/artifact/ModelArtifact.h"
 #include "assets/import/ModelSourceMeta.h"
 #include "core/Log.h"
@@ -270,6 +275,11 @@ void VulkanRenderer::unregister_mesh_preload(
     visibility_system_.unregister_preload(mesh_uuid);
 }
 
+#ifdef NEXUS_STANDALONE_RENDERER
+void VulkanRenderer::init_player(GLFWwindow* window, VulkanContext* context, VulkanSwapchain* swapchain,
+    const nexus::runtime::RuntimeResourcePaths& editor_context,
+    const nexus::core::ProjectContext& project_context) {
+#else
 void VulkanRenderer::init(
     GLFWwindow* window,
     VulkanContext* context,
@@ -277,6 +287,7 @@ void VulkanRenderer::init(
     const nexus::core::EditorRuntimeContext& editor_context,
     const nexus::core::ProjectContext& project_context,
     nexus::editor::EditorProjectLifecycle* project_lifecycle) {
+#endif
     shutting_down_ = false;
     project_closing_ = false;
     window_ = window;
@@ -344,6 +355,7 @@ void VulkanRenderer::init(
             visibility_system_.chunk_residency_manager(),
             gpu_upload_queue_->frame_budget());
     create_descriptor_set_layout();
+#ifndef NEXUS_STANDALONE_RENDERER
     scene_.set_project_context(project_context_);
     const auto advance_project_stage =
         [&](nexus::editor::EditorProjectInitializationStage stage) {
@@ -390,6 +402,7 @@ void VulkanRenderer::init(
     }
     scene_.create_default_scene(
         context_->physical_device(), context_->device());
+#endif
     std::string texture_system_error;
     if (!texture_system_.init(
             context_->physical_device(),
@@ -409,6 +422,7 @@ void VulkanRenderer::init(
             log_model_instance_deletion_lifecycle(
                 before, deletion, elapsed_milliseconds);
         });
+#ifndef NEXUS_STANDALONE_RENDERER
     const char* baseline_environment = std::getenv("NEXUS_PERF_BASELINE");
     performance_baseline_enabled_ =
         baseline_environment != nullptr &&
@@ -509,6 +523,7 @@ void VulkanRenderer::init(
     }
     advance_project_stage(
         nexus::editor::EditorProjectInitializationStage::SceneSession);
+#endif
     offscreen_render_target_.init(
         context_,
         swapchain_->extent().width,
@@ -546,8 +561,12 @@ void VulkanRenderer::init(
                 editor_runtime_context_.shader_root, &ui_error,
                 texture_system_.descriptor_set_layout()))
             NEXUS_WARN("Runtime UI solid-rect overlay unavailable: {}", ui_error);
-        const auto font_sources = nexus::runtime::ui::development_font_sources(
+        const auto font_sources = nexus::runtime::ui::runtime_font_sources(
+            #ifdef NEXUS_STANDALONE_RENDERER
             editor_runtime_context_);
+#else
+            editor_runtime_context_.runtime_resources());
+#endif
         std::string font_error;
         runtime_ui_font_primary_ = nexus::runtime::ui::RuntimeFontFace::load(
             font_sources.primary, &font_error);
@@ -565,6 +584,7 @@ void VulkanRenderer::init(
     }
     create_command_buffers();
     create_sync_objects();
+#ifndef NEXUS_STANDALONE_RENDERER
     imgui_layer_.init(
         window_, context_, swapchain_, editor_runtime_context_, project_context_,
         project_lifecycle);
@@ -648,6 +668,10 @@ void VulkanRenderer::init(
         game_render_target_.sampler(),
         game_render_target_.color_image_view(),
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+#else
+    create_player_present_resources();
+    NEXUS_INFO("Player Vulkan renderer initialized: packaged Scene, streaming, shadows and Runtime UI; no ImGui.");
+#endif
 }
 
 void VulkanRenderer::begin_project_close() {
@@ -657,7 +681,9 @@ void VulkanRenderer::begin_project_close() {
     runtime_ui_layout_.invalidate();
     runtime_ui_text_cache_.clear();
     shutdown_ui_requested_ = true;
+#ifndef NEXUS_STANDALONE_RENDERER
     imgui_layer_.begin_project_close();
+#endif
 
     if (gpu_upload_queue_) gpu_upload_queue_->begin_shutdown();
     texture_system_.begin_shutdown();
@@ -698,6 +724,12 @@ void VulkanRenderer::wait_for_project_close() {
 }
 
 void VulkanRenderer::cleanup() {
+#ifdef NEXUS_STANDALONE_RENDERER
+    const auto texture_summary = texture_system_.statistics();
+    NEXUS_INFO("Player render summary: Frames={} ModelDrawCalls={} UiDrawCalls={} TextureGpuEntries={} PendingTextureUploads={}",
+        player_presented_frames_, player_model_draw_calls_, player_ui_draw_calls_,
+        texture_summary.gpu_cache_entries, texture_summary.pending_uploads);
+#endif
     if (shutting_down_) return;
     begin_project_close();
     shutting_down_ = true;
@@ -718,6 +750,7 @@ void VulkanRenderer::cleanup() {
     pending_model_uploads_.clear();
     pending_first_frames_.clear();
     const VkResult preview_shutdown_completion=vkDeviceWaitIdle(device);
+#ifndef NEXUS_STANDALONE_RENDERER
     NEXUS_TRACE("AssetPreview Shutdown GPU barrier Result={} ModelTickets={} QueuedModelRequests={} PreviewOwners={}",
         static_cast<int>(preview_shutdown_completion),model_preview_tickets_.size(),model_preview_requests_.size(),
         model_runtime_resource_references_.owner_count(ModelRuntimeReferenceClass::Preview));
@@ -735,6 +768,7 @@ void VulkanRenderer::cleanup() {
     NEXUS_TRACE("AssetPreview Shutdown resources released before ImGui/Device: ModelTickets={} QueuedModelRequests={} PreviewOwners={}",
         model_preview_tickets_.size(),model_preview_requests_.size(),
         model_runtime_resource_references_.owner_count(ModelRuntimeReferenceClass::Preview));
+#endif
     directional_shadow_system_.shutdown(true);
 
     for (VkFence fence : in_flight_fences_) {
@@ -755,10 +789,12 @@ void VulkanRenderer::cleanup() {
     image_available_semaphores_.clear();
 
     free_command_buffers();
+#ifndef NEXUS_STANDALONE_RENDERER
     imgui_layer_.update_session_scene_camera(
         editor_camera_.position(), editor_camera_.yaw_radians(),
         editor_camera_.pitch_radians());
     imgui_layer_.cleanup();
+#endif
     model_draw_pass_.cleanup();
     runtime_ui_render_pass_.cleanup();
     runtime_ui_visuals_.clear();
@@ -778,13 +814,30 @@ void VulkanRenderer::cleanup() {
     cleanup_uniform_buffers();
     texture_system_.shutdown();
     visibility_system_.shutdown();
+#ifdef NEXUS_STANDALONE_RENDERER
+    // Runtime ModelInstances own GpuMesh references. Drop them before the
+    // cache releases its final references, while the page pool still exists.
+    scene_.set_model_instance_deletion_observer({});
+    scene_.cleanup();
+    const auto remaining_meshes = gpu_mesh_cache_.statistics();
+    NEXUS_TRACE("Player GPU cleanup before mesh cache clear: Active={} Retired={} ExternalReferences={}",
+        remaining_meshes.active_entries, remaining_meshes.retired_entries,
+        remaining_meshes.reference_count);
+#endif
     gpu_mesh_cache_.clear();
     model_runtime_resource_references_.clear();
+#ifndef NEXUS_STANDALONE_RENDERER
     scene_.cleanup();
+#else
+    cleanup_player_present_resources();
+#endif
     if (!gpu_buffer_page_pool_.shutdown()) {
+        const auto pages = gpu_buffer_page_pool_.statistics();
         NEXUS_ERROR(
             "Vulkan Buffer Page Pool shutdown rejected: "
-            "active Range, Pending Upload or GPU use remains");
+            "active Range, Pending Upload or GPU use remains; "
+            "Pages={} Allocations={} UsedBytes={}",
+            pages.page_count, pages.allocation_count, pages.used_bytes);
     }
     if (gpu_upload_queue_) {
         gpu_upload_queue_->shutdown();
@@ -807,10 +860,12 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     }
 
     DrawingScope drawing_scope(is_drawing_);
+#ifndef NEXUS_STANDALONE_RENDERER
     if (window_ != nullptr && glfwWindowShouldClose(window_)) {
         if (!imgui_layer_.request_close())
             glfwSetWindowShouldClose(window_, GLFW_FALSE);
     }
+#endif
     visibility_system_.begin_render_frame();
     previous_frame_draw_calls_ = frame_draw_calls_;
     frame_draw_calls_ = 0;
@@ -895,9 +950,11 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
         return;
     }
 
+#ifndef NEXUS_STANDALONE_RENDERER
     resize_offscreen_render_target_if_needed();
     resize_game_render_target_if_needed();
 
+#endif
     uint32_t image_index = 0;
     VkResult acquire_result = vkAcquireNextImageKHR(
         device,
@@ -915,13 +972,19 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     }
 
     if (acquire_result == VK_SUBOPTIMAL_KHR) {
+#ifndef NEXUS_STANDALONE_RENDERER
         NEXUS_INFO("vkAcquireNextImageKHR returned {}; recreating swapchain",
             vk_result_to_string(acquire_result));
         recreate_swapchain();
         return;
+#else
+        // The acquire semaphore is already signalled: consume it by submitting
+        // this image before rebuilding, rather than reusing a signalled semaphore.
+        framebuffer_resized = true;
+#endif
     }
 
-    if (acquire_result != VK_SUCCESS) {
+    if (acquire_result != VK_SUCCESS && acquire_result != VK_SUBOPTIMAL_KHR) {
         NEXUS_ERROR("vkAcquireNextImageKHR failed: {}", vk_result_to_string(acquire_result));
         throw std::runtime_error("Failed to acquire Vulkan swapchain image");
     }
@@ -952,7 +1015,9 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     }
     float delta_time = static_cast<float>(current_time - last_frame_time_);
     last_frame_time_ = current_time;
+#ifndef NEXUS_STANDALONE_RENDERER
     hi_z_requested_ = imgui_layer_.hi_z_occlusion_enabled();
+#endif
     if (hi_z_requested_ != previous_hi_z_requested_) {
         previous_hi_z_requested_ = hi_z_requested_;
         hi_z_benchmark_warmup_frames_ = 30;
@@ -966,6 +1031,7 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
             hi_z_requested_ ? "Enabled" : "Disabled");
     }
 
+#ifndef NEXUS_STANDALONE_RENDERER
     std::optional<glm::vec3> focus_position = imgui_layer_.scene_focus_position();
     const bool scene_camera_input_enabled =
         imgui_layer_.is_scene_viewport_hovered() &&
@@ -991,8 +1057,15 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
         editor_camera_.view_matrix(),
         editor_camera_.projection_matrix(scene_aspect_ratio));
 
+#endif
     update_uniform_buffer(image_index, delta_time);
+#ifndef NEXUS_STANDALONE_RENDERER
     publish_editor_background_tasks(delta_time);
+    imgui_layer_.set_view_texture_sizes(
+        ImVec2(static_cast<float>(offscreen_render_target_.extent().width),
+               static_cast<float>(offscreen_render_target_.extent().height)),
+        ImVec2(static_cast<float>(game_render_target_.extent().width),
+               static_cast<float>(game_render_target_.extent().height)));
     imgui_layer_.begin_frame();
     pump_model_previews();
     if(texture_preview_gpu_) {
@@ -1025,10 +1098,13 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
             model_runtime_resource_references_.owner_count(
                 ModelRuntimeReferenceClass::PendingUpload));
     }
+#endif
     if (!project_closing_) {
+#ifndef NEXUS_STANDALONE_RENDERER
         if (const auto model_path = imgui_layer_.take_pending_model_drop()) {
             instantiate_project_model(*model_path);
         }
+#endif
         for (const Scene::PendingModelInstance& pending :
              scene_.take_pending_model_instances()) {
             if (!instantiate_artifact_model(
@@ -1044,9 +1120,11 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
             }
         }
     }
+#ifndef NEXUS_STANDALONE_RENDERER
     imgui_layer_.end_frame();
     if (window_ != nullptr && imgui_layer_.take_close_confirmed())
         glfwSetWindowShouldClose(window_, GLFW_TRUE);
+#endif
     sync_runtime_resource_references();
     record_command_buffer(command_buffers_[image_index], image_index);
     retain_renderer_in_flight_references(current_frame_);
@@ -1106,6 +1184,10 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
         NEXUS_ERROR("vkQueuePresentKHR failed: {}", vk_result_to_string(present_result));
         throw std::runtime_error("Failed to present Vulkan swapchain image");
     }
+#ifdef NEXUS_STANDALONE_RENDERER
+    ++player_presented_frames_;
+    player_model_draw_calls_ += frame_draw_calls_;
+#endif
     finish_performance_baselines(delta_time);
 
     current_frame_ = (current_frame_ + 1) % kMaxFramesInFlight;
@@ -1727,6 +1809,7 @@ bool VulkanRenderer::commit_artifact_model(
 
 void VulkanRenderer::process_asset_load_jobs() {
     if (shutting_down_) return;
+#ifndef NEXUS_STANDALONE_RENDERER
     if (pending_asset_loads_.empty()) {
         imgui_layer_.set_asset_load_progress(false, 0.0f, {});
     } else {
@@ -1739,6 +1822,7 @@ void VulkanRenderer::process_asset_load_jobs() {
                     pending_asset_loads_.front()->instance_name
                 : "Loading Asset");
     }
+#endif
     auto iterator = pending_asset_loads_.begin();
     while (iterator != pending_asset_loads_.end()) {
         PendingAssetLoad& pending = **iterator;
@@ -2259,6 +2343,7 @@ void VulkanRenderer::mark_model_first_frame(
     found->first_frame_recorded = true;
 }
 
+#ifndef NEXUS_STANDALONE_RENDERER
 void VulkanRenderer::publish_editor_background_tasks(float delta_time) {
     using namespace nexus::editor;
     const auto now = std::chrono::steady_clock::now();
@@ -2384,6 +2469,7 @@ void VulkanRenderer::publish_editor_background_tasks(float delta_time) {
     imgui_layer_.set_status_metrics(metrics);
 }
 
+#endif
 void VulkanRenderer::finish_performance_baselines(float delta_time) {
     const auto now = std::chrono::steady_clock::now();
     const SceneRenderData& render_data = scene_.extract_render_data();
@@ -2811,11 +2897,16 @@ void VulkanRenderer::update_chunk_streaming() {
         gpu_mesh_cache_.statistics().active_entries;
     input.runtime_detached_models =
         runtime_detached_model_uuids_.size();
-    input.selected_game_object =
-        imgui_layer_.selected_game_object_id();
+#ifndef NEXUS_STANDALONE_RENDERER
+    input.selected_game_object = imgui_layer_.selected_game_object_id();
+#endif
 
     input.scene_view.enabled =
+#ifdef NEXUS_STANDALONE_RENDERER
+        false &&
+#else
         imgui_layer_.scene_view_render_required() &&
+#endif
         scene_extent.width > 0 && scene_extent.height > 0;
     if (input.scene_view.enabled) {
         const float aspect =
@@ -2830,7 +2921,9 @@ void VulkanRenderer::update_chunk_streaming() {
     input.scene_view.viewport_height = scene_extent.height;
 
     input.game_view.enabled =
+#ifndef NEXUS_STANDALONE_RENDERER
         imgui_layer_.game_view_render_required() &&
+#endif
         render_data.camera.game_object_id.valid() &&
         game_extent.width > 0 && game_extent.height > 0;
     if (input.game_view.enabled) {
@@ -2875,6 +2968,9 @@ void VulkanRenderer::recreate_swapchain() {
     NEXUS_INFO("Recreating Vulkan swapchain and dependent renderer resources");
 
     vkDeviceWaitIdle(context_->device());
+#ifdef NEXUS_STANDALONE_RENDERER
+    cleanup_player_present_resources();
+#endif
     scene_resize_debounce_.reset();
     game_resize_debounce_.reset();
 
@@ -2887,9 +2983,11 @@ void VulkanRenderer::recreate_swapchain() {
     cleanup_descriptor_pool();
     cleanup_uniform_buffers();
     model_draw_pass_.cleanup();
+#ifndef NEXUS_STANDALONE_RENDERER
     imgui_layer_.retire_scene_texture(gpu_cache_epoch_);
     imgui_layer_.retire_game_texture(gpu_cache_epoch_);
     imgui_layer_.collect_retired_textures(gpu_cache_epoch_);
+#endif
     swapchain_->recreate();
     offscreen_render_target_.recreate(
         swapchain_->extent().width,
@@ -2928,6 +3026,7 @@ void VulkanRenderer::recreate_swapchain() {
     }
     create_command_buffers();
     create_render_finished_semaphores();
+#ifndef NEXUS_STANDALONE_RENDERER
     imgui_layer_.on_swapchain_recreated();
     imgui_layer_.set_scene_texture(
         offscreen_render_target_.sampler(),
@@ -2938,6 +3037,10 @@ void VulkanRenderer::recreate_swapchain() {
         game_render_target_.color_image_view(),
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
+#endif
+#ifdef NEXUS_STANDALONE_RENDERER
+    create_player_present_resources();
+#endif
     current_frame_ = 0;
     images_in_flight_.assign(swapchain_->framebuffers().size(), VK_NULL_HANDLE);
     NEXUS_INFO("Vulkan swapchain and dependent renderer resources recreated");
@@ -4093,8 +4196,9 @@ void VulkanRenderer::update_uniform_buffer(
     float delta_time) {
     // One authoritative Runtime Tick occurs before either Scene View or Game
     // View consumes SceneRenderData. View rendering never advances Runtime.
-    if (!imgui_layer_.update_play_runtime(delta_time))
-        scene_.update(delta_time);
+#ifndef NEXUS_STANDALONE_RENDERER
+    if (!imgui_layer_.update_play_runtime(delta_time)) scene_.update(delta_time);
+#endif
     update_camera_uniform_buffers(image_index);
 }
 
@@ -4133,6 +4237,10 @@ void VulkanRenderer::update_camera_uniform_buffers(uint32_t image_index) {
         if (render_data.camera.game_object_id.valid() &&
             render_data.camera.active)
             game_shadow_camera = render_data.camera;
+#ifdef NEXUS_STANDALONE_RENDERER
+        scene_shadow_camera = render_data.camera;
+        game_shadow_camera.reset();
+#endif
         current_directional_shadow_view_ =
             nexus::scene::DirectionalShadowViewBuilder::build({
                 directional_light,
@@ -4243,6 +4351,7 @@ void VulkanRenderer::cleanup_camera_uniform_buffers(
     mapped.clear();
 }
 
+#ifndef NEXUS_STANDALONE_RENDERER
 void VulkanRenderer::resize_offscreen_render_target_if_needed() {
     if (!imgui_layer_.scene_view_render_required()) {
         scene_resize_debounce_.reset();
@@ -4280,7 +4389,7 @@ void VulkanRenderer::resize_offscreen_render_target_if_needed() {
     imgui_layer_.retire_scene_texture(gpu_cache_epoch_);
     wait_for_view_texture_users();
     imgui_layer_.collect_retired_textures(gpu_cache_epoch_);
-    offscreen_render_target_.recreate(
+    offscreen_render_target_.recreate_after_gpu_completion(
         ready->width, ready->height);
     scene_hiz_.recreate(
         offscreen_render_target_.extent(),
@@ -4336,7 +4445,7 @@ void VulkanRenderer::resize_game_render_target_if_needed() {
     imgui_layer_.retire_game_texture(gpu_cache_epoch_);
     wait_for_view_texture_users();
     imgui_layer_.collect_retired_textures(gpu_cache_epoch_);
-    game_render_target_.recreate(
+    game_render_target_.recreate_after_gpu_completion(
         ready->width, ready->height);
     runtime_ui_layout_.invalidate();
     runtime_ui_text_cache_.clear();
@@ -4350,7 +4459,7 @@ void VulkanRenderer::resize_game_render_target_if_needed() {
             game_render_target_);
     if (!(previous_compatibility ==
           current_compatibility)) {
-        runtime_ui_render_pass_.cleanup(); // Target recreate waited for GPU idle.
+        runtime_ui_render_pass_.cleanup(); // All target users completed their Frame Fences.
         cleanup_graphics_pipeline();
         create_graphics_pipeline();
         std::string ui_error;
@@ -4397,6 +4506,8 @@ VulkanRenderer::render_target_pipeline_compatibility(
     };
 }
 
+#endif // Editor viewport resize helpers
+
 void VulkanRenderer::free_command_buffers() {
     if (command_pool_ != VK_NULL_HANDLE && !command_buffers_.empty()) {
         vkFreeCommandBuffers(
@@ -4408,6 +4519,7 @@ void VulkanRenderer::free_command_buffers() {
     }
 }
 
+#ifndef NEXUS_STANDALONE_RENDERER
 void VulkanRenderer::pump_model_previews() {
     if(!model_preview_gpu_)return;
     using namespace nexus::editor::preview;
@@ -4480,6 +4592,7 @@ void VulkanRenderer::record_model_previews(VkCommandBuffer command) {
     model_preview_requests_.clear();
 }
 
+#endif
 void VulkanRenderer::record_command_buffer(
     VkCommandBuffer command_buffer,
     uint32_t image_index) {
@@ -4488,19 +4601,24 @@ void VulkanRenderer::record_command_buffer(
 
     check_vk(vkBeginCommandBuffer(command_buffer, &begin_info),
         "Failed to begin recording Vulkan command buffer");
+#ifndef NEXUS_STANDALONE_RENDERER
     record_model_previews(command_buffer);
+#endif
 
     model_draw_pass_.begin_frame();
     const uint32_t draw_calls_before_scene = frame_draw_calls_;
-    const bool scene_required =
-        imgui_layer_.scene_view_render_required();
-    const bool game_required =
-        imgui_layer_.game_view_render_required();
+#ifdef NEXUS_STANDALONE_RENDERER
+    const bool scene_required = false, game_required = true;
+#else
+    const bool scene_required = imgui_layer_.scene_view_render_required();
+    const bool game_required = imgui_layer_.game_view_render_required();
+#endif
     if ((scene_required || game_required) &&
         directional_shadow_system_.enabled())
         record_directional_shadow_pass(command_buffer, image_index);
-    if (scene_required)
-        record_scene_view_pass(command_buffer, image_index);
+#ifndef NEXUS_STANDALONE_RENDERER
+    if (scene_required) record_scene_view_pass(command_buffer, image_index);
+#endif
     scene_frame_draw_calls_ =
         frame_draw_calls_ - draw_calls_before_scene;
     if (game_required)
@@ -4509,10 +4627,15 @@ void VulkanRenderer::record_command_buffer(
         runtime_ui_visuals_.clear();
         runtime_ui_layout_.invalidate();
         runtime_ui_text_cache_.clear();
+        report_runtime_ui_diagnostics(nexus::runtime::ui::UiRenderStage::GameHiddenOrInvalid);
     }
     record_view_render_statistics(scene_required, game_required);
     model_draw_pass_.finish_frame();
+#ifdef NEXUS_STANDALONE_RENDERER
+    record_player_present_pass(command_buffer, image_index);
+#else
     record_swapchain_imgui_pass(command_buffer, image_index);
+#endif
 
     check_vk(vkEndCommandBuffer(command_buffer),
         "Failed to record Vulkan command buffer");
@@ -4621,6 +4744,7 @@ void VulkanRenderer::record_view_render_statistics(
     statistics = {};
 }
 
+#ifndef NEXUS_STANDALONE_RENDERER
 void VulkanRenderer::record_scene_view_pass(
     VkCommandBuffer command_buffer,
     uint32_t image_index) {
@@ -4633,6 +4757,7 @@ void VulkanRenderer::record_scene_view_pass(
         imgui_layer_.editor_grid_visible());
 }
 
+#endif
 void VulkanRenderer::record_game_view_pass(
     VkCommandBuffer command_buffer,
     uint32_t image_index) {
@@ -4673,15 +4798,20 @@ void VulkanRenderer::record_runtime_ui_pass(VkCommandBuffer command_buffer) {
     visuals.insert(visuals.end(), scene_images.begin(), scene_images.end());
     auto texts = capture_scene_ui_text_visuals(scene_);
     const auto extent = game_render_target_.extent();
-    if (!runtime_ui_render_pass_.ready() || extent.width == 0 ||
-        extent.height == 0 || (visuals.empty() && texts.empty() &&
-        !runtime_ui_validation_visual_)) return;
+    if (!runtime_ui_render_pass_.ready() || extent.width == 0 || extent.height == 0) {
+        report_runtime_ui_diagnostics(UiRenderStage::PassUnavailable); return;
+    }
+    if (visuals.empty() && texts.empty() && !runtime_ui_validation_visual_) {
+        report_runtime_ui_diagnostics(UiRenderStage::NoGraphics); return;
+    }
     const auto snapshot = capture_scene_ui_layout_snapshot(scene_,
         project_context_.project_uuid, "active-scene",
         scene_.lifetime_generation());
     const auto layout_result = runtime_ui_layout_.update(snapshot,
         {static_cast<float>(extent.width), static_cast<float>(extent.height)});
-    if (layout_result.status != UiLayoutUpdateStatus::Ready) return;
+    if (layout_result.status != UiLayoutUpdateStatus::Ready) {
+        report_runtime_ui_diagnostics(UiRenderStage::LayoutRejected); return;
+    }
     auto commands = build_ui_draw_commands(runtime_ui_layout_.entries(), visuals);
     std::vector<nexus::rhi::vulkan::RuntimeUIImageDraw> image_draws;
     image_draws.reserve(commands.size());
@@ -4809,11 +4939,51 @@ void VulkanRenderer::record_runtime_ui_pass(VkCommandBuffer command_buffer) {
         command_buffer, game_render_target_, image_draws, glyphs,
         runtime_ui_glyph_atlas_.get(), current_frame_,
         runtime_ui_font_atlas_epoch_);
+    report_runtime_ui_diagnostics(UiRenderStage::Recorded, image_draws.size(), glyphs.size(), draws);
+#ifdef NEXUS_STANDALONE_RENDERER
+    player_ui_draw_calls_ += draws;
+#endif
     if (runtime_ui_validation_visual_ && draws != 0) {
         NEXUS_TRACE("Runtime UI validation overlay recorded: Draws={} Width={} Height={}",
             draws, extent.width, extent.height);
         runtime_ui_validation_visual_ = false;
     }
+}
+
+void VulkanRenderer::report_runtime_ui_diagnostics(nexus::runtime::ui::UiRenderStage stage,
+    std::size_t images, std::size_t glyphs, std::size_t draws) {
+    using namespace nexus::runtime::ui;
+#ifdef NEXUS_STANDALONE_RENDERER
+    const bool enabled = std::getenv("NEXUS_UI_DIAGNOSTICS") != nullptr;
+#else
+    const bool enabled = imgui_layer_.ui_diagnostics_enabled();
+#endif
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!runtime_ui_diagnostics_throttle_.sample(enabled, seconds)) return;
+    UiVisibilityDiagnostics report;
+    report.stage = stage;
+    const auto extent = game_render_target_.extent();
+    report.width = extent.width; report.height = extent.height;
+    report.target_ready = game_render_target_.framebuffer() != VK_NULL_HANDLE;
+    report.pass_ready = runtime_ui_render_pass_.ready();
+    report.font_ready = runtime_ui_glyph_atlas_ != nullptr;
+    report.image_commands = images; report.text_glyphs = glyphs; report.recorded_draws = draws;
+    if (stage == UiRenderStage::Recorded) {
+        report.image_draws = runtime_ui_render_pass_.last_image_draws();
+        report.text_draws = runtime_ui_render_pass_.last_text_draws();
+    }
+    report = collect_ui_visibility_diagnostics(scene_, runtime_ui_layout_.entries(), report);
+    NEXUS_TRACE("UI.Visibility Stage={} Target={}x{} Ready={} Pass={} Font={} Canvas={} EnabledCanvas={} Rect={}/{} Images={}/{} Text={} Glyphs={} RecordedDraws={}",
+        ui_render_stage_name(stage), report.width, report.height, report.target_ready, report.pass_ready,
+        report.font_ready, report.canvases, report.enabled_canvases, report.valid_rects, report.rects,
+        report.image_commands, report.images, report.texts, report.text_glyphs, report.recorded_draws);
+    NEXUS_TRACE("UI.Visibility ImageDraws={} TextDraws={} (recorded VkCmdDraw; not a presentation/readback assertion)", report.image_draws, report.text_draws);
+    for (std::size_t i = 0; i < report.rejected.size(); ++i)
+        if (report.rejected[i]) NEXUS_TRACE("UI.Visibility Rejected={} Count={}",
+            ui_visibility_reason_name(static_cast<UiVisibilityReason>(i)), report.rejected[i]);
+#ifndef NEXUS_STANDALONE_RENDERER
+    imgui_layer_.set_ui_diagnostics(report);
+#endif
 }
 
 void VulkanRenderer::record_scene_objects_pass(
@@ -4878,6 +5048,10 @@ void VulkanRenderer::record_scene_objects_pass(
         occlusion_decision.enabled && !occlusion_resources_valid;
     const bool occlusion_enabled =
         occlusion_decision.enabled && occlusion_resources_valid;
+    // Occlusion descriptors may be bound in model draw pipelines before a
+    // previous-depth pyramid exists. Never leave their declared GENERAL
+    // layout in UNDEFINED on the first rendered frame.
+    hiz.record_prepare(command_buffer);
     if (occlusion_enabled)
         hiz.record_build(command_buffer, image_index);
 
@@ -5043,7 +5217,11 @@ void VulkanRenderer::record_scene_objects_pass(
         procedural_grid_pipeline_ != VK_NULL_HANDLE) {
         PushConstantObject grid_constants{};
         grid_constants.material_factors.x =
+#ifdef NEXUS_STANDALONE_RENDERER
+            1.0f;
+#else
             std::max(imgui_layer_.editor_grid_base_size(), 0.1f);
+#endif
         vkCmdBindPipeline(
             command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
             procedural_grid_pipeline_);
@@ -5064,6 +5242,7 @@ void VulkanRenderer::record_scene_objects_pass(
     visibility_system_.end_view(view_kind, true);
 }
 
+#ifndef NEXUS_STANDALONE_RENDERER
 void VulkanRenderer::record_swapchain_imgui_pass(
     VkCommandBuffer command_buffer,
     uint32_t image_index) {
@@ -5087,3 +5266,5 @@ void VulkanRenderer::record_swapchain_imgui_pass(
     imgui_layer_.render(command_buffer);
     vkCmdEndRenderPass(command_buffer);
 }
+
+#endif

@@ -3,8 +3,9 @@
 #include "VulkanCommon.h"
 
 class VulkanContext {
+    friend struct RuntimeUIRenderPassTestFixture; // GPU test supplies owned device handles, never a fake renderer.
 public:
-    void init(GLFWwindow* window);
+    void init(GLFWwindow* window, const char* application_name = "Nexus Editor");
     void cleanup();
 
     QueueFamilyIndices find_queue_families(VkPhysicalDevice device) const;
@@ -47,6 +48,7 @@ private:
 
 private:
     GLFWwindow* window_ = nullptr;
+    const char* application_name_ = "Nexus Editor";
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;

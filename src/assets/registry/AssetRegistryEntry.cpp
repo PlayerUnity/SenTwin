@@ -94,10 +94,10 @@ AssetType asset_type_from_extension(std::string_view extension) {
     if (value == ".skeleton" || value == ".nskeleton") return AssetType::Skeleton;
     if (value == ".animation" || value == ".nanimation") return AssetType::Animation;
     if (value == ".scene" || value == ".nscene") return AssetType::Scene;
-    if (value == ".nprefab") return AssetType::Prefab;
+    if (value == ".prefab" || value == ".nprefab") return AssetType::Prefab;
     if (value == ".cs") return AssetType::CSharpScript;
     if (value == ".dll") return AssetType::ScriptAssembly;
-    if (value == ".ninput") return AssetType::InputAction;
+    if (value == ".input" || value == ".ninput") return AssetType::InputAction;
     if (value == ".ttf" || value == ".otf") return AssetType::Font;
     return AssetType::Unknown;
 }

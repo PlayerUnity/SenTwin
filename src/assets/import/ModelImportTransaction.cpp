@@ -232,7 +232,7 @@ bool ModelImportTransaction::commit(
         const std::filesystem::path meta_backup =
             transaction_root / "control" / "source.meta";
         const std::filesystem::path registry_backup =
-            transaction_root / "control" / "ArtifactRegistry.nregistry";
+            transaction_root / "control" / "ArtifactRegistry.registry";
         bool meta_existed = false;
         bool registry_existed = false;
         if (!backup_file(meta_path, meta_backup, meta_existed, error) ||

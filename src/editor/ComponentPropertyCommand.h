@@ -108,4 +108,47 @@ private:
     nexus::scene::ScriptSnapshot script_after_;
 };
 
+// One gesture/history entry for the two persistent Rect properties. Each
+// child uses the existing property validation, Scene notification and scope.
+class UIRectResizeCommand final : public IEditorCommand {
+public:
+    UIRectResizeCommand(const EditorCommandContext& context, GameObjectId id,
+        glm::vec2 before_position, glm::vec2 before_size,
+        glm::vec2 after_position, glm::vec2 after_size, std::string key)
+        : id_(std::move(id)), scope_(context.command_scope()),
+          position_(context.project_id, context.scene_id, context.scene_generation, id_, ComponentType::UIRect,
+            nexus::scene::ComponentPropertyId::UIRectAnchoredPosition, before_position, after_position, key),
+          size_(context.project_id, context.scene_id, context.scene_generation, id_, ComponentType::UIRect,
+            nexus::scene::ComponentPropertyId::UIRectSizeDelta, before_size, after_size, key) {
+        metadata_ = position_.metadata(); metadata_.name = "Resize UI Rect";
+    }
+    const EditorCommandMetadata& metadata() const noexcept override { return metadata_; }
+    std::string diagnostic_target_id() const override { return id_.value(); }
+    bool has_effect() const noexcept override { return position_.has_effect() || size_.has_effect(); }
+    std::size_t estimated_memory_bytes() const noexcept override { return sizeof(*this); }
+    EditorCommandResult execute(EditorCommandContext& c) override {
+        auto result = position_.execute(c); if (!result.success) return result;
+        result = size_.execute(c);
+        if (!result.success) { const auto rollback = position_.undo(c); if (!rollback.success) return rollback; }
+        return result;
+    }
+    EditorCommandResult undo(EditorCommandContext& c) override {
+        auto result = size_.undo(c); if (!result.success) return result;
+        result = position_.undo(c);
+        if (!result.success) { const auto rollback = size_.redo(c); if (!rollback.success) return rollback; }
+        return result;
+    }
+    EditorCommandResult redo(EditorCommandContext& c) override { return execute(c); }
+    bool try_merge(const IEditorCommand& other) override {
+        const auto* next = dynamic_cast<const UIRectResizeCommand*>(&other);
+        if (!next || id_ != next->id_ || scope_ != next->scope_ || metadata_.merge_key != next->metadata_.merge_key) return false;
+        return position_.try_merge(next->position_) && size_.try_merge(next->size_);
+    }
+private:
+    GameObjectId id_;
+    EditorCommandScope scope_;
+    ComponentPropertyCommand position_, size_;
+    EditorCommandMetadata metadata_;
+};
+
 } // namespace nexus::editor

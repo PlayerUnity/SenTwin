@@ -20,6 +20,7 @@ enum class EditorTaskType : uint8_t {
     EditorShutdown,
     AssetPreview,
     ScriptCompilation,
+    PlayerBuild,
 };
 
 enum class EditorTaskState : uint8_t {

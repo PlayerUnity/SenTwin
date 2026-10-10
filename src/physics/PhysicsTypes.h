@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../editor/PlayModeIdentity.h"
+#include "../runtime/RuntimeIdentity.h"
 #include "../scene/GameObjectId.h"
 
 #include <cstdint>
@@ -75,9 +75,9 @@ struct PhysicsBodyIdentity {
 
 struct PhysicsWorldScope {
     std::string project_uuid;
-    nexus::editor::SceneIdentity scene_identity;
-    nexus::editor::PlaySessionGeneration play_session_generation;
-    nexus::editor::RuntimeEpoch runtime_epoch;
+    nexus::runtime::SceneIdentity scene_identity;
+    nexus::runtime::PlaySessionGeneration play_session_generation;
+    nexus::runtime::RuntimeEpoch runtime_epoch;
     [[nodiscard]] bool valid() const noexcept {
         return !project_uuid.empty() && scene_identity.valid() &&
             play_session_generation.valid() && runtime_epoch.valid();

@@ -72,7 +72,7 @@ bool test_round_trip_and_explicit_template(
     const ProjectContext& project) {
     bool passed = true;
     const auto directory = project.assets_root / unicode_directory();
-    const auto path = directory / "默认输入.ninput";
+    const auto path = directory / "默认输入.input";
     passed &= require(!std::filesystem::exists(path),
         "opening a Project must not create the default template");
 
@@ -83,7 +83,7 @@ bool test_round_trip_and_explicit_template(
     passed &= require(created.status.success(),
         "explicit default Input Action creation must succeed");
     passed &= require(std::filesystem::exists(path),
-        "explicit creation must publish a .ninput file");
+        "explicit creation must publish a .input file");
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         passed &= require(
             entry.path().filename().string().find(".tmp.") == std::string::npos,
@@ -123,7 +123,7 @@ bool test_round_trip_and_explicit_template(
             registered->type == AssetType::InputAction &&
             registered->relative_path == path.lexically_relative(
                 project.assets_root),
-        "Registry scan must index .ninput by embedded UUID and current path");
+        "Registry scan must index .input by embedded UUID and current path");
     return passed;
 }
 
@@ -140,6 +140,14 @@ bool test_validation_errors(const ProjectContext& project) {
     nlohmann::json json;
     input >> json;
     input.close();
+    passed &= require(json.value("asset_type", std::string{}) == "InputAction",
+        "new Input Action assets must not serialize a product-prefixed type");
+    auto legacy_type = json;
+    legacy_type["asset_type"] = "Nexus.InputAction";
+    nexus::input::InputActionAsset legacy_candidate;
+    passed &= require(InputActionAssetSerializer::deserialize_from_utf8(
+            project, legacy_type.dump(), legacy_candidate).success(),
+        "legacy Input Action asset_type must remain readable");
 
     auto incompatible = json;
     incompatible["format_version"] = 999;
@@ -211,7 +219,7 @@ bool test_move_and_generation(const ProjectContext& project) {
     bool passed = true;
     const std::string uuid = "input-action:generation";
     const auto old_relative = std::filesystem::path("Input/Old.ninput");
-    const auto new_relative = std::filesystem::path("Input/Renamed.ninput");
+    const auto new_relative = std::filesystem::path("Input/Renamed.input");
     const auto old_path = project.assets_root / old_relative;
     const auto new_path = project.assets_root / new_relative;
     auto asset = nexus::assets::make_default_input_action_asset(uuid);

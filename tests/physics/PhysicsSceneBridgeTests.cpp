@@ -60,7 +60,7 @@ int main() {
     scene.notify_game_object_changed(floating_id);
     scene.begin_play_runtime(1, 1);
     PhysicsRuntimeSession session({"project", {"scene"},
-        nexus::editor::PlaySessionGeneration{1}, nexus::editor::RuntimeEpoch{1}});
+        nexus::runtime::PlaySessionGeneration{1}, nexus::runtime::RuntimeEpoch{1}});
     passed &= require(session.initialize().success(), "Physics session did not start");
     PhysicsSceneBridge bridge;
     passed &= require(bridge.reconcile(scene, session).success() &&

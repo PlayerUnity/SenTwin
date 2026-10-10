@@ -36,7 +36,8 @@ GameObjectId UIHitTester::hit_test(
         if (!command.game_object_id.valid() || !command.active ||
             !command.raycast_target || command.color.a <= 0.0f ||
             !std::isfinite(command.color.a) ||
-            !contains(command.screen_rect, game_view_pixel) ||
+            !contains(command.screen_rect, command.transform.inverse(game_view_pixel)) ||
+            (!command.clip_polygon.empty() && !ui_polygon_contains(command.clip_polygon, game_view_pixel)) ||
             !contains(command.clip_rect, game_view_pixel))
             continue;
         // Match RuntimeUIRenderPass's stable Canvas/paint/control sort.

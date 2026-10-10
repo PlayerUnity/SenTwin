@@ -6,6 +6,7 @@
 #include "../../src/assets/MaterialAssetSerializer.h"
 
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <iostream>
 #include <type_traits>
 #include <vector>
@@ -258,6 +259,20 @@ int main() {
     passed &= require(MaterialAssetSerializer::save(
         first_material, scan_root / "Red.mat", &save_error),
         "Cannot save root Material test asset");
+    auto material_document = nlohmann::json::parse(std::ifstream(scan_root / "Red.mat"));
+    passed &= require(material_document.value("asset_type", std::string{}) == "Material",
+        "New Material files must use a neutral asset_type");
+    material_document["asset_type"] = "Nexus.Material";
+    const auto legacy_material_path = scan_root / "Legacy.nmat";
+    { std::ofstream output(legacy_material_path); output << material_document.dump(); }
+    MaterialAsset legacy_material;
+    passed &= require(MaterialAssetSerializer::load(legacy_material_path,
+            legacy_material, &save_error) && legacy_material.handle.uuid == first_material.handle.uuid,
+        "Legacy Material envelopes must retain their UUID when read");
+    std::filesystem::remove(legacy_material_path, filesystem_error);
+    passed &= require(asset_type_from_extension(".prefab") == AssetType::Prefab &&
+        asset_type_from_extension(".input") == AssetType::InputAction,
+        "Canonical asset extensions must resolve to the correct types");
 
     MaterialAsset nested_material;
     nested_material.handle.uuid = "scan-uuid-blue";
@@ -280,7 +295,7 @@ int main() {
         reserved_material, scan_root / "nested/Reserved.mat", &save_error),
         "Cannot save reserved UUID test asset");
     {
-        std::ofstream empty_uuid_file(scan_root / "nested/EmptyUuid.mat");
+        std::ofstream empty_uuid_file(scan_root / "nested/EmptyUuid.nmat");
         empty_uuid_file << R"({
             "asset_type": "Nexus.Material",
             "format_version": 1,

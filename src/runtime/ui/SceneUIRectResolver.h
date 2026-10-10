@@ -58,6 +58,7 @@ inline UiRectLayoutResult resolve_scene_rect(
             mix_vec(data.anchor_min); mix_vec(data.anchor_max);
             mix_vec(data.pivot); mix_vec(data.anchored_position);
             mix_vec(data.size_delta); mix_vec(data.minimum_size);
+            mix(std::bit_cast<std::uint32_t>(data.rotation_degrees));
             mix(data.enabled ? 1u : 0u);
             result = calculate_rect_layout(rect->data(), result.logical_rect,
                 result.canvas_scale);

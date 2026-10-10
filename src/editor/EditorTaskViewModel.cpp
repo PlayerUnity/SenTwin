@@ -19,6 +19,7 @@ const char* editor_task_type_name(EditorTaskType type) {
     case EditorTaskType::EditorShutdown: return "Editor Shutdown";
     case EditorTaskType::AssetPreview: return "Asset Preview";
     case EditorTaskType::ScriptCompilation: return "C# Script Compilation";
+    case EditorTaskType::PlayerBuild: return "Player Build";
     }
     return "Unknown";
 }

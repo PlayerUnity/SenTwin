@@ -40,7 +40,7 @@ void VulkanHiZPyramid::init(
 void VulkanHiZPyramid::recreate(
     VkExtent2D extent,
     VkImageView depth_view) {
-    cleanup();
+    cleanup_resources(true);
     extent_ = {std::max(1u, extent.width), std::max(1u, extent.height)};
     create_resources(depth_view);
 }
@@ -110,9 +110,10 @@ void VulkanHiZPyramid::create_resources(VkImageView depth_view) {
     layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     layout.bindingCount = static_cast<uint32_t>(bindings.size());
     layout.pBindings = bindings.data();
-    check_vk(vkCreateDescriptorSetLayout(
-        context_->device(), &layout, nullptr, &descriptor_layout_),
-        "Failed to create Hi-Z descriptor layout");
+    if (descriptor_layout_ == VK_NULL_HANDLE)
+        check_vk(vkCreateDescriptorSetLayout(
+            context_->device(), &layout, nullptr, &descriptor_layout_),
+            "Failed to create Hi-Z descriptor layout");
     std::array<VkDescriptorPoolSize, 2> pool_sizes{{
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, mip_count_},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, mip_count_},
@@ -161,6 +162,10 @@ void VulkanHiZPyramid::create_resources(VkImageView depth_view) {
             context_->device(), static_cast<uint32_t>(writes.size()),
             writes.data(), 0, nullptr);
     }
+    image_initialized_ = false;
+    depth_history_valid_ = false;
+    // Resolution and mip count do not change the compute pipeline ABI.
+    if (pipeline_ != VK_NULL_HANDLE) return;
     VkPushConstantRange push{
         VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(int32_t) * 4};
     VkPipelineLayoutCreateInfo pipeline_layout{};
@@ -205,11 +210,29 @@ VkShaderModule VulkanHiZPyramid::create_shader_module(
     return module;
 }
 
+void VulkanHiZPyramid::record_prepare(VkCommandBuffer command_buffer) {
+    if (image_initialized_ || image_ == VK_NULL_HANDLE) return;
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image_;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_count_, 0, 1};
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &barrier);
+    image_initialized_ = true;
+}
+
 void VulkanHiZPyramid::record_build(
     VkCommandBuffer command_buffer,
     uint32_t image_index) {
     if (!depth_history_valid_) return;
     if (image_index >= timestamp_pending_.size()) return;
+    record_prepare(command_buffer);
     const uint32_t query_first = image_index * 2;
     if (timestamp_pending_[image_index]) {
         std::array<uint64_t, 2> timestamps{};
@@ -292,17 +315,21 @@ void VulkanHiZPyramid::record_build(
 }
 
 void VulkanHiZPyramid::cleanup() {
+    cleanup_resources(false);
+}
+
+void VulkanHiZPyramid::cleanup_resources(bool preserve_pipeline) {
     if (!context_) return;
     const VkDevice device = context_->device();
-    if (pipeline_) vkDestroyPipeline(device, pipeline_, nullptr);
+    if (!preserve_pipeline && pipeline_) vkDestroyPipeline(device, pipeline_, nullptr);
     if (timestamp_query_pool_)
         vkDestroyQueryPool(
             device, timestamp_query_pool_, nullptr);
-    if (pipeline_layout_)
+    if (!preserve_pipeline && pipeline_layout_)
         vkDestroyPipelineLayout(device, pipeline_layout_, nullptr);
     if (descriptor_pool_)
         vkDestroyDescriptorPool(device, descriptor_pool_, nullptr);
-    if (descriptor_layout_)
+    if (!preserve_pipeline && descriptor_layout_)
         vkDestroyDescriptorSetLayout(device, descriptor_layout_, nullptr);
     if (sampler_) vkDestroySampler(device, sampler_, nullptr);
     for (VkImageView view : mip_views_)
@@ -310,13 +337,13 @@ void VulkanHiZPyramid::cleanup() {
     if (image_view_) vkDestroyImageView(device, image_view_, nullptr);
     if (image_) vkDestroyImage(device, image_, nullptr);
     if (memory_) vkFreeMemory(device, memory_, nullptr);
-    pipeline_ = VK_NULL_HANDLE;
+    if (!preserve_pipeline) pipeline_ = VK_NULL_HANDLE;
     timestamp_query_pool_ = VK_NULL_HANDLE;
     timestamp_pending_.clear();
     last_build_milliseconds_ = 0.0;
-    pipeline_layout_ = VK_NULL_HANDLE;
+    if (!preserve_pipeline) pipeline_layout_ = VK_NULL_HANDLE;
     descriptor_pool_ = VK_NULL_HANDLE;
-    descriptor_layout_ = VK_NULL_HANDLE;
+    if (!preserve_pipeline) descriptor_layout_ = VK_NULL_HANDLE;
     sampler_ = VK_NULL_HANDLE;
     mip_views_.clear();
     descriptor_sets_.clear();

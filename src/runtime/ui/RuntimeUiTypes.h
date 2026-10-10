@@ -2,7 +2,7 @@
 
 #include "../../assets/AssetHandle.h"
 #include "../../scene/GameObjectId.h"
-#include "../../editor/PlayModeIdentity.h"
+#include "../RuntimeIdentity.h"
 
 #include <array>
 #include <cstdint>
@@ -43,6 +43,7 @@ struct UiRectData {
     UiVec2 anchored_position{};
     UiVec2 size_delta{160.0f, 40.0f};
     UiVec2 minimum_size{0.0f, 0.0f};
+    float rotation_degrees = 0.0f; // Local, around Pivot; screen Y points down.
 };
 
 struct UiImageData {
@@ -98,10 +99,10 @@ bool validate_authoring_record(const UiAuthoringRecord& record) noexcept;
 
 struct UiScope {
     std::string project_uuid;
-    nexus::editor::SceneIdentity scene_identity;
-    nexus::editor::AuthoringScopeGeneration authoring_generation;
-    nexus::editor::PlaySessionGeneration play_session_generation;
-    nexus::editor::RuntimeEpoch runtime_epoch;
+    nexus::runtime::SceneIdentity scene_identity;
+    nexus::runtime::AuthoringScopeGeneration authoring_generation;
+    nexus::runtime::PlaySessionGeneration play_session_generation;
+    nexus::runtime::RuntimeEpoch runtime_epoch;
 
     bool valid_authoring() const noexcept {
         return !project_uuid.empty() && scene_identity.valid() &&

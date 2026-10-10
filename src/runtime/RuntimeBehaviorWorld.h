@@ -2,7 +2,7 @@
 
 #include "RuntimeBehaviorRegistry.h"
 #include "ScriptRuntime.h"
-#include "../editor/PlayModeIdentity.h"
+#include "RuntimeIdentity.h"
 
 #include <cstddef>
 #include <chrono>
@@ -28,9 +28,9 @@ struct RuntimeBehaviorInstanceId {
 
 struct RuntimeBehaviorWorldIdentity {
     std::string project_uuid;
-    nexus::editor::SceneIdentity scene_identity;
-    nexus::editor::PlaySessionGeneration play_session_generation;
-    nexus::editor::RuntimeEpoch runtime_epoch;
+    nexus::runtime::SceneIdentity scene_identity;
+    nexus::runtime::PlaySessionGeneration play_session_generation;
+    nexus::runtime::RuntimeEpoch runtime_epoch;
 
     bool valid() const noexcept {
         return !project_uuid.empty() && scene_identity.valid() &&
@@ -60,7 +60,7 @@ struct RuntimeBehaviorWorldStatistics {
 };
 
 struct RuntimeBehaviorError {
-    nexus::editor::PlaySessionGeneration play_session_generation;
+    nexus::runtime::PlaySessionGeneration play_session_generation;
     GameObjectId game_object_id;
     nexus::scene::BehaviorTypeId behavior_type_id;
     std::string callback;
@@ -179,19 +179,19 @@ public:
     RuntimeBehaviorWorldResult begin_frame(
         Scene& scene,
         const RuntimeBehaviorRegistry& registry,
-        nexus::editor::PlaySessionGeneration play_session,
-        nexus::editor::RuntimeEpoch runtime_epoch);
+        nexus::runtime::PlaySessionGeneration play_session,
+        nexus::runtime::RuntimeEpoch runtime_epoch);
     RuntimeBehaviorWorldResult fixed_update(
-        nexus::editor::PlaySessionGeneration play_session,
-        nexus::editor::RuntimeEpoch runtime_epoch,
+        nexus::runtime::PlaySessionGeneration play_session,
+        nexus::runtime::RuntimeEpoch runtime_epoch,
         float fixed_delta_time);
     RuntimeBehaviorWorldResult update(
-        nexus::editor::PlaySessionGeneration play_session,
-        nexus::editor::RuntimeEpoch runtime_epoch,
+        nexus::runtime::PlaySessionGeneration play_session,
+        nexus::runtime::RuntimeEpoch runtime_epoch,
         float delta_time);
     RuntimeBehaviorWorldResult late_update(
-        nexus::editor::PlaySessionGeneration play_session,
-        nexus::editor::RuntimeEpoch runtime_epoch,
+        nexus::runtime::PlaySessionGeneration play_session,
+        nexus::runtime::RuntimeEpoch runtime_epoch,
         float delta_time);
     RuntimeBehaviorWorldResult dispatch_physics_events(Scene& scene,
         std::span<const nexus::physics::PhysicsContactEvent> events,
@@ -202,6 +202,14 @@ public:
         Scene& scene,
         const RuntimeBehaviorRegistry& registry);
     RuntimeBehaviorWorldResult stop(Scene& scene) noexcept;
+    // Explicit host safe boundaries; never called from inside a callback.
+    RuntimeBehaviorWorldResult commit_pending_mutations(Scene& scene, const RuntimeBehaviorRegistry& registry) {
+        if (dispatching_) return {RuntimeBehaviorWorldStatus::MutationFailed,
+            0, 0, "Cannot commit mutations during a Behavior callback"};
+        auto result = flush_mutations();
+        return result.success() ? synchronize_instances(scene, registry) : result;
+    }
+    RuntimeBehaviorWorldResult refresh_runtime_input() { return capture_input_snapshot(); }
 
     RuntimeBehaviorResult apply(
         const RuntimeMutationRequest& request) override;
@@ -236,8 +244,8 @@ private:
         float fixed_delta_time);
     std::vector<RuntimeBehaviorInstanceId> execution_order() const;
     bool current_session(
-        nexus::editor::PlaySessionGeneration play_session,
-        nexus::editor::RuntimeEpoch runtime_epoch) const noexcept;
+        nexus::runtime::PlaySessionGeneration play_session,
+        nexus::runtime::RuntimeEpoch runtime_epoch) const noexcept;
     void trace_summary(std::string_view event) const;
     void record_callback_error(
         InstanceEntry& entry, const RuntimeBehaviorInstanceId& id,

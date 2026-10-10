@@ -105,6 +105,10 @@ public:
             nexus::editor::preview::AssetPreviewRequest request) const;
     std::uint64_t resolve_asset_preview_texture(
         nexus::editor::preview::AssetPreviewHandle handle) const;
+    // Read-only UUID-based request construction for editor UI consumers. Uses
+    // the same service keys/generations as Project and Inspector, without I/O.
+    std::optional<nexus::editor::preview::AssetPreviewRequest>
+        texture_preview_request(const std::string& uuid, std::uint32_t extent) const;
     bool save_selected_material(std::string* error = nullptr);
     bool rename_selected_material_file(std::string* error = nullptr);
     bool load_material(

@@ -33,9 +33,9 @@ const RoutedInputFrame& InputRouter::route_frame(
         window_focus_invalidated_ = false;
     }
 
-    const bool scene_target = source.window_focused() && context.scene_view_visible &&
+    const bool scene_target = !context.editor_workspace_input_captured && source.window_focused() && context.scene_view_visible &&
         (context.scene_view_hovered || context.scene_view_focused || context.scene_camera_captured);
-    const bool game_target = source.window_focused() && context.play_active &&
+    const bool game_target = !context.editor_workspace_input_captured && source.window_focused() && context.play_active &&
         context.game_view_visible && context.game_view_size_valid &&
         (context.game_view_focused || context.cursor_locked) && !scene_target;
     const bool runtime_target = game_target && (!context.paused || context.stepping);
@@ -48,7 +48,7 @@ const RoutedInputFrame& InputRouter::route_frame(
     last_frame_.play_session_generation = context.play_session_generation;
     last_frame_.source_frame_sequence = source.frame_sequence();
     last_frame_.editor_shortcuts_allowed = source.window_focused() &&
-        context.editor_window_valid && !context.imgui_text_input_active;
+        context.editor_window_valid && !context.imgui_text_input_active && !context.editor_workspace_input_captured;
     last_frame_.scene_camera_allowed = scene_target;
     last_frame_.runtime_allowed = runtime_target;
     last_frame_.ui_pointer_allowed = runtime_target &&
@@ -60,9 +60,9 @@ const RoutedInputFrame& InputRouter::route_frame(
     last_frame_.runtime = runtime_target ? source : source.neutralized_for_routing();
 
     // Text widgets own keyboard input. Editor Ctrl/Super chords also never become gameplay.
-    const bool editor_chord = source.key_down(NexusKey::LeftControl) ||
+    const bool editor_chord = context.editor_window_valid && (source.key_down(NexusKey::LeftControl) ||
         source.key_down(NexusKey::RightControl) || source.key_down(NexusKey::LeftSuper) ||
-        source.key_down(NexusKey::RightSuper);
+        source.key_down(NexusKey::RightSuper));
     if (context.imgui_text_input_active || editor_chord)
         last_frame_.runtime = last_frame_.runtime.neutralized_keyboard();
     if (context.imgui_text_input_active)
@@ -89,6 +89,22 @@ std::optional<RoutedInputFrame> InputRouter::consume_runtime_frame(
         return std::nullopt;
     runtime_frame_consumed_ = true;
     return last_frame_;
+}
+
+const RoutedInputFrame& InputRouter::route_player_frame(
+    const InputDeviceState& source, const PlayerInputRoutingContext& context) {
+    InputRoutingFrameContext route;
+    route.game_view_visible = context.viewport_visible;
+    route.game_view_size_valid = context.viewport_size_valid;
+    route.game_view_focused = source.window_focused();
+    route.play_active = context.runtime_active && context.session_generation != 0;
+    route.paused = context.paused;
+    route.stepping = context.stepping;
+    route.cursor_locked = context.cursor_locked;
+    route.play_session_generation = context.session_generation;
+    auto pixels = source;
+    pixels.set_mouse_game_view_position(context.pointer_position_pixels);
+    return route_frame(pixels, route);
 }
 
 void InputRouter::invalidate_runtime(RuntimeInputInvalidationReason) noexcept {

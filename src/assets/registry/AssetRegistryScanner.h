@@ -41,5 +41,10 @@ bool read_csharp_script_source_entry(const std::filesystem::path& source,
 bool read_font_source_entry(const std::filesystem::path& source,
     const std::filesystem::path& asset_root, AssetRegistryEntry& entry,
     std::string* error = nullptr);
+// Scene resource identity lives in .meta; it is separate from the in-memory
+// Editor command scope and does not change the Scene document format.
+bool read_scene_source_entry(const std::filesystem::path& source,
+    const std::filesystem::path& asset_root, AssetRegistryEntry& entry,
+    std::string* error = nullptr);
 
 } // namespace nexus::assets

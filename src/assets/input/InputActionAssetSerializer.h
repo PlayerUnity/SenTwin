@@ -53,7 +53,8 @@ struct InputActionAssetSaveOptions {
 class InputActionAssetSerializer {
 public:
     static constexpr std::uint32_t kFormatVersion = 1;
-    static constexpr const char* kFileExtension = ".ninput";
+    static constexpr const char* kFileExtension = ".input";
+    static constexpr const char* kLegacyFileExtension = ".ninput";
 
     static InputActionAssetResult save(
         const nexus::core::ProjectContext& project,

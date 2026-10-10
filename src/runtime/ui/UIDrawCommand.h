@@ -33,6 +33,8 @@ struct UIDrawCommand {
     bool maintain_aspect = true;
     bool raycast_target = true;
     bool active = true;
+    UiTransform2D transform{};
+    std::vector<UiVec2> clip_polygon;
 };
 
 std::vector<UIDrawCommand> build_ui_draw_commands(

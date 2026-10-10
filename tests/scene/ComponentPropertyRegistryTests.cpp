@@ -609,6 +609,140 @@ int main() {
         rect_stack.redo(context).success &&
         rect_owner.component<UIRectComponent>()->data().anchored_position.y == -8.0f,
         "UI Rect property command did not execute/undo/redo");
+    // UI Editor gestures use the same real Scene property/command transaction.
+    {
+        EditorCommandStack resize_stack; resize_stack.set_scope("project", "scene");
+        nexus::editor::EditorEditSession session;
+        const auto d = rect_owner.component<UIRectComponent>()->data();
+        const glm::vec2 pos(d.anchored_position.x,d.anchored_position.y), size(d.size_delta.x,d.size_delta.y);
+        const auto make = [&](glm::vec2 p, glm::vec2 s) {
+            return std::make_unique<nexus::editor::UIRectResizeCommand>(context, rect_owner.id(), pos, size, p, s, "ui-resize");
+        };
+        const auto begin = [&] { return session.begin_edit({.project_uuid=context.project_id, .scene_id=context.scene_id,
+            .scene_generation=context.scene_generation, .game_object_id=rect_owner.id(), .component_type=ComponentType::UIRect,
+            .property_id=ComponentPropertyId::UIRectSizeDelta, .merge_key="ui-resize", .before_value=d}, make(pos,size), context).success; };
+        passed &= require(begin() && session.preview_update({},make({25,12},{200,70}),context).success &&
+            session.preview_update({},make({35,22},{240,80}),context).success && session.commit_edit(resize_stack,context).success &&
+            resize_stack.undo_count()==1 && resize_stack.undo(context).success &&
+            rect_owner.component<UIRectComponent>()->data().anchored_position == d.anchored_position &&
+            rect_owner.component<UIRectComponent>()->data().size_delta == d.size_delta && resize_stack.redo(context).success &&
+            rect_owner.component<UIRectComponent>()->data().size_delta == nexus::runtime::ui::UiVec2{240,80},
+            "Resize position and size did not commit/undo/redo as one gesture");
+        passed &= require(resize_stack.undo(context).success && begin() &&
+            session.preview_update({},make({25,12},{200,70}),context).success && session.cancel_edit(context).success &&
+            rect_owner.component<UIRectComponent>()->data().size_delta == d.size_delta &&
+            rect_owner.component<UIRectComponent>()->data().anchored_position == d.anchored_position,
+            "Resize cancel failed to restore both properties");
+        passed &= require(begin() && session.preview_update({},make(pos,size+glm::vec2(10,0)),context).success &&
+            session.commit_edit(resize_stack,context).success && resize_stack.undo_count()==1 &&
+            resize_stack.undo(context).success && rect_owner.component<UIRectComponent>()->data().size_delta == d.size_delta,
+            "Size-only resize was lost when Anchored Position stayed fixed");
+        passed &= require(begin() && session.commit_edit(resize_stack,context).success && resize_stack.undo_count()==0,
+            "No-motion resize created history");
+        auto invalid = make({25,12},{NAN,70});
+        passed &= require(!invalid->execute(context).success &&
+            rect_owner.component<UIRectComponent>()->data().anchored_position == d.anchored_position &&
+            rect_owner.component<UIRectComponent>()->data().size_delta == d.size_delta,
+            "Failed resize left half-applied property state");
+    }
+    {
+    EditorCommandStack drag_stack; drag_stack.set_scope("project", "scene");
+    {
+        EditorCommandStack nudge_stack; nudge_stack.set_scope("project", "scene");
+        const auto original = rect_owner.component<UIRectComponent>()->data().anchored_position;
+        const auto time = nexus::editor::EditorCommandClock::now();
+        for (int i = 0; i < 20; ++i) {
+            passed &= require(nudge_stack.execute(std::make_unique<ComponentPropertyCommand>(context.project_id, context.scene_id,
+                context.scene_generation, rect_owner.id(), ComponentType::UIRect, ComponentPropertyId::UIRectAnchoredPosition,
+                glm::vec2(original.x+i,original.y),glm::vec2(original.x+i+1,original.y), "ui-nudge:"+rect_owner.id().value(),
+                time+std::chrono::milliseconds(i*100)), context).success, "Repeated nudge failed");
+        }
+        passed &= require(nudge_stack.undo_count()==1 && nudge_stack.undo(context).success &&
+            rect_owner.component<UIRectComponent>()->data().anchored_position == original && nudge_stack.redo(context).success &&
+            rect_owner.component<UIRectComponent>()->data().anchored_position.x == original.x+20,
+            "Held keyboard repeat did not merge into one Undo/Redo");
+        nudge_stack.break_merge_chain();
+        passed &= require(nudge_stack.execute(std::make_unique<ComponentPropertyCommand>(context.project_id, context.scene_id,
+            context.scene_generation,rect_owner.id(),ComponentType::UIRect,ComponentPropertyId::UIRectAnchoredPosition,
+            glm::vec2(original.x+20,original.y),glm::vec2(original.x+21,original.y),"ui-nudge:"+rect_owner.id().value(),
+            time+std::chrono::milliseconds(2000)),context).success && nudge_stack.undo_count()==2,
+            "Released keyboard gesture merged with next gesture");
+        passed &= require(nudge_stack.undo(context).success && nudge_stack.undo(context).success,
+            "Nudge fixture restore failed");
+    }
+    nexus::editor::EditorEditSession drag_session;
+    {
+        EditorCommandStack rotations;
+        rotations.set_scope(context.project_id, context.scene_id);
+        passed &= require(rotations.execute(std::make_unique<ComponentPropertyCommand>(context.project_id,context.scene_id,
+            context.scene_generation,rect_owner.id(),ComponentType::UIRect,ComponentPropertyId::UIRectRotation,
+            0.f,90.f,"ui-rotation"),context).success && rect_owner.component<UIRectComponent>()->data().rotation_degrees==90.f,
+            "UI Rotation property command failed");
+        passed &= require(rotations.undo(context).success && rect_owner.component<UIRectComponent>()->data().rotation_degrees==0.f &&
+            rotations.redo(context).success && rect_owner.component<UIRectComponent>()->data().rotation_degrees==90.f &&
+            rotations.undo(context).success,"UI Rotation Undo/Redo failed");
+    }
+    const auto drag_before = ComponentPropertyValue{glm::vec2(12, -8)};
+    const auto drag_after = ComponentPropertyValue{glm::vec2(52, 22)};
+    const auto drag_key = "ui-rect-drag:" + rect_owner.id().value();
+    const auto drag_command = [&](const ComponentPropertyValue& after) {
+        return std::make_unique<ComponentPropertyCommand>(context.project_id, context.scene_id,
+            context.scene_generation, rect_owner.id(), ComponentType::UIRect,
+            ComponentPropertyId::UIRectAnchoredPosition, drag_before, after, drag_key);
+    };
+    const auto begin_drag = [&] {
+        return drag_session.begin_edit({.project_uuid = context.project_id, .scene_id = context.scene_id,
+            .scene_generation = context.scene_generation, .game_object_id = rect_owner.id(),
+            .component_type = ComponentType::UIRect, .property_id = ComponentPropertyId::UIRectAnchoredPosition,
+            .merge_key = drag_key, .source = nexus::editor::EditorEditSource::Other, .before_value = drag_before},
+            drag_command(drag_before), context).success;
+    };
+    passed &= require(begin_drag() &&
+        drag_session.preview_update(ComponentPropertyValue{glm::vec2(32, 12)},
+            drag_command(ComponentPropertyValue{glm::vec2(32, 12)}), context).success &&
+        drag_session.preview_update(drag_after, drag_command(drag_after), context).success &&
+        drag_stack.undo_count() == 0 && drag_session.commit_edit(drag_stack, context).success &&
+        drag_stack.undo_count() == 1 && drag_stack.undo(context).success &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position == nexus::runtime::ui::UiVec2{12, -8} &&
+        drag_stack.redo(context).success &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position == nexus::runtime::ui::UiVec2{52, 22},
+        "UI drag must preview then commit exactly one undoable property command");
+    passed &= require(drag_stack.undo(context).success && begin_drag() &&
+        drag_session.preview_update(drag_after, drag_command(drag_after), context).success &&
+        drag_session.cancel_edit(context).success &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position == nexus::runtime::ui::UiVec2{12, -8} &&
+        drag_stack.undo_count() == 0, "Escape/focus cancellation must restore Before without history");
+    passed &= require(begin_drag() && drag_session.commit_edit(drag_stack, context).success &&
+        drag_stack.undo_count() == 0, "No-motion drag added history");
+    passed &= require(begin_drag() &&
+        drag_session.preview_update(drag_after, drag_command(drag_after), context).success &&
+        drag_session.preview_update(drag_before, drag_command(drag_before), context).success &&
+        drag_session.commit_edit(drag_stack, context).success && drag_stack.undo_count() == 0,
+        "Drag returning to Before added history");
+    passed &= require(begin_drag(), "Cannot begin scoped drag");
+    auto next_scope = context; next_scope.scene_id = "next-scene"; ++next_scope.scene_generation;
+    passed &= require(drag_session.cancel_edit(next_scope).success && !drag_session.active() &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position == nexus::runtime::ui::UiVec2{12, -8},
+        "Expired drag accessed new Scene scope");
+    const auto deleted_id = scene.create_game_object("Deleted drag target").id();
+    scene.game_object(deleted_id)->add_component<TransformComponent>();
+    passed &= require(scene.add_component(deleted_id, ComponentType::UIRect).success(), "Missing deletion fixture Rect");
+    const auto deletion_command = [&](glm::vec2 after) {
+        return std::make_unique<ComponentPropertyCommand>(context.project_id, context.scene_id,
+            context.scene_generation, deleted_id, ComponentType::UIRect, ComponentPropertyId::UIRectAnchoredPosition,
+            ComponentPropertyValue{glm::vec2(0)}, ComponentPropertyValue{after}, "deleted-ui-drag");
+    };
+    passed &= require(drag_session.begin_edit({.project_uuid = context.project_id, .scene_id = context.scene_id,
+        .scene_generation = context.scene_generation, .game_object_id = deleted_id,
+        .component_type = ComponentType::UIRect, .property_id = ComponentPropertyId::UIRectAnchoredPosition,
+        .merge_key = "deleted-ui-drag", .before_value = ComponentPropertyValue{glm::vec2(0)}},
+        deletion_command(glm::vec2(0)), context).success &&
+        drag_session.preview_update(ComponentPropertyValue{glm::vec2(10)}, deletion_command(glm::vec2(10)), context).success &&
+        scene.remove_game_object(deleted_id), "Deletion during drag fixture failed");
+    (void)drag_session.cancel_edit(context);
+    passed &= require(!drag_session.active() && !scene.game_object(deleted_id) && drag_stack.undo_count() == 0,
+        "Deleted drag target retained a transaction or history");
+    }
     passed &= require(!validate_property_value(scene, rect_owner.id(),
             ComponentType::UIRect, ComponentPropertyId::UIRectAnchorMin,
             ComponentPropertyValue{glm::vec2(2.0f, 0.0f)}).success &&

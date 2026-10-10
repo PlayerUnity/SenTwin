@@ -27,11 +27,11 @@ constexpr EditorAssetIconDescriptor editor_asset_icon(EditorAssetIcon icon) {
 // Extensions are normalized by the caller. This is presentation, not asset registration.
 constexpr EditorAssetIcon editor_asset_icon_for_extension(std::string_view ext) {
     if (ext == ".cs") return EditorAssetIcon::Script;
-    if (ext == ".nmat") return EditorAssetIcon::Material;
-    if (ext == ".nscene") return EditorAssetIcon::Scene;
-    if (ext == ".nprefab") return EditorAssetIcon::Prefab;
+    if (ext == ".mat" || ext == ".nmat") return EditorAssetIcon::Material;
+    if (ext == ".scene" || ext == ".nscene") return EditorAssetIcon::Scene;
+    if (ext == ".prefab" || ext == ".nprefab") return EditorAssetIcon::Prefab;
     if (ext == ".fbx" || ext == ".obj" || ext == ".gltf" || ext == ".glb") return EditorAssetIcon::Model;
-    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".ntexture") return EditorAssetIcon::Texture;
+    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".texture" || ext == ".ntexture") return EditorAssetIcon::Texture;
     if (ext == ".vert" || ext == ".frag" || ext == ".comp" || ext == ".hlsl") return EditorAssetIcon::Shader;
     if (ext == ".ttf" || ext == ".otf") return EditorAssetIcon::Font;
     if (ext == ".txt" || ext == ".md") return EditorAssetIcon::Text;

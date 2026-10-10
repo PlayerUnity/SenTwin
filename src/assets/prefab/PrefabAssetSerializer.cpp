@@ -161,6 +161,7 @@ Json component_json(const ComponentSnapshot& snapshot) {
             item["anchored_position"] = vec(value.data.anchored_position);
             item["size_delta"] = vec(value.data.size_delta);
             item["minimum_size"] = vec(value.data.minimum_size);
+            item["rotation_degrees"] = value.data.rotation_degrees;
         } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
             item["type"] = "UIImage";
             item["data_version"] = value.data_version;
@@ -386,6 +387,7 @@ ComponentSnapshot read_component(const Json& source) {
         value.data.anchored_position = vec("anchored_position", value.data.anchored_position);
         value.data.size_delta = vec("size_delta", value.data.size_delta);
         value.data.minimum_size = vec("minimum_size", value.data.minimum_size);
+        value.data.rotation_degrees = source.value("rotation_degrees", 0.0f);
         return value;
     }
     if (type == "UICanvas") {
@@ -458,7 +460,7 @@ ComponentSnapshot read_component(const Json& source) {
 }
 
 Json document_json(const PrefabData& data) {
-    Json root{{"asset_type", "Nexus.Prefab"},
+    Json root{{"asset_type", "Prefab"},
         {"format_version", data.version},
         {"asset_uuid", data.asset_uuid.uuid},
         {"root_node_id", data.root_node_id.value},
@@ -486,8 +488,9 @@ Json document_json(const PrefabData& data) {
 }
 
 PrefabData read_document(const Json& root) {
-    if (!root.is_object() || root.at("asset_type") != "Nexus.Prefab")
-        throw std::runtime_error("Not a Nexus Prefab document");
+    if (!root.is_object() || (root.at("asset_type") != "Prefab" &&
+            root.at("asset_type") != "Nexus.Prefab"))
+        throw std::runtime_error("Not a Prefab document");
     PrefabData data;
     data.version = root.at("format_version").get<std::uint32_t>();
     data.asset_uuid.uuid = root.at("asset_uuid").get<std::string>();
@@ -541,8 +544,8 @@ bool PrefabAssetSerializer::save(const PrefabData& data,
     const std::filesystem::path& path, std::string* error) {
     const auto valid = validate_prefab_data(data);
     if (!valid.success()) return fail(error, valid.diagnostic);
-    if (path.extension() != kFileExtension)
-        return fail(error, "Prefab path must end with .nprefab");
+    if (path.extension() != kFileExtension && path.extension() != kLegacyFileExtension)
+        return fail(error, "Prefab path must end with .prefab (legacy .nprefab is also accepted)");
     std::filesystem::path temporary;
     try {
         std::error_code code;
@@ -596,8 +599,8 @@ bool PrefabAssetSerializer::save(const PrefabData& data,
 bool PrefabAssetSerializer::load(const std::filesystem::path& path,
     PrefabData& data, std::string* error) {
     try {
-        if (path.extension() != kFileExtension)
-            return fail(error, "Prefab path must end with .nprefab");
+        if (path.extension() != kFileExtension && path.extension() != kLegacyFileExtension)
+            return fail(error, "Prefab path must end with .prefab (legacy .nprefab is also accepted)");
         if (std::filesystem::file_size(path) > 64ull * 1024 * 1024)
             return fail(error, "Prefab exceeds 64 MiB");
         std::ifstream input(path, std::ios::binary);

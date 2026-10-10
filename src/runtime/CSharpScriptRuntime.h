@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ScriptRuntime.h"
-#include "../editor/ScriptCompilationQuery.h"
+#include "ScriptAssemblyCatalog.h"
 
 #include <atomic>
 #include <chrono>
@@ -116,8 +116,8 @@ public:
 private:
     struct InstanceRecord {
         ManagedScriptInstanceHandle managed;
-        nexus::editor::PlaySessionGeneration play_session;
-        nexus::editor::RuntimeEpoch runtime_epoch;
+        nexus::runtime::PlaySessionGeneration play_session;
+        nexus::runtime::RuntimeEpoch runtime_epoch;
         GameObjectId game_object_id;
         bool enabled = true;
     };
@@ -168,7 +168,7 @@ class CSharpScriptRuntime final : public IScriptRuntime {
 public:
     CSharpScriptRuntime(
         std::string project_uuid,
-        const nexus::editor::IScriptCompilationQuery& compilation_query,
+        const nexus::runtime::IScriptCompilationQuery& compilation_query,
         std::shared_ptr<ICSharpScriptHost> host);
     ~CSharpScriptRuntime() override;
 
@@ -204,15 +204,15 @@ private:
         const std::string& type_id,
         std::uint64_t generation);
     RuntimeBehaviorResult observe_compilation(
-        const nexus::editor::ScriptCompilationSnapshot& snapshot,
+        const nexus::runtime::ScriptCompilationSnapshot& snapshot,
         bool load_in_edit_mode);
     RuntimeBehaviorResult load_generation(
-        const nexus::editor::ScriptCompilationSnapshot& snapshot);
+        const nexus::runtime::ScriptCompilationSnapshot& snapshot);
     RuntimeBehaviorResult unload_current() noexcept;
     void clear_expired_modules();
 
     std::string project_uuid_;
-    const nexus::editor::IScriptCompilationQuery* compilation_query_ = nullptr;
+    const nexus::runtime::IScriptCompilationQuery* compilation_query_ = nullptr;
     std::shared_ptr<ICSharpScriptHost> host_;
     std::shared_ptr<CSharpScriptRuntimeState> state_;
     mutable std::mutex reload_mutex_;
@@ -223,8 +223,8 @@ private:
     bool playing_ = false;
     bool reload_blocked_ = false;
     std::string reload_diagnostic_;
-    nexus::editor::ScriptCompilationSnapshot loaded_snapshot_{};
-    nexus::editor::ScriptCompilationSnapshot pending_snapshot_{};
+    nexus::runtime::ScriptCompilationSnapshot loaded_snapshot_{};
+    nexus::runtime::ScriptCompilationSnapshot pending_snapshot_{};
     std::map<std::string, std::weak_ptr<CSharpScriptModule>> modules_;
 };
 

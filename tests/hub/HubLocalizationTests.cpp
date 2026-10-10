@@ -11,5 +11,10 @@ int main() {
         const auto id = static_cast<HubTextId>(index);
         assert(!HubLocalizationCatalog::text(HubLanguage::ZhCN, id).empty());
         assert(!HubLocalizationCatalog::text(HubLanguage::EnUS, id).empty());
+        for (auto language : {HubLanguage::ZhCN, HubLanguage::EnUS}) {
+            const auto text = HubLocalizationCatalog::text(language, id);
+            assert(text.find("Nexus") == std::string_view::npos);
+            assert(text.find("NEXUS") == std::string_view::npos);
+        }
     }
 }

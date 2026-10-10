@@ -182,7 +182,7 @@ bool ModelAssetDeletionService::remove(
         artifact_root.parent_path() / "DeleteTransactions" /
         generate_asset_uuid();
     const std::filesystem::path registry_backup =
-        transaction_root / "control/ArtifactRegistry.nregistry";
+        transaction_root / "control/ArtifactRegistry.registry";
     std::error_code filesystem_error;
     std::filesystem::create_directories(
         registry_backup.parent_path(), filesystem_error);

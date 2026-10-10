@@ -48,8 +48,8 @@ int main() {
     bool passed = true;
     Mutation mutation;
     RuntimeBehaviorContext context{
-        "project", {"scene"}, nexus::editor::PlaySessionGeneration{2},
-        nexus::editor::RuntimeEpoch{3}, GameObjectId::generate(),
+        "project", {"scene"}, nexus::runtime::PlaySessionGeneration{2},
+        nexus::runtime::RuntimeEpoch{3}, GameObjectId::generate(),
         1.0f / 60.0f, 1.0f / 50.0f, {}, &mutation};
 
     RecordingBehavior behavior;

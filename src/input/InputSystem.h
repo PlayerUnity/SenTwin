@@ -15,6 +15,10 @@ public:
     void poll_platform_input();
     void publish_device_snapshot();
     void evaluate_actions(InputRoutingContext context);
+    const RoutedInputFrame& evaluate_player_actions(PlayerInputRoutingContext context);
+    const RoutedInputFrame& route_player_input(PlayerInputRoutingContext context);
+    void publish_device_snapshot(const InputDeviceState& snapshot) { snapshot_ = snapshot; }
+    void release_runtime_capture();
     void end_input_frame();
     void reset();
 

@@ -15,7 +15,7 @@ int main() {
     bool ok = true;
     nexus::core::EditorRuntimeContext context;
     context.font_root = std::filesystem::path(NEXUS_TEST_FONT_ROOT);
-    auto sources = development_font_sources(context);
+    auto sources = runtime_font_sources(context.runtime_resources());
     ok &= check(sources.primary.is_absolute(), "Font source must be absolute");
     std::string error;
     auto primary = RuntimeFontFace::load(sources.primary, &error);

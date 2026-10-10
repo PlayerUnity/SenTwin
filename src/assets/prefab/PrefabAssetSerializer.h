@@ -9,7 +9,8 @@ namespace nexus::assets {
 
 class PrefabAssetSerializer {
 public:
-    static constexpr const char* kFileExtension = ".nprefab";
+    static constexpr const char* kFileExtension = ".prefab";
+    static constexpr const char* kLegacyFileExtension = ".nprefab";
     static bool save(const nexus::scene::PrefabData& data,
         const std::filesystem::path& path, std::string* error = nullptr);
     static bool load(const std::filesystem::path& path,

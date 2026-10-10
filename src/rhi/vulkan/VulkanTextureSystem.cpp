@@ -187,6 +187,7 @@ void VulkanTextureSystem::shutdown() {
     gpu_cache_.clear();
     retired_textures_.clear();
     missing_warnings_.clear();
+    ui_request_traced_.clear();
     fallback_handle_ = {};
     if (device_ != VK_NULL_HANDLE &&
         descriptor_pool_ != VK_NULL_HANDLE) {
@@ -260,6 +261,10 @@ void VulkanTextureSystem::invalidate(
     const std::string& uuid,
     const std::string& reason) {
     if (uuid.empty()) return;
+    std::erase_if(missing_warnings_, [&uuid](const std::string& key) {
+        return key.starts_with(uuid + "|");
+    });
+    ui_request_traced_.erase(uuid);
     cancel_uploads(uuid, reason);
     retire_texture(uuid);
     residency_.invalidate(uuid);
@@ -543,9 +548,14 @@ void VulkanTextureSystem::request_if_needed(
         gpu_cache_.contains(texture_ref.uuid))
         return;
     const auto snapshot = residency_.find(texture_ref.uuid);
-    if (snapshot &&
-        snapshot->state != TextureResidencyState::Unloaded &&
-        snapshot->state != TextureResidencyState::Failed)
+    if (snapshot && snapshot->state == TextureResidencyState::Failed) {
+        const std::string warning_key = texture_ref.uuid + "|failed";
+        if (missing_warnings_.insert(warning_key).second)
+            NEXUS_WARN("Texture Artifact load failed: uuid='{}' detail='{}'; default texture remains active",
+                texture_ref.uuid, snapshot->error);
+        return; // Reimport/invalidate, not another request every frame, retries.
+    }
+    if (snapshot && snapshot->state != TextureResidencyState::Unloaded)
         return;
     const auto relative_path =
         asset_manager_->artifact_registry()
@@ -566,8 +576,13 @@ void VulkanTextureSystem::request_if_needed(
     assets::ArtifactIdentity identity;
     std::string error;
     if (!assets::read_artifact_identity(
-            artifact_path, identity, &error))
+            artifact_path, identity, &error)) {
+        const std::string warning_key = texture_ref.uuid + "|invalid-artifact";
+        if (missing_warnings_.insert(warning_key).second)
+            NEXUS_WARN("Texture Artifact header invalid: uuid='{}' detail='{}'; default texture remains active",
+                texture_ref.uuid, error);
         return;
+    }
     residency_.request(
         {texture_ref.uuid,
          identity.header.format_version,
@@ -594,6 +609,10 @@ VulkanUiTextureBinding VulkanTextureSystem::request_ui_image(
         texture_ref.uuid);
     const auto* artifact = asset_manager_->artifact_registry().find_by_uuid(
         texture_ref.uuid);
+    if (ui_request_traced_.insert(texture_ref.uuid).second)
+        NEXUS_TRACE("Runtime UI Texture request: uuid='{}' Source={} Artifact={} ArtifactMissing={}",
+            texture_ref.uuid, source != nullptr, artifact != nullptr,
+            artifact ? artifact->missing : true);
     const auto valid_entry = [](const nexus::assets::AssetRegistryEntry* entry) {
         return entry && !entry->missing &&
             entry->type == nexus::assets::AssetType::Texture;
@@ -616,6 +635,8 @@ VulkanUiTextureBinding VulkanTextureSystem::request_ui_image(
     }
     if (gpu_cache_.contains(texture_ref.uuid))
         result.state = VulkanUiTextureState::Ready;
+    else if (missing_warnings_.contains(texture_ref.uuid + "|invalid-artifact"))
+        result.state = VulkanUiTextureState::Failed;
     else if (const auto snapshot = residency_.find(texture_ref.uuid);
              snapshot && snapshot->state == TextureResidencyState::Failed)
         result.state = VulkanUiTextureState::Failed;

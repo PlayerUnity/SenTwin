@@ -14,7 +14,7 @@ void require(bool condition, const char* message) {
 
 PhysicsWorldScope scope() {
     return {"project-A", {"scene-A"},
-        nexus::editor::PlaySessionGeneration(1), nexus::editor::RuntimeEpoch(1)};
+        nexus::runtime::PlaySessionGeneration(1), nexus::runtime::RuntimeEpoch(1)};
 }
 
 struct Identities {

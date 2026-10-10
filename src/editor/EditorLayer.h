@@ -3,6 +3,9 @@
 #include "EditorConsole.h"
 #include "EditorProjectPanel.h"
 #include "InputActionsEditorModel.h"
+#include "../runtime/ui/UIVisibilityDiagnostics.h"
+#include "BuildSettingsWindowModel.h"
+#include "BuildSettingsBuildController.h"
 #include "../assets/input/InputActionAssetLoadService.h"
 #include "ScriptInspectorModel.h"
 #include "EditorSelection.h"
@@ -82,6 +85,9 @@ class UIButtonComponent;
 
 #include "EditorSceneDocumentState.h"
 #include "EditorSceneSession.h"
+#include "UIEditorPanelState.h"
+#include "UIEditorPreviewFonts.h"
+#include "UIEditorViewport.h"
 
 namespace nexus::editor { class EditorProjectLifecycle; }
 
@@ -113,6 +119,12 @@ public:
         const std::filesystem::path& current_scene_path = {});
     void set_scene_texture(ImTextureID texture_id);
     void set_game_texture(ImTextureID texture_id);
+    void set_view_texture_sizes(ImVec2 scene_size, ImVec2 game_size) {
+        scene_texture_size_ = scene_size;
+        game_texture_size_ = game_size;
+    }
+    ImVec2 scene_viewport_requested_size() const { return scene_viewport_requested_size_; }
+    ImVec2 game_viewport_requested_size() const { return game_viewport_requested_size_; }
     void set_input_backend(nexus::input::IPlatformInputBackend* backend) noexcept;
     void set_scene_camera_matrices(const glm::mat4& view, const glm::mat4& projection);
     void draw();
@@ -132,6 +144,8 @@ public:
             game_viewport_size_.x > 1.0f &&
             game_viewport_size_.y > 1.0f;
     }
+    bool ui_diagnostics_enabled() const { return ui_diagnostics_enabled_; }
+    void set_ui_diagnostics(nexus::runtime::ui::UiVisibilityDiagnostics value) { ui_diagnostics_ = value; }
     bool is_scene_viewport_hovered() const { return routed_input_.scene_camera_allowed; }
     bool is_scene_camera_input_blocked() const { return scene_camera_input_blocked_; }
     bool is_scene_hand_tool_active() const { return scene_hand_tool_active_; }
@@ -198,6 +212,8 @@ private:
     std::optional<Aabb> selected_scene_bounds() const;
     std::optional<Aabb> active_scene_bounds() const;
     void draw_game_view();
+    void draw_ui_editor();
+    void cancel_ui_editor_drag();
     void draw_hierarchy();
     void draw_game_object_node(GameObject& object);
     struct HierarchyFlatRow {
@@ -517,6 +533,10 @@ private:
     void draw_console();
     void draw_project_diagnostics();
     void draw_input_actions_editor();
+    void draw_build_settings();
+    void pump_player_build();
+    bool start_player_build(bool run_after_build);
+    bool launch_built_player(const std::filesystem::path& output_directory);
     void request_close_input_actions_editor();
     void open_project_directory(const std::filesystem::path& path) const;
     std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
@@ -547,6 +567,8 @@ private:
         const nexus::editor::HierarchyCreateTarget& target,
         std::optional<PrimitiveMeshType> primitive_type = std::nullopt);
     void create_game_object_from_snapshot(GameObjectSnapshot snapshot);
+    void copy_selected_game_objects();
+    void paste_game_objects_from_clipboard(std::optional<GameObjectId> parent = std::nullopt);
     void duplicate_selected_object();
     void duplicate_object_with_command(const GameObjectId& source_id);
     void delete_selected_object();
@@ -602,6 +624,10 @@ private:
     nexus::core::ProjectContext project_context_{};
     ImTextureID scene_texture_id_ = ImTextureID_Invalid;
     ImTextureID game_texture_id_ = ImTextureID_Invalid;
+    ImVec2 scene_texture_size_{};
+    ImVec2 game_texture_size_{};
+    ImVec2 scene_viewport_requested_size_{};
+    ImVec2 game_viewport_requested_size_{};
     EditorConsole console_;
     nexus::editor::EditorBackgroundTasksPanel background_tasks_panel_;
     std::vector<nexus::editor::EditorTaskViewModel> runtime_background_tasks_;
@@ -610,6 +636,10 @@ private:
     bool background_tasks_open_ = false;
     bool project_diagnostics_open_ = false;
     bool input_actions_editor_open_ = false;
+    bool build_settings_open_ = false;
+    nexus::editor::BuildSettingsWindowModel build_settings_model_;
+    nexus::editor::BuildSettingsBuildController player_build_;
+    std::array<char, 1024> player_build_output_path_{};
     bool input_actions_editor_focused_ = false;
     bool input_actions_close_requested_ = false;
     bool input_actions_close_for_editor_ = false;
@@ -648,6 +678,8 @@ private:
     ImVec2 game_viewport_min_{0.0f, 0.0f};
     bool scene_view_visible_ = false;
     bool game_view_visible_ = false;
+    bool ui_diagnostics_enabled_ = false;
+    nexus::runtime::ui::UiVisibilityDiagnostics ui_diagnostics_;
     nexus::runtime::RuntimeInputSnapshot game_view_input_;
     nexus::input::IPlatformInputBackend* input_backend_ = nullptr;
     nexus::input::InputRouter input_router_;
@@ -834,6 +866,47 @@ private:
     int hierarchy_flat_depth_ = 0;
     uint64_t hierarchy_drag_scene_generation_ = 0;
     bool dock_layout_initialized_ = false;
+    nexus::editor::UIEditorPanelState ui_editor_panel_;
+    nexus::editor::UIEditorCanvasWorkspace ui_editor_workspace_;
+    std::vector<GameObjectId> ui_editor_canvas_ids_;
+    std::string ui_editor_canvas_scope_;
+    std::uint64_t ui_editor_canvas_list_generation_ = 0;
+    std::vector<nexus::editor::EditorSessionState::CanvasPlacement> ui_editor_pending_positions_;
+    std::filesystem::path ui_editor_pending_scene_;
+    std::string ui_editor_pending_project_;
+    GameObjectId ui_editor_canvas_drag_;
+    nexus::runtime::ui::UiVec2 ui_editor_canvas_drag_mouse_{}, ui_editor_canvas_drag_before_{};
+    std::map<GameObjectId,nexus::editor::UIEditorPreview> ui_editor_canvas_previews_;
+    std::map<GameObjectId,std::pair<std::uint64_t,std::uint64_t>> ui_editor_preview_versions_;
+    nexus::runtime::ui::UiLayoutSceneSnapshot ui_editor_layout_snapshot_;
+    std::vector<nexus::runtime::ui::UiSolidRectVisual> ui_editor_image_visuals_;
+    std::vector<nexus::runtime::ui::UiTextVisual> ui_editor_text_visuals_;
+    std::uint64_t ui_editor_source_generation_ = 0;
+    nexus::editor::UIEditorPreviewFonts::Paths ui_editor_font_paths_;
+    std::string ui_editor_font_stamp_;
+    double ui_editor_font_poll_time_ = 0;
+    std::optional<nexus::editor::UIEditorCreationTarget> ui_editor_creation_popup_target_;
+    nexus::editor::UIEditorPreview ui_editor_preview_;
+    nexus::editor::UIEditorPreviewFonts ui_editor_fonts_;
+    std::uint64_t ui_editor_font_generation_ = 0;
+    nexus::editor::UIEditorViewport ui_editor_viewport_;
+    GameObjectId ui_editor_viewport_canvas_;
+    int ui_editor_pan_button_ = -1;
+    GameObjectId ui_editor_drag_object_;
+    nexus::editor::UIEditorRectDrag ui_editor_rect_drag_;
+    nexus::editor::UIEditorSnapSettings ui_editor_snap_settings_;
+    nexus::runtime::ui::UiCalculatedRect ui_editor_drag_parent_{};
+    nexus::runtime::ui::UiRectData ui_editor_drag_before_rect_{};
+    std::vector<nexus::runtime::ui::UiCalculatedRect> ui_editor_alignment_rects_;
+    GameObjectId ui_editor_nudge_object_;
+    nexus::editor::UIEditorRectResize ui_editor_rect_resize_;
+    int ui_editor_resize_handle_ = -1;
+    ImVec2 ui_editor_drag_workspace_origin_{}, ui_editor_drag_workspace_size_{};
+    nexus::runtime::ui::UiVec2 ui_editor_drag_view_origin_{}, ui_editor_drag_resolution_{};
+    float ui_editor_drag_zoom_ = 1;
+    bool ui_editor_navigation_visible_ = false;
+    bool ui_editor_navigation_focused_ = false;
+    ImVec2 ui_editor_navigation_min_{}, ui_editor_navigation_max_{};
     std::optional<std::filesystem::path> pending_model_drop_;
     nexus::editor::EditorSceneDocumentState scene_document_;
     nexus::editor::SceneRevisionState scene_revision_;

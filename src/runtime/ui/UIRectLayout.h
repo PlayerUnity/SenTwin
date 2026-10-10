@@ -73,7 +73,7 @@ inline UiRectLayoutResult calculate_rect_layout(
     };
     if (!normalized(data.anchor_min) || !normalized(data.anchor_max) ||
         !normalized(data.pivot) || !finite(data.anchored_position) ||
-        !finite(data.size_delta) || !finite(data.minimum_size) ||
+        !finite(data.size_delta) || !finite(data.minimum_size) || !std::isfinite(data.rotation_degrees) ||
         !finite(parent.min) || !finite(parent.size) ||
         data.anchor_min.x > data.anchor_max.x ||
         data.anchor_min.y > data.anchor_max.y ||

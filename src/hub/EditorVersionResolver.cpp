@@ -32,7 +32,7 @@ EditorVersionResolutionResult EditorVersionResolver::resolve(
     }
     if (registry.list().empty()) {
         result.resolution = EditorVersionResolution::InstallationMissing;
-        result.reason = "No Nexus Editor installation is registered";
+        result.reason = "No Editor installation is registered";
         return result;
     }
     for (const auto& editor : registry.list()) {
@@ -41,13 +41,13 @@ EditorVersionResolutionResult EditorVersionResolver::resolve(
         if (editor.validation_state == EditorInstallationValidationState::Valid) {
             result.resolution = EditorVersionResolution::ExactMatch;
             result.selected = &editor;
-            result.reason = "An exact Nexus Editor version is installed";
+            result.reason = "An exact Editor version is installed";
             return result;
         }
     }
     if (!result.candidates.empty()) {
         result.resolution = EditorVersionResolution::InstallationDamaged;
-        result.reason = "The exact Nexus Editor installation is missing or damaged";
+        result.reason = "The exact Editor installation is missing or damaged";
         return result;
     }
     bool has_damaged_compatible = false;
@@ -67,16 +67,16 @@ EditorVersionResolutionResult EditorVersionResolver::resolve(
         result.selected = result.candidates.back();
         result.resolution = EditorVersionResolution::CompatibleMatch;
         result.requires_confirmation = true;
-        result.reason = "A patch-compatible Nexus Editor is available";
+        result.reason = "A patch-compatible Editor is available";
         return result;
     }
     if (has_damaged_compatible) {
         result.resolution = EditorVersionResolution::InstallationDamaged;
-        result.reason = "Compatible Nexus Editor installations are damaged";
+        result.reason = "Compatible Editor installations are damaged";
         return result;
     }
     result.resolution = EditorVersionResolution::Incompatible;
-    result.reason = "Installed Nexus Editor versions are incompatible with this Project";
+    result.reason = "Installed Editor versions are incompatible with this Project";
     return result;
 }
 

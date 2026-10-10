@@ -60,7 +60,7 @@ const HubPresentedError& HubErrorPresenter::present(
         details += "\nArgument: " + argument;
     if (!error.system_error.empty())
         details += "\nSystem error: " + error.system_error;
-    return present("EditorLaunch:" + code, "NexusEditor could not be started",
+    return present("EditorLaunch:" + code, "Editor could not be started",
         error.message.empty() ? "Check the local Editor installation." :
             error.message, std::move(details));
 }

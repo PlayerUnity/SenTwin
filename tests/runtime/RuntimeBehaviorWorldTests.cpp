@@ -1,4 +1,5 @@
 #include "runtime/RuntimeBehaviorWorld.h"
+// Exercise shared runtime identities without an Editor namespace dependency.
 #include "runtime/RotatorBehavior.h"
 #include "runtime/ScriptRuntime.h"
 #include "runtime/ValidationBehaviors.h"
@@ -514,8 +515,8 @@ bool physics_event_dispatch() {
     a.add_component<BoxColliderComponent>();
     b.add_component<BoxColliderComponent>();
     const auto a_id = a.id(), b_id = b.id();
-    const nexus::editor::PlaySessionGeneration play{71};
-    const nexus::editor::RuntimeEpoch epoch{73};
+    const nexus::runtime::PlaySessionGeneration play{71};
+    const nexus::runtime::RuntimeEpoch epoch{73};
     scene.begin_play_runtime(epoch.value(), play.value());
     SceneMutationSink sink(scene);
     RuntimeBehaviorWorld world;
@@ -584,8 +585,8 @@ int main() {
     {
         Scene input_scene;
         input_scene.create_empty_scene();
-        const nexus::editor::PlaySessionGeneration input_play{17};
-        const nexus::editor::RuntimeEpoch input_epoch{19};
+        const nexus::runtime::PlaySessionGeneration input_play{17};
+        const nexus::runtime::RuntimeEpoch input_epoch{19};
         input_scene.begin_play_runtime(input_epoch.value(), input_play.value());
         RuntimeBehaviorRegistry input_registry;
         auto probe = std::make_shared<InitialInputProbeState>();
@@ -641,8 +642,8 @@ int main() {
 
     SceneMutationSink sink(scene);
     RuntimeBehaviorWorld world;
-    const nexus::editor::PlaySessionGeneration play{7};
-    const nexus::editor::RuntimeEpoch epoch{11};
+    const nexus::runtime::PlaySessionGeneration play{7};
+    const nexus::runtime::RuntimeEpoch epoch{11};
     scene.begin_play_runtime(epoch.value(), play.value());
     std::vector<std::string> traces;
     auto initialized = world.initialize(scene, registry,
@@ -663,7 +664,7 @@ int main() {
     RuntimeMutationRequest expired_mutation;
     expired_mutation.kind = RuntimeMutationRequest::Kind::RemoveGameObject;
     expired_mutation.play_session_generation =
-        nexus::editor::PlaySessionGeneration{6};
+        nexus::runtime::PlaySessionGeneration{6};
     expired_mutation.runtime_epoch = epoch;
     expired_mutation.target_id = a.id();
     passed &= require(world.apply(expired_mutation).status ==
@@ -696,7 +697,7 @@ int main() {
             world.instance_count() == 2,
         "Runtime-added Behavior was not synchronized at a frame boundary");
     passed &= require(world.update(
-            nexus::editor::PlaySessionGeneration{8}, epoch, 0.016f).status ==
+            nexus::runtime::PlaySessionGeneration{8}, epoch, 0.016f).status ==
             RuntimeBehaviorWorldStatus::ExpiredSession,
         "Expired Play Session callback was accepted");
 

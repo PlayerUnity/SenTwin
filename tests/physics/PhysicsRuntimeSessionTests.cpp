@@ -10,8 +10,8 @@ void require(bool condition, const char* message) {
     if (!condition) { std::cerr << message << '\n'; std::exit(1); }
 }
 PhysicsWorldScope scope(const char* project, const char* scene, std::uint64_t play) {
-    return {project, {scene}, nexus::editor::PlaySessionGeneration(play),
-        nexus::editor::RuntimeEpoch(play)};
+    return {project, {scene}, nexus::runtime::PlaySessionGeneration(play),
+        nexus::runtime::RuntimeEpoch(play)};
 }
 }
 
