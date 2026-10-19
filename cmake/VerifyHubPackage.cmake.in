@@ -1,10 +1,11 @@
 set(_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
 
 set(_required
+    "Hub/Resources/icons/hub-brand.png"
     "Hub/NexusHub.exe"
-    "Hub/Resources/fonts/Inter-Regular.otf"
-    "Hub/Resources/fonts/Inter-Medium.otf"
-    "Hub/Resources/fonts/Inter-OFL.txt"
+    "Hub/Resources/fonts/SourceHanSansSC-Medium.otf"
+    "Hub/Resources/fonts/SourceHanSansSC-Bold.otf"
+    "Hub/Resources/fonts/SourceHanSans-OFL.txt"
     "Hub/Resources/icons/nexus.ico"
     "README-Windows.txt")
 foreach(_file IN LISTS _required)

@@ -22,6 +22,7 @@
 #include "AddComponentCommand.h"
 #include "RemoveComponentCommand.h"
 #include "InspectorComponentMenu.h"
+#include "EditorPicker.h"
 #include "SetMaterialReferenceCommand.h"
 #include "SetMeshReferenceCommand.h"
 #include "SetModelReferenceCommand.h"
@@ -32,6 +33,7 @@
 #include "InstantiatePrefabCommand.h"
 #include "PrefabInstanceCommand.h"
 #include "ReparentGameObjectCommand.h"
+#include "HierarchyObjectDrag.h"
 #include "HierarchyCreatePolicy.h"
 #include "HierarchyPrefabSavePolicy.h"
 #include "EditorBackgroundTasksPanel.h"
@@ -127,6 +129,7 @@ public:
     ImVec2 game_viewport_requested_size() const { return game_viewport_requested_size_; }
     void set_input_backend(nexus::input::IPlatformInputBackend* backend) noexcept;
     void set_scene_camera_matrices(const glm::mat4& view, const glm::mat4& projection);
+    void set_scene_camera_speed(float speed) { scene_camera_speed_ = speed; }
     void draw();
     bool update_play_runtime(float delta_time);
 
@@ -157,8 +160,14 @@ public:
     bool editor_grid_visible() const { return editor_grid_visible_; }
     float editor_grid_base_size() const { return editor_grid_base_size_; }
     std::optional<std::filesystem::path> take_pending_model_drop();
+    void queue_project_external_drop(std::vector<std::filesystem::path> paths, float x, float y) {
+        project_panel_.queue_external_file_drop(std::move(paths),x,y);
+    }
     const GameObjectId& selected_game_object_id() const {
         return selection_.primary_id();
+    }
+    uint32_t selected_model_node_index() const {
+        return selection_.model_node() ? selection_.model_node()->node_index : UINT32_MAX;
     }
     std::optional<nexus::scene::SceneRestoreNotification>
         take_scene_restore_notification();
@@ -185,6 +194,8 @@ public:
         nexus::editor::EditorSessionState& state) const;
 
 private:
+    float scene_camera_speed_ = 2.5f;
+    double scene_speed_hud_until_ = 0;
     bool capture_runtime_input(
         nexus::runtime::InputActionSnapshot& output) override;
     void refresh_input_routing();
@@ -230,9 +241,6 @@ private:
         uint32_t node_index, int depth,
         std::vector<HierarchyFlatRow>& rows);
     void draw_flat_model_node(const HierarchyFlatRow& row);
-    void draw_model_instance_node(
-        ModelInstance& instance,
-        uint32_t node_index);
     void rebuild_hierarchy_filter();
     bool hierarchy_object_visible(const GameObjectId& id) const;
     void draw_inspector();
@@ -248,6 +256,16 @@ private:
         const char* label,
         bool default_open = true);
     void draw_add_component_popup(GameObject& object);
+    std::string inspector_picker_scope(const GameObject& object) const;
+    void open_asset_picker(nexus::editor::EditorPickerState& picker, const char* popup,
+        const GameObject& object, nexus::assets::AssetType type,
+        const std::string& current, bool allow_none = false);
+    void reset_inspector_pickers();
+    void refresh_script_inspector_manifest();
+    void attach_script_type(GameObject& object, const nexus::editor::ScriptInspectorType& type,
+        const std::string& asset_uuid, bool replace = false);
+    void attach_script_from_path(GameObject& object, const std::filesystem::path& path, bool replace = false);
+    void accept_script_drop(GameObject& object, bool replace = false);
     void submit_inspector_component_commands(GameObject& object);
     void draw_transform_component(
         GameObject& object,
@@ -297,7 +315,6 @@ private:
         const char* asset_type,
         const std::string& uuid,
         const char* fallback);
-    void draw_selected_object_highlight();
     void draw_physics_debug_overlay();
     void draw_transform_gizmo();
     void commit_gizmo_edit_transaction();
@@ -547,8 +564,11 @@ private:
     bool assign_model_to_object(
         const GameObjectId& object_id,
         const std::filesystem::path& path);
-    bool create_model_object_from_path(
-        const std::filesystem::path& path);
+    void accept_model_instance_drop(const ImGuiPayload& payload,
+        const nexus::editor::ModelDropLocation& location,
+        std::optional<glm::vec3> world_position = std::nullopt);
+    std::optional<glm::vec3> model_drop_scene_position(const ImVec2& mouse) const;
+    void commit_model_instance_drop();
     bool instantiate_prefab_from_path(
         const std::filesystem::path& path,
         const GameObjectId& parent_id = {});
@@ -567,7 +587,7 @@ private:
         const nexus::editor::HierarchyCreateTarget& target,
         std::optional<PrimitiveMeshType> primitive_type = std::nullopt);
     void create_game_object_from_snapshot(GameObjectSnapshot snapshot);
-    void copy_selected_game_objects();
+    bool copy_selected_game_objects();
     void paste_game_objects_from_clipboard(std::optional<GameObjectId> parent = std::nullopt);
     void duplicate_selected_object();
     void duplicate_object_with_command(const GameObjectId& source_id);
@@ -601,6 +621,12 @@ private:
     ModelInstance* selected_model_instance();
     const ModelInstance* selected_model_instance() const;
     void select_game_object(const GameObjectId& id);
+    void start_hierarchy_object_drag(const GameObject& object);
+    void accept_hierarchy_object_drop(const ImGuiPayload& payload,const GameObjectId& target,
+        nexus::editor::HierarchyReparentDropZone zone,ImVec2 min,ImVec2 max);
+    void reveal_hierarchy_selection();
+    bool hierarchy_selection_can_delete() const;
+    void request_hierarchy_delete_selection();
     void validate_selection();
     void begin_rename_game_object(const GameObject& object);
 
@@ -791,12 +817,17 @@ private:
     nexus::scene::ScriptSnapshot inspector_script_property_before_;
     nexus::editor::ScriptInspectorManifest script_inspector_manifest_;
     std::uint64_t script_inspector_manifest_generation_ = 0;
+    std::string script_inspector_project_uuid_;
+    std::uint64_t script_inspector_project_generation_ = 0;
     std::filesystem::path script_inspector_manifest_path_;
     std::string script_inspector_manifest_error_;
+    std::string script_play_block_reason_;
     std::optional<ComponentType> inspector_remove_component_request_;
     bool inspector_add_component_popup_open_ = false;
     GameObjectId inspector_add_component_object_id_;
     std::array<char, 96> inspector_component_search_{};
+    nexus::editor::EditorPickerState component_picker_, model_picker_, material_picker_,
+        texture_picker_, font_picker_, script_picker_;
     bool edit_session_preview_active_ = false;
     bool edit_session_modified_before_ = false;
     std::string command_scene_identity_;
@@ -846,6 +877,9 @@ private:
         hierarchy_clipboard_snapshots_;
     nexus::editor::EditorCommandScope hierarchy_clipboard_scope_;
     bool hierarchy_paste_requested_ = false;
+    std::optional<GameObjectId> hierarchy_paste_parent_;
+    GameObjectId hierarchy_reveal_id_;
+    std::optional<uint32_t> hierarchy_reveal_node_;
     GameObjectId hierarchy_last_focus_id_;
     bool hierarchy_close_focus_ = false;
     GameObjectId hierarchy_selection_anchor_;
@@ -856,6 +890,12 @@ private:
     nexus::editor::HierarchyCreateTarget hierarchy_context_target_;
     bool hierarchy_row_right_clicked_ = false;
     bool hierarchy_right_click_available_ = false;
+    bool hierarchy_context_source_node_ = false;
+    nexus::editor::EditorSessionState::HierarchyObservation hierarchy_observation_;
+    nexus::editor::EditorSessionState::HierarchyObservation hierarchy_close_observation_;
+    bool hierarchy_session_closing_ = false;
+    std::optional<float> hierarchy_restore_scroll_;
+    std::unordered_map<GameObjectId,std::unordered_set<std::string>> hierarchy_restore_nodes_;
     std::optional<nexus::scene::GameObjectReparentRequest>
         hierarchy_reparent_request_;
     std::unordered_set<GameObjectId> hierarchy_force_open_ids_;
@@ -865,6 +905,15 @@ private:
     bool hierarchy_flat_mode_ = false;
     int hierarchy_flat_depth_ = 0;
     uint64_t hierarchy_drag_scene_generation_ = 0;
+    std::string hierarchy_drag_payload_;
+    nexus::editor::HierarchyDragAssist hierarchy_drag_assist_;
+    std::optional<nexus::editor::HierarchyBatchDrop> hierarchy_object_drop_;
+    bool hierarchy_drag_cancelled_ = false;
+    bool hierarchy_drag_hovered_ = false;
+    std::vector<double> hierarchy_cpu_samples_;
+    double hierarchy_stats_time_ = 0;
+    uint64_t hierarchy_stats_rows_ = 0, hierarchy_stats_drawn_ = 0;
+    uint64_t hierarchy_stats_rebuilds_ = 0, hierarchy_stats_search_rebuilds_ = 0;
     bool dock_layout_initialized_ = false;
     nexus::editor::UIEditorPanelState ui_editor_panel_;
     nexus::editor::UIEditorCanvasWorkspace ui_editor_workspace_;
@@ -908,6 +957,13 @@ private:
     bool ui_editor_navigation_focused_ = false;
     ImVec2 ui_editor_navigation_min_{}, ui_editor_navigation_max_{};
     std::optional<std::filesystem::path> pending_model_drop_;
+    struct PendingModelAssetDrop {
+        nexus::editor::ModelAssetDrag asset;
+        nexus::editor::EditorCommandScope scope;
+        nexus::editor::ModelDropLocation location;
+        std::optional<glm::vec3> world_position;
+    };
+    std::optional<PendingModelAssetDrop> pending_model_asset_drop_;
     nexus::editor::EditorSceneDocumentState scene_document_;
     nexus::editor::SceneRevisionState scene_revision_;
     std::array<char, 128> new_scene_name_buffer_{"New Scene"};

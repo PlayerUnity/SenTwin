@@ -1,4 +1,5 @@
 #include "../../src/scene/ChunkPriorityCalculator.h"
+#include "../../src/scene/ChunkPriorityGeometryCache.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
@@ -128,6 +129,54 @@ int main() {
         !calculator.calculate(
              union_chunk, scene, game).demanded,
         "Inactive object generated a Chunk demand");
+
+    ChunkPriorityGeometryCache geometry_cache;
+    ChunkPriorityGeometryKey key{1, 2, 3, 4};
+    unsigned builds = 0;
+    const auto build = [&] {
+        ++builds;
+        return calculator.calculate_geometry(near_chunk,
+            calculator.prepare_view(fixed_view), calculator.prepare_view(disabled));
+    };
+    passed &= require(!geometry_cache.begin(key), "Cold geometry cache hit");
+    const auto initial_geometry = geometry_cache.resolve(0, build);
+    geometry_cache.finish(1);
+    const auto first_priority = calculator.apply_history(near_chunk, initial_geometry);
+    near_chunk.current_frame += 10;
+    passed &= require(geometry_cache.begin(key), "Stationary geometry was invalidated by time");
+    const auto reused_geometry = geometry_cache.resolve(0, build);
+    geometry_cache.finish(1);
+    const auto next_priority = calculator.apply_history(near_chunk, reused_geometry);
+    const auto fresh_priority = calculator.calculate(near_chunk, fixed_view, disabled);
+    passed &= require(builds == 1 && next_priority.priority == fresh_priority.priority &&
+        next_priority.priority != first_priority.priority,
+        "Cached geometry froze load age/recent history or changed priority math");
+    near_chunk.selected = false;
+    passed &= require(calculator.apply_history(near_chunk, reused_geometry).priority ==
+        calculator.calculate(near_chunk, fixed_view, disabled).priority,
+        "Selection incorrectly reused old priority");
+    near_chunk.active = false;
+    passed &= require(!calculator.apply_history(near_chunk, reused_geometry).demanded,
+        "Inactive object retained cached demand");
+    for (int reason = 0; reason < 5; ++reason) {
+        auto changed = key;
+        if (reason == 0) ++changed.membership; // delete/undo/replacement/project
+        if (reason == 1) ++changed.camera; // motion/near view/resize
+        if (reason == 2) ++changed.transform; // object/parent bounds
+        if (reason == 3) ++changed.lod_metadata; // generation/reimport
+        if (reason == 4) ++changed.viewport; // independent resize/hidden view
+        passed &= require(!geometry_cache.begin(changed), "Dependency change reused stale geometry");
+        geometry_cache.resolve(0, build);
+        geometry_cache.finish(1);
+        geometry_cache.begin(key);
+        geometry_cache.resolve(0, build);
+        geometry_cache.finish(1);
+    }
+    geometry_cache.reset();
+    passed &= require(!geometry_cache.begin(key), "Scene/project reset retained geometry");
+    geometry_cache.resolve(0, build);
+    geometry_cache.finish(0);
+    passed &= require(!geometry_cache.valid(), "Incomplete binding traversal published valid cache");
 
     return passed ? 0 : 1;
 }

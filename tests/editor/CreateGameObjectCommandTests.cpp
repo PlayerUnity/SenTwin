@@ -170,6 +170,12 @@ int main() {
             std::tuple{"ui-text", "Text", GameObjectSnapshotKind::UIText},
             std::tuple{"ui-button", "Button", GameObjectSnapshotKind::UIButton}}) {
         GameObjectSnapshot value = snapshot(id, name, kind);
+        if (kind == GameObjectSnapshotKind::Model) {
+            value.parent_id = parent.id;
+            value.name = "地形 1009";
+            value.insertion_index = 1;
+            value.sibling_index = 1;
+        }
         if (std::string(id) == "quad")
             value.primitive->type = PrimitiveMeshType::Quad;
         passed &= check(stack.execute(
@@ -182,6 +188,14 @@ int main() {
                 resolver.objects[model_id].model->model_ref.uuid ==
                     "model-artifact-uuid",
                 "Model creation should retain only the persistent Model UUID");
+            passed &= check(stack.undo(context).success && !resolver.objects.contains(model_id) &&
+                stack.redo(context).success && resolver.objects.contains(model_id),
+                "Model drop must be one undoable creation with stable Redo ID");
+            const auto& restored=resolver.objects.at(model_id);
+            passed &= check(restored.parent_id==parent.id && restored.insertion_index==1 && restored.sibling_index==1 &&
+                restored.model && restored.model->model_ref.uuid=="model-artifact-uuid" &&
+                restored.transform.position==value.transform.position && restored.name=="地形 1009",
+                "Model drop Undo/Redo lost UUID, parent, placement or UTF-8 name");
         }
         if (kind == GameObjectSnapshotKind::UICanvas ||
             kind == GameObjectSnapshotKind::UIEmpty) {

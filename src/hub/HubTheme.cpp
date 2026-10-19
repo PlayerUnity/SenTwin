@@ -14,19 +14,19 @@ ImVec4 mix(ImVec4 a, ImVec4 b, float t) {
 }
 const HubThemeMetrics metrics_value{};
 const HubThemePalette dark_palette{
-    rgb(0x202124), rgb(0x292a2d), rgb(0x33363b), rgb(0x253b53), rgb(0x191b1f),
-    rgb(0x18191c), rgb(0x34373c), rgb(0x30343a), rgb(0x203c60),
-    rgb(0xf1f3f5), rgb(0xb8bec8), rgb(0x939ba8), rgb(0x3a3e45), rgb(0x606875),
-    rgb(0x2f80ed), rgb(0x4596ff), rgb(0x2266c5), rgb(0xffffff),
-    rgb(0x383c43), rgb(0x484e58), rgb(0x2c3037), rgb(0x272a30), rgb(0x777f8c),
-    rgb(0xf07178), rgb(0xe9b65c), rgb(0x72c896)};
+    rgb(0x131313), rgb(0x202020), rgb(0x303030), rgb(0x193140), rgb(0x2f2f2f),
+    rgb(0x191919), rgb(0x191919), rgb(0x303030), rgb(0x0054fe),
+    rgb(0xffffff), rgb(0xcccccc), rgb(0xa6a6a6), rgb(0x909090), rgb(0xcccccc),
+    rgb(0x0054fe), rgb(0x2670ff), rgb(0x0044cc), rgb(0xffffff),
+    rgb(0x202020), rgb(0x383838), rgb(0x404040), rgb(0x282828), rgb(0x888888),
+    rgb(0xf07178), rgb(0xae6200), rgb(0x0f922e)};
 const HubThemePalette light_palette{
-    rgb(0xf3f4f6), rgb(0xffffff), rgb(0xedf1f6), rgb(0xe5effc), rgb(0xffffff),
-    rgb(0xe9ecf1), rgb(0xd4d9e1), rgb(0xdce3ec), rgb(0xcddff8),
-    rgb(0x22262e), rgb(0x535e6e), rgb(0x6d7785), rgb(0xd4d9e1), rgb(0x8d9aab),
-    rgb(0x1769c2), rgb(0x227cdb), rgb(0x10539e), rgb(0xffffff),
-    rgb(0xe5e9ef), rgb(0xd8dfe9), rgb(0xc9d3e0), rgb(0xe9ecf1), rgb(0x8993a1),
-    rgb(0xc43d49), rgb(0x896018), rgb(0x27754b)};
+    rgb(0xf5f6fa), rgb(0xffffff), rgb(0xf5f6f8), rgb(0xd9e5ff), rgb(0xf5f5f5),
+    rgb(0xffffff), rgb(0xffffff), rgb(0xf0f3fa), rgb(0x0054fe),
+    rgb(0x252a2e), rgb(0x74798c), rgb(0x959ba8), rgb(0x9ba2ab), rgb(0x66738a),
+    rgb(0x0054fe), rgb(0x2670ff), rgb(0x0044cc), rgb(0xffffff),
+    rgb(0xffffff), rgb(0xf0f3fa), rgb(0xe3e9f5), rgb(0xf1f2f5), rgb(0x959ba8),
+    rgb(0xc43d49), rgb(0xae6200), rgb(0x0f922e)};
 }
 float HubTheme::dpi_scale_ = 1;
 bool HubTheme::dark_ = true;
@@ -38,14 +38,14 @@ float HubTheme::sanitize_scale(float scale) {
 HubTextStyle HubTheme::text_style(HubTextRole role, bool dark) {
     const auto& p = palette(dark);
     switch (role) {
-    case HubTextRole::PageTitle: return {27, 600, p.text};
-    case HubTextRole::Brand: return {23, 600, p.text};
+    case HubTextRole::PageTitle: return {23, 500, p.text};
+    case HubTextRole::Brand: return {32, 400, p.text};
     case HubTextRole::DialogTitle: return {22, 600, p.text};
-    case HubTextRole::Navigation: return {14, 500, p.text_secondary};
-    case HubTextRole::CardName: return {15, 700, p.text};
+    case HubTextRole::Navigation: return {16, 500, p.text_secondary};
+    case HubTextRole::CardName: return {12, 400, p.text};
     case HubTextRole::CardPath: return {12, 400, p.text_secondary};
     case HubTextRole::Caption: return {11, 400, p.text_muted};
-    case HubTextRole::Subtitle: return {13, 400, p.text_secondary};
+    case HubTextRole::Subtitle: return {17, 400, p.text_secondary};
     case HubTextRole::FieldLabel: return {13, 600, p.text_secondary};
     case HubTextRole::SectionTitle: return {15, 600, p.text};
     default: return {13, 400, p.text};
@@ -75,7 +75,7 @@ HubControlStyle HubTheme::card_style(HubControlState state, bool dark) {
 }
 HubControlStyle HubTheme::navigation_style(HubControlState state, bool dark) {
     const auto& p = palette(dark);
-    if (state == HubControlState::Selected) return {p.navigation_selected, dark ? p.text : p.accent, p.accent};
+    if (state == HubControlState::Selected) return {p.navigation_selected, p.accent_text, p.accent};
     if (state == HubControlState::Hovered || state == HubControlState::Pressed)
         return {p.navigation_hover, p.text, p.sidebar_border};
     return {p.sidebar, p.text_secondary, p.sidebar_border};
@@ -98,11 +98,12 @@ ImGuiStyle HubTheme::make_style(float dpi, bool dark) {
     s.WindowRounding = s.ChildRounding = s.PopupRounding = m.surface_rounding;
     s.FrameRounding = m.button_rounding; s.ScrollbarRounding = m.scrollbar_rounding;
     s.GrabRounding = m.input_rounding; s.WindowBorderSize = 0;
-    s.ChildBorderSize = m.border_width; s.FrameBorderSize = 0;
+    s.ChildBorderSize = 0; s.FrameBorderSize = 0;
     s.ScrollbarSize = m.scrollbar_width; s.GrabMinSize = m.scrollbar_min_grab;
     auto& c = s.Colors;
     c[ImGuiCol_Text] = p.text; c[ImGuiCol_TextDisabled] = p.disabled_text;
     c[ImGuiCol_WindowBg] = p.background; c[ImGuiCol_ChildBg] = p.surface;
+    c[ImGuiCol_ModalWindowDimBg] = {0, 0, 0, 0.55f};
     c[ImGuiCol_PopupBg] = p.surface; c[ImGuiCol_Border] = p.border;
     c[ImGuiCol_FrameBg] = p.input; c[ImGuiCol_FrameBgHovered] = p.surface_hover;
     c[ImGuiCol_FrameBgActive] = p.surface_selected;
@@ -123,7 +124,7 @@ ImGuiStyle HubTheme::make_style(float dpi, bool dark) {
 }
 void HubTheme::apply(float dpi, bool dark) {
     dpi_scale_ = sanitize_scale(dpi); dark_ = dark;
-    ImGui::GetStyle() = make_style(dpi_scale_, dark);
+    ImGui::GetStyle() = make_style(dpi, dark);
 }
 bool HubTheme::button(const char* label, HubButtonKind kind, bool enabled, ImVec2 size) {
     if (size.x <= 0) size.x = std::max(metrics().button_size.x,

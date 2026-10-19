@@ -1,4 +1,6 @@
 #include "GpuMesh.h"
+#include <atomic>
+#include "../../core/FrameDiagnostics.h"
 
 #include "../../core/Log.h"
 
@@ -155,7 +157,13 @@ struct GpuMeshletRecord {
     glm::vec4 cone_axis_cutoff{0.0f};
 };
 
-GpuMesh::GpuMesh() = default;
+namespace {
+uint64_t next_gpu_mesh_identity() {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+}
+GpuMesh::GpuMesh() : resource_identity_(next_gpu_mesh_identity()) {}
 
 GpuMesh::~GpuMesh() {
     destroy();
@@ -1009,6 +1017,7 @@ uint32_t GpuMesh::chunk_allocation_count(size_t chunk_index) const {
 }
 
 void GpuMesh::destroy() {
+    resource_identity_ = next_gpu_mesh_identity();
     for (size_t index = 0; index < chunk_resources_.size(); ++index)
         release_chunk_ranges(index);
     index_buffer_.destroy();
@@ -1030,7 +1039,9 @@ void GpuMesh::destroy() {
 void GpuMesh::bind(VkCommandBuffer command_buffer) const {
     const VkBuffer vertex_buffer = vertex_buffer_.handle();
     const VkDeviceSize offset = 0;
+    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelVertexBind);
     vkCmdBindVertexBuffers(command_buffer, 0, 1, &vertex_buffer, &offset);
+    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelIndexBind);
     vkCmdBindIndexBuffer(
         command_buffer, index_buffer_.handle(), 0, VK_INDEX_TYPE_UINT32);
 }
@@ -1042,7 +1053,9 @@ void GpuMesh::bind_chunk(
     const GpuMeshChunk& chunk = chunks_[chunk_index];
     const VkBuffer vertex_buffer = chunk.vertex_range.buffer;
     const VkDeviceSize offset = chunk.vertex_range.offset;
+    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelVertexBind);
     vkCmdBindVertexBuffers(command_buffer, 0, 1, &vertex_buffer, &offset);
+    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelIndexBind);
     vkCmdBindIndexBuffer(
         command_buffer,
         chunk.index_range.buffer,
@@ -1051,6 +1064,7 @@ void GpuMesh::bind_chunk(
 }
 
 void GpuMesh::draw(VkCommandBuffer command_buffer) const {
+    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelDrawCalls);
     vkCmdDrawIndexed(command_buffer, index_count_, 1, 0, 0, 0);
 }
 
@@ -1059,6 +1073,7 @@ void GpuMesh::draw_submesh(
     size_t submesh_index) const {
     if (submesh_index >= submeshes_.size()) return;
     const GpuSubMesh& submesh = submeshes_[submesh_index];
+    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelDrawCalls);
     vkCmdDrawIndexed(
         command_buffer,
         submesh.index_count,
@@ -1078,6 +1093,7 @@ void GpuMesh::draw_chunk(
         lod_level < chunk.lods.size()
         ? &chunk.lods[lod_level]
         : nullptr;
+    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelDrawCalls);
     vkCmdDrawIndexed(
         command_buffer,
         lod_level == 0
@@ -1103,6 +1119,7 @@ void GpuMesh::draw_chunk_instanced(
         lod_level < chunk.lods.size()
         ? &chunk.lods[lod_level]
         : nullptr;
+    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelDrawCalls);
     vkCmdDrawIndexed(
         command_buffer,
         lod_level == 0
@@ -1179,6 +1196,8 @@ std::string GpuMesh::upload_error() const {
 bool GpuMesh::validate_chunk_ranges(
     size_t chunk_index,
     std::string* error) const {
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope range_profile(fd::Stage::ResidencyRange, fd::residency_details);
     if (!page_pool_ || chunk_index >= chunks_.size() ||
         chunk_index >= chunk_resources_.size()) {
         set_error(error, "GpuMesh Chunk Range index is invalid");
@@ -1191,14 +1210,9 @@ bool GpuMesh::validate_chunk_ranges(
             const GpuBufferRange& range,
             const char* label) {
             if (!slot.allocation) return !range.valid();
-            const auto resolved =
-                page_pool_->resolve(slot.allocation->handle);
+            if (fd::residency_details) fd::count(fd::Counter::ResidencyRangeChecks);
             const bool valid =
-                resolved && page_pool_->validate_range(range) &&
-                resolved->buffer == range.buffer &&
-                resolved->offset == range.offset &&
-                resolved->size == range.size &&
-                resolved->generation == range.generation;
+                page_pool_->validate_allocation(slot.allocation->handle, range);
             if (!valid)
                 set_error(error,
                     std::string("GpuMesh Chunk ") + label +
@@ -1296,8 +1310,14 @@ bool GpuMesh::set_chunk_resident(
 }
 
 bool GpuMesh::chunk_resident(size_t chunk_index) const {
+    namespace fd = nexus::core::diagnostics;
     if (chunk_index >= chunk_resources_.size()) return false;
+    fd::Scope state_profile(fd::Stage::ResidencyState, fd::residency_details);
+    const auto before = chunks_[chunk_index].residency;
     update_chunk_upload_state(chunk_index);
+    if (fd::residency_details && before != chunks_[chunk_index].residency)
+        fd::count(fd::Counter::ResidencyStateChanges);
+    state_profile.finish();
     const ChunkResource& resource = *chunk_resources_[chunk_index];
     return resource.desired_resident &&
         chunks_[chunk_index].residency ==
@@ -1311,6 +1331,13 @@ bool GpuMesh::lod_resident(
     return chunk_index < chunks_.size() &&
         lod_level < chunks_[chunk_index].lods.size() &&
         chunk_resident(chunk_index);
+}
+
+GpuMeshChunkLodState GpuMesh::chunk_lod_state(size_t chunk_index) const {
+    if (chunk_index >= chunks_.size()) return {};
+    const bool resident = chunk_resident(chunk_index); // polls and validates now
+    return {chunks_[chunk_index].lods.size(), resident,
+        chunks_[chunk_index].residency == GpuMeshChunk::ResidencyState::Failed};
 }
 
 bool GpuMesh::lod_failed(

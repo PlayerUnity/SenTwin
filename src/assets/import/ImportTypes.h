@@ -46,6 +46,7 @@ struct MeshImportSettings {
     bool generate_missing_normals = true;
     bool generate_missing_tangents = true;
     bool import_vertex_colors = true;
+    bool use_vertex_colors = false;
     bool import_materials = true;
     bool import_textures = true;
     bool import_skeleton = true;

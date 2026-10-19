@@ -246,6 +246,28 @@ int main() {
             requested_generation.load() == 6,
         "Initial project Script compilation did not complete");
 
+    const auto old_published = service.script_compilation_snapshot().compile_generation;
+    const int old_publications = publications;
+    service.set_runtime_active(true);
+    service.request_compile(); now += 350ms;
+    for (int i = 0; i < 1000 && !service.waiting_for_stop(); ++i) {
+        service.update(registry); std::this_thread::sleep_for(1ms);
+    }
+    require(service.waiting_for_stop() && publications == old_publications &&
+        service.script_compilation_snapshot().compile_generation == old_published &&
+        service.task_view()->state == nexus::editor::EditorTaskState::Waiting && !service.task_view()->progress_known,
+        "Play compilation overwrote active catalog or showed fake progress");
+    service.set_runtime_active(false);
+    service.update(registry);
+    require(!service.waiting_for_stop() && publications == old_publications + 1 &&
+        service.script_compilation_snapshot().compile_generation > old_published,
+        "Stop did not safely apply the deferred compilation");
+    const int before_events = runs.load();
+    service.set_source_events_pending(true);
+    service.request_compile(); now += 350ms; service.update(registry);
+    require(runs.load() == before_events, "Compiler raced pending registry/source events");
+    service.set_source_events_pending(false); wait_until_settled(service, registry);
+    require(runs.load() == before_events + 1, "Compiler did not resume after source commit");
     Log::shutdown();
     std::cout << "ScriptCompilationService tests passed\n";
     return 0;

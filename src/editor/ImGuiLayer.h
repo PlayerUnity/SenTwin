@@ -33,6 +33,7 @@ public:
         const std::filesystem::path& current_scene_path = {});
     void restore_editor_session();
     void set_scene_camera_matrices(const glm::mat4& view, const glm::mat4& projection);
+    void set_scene_camera_speed(float speed) { editor_layer_.set_scene_camera_speed(speed); }
     void set_scene_texture(
         VkSampler sampler,
         VkImageView image_view,
@@ -77,6 +78,9 @@ public:
     const GameObjectId& selected_game_object_id() const {
         return editor_layer_.selected_game_object_id();
     }
+    uint32_t selected_model_node_index() const {
+        return editor_layer_.selected_model_node_index();
+    }
     std::optional<nexus::scene::SceneRestoreNotification>
         take_scene_restore_notification() {
         return editor_layer_.take_scene_restore_notification();
@@ -117,6 +121,9 @@ public:
         float pitch_radians);
 
 private:
+    static void glfw_file_drop_callback(GLFWwindow* window,int count,const char** paths);
+    GLFWdropfun previous_file_drop_callback_ = nullptr;
+    bool file_drop_installed_ = false;
     void create_descriptor_pool();
     void init_vulkan_backend();
     void clear_scene_texture();

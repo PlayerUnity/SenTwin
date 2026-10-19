@@ -123,5 +123,27 @@ int main() {
         statistics.allocation_count >= 6 &&
         statistics.release_count >= 5,
         "GpuPageAllocator aggregate statistics are incorrect");
+    // Page ID lookup must survive vector compaction and never alias a removed
+    // page, even when the backend reuses the same numeric VkBuffer.
+    GpuPageAllocator indexed;
+    const auto p0 = indexed.add_page(fake_buffer, 64);
+    const auto p1 = indexed.add_page(fake_buffer, 64);
+    const auto p2 = indexed.add_page(fake_buffer, 64);
+    const auto live = indexed.allocate_from_page(p2, 32);
+    passed &= require(live && indexed.resolve(*live), "Indexed page lookup failed");
+    passed &= require(indexed.remove_empty_page(p0) && indexed.remove_empty_page(p1) &&
+        indexed.resolve(*live) && !indexed.allocate_from_page(p0, 8),
+        "Page compaction invalidated another page or revived a removed identity");
+    auto wrong = *live;
+    ++wrong.generation;
+    passed &= require(!indexed.resolve(wrong), "Indexed lookup bypassed generation validation");
+    auto wrong_size = *live;
+    ++wrong_size.size;
+    passed &= require(!indexed.resolve(wrong_size), "Indexed lookup bypassed allocation size validation");
+    indexed.clear();
+    const auto fresh_page = indexed.add_page(fake_buffer, 64);
+    const auto fresh = indexed.allocate_from_page(fresh_page, 32);
+    passed &= require(fresh && fresh_page != p2 && !indexed.resolve(*live),
+        "Clear retained stale page index or reused an old page identity");
     return passed ? 0 : 1;
 }

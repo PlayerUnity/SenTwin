@@ -13,7 +13,8 @@ public sealed record ScriptCompilationRequest(
     string ScriptCoreAssemblyPath,
     string OutputDirectory,
     ulong RequestGeneration,
-    string BuildConfiguration = "Debug");
+    string BuildConfiguration = "Debug",
+    string PreviousManifestPath = "");
 
 [JsonConverter(typeof(JsonStringEnumConverter<ScriptCompilationStatus>))]
 public enum ScriptCompilationStatus

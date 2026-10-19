@@ -90,6 +90,9 @@ public:
     std::optional<GpuBufferRange> resolve(
         const GpuAllocationHandle& handle) const;
     bool validate_range(const GpuBufferRange& range) const;
+    // Fresh allocation resolution and exact range identity under one pool lock.
+    bool validate_allocation(const GpuAllocationHandle& handle,
+                             const GpuBufferRange& range) const;
 
     bool add_pending_upload(GpuPageId page);
     bool complete_pending_upload(GpuPageId page);

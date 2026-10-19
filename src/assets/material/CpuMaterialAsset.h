@@ -71,6 +71,8 @@ struct MaterialAsset {
     AlphaMode alpha_mode = AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;
     bool double_sided = false;
+    // Vertex streams are retained independently of whether this material uses them.
+    bool use_vertex_colors = false;
     std::vector<MaterialTextureBinding> textures;
 
     const MaterialTextureBinding* texture(MaterialTextureSemantic semantic) const;

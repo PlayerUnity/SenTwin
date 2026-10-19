@@ -2,8 +2,10 @@
 #include "../../src/assets/import/ModelImportService.h"
 #include "../../src/assets/import/ModelTextureDependency.h"
 #include "../../src/assets/texture/TextureMipGenerator.h"
+#include "../../src/core/Utf8Path.h"
 
 #include <assimp/Exporter.hpp>
+#include <assimp/Importer.hpp>
 #include <assimp/material.h>
 #include <assimp/scene.h>
 
@@ -11,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -67,6 +70,8 @@ bool write_fbx_unit_fixture(
         {0.0f, 0.0f, 0.0f},
         {1.0f, 0.0f, 0.0f},
         {0.0f, 1.0f, 0.0f}};
+    mesh.mColors[0] = new aiColor4D[3]{
+        {0, 0, 0, 1}, {1, 1, 1, 1}, {1, 0, 0, 1}};
     mesh.mNumFaces = 1;
     mesh.mFaces = new aiFace[1];
     mesh.mFaces[0].mNumIndices = 3;
@@ -118,7 +123,70 @@ float maximum_bounds_extent(
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--source") == 0) {
+        nexus::assets::AssimpMeshImporter importer;
+        Assimp::Importer raw_importer;
+        const auto* raw_scene = raw_importer.ReadFile(argv[2], 0);
+        if (raw_scene) {
+            for (unsigned m = 0; m < raw_scene->mNumMeshes; ++m) {
+                const auto* source = raw_scene->mMeshes[m];
+                size_t black = 0;
+                if (source->HasVertexColors(0)) {
+                    for (unsigned i = 0; i < source->mNumVertices; ++i) {
+                        const auto c = source->mColors[0][i];
+                        if (std::max({c.r, c.g, c.b}) < 0.001f) ++black;
+                    }
+                }
+                std::cout << "Raw FBX mesh '" << source->mName.C_Str()
+                          << "' vertices=" << source->mNumVertices
+                          << " hasColors=" << source->HasVertexColors(0)
+                          << " black=" << black << '\n';
+            }
+        }
+        const auto result = importer.import(
+            std::filesystem::u8path(argv[2]),
+            nexus::assets::MeshImportSettings{});
+        for (const auto& message : result.messages) {
+            if (message.severity == nexus::assets::ImportSeverity::Error ||
+                message.code == "Assimp.SkippedNonTrianglePrimitives") {
+                std::cerr << message.code << ": " << message.message << '\n';
+            }
+        }
+        std::cout << "Source import: success=" << result.success
+                  << " meshes=" << result.meshes.size()
+                  << " nodes=" << (result.model ? result.model->nodes.size() : 0)
+                  << '\n';
+        // Read-only source diagnostics; never publishes artifacts or changes the project.
+        for (const auto& mesh : result.meshes) {
+            const auto& v = mesh->geometry.vertices;
+            size_t black = 0, white = 0, black_triangles = 0;
+            glm::vec3 black_min(1.0e30f), black_max(-1.0e30f);
+            for (size_t i = 0; i < v.colors0.size(); ++i) {
+                const auto c = v.colors0[i];
+                if (std::max({c.r, c.g, c.b}) < 0.001f) {
+                    ++black;
+                    black_min = glm::min(black_min, v.positions[i]);
+                    black_max = glm::max(black_max, v.positions[i]);
+                }
+                if (std::min({c.r, c.g, c.b}) > 0.999f) ++white;
+            }
+            for (size_t i = 0; i + 2 < mesh->geometry.indices.size(); i += 3) {
+                bool all_black = !v.colors0.empty();
+                for (size_t j = 0; all_black && j < 3; ++j) {
+                    const auto c = v.colors0[mesh->geometry.indices[i + j]];
+                    all_black = std::max({c.r, c.g, c.b}) < 0.001f;
+                }
+                if (all_black) ++black_triangles;
+            }
+            std::cout << "Mesh '" << mesh->name << "' colors=" << v.colors0.size()
+                      << " black=" << black << " white=" << white
+                      << " blackTriangles=" << black_triangles
+                      << " blackBounds=" << black_min.x << ',' << black_min.y << ',' << black_min.z
+                      << ".." << black_max.x << ',' << black_max.y << ',' << black_max.z << '\n';
+        }
+        return result.success ? 0 : 1;
+    }
     const std::filesystem::path directory =
         std::filesystem::temp_directory_path() / "nexus_assimp_import_test";
     std::error_code error;
@@ -197,6 +265,24 @@ int main() {
     const nexus::assets::ModelImportResult centimeter_result =
         importer.import(centimeter_fbx, settings);
     bool passed = true;
+    passed &= require(meter_result.success && !meter_result.materials.empty() &&
+        !meter_result.materials[0]->use_vertex_colors &&
+        !meter_result.meshes[0]->geometry.vertices.colors0.empty(),
+        "Default material must ignore but retain FBX vertex colors");
+    auto tinted_settings = settings;
+    tinted_settings.use_vertex_colors = true;
+    const auto tinted_result = importer.import(meter_fbx, tinted_settings);
+    passed &= require(tinted_result.success && tinted_result.materials[0]->use_vertex_colors &&
+        tinted_result.meshes[0]->geometry.vertices.colors0 ==
+            meter_result.meshes[0]->geometry.vertices.colors0 &&
+        tinted_result.model->handle == meter_result.model->handle &&
+        tinted_result.materials[0]->handle == meter_result.materials[0]->handle,
+        "Opt-in vertex tint must preserve source colors and resource identities");
+    tinted_settings.import_vertex_colors = false;
+    const auto stripped_result = importer.import(meter_fbx, tinted_settings);
+    passed &= require(stripped_result.success && !stripped_result.materials[0]->use_vertex_colors &&
+        stripped_result.meshes[0]->geometry.vertices.colors0.empty(),
+        "Absent vertex colors cannot enable tinting");
     passed &= require(
         meter_result.success,
         "Meter-unit FBX import failed");
@@ -226,6 +312,63 @@ int main() {
         }
         return 1;
     }
+
+    const std::filesystem::path mixed_path = directory / "mixed-primitives.obj";
+    {
+        std::ofstream mixed(mixed_path);
+        mixed << "o Factory\n"
+                 "v 0 0 0\n"
+                 "v 1 0 0\n"
+                 "v 0 1 0\n"
+                 "v 1 1 0\n"
+                 "l 2 4\n"
+                 "p 4\n"
+                 "f 1 2 3\n";
+    }
+    const auto mixed_result = importer.import(mixed_path, settings);
+    if (!mixed_result.success) {
+        for (const auto& message : mixed_result.messages) {
+            std::cerr << message.code << ": " << message.message << '\n';
+        }
+    }
+    passed &= require(
+        mixed_result.success && mixed_result.meshes.size() == 1 &&
+            mixed_result.meshes[0]->geometry.indices.size() == 3,
+        "Line/point primitives must not reject valid triangle geometry");
+    if (mixed_result.model) {
+        size_t node_mesh_refs = 0;
+        bool correct_mesh_ref = false;
+        for (const auto& node : mixed_result.model->nodes) {
+            node_mesh_refs += node.mesh_refs.size();
+            if (mixed_result.meshes.size() == 1 &&
+                std::find(
+                    node.mesh_refs.begin(), node.mesh_refs.end(),
+                    mixed_result.meshes[0]->handle) != node.mesh_refs.end()) {
+                correct_mesh_ref = true;
+            }
+        }
+        passed &= require(
+            node_mesh_refs == 1 && correct_mesh_ref,
+            "Skipped primitive meshes must not leave dangling ModelNode mesh refs");
+    }
+
+    const std::filesystem::path lines_path = directory / "lines-only.obj";
+    {
+        std::ofstream lines(lines_path);
+        lines << "o LinesOnly\n"
+                 "v 0 0 0\n"
+                 "v 1 0 0\n"
+                 "l 1 2\n";
+    }
+    const auto lines_result = importer.import(lines_path, settings);
+    passed &= require(
+        !lines_result.success &&
+            std::any_of(
+                lines_result.messages.begin(), lines_result.messages.end(),
+                [](const auto& message) {
+                    return message.code == "Assimp.NoTriangleGeometry";
+                }),
+        "Line-only model must fail with an explicit no-triangle error");
 
     const std::filesystem::path project_model =
         directory / "assets/models/heart.fbx";
@@ -591,6 +734,48 @@ int main() {
             "ModelImportService did not preserve UUID across repeated import");
     }
 
+    auto custom_request = request;
+    custom_request.destination_directory = request.asset_root / std::filesystem::path(u8"工业模型/变电站");
+    const auto custom_import = service.import_model(custom_request);
+    passed &= require(custom_import.success() && custom_import.project_source_path ==
+        custom_request.destination_directory/model_path.filename(),
+        "Custom model import directory was ignored");
+    const auto repeated_custom = service.import_model(custom_request);
+    passed &= require(repeated_custom.success() && !repeated_custom.source_copied,
+        "Identical custom-directory import was not reused");
+    auto internal_request = custom_request;
+    internal_request.source_path = custom_import.project_source_path;
+    internal_request.destination_directory = request.asset_root/"different";
+    const auto internal_import = service.import_model(internal_request);
+    passed &= require(internal_import.success() && internal_import.project_source_path ==
+        internal_request.source_path && !std::filesystem::exists(internal_request.destination_directory),
+        "Reimport moved an existing source to the selected directory");
+    custom_request.destination_directory = directory/"ProjectAssets-outside";
+    const auto escaped_import = service.import_model(custom_request);
+    passed &= require(!escaped_import.success() &&
+        !std::filesystem::exists(custom_request.destination_directory),
+        "Import destination escaped Assets through a common prefix");
+    custom_request.destination_directory = request.asset_root/".."/"outside";
+    passed &= require(!service.import_model(custom_request).success() &&
+        !std::filesystem::exists(directory/"outside"),"Parent traversal import was accepted");
+    custom_request.destination_directory = request.asset_root/"blocked";
+    { std::ofstream blocked(custom_request.destination_directory); blocked << "user file"; }
+    passed &= require(!service.import_model(custom_request).success() &&
+        std::filesystem::is_regular_file(custom_request.destination_directory),
+        "Import replaced a non-directory target");
+
+    const auto unicode_directory = directory / std::filesystem::path(u8"中文 模型");
+    std::filesystem::create_directories(unicode_directory);
+    const auto unicode_fbx = unicode_directory / std::filesystem::path(u8"地形1029.fbx");
+    std::filesystem::copy_file(meter_fbx, unicode_fbx);
+    const auto unicode_import = importer.import(unicode_fbx, settings);
+    passed &= require(unicode_import.success && unicode_import.model &&
+        unicode_import.model->name == nexus::core::path_to_utf8(unicode_fbx.stem()) &&
+        unicode_import.model->source_path == unicode_fbx,
+        "Chinese FBX path or model name was not preserved");
+    passed &= require(nexus::assets::project_model_texture_dependency_root(unicode_fbx) ==
+        unicode_directory / std::filesystem::path(u8"地形1029.fbm"),
+        "Chinese texture dependency directory was corrupted");
     std::filesystem::remove_all(directory, error);
     return passed ? 0 : 1;
 }

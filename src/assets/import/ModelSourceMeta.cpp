@@ -61,6 +61,7 @@ std::string settings_hash_impl(const MeshImportSettings& settings) {
         settings.preserve_node_hierarchy, settings.triangulate,
         settings.join_identical_vertices, settings.generate_missing_normals,
         settings.generate_missing_tangents, settings.import_vertex_colors,
+        settings.use_vertex_colors,
         settings.import_materials, settings.import_textures,
         settings.import_skeleton, settings.import_animations,
         settings.calculate_bounds, settings.improve_vertex_cache_locality,

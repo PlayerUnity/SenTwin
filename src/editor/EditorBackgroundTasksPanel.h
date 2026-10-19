@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EditorTaskViewModel.h"
+#include "ScriptCompilationFeedback.h"
 
 #include <functional>
 #include <vector>
@@ -23,7 +24,10 @@ public:
         const std::vector<EditorTaskViewModel>& tasks,
         const EditorStatusMetrics& metrics,
         const std::string& recent_error,
-        bool* tasks_open);
+        bool* tasks_open,
+        const ScriptCompilationFeedback& script,
+        const OpenLogCallback& open_console,
+        const OpenLogCallback& open_source);
 };
 
 } // namespace nexus::editor

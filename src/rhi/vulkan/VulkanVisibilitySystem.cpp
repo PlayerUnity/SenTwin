@@ -1,9 +1,15 @@
 #include "VulkanVisibilitySystem.h"
+#include "VisibilityFrameCacheKey.h"
+#include "../../core/FrameDiagnostics.h"
+
+namespace fd = nexus::core::diagnostics;
 
 #include "../../core/Log.h"
 #include "../../scene/Frustum.h"
 #include "../../scene/MeshRendererComponent.h"
 #include "../../scene/ModelInstance.h"
+#include "../../scene/ChunkPriorityGeometryCache.h"
+#include <numeric>
 
 #include <algorithm>
 #include <array>
@@ -15,8 +21,6 @@
 
 namespace nexus::rhi::vulkan {
 namespace {
-
-constexpr size_t kMaximumNewChunksPerFrame = 8;
 
 void hash_combine(uint64_t& seed, uint64_t value) {
     seed ^= value + 0x9e3779b97f4a7c15ull +
@@ -44,19 +48,6 @@ ChunkPriorityView priority_view(const VisibilityView& view) {
 
 } // namespace
 
-struct VisibilityFrameCacheKey {
-    uint64_t scene_generation = 0;
-    uint64_t camera_view_projection = 0;
-    uint32_t viewport_width = 0;
-    uint32_t viewport_height = 0;
-    uint64_t model_transform_generation = 0;
-    uint64_t chunk_residency_generation = 0;
-    uint64_t lod_generation = 0;
-    uint64_t material_generation = 0;
-    bool hi_z_valid = false;
-
-    bool operator==(const VisibilityFrameCacheKey&) const = default;
-};
 
 struct VulkanVisibilitySystem::VisibilityCacheEntry {
     VisibilityFrameCacheKey key;
@@ -64,7 +55,7 @@ struct VulkanVisibilitySystem::VisibilityCacheEntry {
 };
 
 struct VulkanVisibilitySystem::Candidate {
-    std::shared_ptr<GpuMesh> mesh;
+    std::weak_ptr<GpuMesh> mesh;
     size_t chunk = 0;
     float distance = std::numeric_limits<float>::max();
     uint64_t bytes = 0;
@@ -76,6 +67,10 @@ struct VulkanVisibilitySystem::Candidate {
     float priority = -std::numeric_limits<float>::max();
     std::string history_key;
     ChunkResidencyKey residency_key;
+    bool resident_snapshot = false;
+    GpuMeshChunk::ResidencyState residency_snapshot = GpuMeshChunk::ResidencyState::Unloaded;
+    float previous_priority = -std::numeric_limits<float>::max();
+    float previous_distance = std::numeric_limits<float>::max();
 };
 
 struct VulkanVisibilitySystem::DemandCacheEntry {
@@ -83,221 +78,11 @@ struct VulkanVisibilitySystem::DemandCacheEntry {
     std::vector<Candidate> candidates;
     std::unordered_map<std::string, size_t> mesh_offsets;
     std::unordered_set<std::string> active_history_keys;
+    std::unordered_set<std::string> active_game_objects;
+    std::vector<size_t> order;
+    ChunkPriorityGeometryCache geometry;
 };
 
-VisibilityFrameCacheKey make_visibility_cache_key(
-    const SceneRenderData& scene,
-    const VulkanVisibilityViewInput& input,
-    uint64_t lod_generation) {
-    VisibilityFrameCacheKey key;
-    key.scene_generation =
-        scene.generation != 0
-        ? scene.generation
-        : input.scene_generation;
-    key.viewport_width = input.camera.viewport_width;
-    key.viewport_height = input.camera.viewport_height;
-    key.hi_z_valid = input.depth_history_valid;
-    key.lod_generation = lod_generation;
-    key.camera_view_projection = 1469598103934665603ull;
-    hash_matrix(
-        key.camera_view_projection,
-        input.camera.view_projection);
-    key.model_transform_generation = 1469598103934665603ull;
-    key.chunk_residency_generation = 1469598103934665603ull;
-    key.material_generation = 1469598103934665603ull;
-    for (const SceneMeshRenderData& mesh :
-         scene.mesh_renderers) {
-        hash_combine(
-            key.model_transform_generation,
-            std::hash<std::string>{}(
-                mesh.game_object_id.value()));
-        hash_matrix(
-            key.model_transform_generation,
-            mesh.world_transform);
-        hash_combine(
-            key.material_generation,
-            mesh.active ? 1 : 0);
-        if (mesh.component) {
-            const Material& material = mesh.component->material();
-            hash_combine(
-                key.material_generation,
-                std::hash<float>{}(material.base_color.r));
-            hash_combine(
-                key.material_generation,
-                std::hash<float>{}(material.base_color.g));
-            hash_combine(
-                key.material_generation,
-                std::hash<float>{}(material.base_color.b));
-            hash_combine(
-                key.material_generation,
-                std::hash<float>{}(material.metallic));
-            hash_combine(
-                key.material_generation,
-                std::hash<float>{}(material.roughness));
-            hash_combine(
-                key.material_generation,
-                std::hash<std::string>{}(
-                    material.texture_slot));
-            hash_combine(
-                key.material_generation,
-                std::hash<std::string>{}(
-                    mesh.component->material_ref().handle.uuid));
-        }
-    }
-    for (const SceneModelRenderData& model : scene.models) {
-        hash_combine(
-            key.model_transform_generation,
-            std::hash<std::string>{}(
-                model.game_object_id.value()));
-        hash_combine(
-            key.model_transform_generation,
-            model.active ? 1 : 0);
-        const ModelInstance* instance = model.runtime_instance;
-        if (!instance) continue;
-        hash_combine(
-            key.model_transform_generation,
-            instance->active() ? 1 : 0);
-        hash_combine(
-            key.model_transform_generation,
-            instance->render_ready() ? 1 : 0);
-        hash_combine(
-            key.model_transform_generation,
-            static_cast<uint64_t>(
-                instance->initial_load_state()));
-        for (const RenderProxyNode& node : model.nodes) {
-            hash_combine(
-                key.model_transform_generation,
-                node.world_transform_generation);
-            hash_combine(
-                key.model_transform_generation,
-                node.bounds_generation);
-            uint32_t previous_binding = UINT32_MAX;
-            for (uint32_t range_index = node.mesh_range_begin;
-                 range_index < node.mesh_range_begin +
-                     node.mesh_range_count;
-                 ++range_index) {
-                const RenderProxyMeshRange& binding =
-                    model.mesh_ranges[range_index];
-                if (binding.mesh_binding_index == previous_binding)
-                    continue;
-                previous_binding = binding.mesh_binding_index;
-                if (!binding.gpu_mesh) continue;
-                hash_combine(
-                    key.chunk_residency_generation,
-                    std::hash<std::string>{}(
-                        binding.gpu_mesh->source_handle().uuid));
-                for (size_t chunk_index = 0;
-                     chunk_index <
-                         binding.gpu_mesh->chunks().size();
-                     ++chunk_index) {
-                    const auto& chunk =
-                        binding.gpu_mesh->chunks()[chunk_index];
-                    hash_combine(
-                        key.chunk_residency_generation,
-                        chunk_index);
-                    hash_combine(
-                        key.chunk_residency_generation,
-                        static_cast<uint64_t>(chunk.residency));
-                    hash_combine(
-                        key.chunk_residency_generation,
-                        chunk.vertex_range.generation);
-                    hash_combine(
-                        key.chunk_residency_generation,
-                        chunk.index_range.generation);
-                    hash_combine(
-                        key.chunk_residency_generation,
-                        chunk.meshlet_range.generation);
-                    hash_combine(
-                        key.chunk_residency_generation,
-                        chunk.meshlet_vertex_remap_range.generation);
-                    hash_combine(
-                        key.chunk_residency_generation,
-                        chunk.meshlet_primitive_range.generation);
-                    hash_combine(
-                        key.chunk_residency_generation,
-                        chunk.lods.size());
-                    const ModelInstanceMaterial& material =
-                        instance->material(chunk.material_ref);
-                    hash_combine(
-                        key.material_generation,
-                        std::hash<std::string>{}(
-                            chunk.material_ref.uuid));
-                    for (glm::length_t component = 0;
-                         component < material.base_color.length();
-                         ++component) {
-                        hash_combine(
-                            key.material_generation,
-                            std::hash<float>{}(
-                                material.base_color[component]));
-                    }
-                    hash_combine(
-                        key.material_generation,
-                        std::hash<float>{}(material.metallic));
-                    hash_combine(
-                        key.material_generation,
-                        std::hash<float>{}(material.roughness));
-                    hash_combine(
-                        key.material_generation,
-                        std::hash<float>{}(
-                            material.alpha_cutoff));
-                    hash_combine(
-                        key.material_generation,
-                        static_cast<uint64_t>(
-                            material.alpha_mode));
-                    hash_combine(
-                        key.material_generation,
-                        material.double_sided ? 1 : 0);
-                    hash_combine(
-                        key.material_generation,
-                        material.packed_metallic_roughness
-                            ? 1 : 0);
-                    const std::array<AssetHandle, 6> textures{
-                        material.base_color_texture_ref,
-                        material.normal_texture_ref,
-                        material.metallic_texture_ref,
-                        material.roughness_texture_ref,
-                        material.occlusion_texture_ref,
-                        material.emissive_texture_ref,
-                    };
-                    for (const AssetHandle& texture : textures)
-                        hash_combine(
-                            key.material_generation,
-                            std::hash<std::string>{}(
-                                texture.uuid));
-                    const std::array<ModelInstanceTextureUv, 6>
-                        texture_uvs{
-                            material.base_color_uv,
-                            material.normal_uv,
-                            material.metallic_uv,
-                            material.roughness_uv,
-                            material.occlusion_uv,
-                            material.emissive_uv,
-                        };
-                    for (const ModelInstanceTextureUv& uv :
-                         texture_uvs) {
-                        hash_combine(
-                            key.material_generation,
-                            uv.texcoord_set);
-                        for (glm::length_t column = 0;
-                             column < uv.transform.length();
-                             ++column) {
-                            for (glm::length_t row = 0;
-                                 row <
-                                     uv.transform[column].length();
-                                 ++row) {
-                                hash_combine(
-                                    key.material_generation,
-                                    std::hash<float>{}(
-                                        uv.transform[column][row]));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return key;
-}
 
 uint64_t visible_meshlet_candidates(
     const VisibleDrawList& draws) {
@@ -316,7 +101,7 @@ uint64_t visible_meshlet_candidates(
 uint64_t visibility_cache_key_hash(
     const VisibilityFrameCacheKey& key) {
     uint64_t result = 1469598103934665603ull;
-    hash_combine(result, key.scene_generation);
+    hash_combine(result, key.candidate_membership);
     hash_combine(result, key.camera_view_projection);
     hash_combine(result, key.viewport_width);
     hash_combine(result, key.viewport_height);
@@ -325,6 +110,33 @@ uint64_t visibility_cache_key_hash(
     hash_combine(result, key.lod_generation);
     hash_combine(result, key.material_generation);
     hash_combine(result, key.hi_z_valid ? 1 : 0);
+    return result;
+}
+
+uint64_t draw_layout_signature(
+    const VisibleDrawList& draws,
+    uint64_t material_generation,
+    uint64_t chunk_residency_generation) {
+    uint64_t result = 1469598103934665603ull;
+    hash_combine(result, material_generation);
+    // A re-upload can keep the same mesh pointer and visible chunk list,
+    // while replacing the GPU buffer ranges stored in a static batch.
+    hash_combine(result, chunk_residency_generation);
+    hash_combine(result, draws.chunk_models.size());
+    for (const VisibleChunkDraw& draw : draws.chunk_models) {
+        hash_combine(result, std::hash<std::string>{}(
+            draw.game_object_id.value()));
+        hash_combine(result, reinterpret_cast<uintptr_t>(draw.instance));
+        hash_combine(result, reinterpret_cast<uintptr_t>(draw.gpu_mesh.get()));
+        hash_combine(result, draw.node_index);
+        hash_combine(result, draw.chunk);
+        hash_combine(result, draw.lod);
+        // Mirrored transforms select a different culling pipeline.
+        const float determinant =
+            glm::determinant(glm::mat3(draw.transform));
+        hash_combine(result,
+            !std::isfinite(determinant) || determinant <= 0.0f);
+    }
     return result;
 }
 
@@ -373,6 +185,7 @@ void VulkanVisibilitySystem::reset() {
     demand_cache_.reset();
     visibility_cache_hits_ = 0;
     visibility_cache_misses_ = 0;
+    visibility_miss_reasons_.fill(0);
     chunk_demand_cache_hits_ = 0;
     chunk_demand_cache_misses_ = 0;
     visibility_build_ms_ = 0.0;
@@ -433,8 +246,28 @@ void VulkanVisibilitySystem::update(
     const ChunkPriorityView game_view =
         priority_view(game_frame);
 
-    chunk_demand_set_.begin_frame(input.warm_cache_meshes);
+    fd::Scope source_profile(fd::Stage::DemandSources);
     uint64_t demand_topology_key = 1469598103934665603ull;
+    ChunkPriorityGeometryKey geometry_key;
+    geometry_key.camera = geometry_key.viewport = geometry_key.transform = geometry_key.lod_metadata =
+        1469598103934665603ull;
+    const auto hash_view = [&](const ChunkPriorityView& view) {
+        hash_combine(geometry_key.camera, view.enabled);
+        hash_combine(geometry_key.viewport, view.enabled);
+        if (!view.enabled) return;
+        hash_matrix(geometry_key.camera, view.view_projection);
+        hash_combine(geometry_key.viewport, view.viewport_width);
+        hash_combine(geometry_key.viewport, view.viewport_height);
+        hash_combine(geometry_key.camera, std::hash<float>{}(view.base_margin_ratio));
+        hash_combine(geometry_key.camera, std::hash<float>{}(view.fast_motion_threshold));
+        hash_combine(geometry_key.camera, std::hash<float>{}(view.fast_motion_margin_seconds));
+        for (int axis = 0; axis < 3; ++axis) {
+            hash_combine(geometry_key.camera, std::hash<float>{}(view.camera_position[axis]));
+            hash_combine(geometry_key.camera, std::hash<float>{}(view.camera_velocity[axis]));
+        }
+    };
+    hash_view(scene_view);
+    hash_view(game_view);
     for (const VisibilityMeshDemand& demand :
          input.external_demands) {
         hash_combine(
@@ -464,6 +297,16 @@ void VulkanVisibilitySystem::update(
             demand_topology_key,
             model.active ? 1 : 0);
         if (!model.runtime_instance) continue;
+        hash_combine(demand_topology_key, model.runtime_instance->resource_binding_version());
+        for (const auto& node : model.nodes) {
+            hash_combine(geometry_key.transform, node.node_index);
+            hash_combine(geometry_key.transform, node.mesh_range_begin);
+            hash_combine(geometry_key.transform, node.mesh_range_count);
+            hash_combine(geometry_key.transform, node.world_transform_generation);
+            hash_combine(geometry_key.transform, node.bounds_generation);
+            if (!node.world_transform_generation || !node.bounds_generation)
+                hash_matrix(geometry_key.transform, node.transform);
+        }
         hash_combine(
             demand_topology_key,
             model.runtime_instance->active() ? 1 : 0);
@@ -474,46 +317,87 @@ void VulkanVisibilitySystem::update(
                     demand_topology_key,
                     reinterpret_cast<uintptr_t>(
                         binding.gpu_mesh.get()));
-                if (binding.gpu_mesh)
-                    hash_combine(
-                        demand_topology_key,
-                        binding.gpu_mesh->chunks().size());
+                if (binding.gpu_mesh) {
+                    hash_combine(demand_topology_key, binding.gpu_mesh->chunks().size());
+                    for (const auto& bounds : binding.chunk_world_bounds)
+                        for (int axis = 0; axis < 3; ++axis) {
+                            hash_combine(geometry_key.transform, std::hash<float>{}(bounds.min[axis]));
+                            hash_combine(geometry_key.transform, std::hash<float>{}(bounds.max[axis]));
+                        }
+                    for (const auto& chunk : binding.gpu_mesh->chunks()) {
+                        hash_combine(geometry_key.lod_metadata, chunk.lods.size());
+                        for (const auto& lod : chunk.lods) {
+                            hash_combine(geometry_key.lod_metadata, lod.level);
+                            hash_combine(geometry_key.lod_metadata, std::hash<float>{}(lod.geometric_error));
+                        }
+                    }
+                }
         }
     }
-    const bool demand_cache_hit =
-        demand_cache_ &&
-        demand_cache_->topology_key == demand_topology_key;
-    std::unordered_map<std::string, size_t> mesh_offsets;
-    std::unordered_set<std::string> active_history_keys;
-    std::vector<Candidate> candidates;
-    if (demand_cache_hit) {
-        mesh_offsets = demand_cache_->mesh_offsets;
-        active_history_keys =
-            demand_cache_->active_history_keys;
-        candidates = demand_cache_->candidates;
-        for (Candidate& candidate : candidates) {
-            candidate.distance =
-                std::numeric_limits<float>::max();
-            candidate.desired = false;
-            candidate.visible = false;
-            candidate.loading = false;
-            candidate.selected = false;
-            candidate.initial_coverage_required = false;
-            candidate.priority =
-                -std::numeric_limits<float>::max();
-        }
-        ++chunk_demand_cache_hits_;
-    } else {
+    const bool demand_cache_hit = demand_cache_ &&
+        demand_cache_->topology_key == demand_topology_key &&
+        std::none_of(demand_cache_->candidates.begin(), demand_cache_->candidates.end(),
+            [](const Candidate& candidate) { return candidate.mesh.expired(); });
+    fd::count(demand_cache_hit ? fd::Counter::DemandHit : fd::Counter::DemandMiss);
+    source_profile.finish();
+    fd::Scope candidates_profile(fd::Stage::DemandCandidates);
+    if (!demand_cache_hit) {
+        demand_cache_ = std::make_shared<DemandCacheEntry>();
+        demand_cache_->topology_key = demand_topology_key;
+        chunk_demand_set_.begin_frame(input.warm_cache_meshes);
         ++chunk_demand_cache_misses_;
+    } else {
+        chunk_demand_set_.reuse_frame(input.warm_cache_meshes);
+        fd::count(fd::Counter::DemandWorkingSetReuse);
+        ++chunk_demand_cache_hits_;
     }
+    auto& candidates = demand_cache_->candidates;
+    auto& mesh_offsets = demand_cache_->mesh_offsets;
+    auto& active_history_keys = demand_cache_->active_history_keys;
+    for (Candidate& candidate : candidates) {
+        candidate.previous_priority = candidate.priority;
+        candidate.previous_distance = candidate.distance;
+        candidate.distance = std::numeric_limits<float>::max();
+        candidate.desired = candidate.visible = candidate.loading = candidate.selected = false;
+        candidate.initial_coverage_required = false;
+        candidate.priority = -std::numeric_limits<float>::max();
+    }
+    geometry_key.membership = demand_topology_key;
+    const bool geometry_was_valid = demand_cache_->geometry.valid();
+    const auto old_geometry_key = demand_cache_->geometry.key();
+    const bool geometry_hit = demand_cache_->geometry.begin(geometry_key);
+    fd::count(geometry_hit ? fd::Counter::DemandGeometryHit : fd::Counter::DemandGeometryMiss);
+    if (!demand_cache_hit) fd::count(fd::Counter::DemandMembershipMiss);
+    if (geometry_was_valid) {
+        if (old_geometry_key.camera != geometry_key.camera) fd::count(fd::Counter::DemandCameraMiss);
+        if (old_geometry_key.viewport != geometry_key.viewport) fd::count(fd::Counter::DemandViewportMiss);
+        if (old_geometry_key.transform != geometry_key.transform) fd::count(fd::Counter::DemandTransformMiss);
+        if (old_geometry_key.lod_metadata != geometry_key.lod_metadata) fd::count(fd::Counter::DemandLodMetadataMiss);
+    }
+    PreparedChunkPriorityView prepared_scene, prepared_game;
+    if (!geometry_hit) {
+        prepared_scene = chunk_priority_calculator_.prepare_view(scene_view);
+        prepared_game = chunk_priority_calculator_.prepare_view(game_view);
+    }
+    size_t geometry_index = 0;
+    candidates_profile.finish();
     const auto add_mesh_candidates =
         [&](const std::shared_ptr<GpuMesh>& mesh,
             ChunkDemandSource source,
             bool active) -> std::optional<size_t> {
+            fd::count(fd::Counter::DemandSourceVisit);
             if (!mesh || !mesh->uses_chunk_resources())
                 return std::nullopt;
+            const std::string& uuid = mesh->source_handle().uuid;
+            std::string fallback_key;
+            const std::string& key_value = uuid.empty()
+                ? (fallback_key = demand_key(mesh).value()) : uuid;
+            if (demand_cache_hit) {
+                const auto found = mesh_offsets.find(key_value);
+                return active && found != mesh_offsets.end()
+                    ? std::optional<size_t>(found->second) : std::nullopt;
+            }
             const ChunkDemandMeshKey key = demand_key(mesh);
-            const std::string key_value = key.value();
             const bool inserted = chunk_demand_set_.add(
                 key, mesh->chunks().size(), source, active);
             if (!active) return std::nullopt;
@@ -523,11 +407,12 @@ void VulkanVisibilitySystem::update(
             if (!inserted) return std::nullopt;
             const size_t offset = candidates.size();
             mesh_offsets.emplace(key_value, offset);
+            const std::string history_prefix = key.value();
             for (size_t chunk = 0;
                  chunk < mesh->chunks().size();
                  ++chunk) {
                 const std::string history_key =
-                    key_value + ":chunk:" + std::to_string(chunk);
+                    history_prefix + ":chunk:" + std::to_string(chunk);
                 active_history_keys.insert(history_key);
                 candidates.push_back({
                     mesh,
@@ -585,7 +470,8 @@ void VulkanVisibilitySystem::update(
         }
     }
 
-    std::unordered_set<std::string> active_game_objects;
+    fd::Scope priority_profile(fd::Stage::DemandPriority);
+    auto& active_game_objects = demand_cache_->active_game_objects;
     for (const SceneModelRenderData& model_data :
          input.scene->models) {
         const ModelInstance* instance =
@@ -593,7 +479,7 @@ void VulkanVisibilitySystem::update(
         const bool active =
             model_data.active && instance && instance->active();
         if (!active) continue;
-        active_game_objects.insert(
+        if (!demand_cache_hit) active_game_objects.insert(
             model_data.game_object_id.value());
         for (const RenderProxyNode& node : model_data.nodes) {
             uint32_t previous_binding = UINT32_MAX;
@@ -640,28 +526,32 @@ void VulkanVisibilitySystem::update(
                     priority_candidate.load_requested_frame =
                         chunk_load_requested_frames_[
                             candidate.history_key];
-                    priority_candidate.lod_geometric_errors
-                        .push_back(0.0f);
-                    for (const auto& lod :
-                         binding.gpu_mesh->chunks()[chunk].lods) {
-                        if (priority_candidate
-                                .lod_geometric_errors.size() <=
-                            lod.level) {
+                    if (!geometry_hit) {
+                        priority_candidate.lod_geometric_errors
+                            .push_back(0.0f);
+                        for (const auto& lod :
+                             binding.gpu_mesh->chunks()[chunk].lods) {
+                            if (priority_candidate
+                                    .lod_geometric_errors.size() <=
+                                lod.level) {
+                                priority_candidate
+                                    .lod_geometric_errors.resize(
+                                        static_cast<size_t>(
+                                            lod.level) + 1U,
+                                        lod.geometric_error);
+                            }
                             priority_candidate
-                                .lod_geometric_errors.resize(
-                                    static_cast<size_t>(
-                                        lod.level) + 1U,
-                                    lod.geometric_error);
+                                .lod_geometric_errors[lod.level] =
+                                lod.geometric_error;
                         }
-                        priority_candidate
-                            .lod_geometric_errors[lod.level] =
-                            lod.geometric_error;
                     }
+                    const auto geometry = demand_cache_->geometry.resolve(geometry_index++, [&] {
+                        return chunk_priority_calculator_.calculate_geometry(
+                            priority_candidate, prepared_scene, prepared_game);
+                    });
+                    if (geometry_hit) fd::count(fd::Counter::PriorityGeometryReuse);
                     const ChunkPriorityResult priority =
-                        chunk_priority_calculator_.calculate(
-                            priority_candidate,
-                            scene_view,
-                            game_view);
+                        chunk_priority_calculator_.apply_history(priority_candidate, geometry);
                     if (!priority.demanded) continue;
                     chunk_last_visible_frames_[
                         candidate.history_key] = frame_;
@@ -674,16 +564,11 @@ void VulkanVisibilitySystem::update(
             }
         }
     }
-    if (!demand_cache_hit) {
-        demand_cache_ = std::make_shared<DemandCacheEntry>(
-            DemandCacheEntry{
-                demand_topology_key,
-                candidates,
-                mesh_offsets,
-                active_history_keys,
-            });
-    }
+    demand_cache_->geometry.finish(geometry_index);
 
+    priority_profile.finish();
+    fd::Scope history_profile(fd::Stage::DemandHistorySort);
+    if (!demand_cache_hit) {
     std::erase_if(
         chunk_last_visible_frames_,
         [&active_history_keys](const auto& entry) {
@@ -696,24 +581,48 @@ void VulkanVisibilitySystem::update(
         });
     lod_residency_controller_.retain_game_objects(
         active_game_objects);
-    std::sort(
-        candidates.begin(), candidates.end(),
-        [](const Candidate& left, const Candidate& right) {
-            if (left.priority != right.priority)
-                return left.priority > right.priority;
+    }
+    auto& order = demand_cache_->order;
+    const bool order_changed = order.size() != candidates.size() ||
+        std::any_of(candidates.begin(), candidates.end(), [](const Candidate& candidate) {
+            return candidate.previous_priority != candidate.priority ||
+                candidate.previous_distance != candidate.distance;
+        });
+    if (order_changed) {
+        order.resize(candidates.size());
+        std::iota(order.begin(), order.end(), size_t{0});
+        fd::count(fd::Counter::DemandSortItems, order.size());
+        std::sort(order.begin(), order.end(), [&](size_t l, size_t r) {
+            const Candidate& left = candidates[l];
+            const Candidate& right = candidates[r];
+            if (left.priority != right.priority) return left.priority > right.priority;
             return left.distance < right.distance;
         });
+    } else {
+        fd::count(fd::Counter::DemandOrderReuse);
+    }
 
+    history_profile.finish();
+    fd::Scope residency_profile(fd::Stage::DemandResidency);
     std::vector<ChunkBudgetDemand> budget_demands;
     budget_demands.reserve(candidates.size());
-    for (Candidate& candidate : candidates) {
-        const bool resident =
-            candidate.mesh->chunk_resident(candidate.chunk);
-        const auto residency =
-            candidate.mesh->chunks()[candidate.chunk].residency;
+    {
+    fd::ResidencyDetails details;
+    for (const size_t candidate_index : order) {
+        Candidate& candidate = candidates[candidate_index];
+        const auto mesh = candidate.mesh.lock();
+        if (!mesh) continue;
+        fd::count(fd::Counter::DemandResidencyChecks);
+        const bool resident = mesh->chunk_resident(candidate.chunk);
+        fd::Scope state_profile(fd::Stage::ResidencyState);
+        const auto residency = mesh->chunks()[candidate.chunk].residency;
+        candidate.resident_snapshot = resident;
+        candidate.residency_snapshot = residency;
         candidate.loading =
             residency ==
             GpuMeshChunk::ResidencyState::Uploading;
+        state_profile.finish();
+        fd::Scope history_lookup(fd::Stage::ResidencyHistory);
         budget_demands.push_back({
             candidate.residency_key,
             candidate.bytes,
@@ -734,6 +643,9 @@ void VulkanVisibilitySystem::update(
                 candidate.history_key] = frame_;
         }
     }
+    }
+    residency_profile.finish();
+    fd::Scope budget_profile(fd::Stage::DemandBudget);
     ChunkBudgetPolicy policy;
     policy.cooldown_frames =
         chunk_residency_manager_.cooldown_frames();
@@ -749,21 +661,31 @@ void VulkanVisibilitySystem::update(
                 ChunkBudgetAction::KeepResident);
     }
 
-    size_t new_chunks = 0;
-    for (Candidate& candidate : candidates) {
-        const bool resident =
-            candidate.mesh->chunk_resident(candidate.chunk);
-        const auto residency =
-            candidate.mesh->chunks()[candidate.chunk].residency;
+    budget_profile.finish();
+    fd::Scope restore_profile(fd::Stage::DemandRestore);
+    ChunkRestoreFrameBudget restore_budget;
+    const auto restore_started = std::chrono::steady_clock::now();
+    double restore_enqueue_milliseconds = 0.0;
+    for (const size_t candidate_index : order) {
+        Candidate& candidate = candidates[candidate_index];
+        const bool resident = candidate.resident_snapshot;
+        const auto residency = candidate.residency_snapshot;
+        if (!chunk_residency_update_required(resident, candidate.desired)) {
+            fd::count(fd::Counter::DemandResidentReuse);
+            continue;
+        }
+        const auto mesh = candidate.mesh.lock();
+        if (!mesh) continue;
         const bool needs_load =
             candidate.desired && !resident &&
             residency != GpuMeshChunk::ResidencyState::Uploading;
-        if (needs_load &&
-            new_chunks >= kMaximumNewChunksPerFrame)
+        if (needs_load && !restore_budget.try_admit(
+                candidate.bytes, restore_enqueue_milliseconds))
             continue;
-        if (needs_load) ++new_chunks;
         std::string error;
-        if (!candidate.mesh->set_chunk_resident(
+        const auto enqueue_started = std::chrono::steady_clock::now();
+        fd::count(fd::Counter::DemandRestoreCalls);
+        if (!mesh->set_chunk_resident(
                 candidate.chunk,
                 candidate.desired,
                 physical_device_,
@@ -772,13 +694,24 @@ void VulkanVisibilitySystem::update(
                 &error)) {
             NEXUS_ERROR(
                 "Chunk streaming failed: mesh='{}' chunk={}: {}",
-                candidate.mesh->name(),
+                mesh->name(),
                 candidate.chunk,
                 error);
         }
+        if (needs_load) {
+            restore_enqueue_milliseconds += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - enqueue_started).count();
+        }
     }
 
+    restore_profile.finish();
     statistics_.demand = chunk_demand_set_.statistics();
+    if (frame_ % 120 == 0 && !candidates.empty()) {
+        NEXUS_TRACE("Chunk restore budget: Candidates={} Admitted={} Bytes={} CpuMs={}",
+            candidates.size(), restore_budget.admitted_chunks, restore_budget.admitted_bytes,
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - restore_started).count());
+    }
     statistics_.residency = plan.statistics;
     statistics_.lods = lod_residency_controller_.statistics();
     statistics_.visibility_history_entries =
@@ -838,10 +771,12 @@ void VulkanVisibilitySystem::update(
     }
 }
 
-VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
+const VisibleDrawList& VulkanVisibilitySystem::build_visible_draw_list(
     const SceneRenderData& scene,
     const VulkanVisibilityViewInput& input) {
+    fd::Scope profile(fd::Stage::Visibility);
     const auto build_begin = std::chrono::steady_clock::now();
+    fd::Scope key_profile(fd::Stage::VisibilityKey);
     const VisibilityFrameCacheKey cache_key =
         make_visibility_cache_key(
             scene,
@@ -849,12 +784,14 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
             lod_residency_controller_.generation());
     const uint64_t cache_key_hash =
         visibility_cache_key_hash(cache_key);
+    key_profile.finish();
     std::shared_ptr<VisibilityCacheEntry>& cache =
         input.view == VisibilityViewKind::Scene
         ? scene_visibility_cache_
         : game_visibility_cache_;
-    if (cache && cache->key == cache_key) {
-        VisibleDrawList result = cache->draws;
+    if (scene.extraction_scope != 0 && cache && cache->key == cache_key) {
+        fd::count(fd::Counter::VisibilityHit);
+        VisibleDrawList& result = cache->draws;
         result.visibility_cache_hit = true;
         result.cache_key_hash = cache_key_hash;
         result.hi_z = controller(input.view).begin_frame({
@@ -884,20 +821,59 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
             frame_ != 0 && frame_ % 120 == 0) {
             NEXUS_TRACE(
                 "Visibility Frame Cache: VisibilityCacheHit={} "
-                "VisibilityCacheMiss={} BuildMs={:.3f}",
+                "VisibilityCacheMiss={} BuildMs={:.3f} "
+                "MissReason[Scene,Camera,Viewport,Transform,Residency,"
+                "LOD,Material,HiZ]=[{},{},{},{},{},{},{},{}]",
                 visibility_cache_hits_,
                 visibility_cache_misses_,
-                visibility_build_ms_);
+                visibility_build_ms_,
+                visibility_miss_reasons_[0],
+                visibility_miss_reasons_[1],
+                visibility_miss_reasons_[2],
+                visibility_miss_reasons_[3],
+                visibility_miss_reasons_[4],
+                visibility_miss_reasons_[5],
+                visibility_miss_reasons_[6],
+                visibility_miss_reasons_[7]);
             visibility_cache_hits_ = 0;
             visibility_cache_misses_ = 0;
             visibility_build_ms_ = 0.0;
+            visibility_miss_reasons_.fill(0);
         }
         return result;
     }
     ++visibility_cache_misses_;
+    if (cache) {
+        const VisibilityFrameCacheKey& previous = cache->key;
+        visibility_miss_reasons_[0] +=
+            previous.candidate_membership != cache_key.candidate_membership;
+        visibility_miss_reasons_[1] +=
+            previous.camera_view_projection !=
+            cache_key.camera_view_projection;
+        visibility_miss_reasons_[2] +=
+            previous.viewport_width != cache_key.viewport_width ||
+            previous.viewport_height != cache_key.viewport_height;
+        visibility_miss_reasons_[3] +=
+            previous.model_transform_generation !=
+            cache_key.model_transform_generation;
+        visibility_miss_reasons_[4] +=
+            previous.chunk_residency_generation !=
+            cache_key.chunk_residency_generation;
+        visibility_miss_reasons_[5] +=
+            previous.lod_generation != cache_key.lod_generation;
+        visibility_miss_reasons_[6] +=
+            previous.material_generation !=
+            cache_key.material_generation;
+        visibility_miss_reasons_[7] +=
+            previous.hi_z_valid != cache_key.hi_z_valid;
+    }
+    fd::count(fd::Counter::VisibilityMiss);
+    fd::Scope candidate_profile(fd::Stage::VisibilityCandidates);
     VisibleDrawList result;
     result.content_signature = 1469598103934665603ull;
     result.cache_key_hash = cache_key_hash;
+    result.model_transform_generation =
+        cache_key.model_transform_generation;
     const Frustum frustum =
         Frustum::from_view_projection(input.camera.view_projection);
     for (const SceneMeshRenderData& mesh :
@@ -971,8 +947,8 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
                 for (size_t chunk_index = 0;
                      chunk_index < chunks.size();
                      ++chunk_index) {
-                    if (!binding.gpu_mesh->chunk_resident(
-                            chunk_index))
+                    const auto lod_state = binding.gpu_mesh->chunk_lod_state(chunk_index);
+                    if (!lod_state.resident)
                         continue;
                     const auto& chunk = chunks[chunk_index];
                     const Aabb world_bounds =
@@ -1025,11 +1001,10 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
                             lod_input.geometric_errors[lod] =
                                 chunk.lods[lod].geometric_error;
                             lod_input.resident[lod] =
-                                binding.gpu_mesh->lod_resident(
-                                    chunk_index, lod);
+                                lod_state.lod_resident(lod);
                             lod_input.failed[lod] =
-                                binding.gpu_mesh->lod_failed(
-                                    chunk_index, lod);
+                                lod_state.lod_failed(lod);
+                            fd::count(fd::Counter::VisibilityLodStateReuse);
                         }
                         const LodSelectionResult selection =
                             lod_residency_controller_.select(
@@ -1102,6 +1077,9 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
         lod_residency_controller_.generation();
     result.cache_key_hash =
         visibility_cache_key_hash(committed_cache_key);
+    result.draw_layout_signature = draw_layout_signature(
+        result, committed_cache_key.material_generation,
+        committed_cache_key.chunk_residency_generation);
     cache = std::make_shared<VisibilityCacheEntry>(
         VisibilityCacheEntry{committed_cache_key, result});
     const double build_ms =
@@ -1116,15 +1094,26 @@ VisibleDrawList VulkanVisibilitySystem::build_visible_draw_list(
         frame_ != 0 && frame_ % 120 == 0) {
         NEXUS_TRACE(
             "Visibility Frame Cache: VisibilityCacheHit={} "
-            "VisibilityCacheMiss={} BuildMs={:.3f}",
+            "VisibilityCacheMiss={} BuildMs={:.3f} "
+            "MissReason[Scene,Camera,Viewport,Transform,Residency,"
+            "LOD,Material,HiZ]=[{},{},{},{},{},{},{},{}]",
             visibility_cache_hits_,
             visibility_cache_misses_,
-            visibility_build_ms_);
+            visibility_build_ms_,
+            visibility_miss_reasons_[0],
+            visibility_miss_reasons_[1],
+            visibility_miss_reasons_[2],
+            visibility_miss_reasons_[3],
+            visibility_miss_reasons_[4],
+            visibility_miss_reasons_[5],
+            visibility_miss_reasons_[6],
+            visibility_miss_reasons_[7]);
         visibility_cache_hits_ = 0;
         visibility_cache_misses_ = 0;
         visibility_build_ms_ = 0.0;
+        visibility_miss_reasons_.fill(0);
     }
-    return result;
+    return cache->draws;
 }
 
 HiZOcclusionController& VulkanVisibilitySystem::controller(

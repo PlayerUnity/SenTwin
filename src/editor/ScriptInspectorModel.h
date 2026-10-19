@@ -43,6 +43,9 @@ public:
         std::string_view type_id) const noexcept;
     std::vector<const ScriptInspectorType*> available_types(
         const nexus::assets::AssetRegistry& registry) const;
+    // A file can declare several behaviours. Never guess which one to attach.
+    const ScriptInspectorType* unique_source_type(std::string_view asset_uuid,
+        const nexus::assets::AssetRegistry& registry, bool* ambiguous = nullptr) const;
 
 private:
     std::vector<ScriptInspectorType> types_;

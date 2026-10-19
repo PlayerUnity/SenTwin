@@ -444,6 +444,15 @@ public:
         if (!convert_meshes()) {
             return false;
         }
+        if (skipped_nontriangle_faces_ > 0) {
+            result_.add_message(
+                ImportSeverity::Warning,
+                "Assimp.SkippedNonTrianglePrimitives",
+                "Skipped " + std::to_string(skipped_nontriangle_faces_) +
+                    " line/point face(s) and " +
+                    std::to_string(skipped_nontriangle_meshes_) +
+                    " non-renderable mesh(es); triangle geometry was preserved");
+        }
         result_.model = std::make_shared<ModelAsset>();
         result_.model->handle.uuid = deterministic_uuid(source_path_, "model", "root");
         result_.model->name =
@@ -532,6 +541,8 @@ private:
             }
 
             int integer = 0;
+            material->use_vertex_colors =
+                settings_.import_vertex_colors && settings_.use_vertex_colors;
             if (source.Get(AI_MATKEY_TWOSIDED, integer) == AI_SUCCESS) {
                 material->double_sided = integer != 0;
             }
@@ -1117,8 +1128,34 @@ private:
     bool convert_meshes() {
         result_.meshes.reserve(scene_.mNumMeshes);
         mesh_handles_.resize(scene_.mNumMeshes);
+        mesh_result_indices_.assign(scene_.mNumMeshes, kInvalidModelNodeIndex);
         for (unsigned int mesh_index = 0; mesh_index < scene_.mNumMeshes; ++mesh_index) {
             const aiMesh& source = *scene_.mMeshes[mesh_index];
+            unsigned int triangle_faces = 0;
+            unsigned int nontriangle_faces = 0;
+            for (unsigned int face_index = 0; face_index < source.mNumFaces; ++face_index) {
+                const unsigned int index_count = source.mFaces[face_index].mNumIndices;
+                if (index_count == 3) {
+                    ++triangle_faces;
+                } else if (index_count <= 2) {
+                    ++nontriangle_faces;
+                } else {
+                    result_.add_message(
+                        ImportSeverity::Error,
+                        "Assimp.NonTriangleFace",
+                        "Mesh " + std::to_string(mesh_index) + ", face " +
+                            std::to_string(face_index) + " has " +
+                            std::to_string(index_count) +
+                            " indices after triangulation",
+                        asset_name(source.mName, std::to_string(mesh_index)));
+                    return false;
+                }
+            }
+            skipped_nontriangle_faces_ += nontriangle_faces;
+            if (triangle_faces == 0) {
+                ++skipped_nontriangle_meshes_;
+                continue;
+            }
             if (!source.HasPositions()) {
                 result_.add_message(
                     ImportSeverity::Error,
@@ -1130,6 +1167,7 @@ private:
             auto mesh = std::make_shared<MeshAsset>();
             mesh->handle.uuid = deterministic_uuid(source_path_, "mesh", std::to_string(mesh_index));
             mesh_handles_[mesh_index] = mesh->handle;
+            mesh_result_indices_[mesh_index] = static_cast<uint32_t>(result_.meshes.size());
             mesh->name = asset_name(source.mName, "Mesh " + std::to_string(mesh_index));
 
             auto& vertices = mesh->geometry.vertices;
@@ -1247,17 +1285,12 @@ private:
                     mesh->name);
             }
 
-            mesh->geometry.indices.reserve(static_cast<size_t>(source.mNumFaces) * 3);
+            mesh->geometry.indices.reserve(static_cast<size_t>(triangle_faces) * 3);
             uint32_t repaired_winding_faces = 0;
             for (unsigned int face_index = 0; face_index < source.mNumFaces; ++face_index) {
                 const aiFace& face = source.mFaces[face_index];
                 if (face.mNumIndices != 3) {
-                    result_.add_message(
-                        ImportSeverity::Error,
-                        "Assimp.NonTriangleFace",
-                        "Post-processed mesh still contains a non-triangle face",
-                        mesh->name);
-                    return false;
+                    continue;
                 }
                 uint32_t i0 = face.mIndices[0];
                 uint32_t i1 = face.mIndices[1];
@@ -1342,7 +1375,14 @@ private:
             }
             result_.meshes.push_back(std::move(mesh));
         }
-        return !result_.meshes.empty();
+        if (result_.meshes.empty()) {
+            result_.add_message(
+                ImportSeverity::Error,
+                "Assimp.NoTriangleGeometry",
+                "Model contains no triangle geometry to render");
+            return false;
+        }
+        return true;
     }
 
     void import_bone_weights(const aiMesh& source, MeshAsset& mesh) {
@@ -1394,9 +1434,11 @@ private:
         node.mesh_refs.reserve(source.mNumMeshes);
         for (unsigned int local_mesh = 0; local_mesh < source.mNumMeshes; ++local_mesh) {
             const unsigned int mesh_index = source.mMeshes[local_mesh];
-            if (mesh_index >= mesh_handles_.size()) continue;
+            if (mesh_index >= mesh_result_indices_.size() ||
+                mesh_result_indices_[mesh_index] == kInvalidModelNodeIndex) continue;
             node.mesh_refs.push_back(mesh_handles_[mesh_index]);
-            node.local_bounds.expand(result_.meshes[mesh_index]->bounds);
+            node.local_bounds.expand(
+                result_.meshes[mesh_result_indices_[mesh_index]]->bounds);
         }
         result_.model->nodes[index].children.reserve(source.mNumChildren);
         for (unsigned int child = 0; child < source.mNumChildren; ++child) {
@@ -1414,6 +1456,9 @@ private:
     bool has_bones_ = false;
     nlohmann::json gltf_materials_ = nlohmann::json::array();
     std::vector<AssetHandle> mesh_handles_;
+    std::vector<uint32_t> mesh_result_indices_;
+    size_t skipped_nontriangle_faces_ = 0;
+    size_t skipped_nontriangle_meshes_ = 0;
     std::vector<AssetHandle> material_handles_;
     std::unordered_set<std::string> uv_warnings_;
     std::unordered_map<std::string, AssetHandle> texture_cache_;

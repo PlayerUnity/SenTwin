@@ -13,6 +13,7 @@ struct WindowDesc {
     bool start_maximized = false;
     bool require_vulkan = true;
     bool use_opengl = false;
+    bool initially_visible = true;
 };
 
 class IWindow {

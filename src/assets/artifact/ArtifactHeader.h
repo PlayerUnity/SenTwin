@@ -22,6 +22,9 @@ inline constexpr uint32_t kLegacyMeshArtifactFormatVersion = 6;
 inline constexpr uint32_t kMeshArtifactFormatVersion = 8;
 inline constexpr uint32_t kGpuMeshArtifactLayoutVersion = 4;
 inline constexpr uint32_t kTextureArtifactFormatVersion = 3;
+// A container Model stores the complete Node/Mesh/Chunk index as metadata.
+// Industrial scenes can exceed the 16 MiB cap used by ordinary Artifacts.
+inline constexpr uint64_t kMaxModelContainerMetadataBytes = 256ull * 1024ull * 1024ull;
 
 struct ArtifactHeader {
     uint16_t header_version = 0;

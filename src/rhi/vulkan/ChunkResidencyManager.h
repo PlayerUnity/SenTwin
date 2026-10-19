@@ -114,9 +114,47 @@ struct ChunkBudgetPlan {
     std::vector<ChunkBudgetDecision> decisions;
     ChunkBudgetStatistics statistics;
 
+    // Store indices, not pointers: returned plans remain valid after move/copy.
+    struct KeyHash {
+        size_t operator()(const ChunkResidencyKey& key) const {
+            const auto first = std::hash<std::string>{}(key.mesh_uuid);
+            const auto second = std::hash<uint32_t>{}(key.chunk_index);
+            return first ^ (second + 0x9e3779b9u + (first << 6) + (first >> 2));
+        }
+    };
+    std::unordered_map<ChunkResidencyKey, size_t, KeyHash> decision_indices;
+
     const ChunkBudgetDecision* find(
         const ChunkResidencyKey& key) const;
 };
+
+// CPU allocation/enqueue budget. Actual transfer bytes are still bounded by
+// GpuUploadQueue; a single oversized chunk is admitted to guarantee progress.
+struct ChunkRestoreFrameBudget {
+    size_t maximum_chunks = 256;
+    uint64_t maximum_bytes = 32ull * 1024ull * 1024ull;
+    double maximum_milliseconds = 2.0;
+    size_t admitted_chunks = 0;
+    uint64_t admitted_bytes = 0;
+
+    bool try_admit(uint64_t bytes, double elapsed_milliseconds) {
+        if (admitted_chunks >= maximum_chunks) return false;
+        if (admitted_chunks != 0 &&
+            (elapsed_milliseconds >= maximum_milliseconds ||
+             admitted_bytes >= maximum_bytes ||
+             bytes > maximum_bytes - admitted_bytes)) return false;
+        ++admitted_chunks;
+        admitted_bytes += bytes;
+        return true;
+    }
+};
+
+// A resident=true snapshot was already validated (including Range Generation)
+// in this update. No GPU state can change while the CPU budget plan is built.
+// Never suppress an unload, pending upload, failure retry or restoration.
+inline bool chunk_residency_update_required(bool validated_resident, bool desired) {
+    return !(validated_resident && desired);
+}
 
 struct ChunkResidencyStatistics {
     uint64_t unloaded = 0;

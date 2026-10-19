@@ -1,14 +1,19 @@
+#include "HubIconImages.h"
 #include "HubPlatform.h"
 
 #include "../core/Utf8Path.h"
 #include "../platform/window/GlfwWindow.h"
 #include "HubTheme.h"
+#include "HubFonts.h"
+#include "HubBrandImage.h"
 #include "HubLocalization.h"
 #include "HubWidgets.h"
 #include "HubProjectCard.h"
 #include "HubCreateProjectForm.h"
 #include "HubInstallsPage.h"
 #include "HubSettingsPage.h"
+#include "HubWindowChrome.h"
+#include "HubStartupWindow.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -79,7 +84,7 @@ void draw_project_card_list(const HubUiFrame& frame, HubUiActions& actions) {
         ImGui::PushID(project.project_uuid.c_str());
         const std::string path = core::path_to_utf8(project.project_file);
         const char* status = hub_text(HubTextId::PendingValidation);
-        auto severity = widgets::BadgeKind::Neutral;
+        auto severity = widgets::BadgeKind::Warning;
         if (!project.path_available) { status = hub_text(HubTextId::PathUnavailable); severity = widgets::BadgeKind::Warning; }
         else if (project.validation_state == HubProjectValidationState::Validating) status = hub_text(HubTextId::Validating);
         else if (project.validation_state == HubProjectValidationState::Valid) { status = hub_text(HubTextId::Ready); severity = widgets::BadgeKind::Success; }
@@ -367,7 +372,7 @@ void draw_hub_installs_legacy(const HubUiFrame& frame) {
 }
 
 void draw_hub_installs(const HubUiFrame& frame, HubUiActions& actions) {
-    ImGui::BeginChild("##RegistryInstallsPage", {0, 0}, false,
+    ImGui::BeginChild("##RegistryInstallsPage", {std::max(1.0f, ImGui::GetContentRegionAvail().x - HubTheme::px(20)), 0}, false,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     draw_installs_content(frame, actions, g_hub_language);
     if (frame.editor_version_conflict.visible) {
@@ -396,38 +401,10 @@ void draw_hub_installs(const HubUiFrame& frame, HubUiActions& actions) {
 }
 
 void draw_hub_settings(const HubUiFrame& frame, HubUiActions& actions) {
-    ImGui::BeginChild("##SettingsPage", {0, 0}, false);
+    ImGui::BeginChild("##SettingsPage", {std::max(1.0f, ImGui::GetContentRegionAvail().x - HubTheme::px(20)), 0}, false);
     draw_settings_content(frame, actions, g_hub_language);
     ImGui::EndChild();
 }
-
-#ifdef _WIN32
-void enable_light_window_chrome(GLFWwindow* window) {
-    if (window == nullptr) return;
-    const HWND handle = glfwGetWin32Window(window);
-    if (handle == nullptr) return;
-
-    using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(
-        HWND, DWORD, LPCVOID, DWORD);
-    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    if (dwm == nullptr) return;
-    const auto set_attribute = reinterpret_cast<DwmSetWindowAttributeFn>(
-        GetProcAddress(dwm, "DwmSetWindowAttribute"));
-    if (set_attribute != nullptr) {
-        const BOOL enabled = FALSE;
-        // 20 is DWMWA_USE_IMMERSIVE_DARK_MODE on current Windows 10/11;
-        // older Windows 10 builds expose the same behavior as attribute 19.
-        constexpr DWORD dark_mode = 20;
-        constexpr DWORD legacy_dark_mode = 19;
-        if (FAILED(set_attribute(
-                handle, dark_mode, &enabled, sizeof(enabled)))) {
-            set_attribute(
-                handle, legacy_dark_mode, &enabled, sizeof(enabled));
-        }
-    }
-    FreeLibrary(dwm);
-}
-#endif
 
 } // namespace
 
@@ -462,6 +439,11 @@ public:
         }
     };
 
+    unsigned int brand_texture = 0;
+    HubStartupWindow startup_window;
+    ImFont* brand_font = nullptr;
+    unsigned int ui_icon_textures[static_cast<unsigned>(HubIcon::Count)]{};
+
     GlfwWindow window;
     CachedFrame cached_frame;
     bool has_cached_frame = false;
@@ -479,6 +461,9 @@ bool GlfwHubPlatform::create_window(
         description.require_vulkan = false;
         description.use_opengl = true;
         impl_->window.create(description);
+        GLFWimage brand_icon{hub_brand_width, hub_brand_height,
+            const_cast<unsigned char*>(hub_brand_pixels)};
+        glfwSetWindowIcon(impl_->window.native_handle(), 1, &brand_icon);
         float x_scale = 1, y_scale = 1;
         glfwGetWindowContentScale(impl_->window.native_handle(), &x_scale, &y_scale);
         const auto minimum = HubShellLayout::calculate(0, 0, std::max(x_scale, y_scale)).minimum_window;
@@ -491,7 +476,8 @@ bool GlfwHubPlatform::create_window(
         impl_->window.set_refresh_callback(
             GlfwHubPlatform::window_refresh_callback);
 #ifdef _WIN32
-        enable_light_window_chrome(impl_->window.native_handle());
+        extend_hub_window_content(glfwGetWin32Window(impl_->window.native_handle()), std::max(x_scale, y_scale));
+        apply_hub_window_chrome(glfwGetWin32Window(impl_->window.native_handle()), HubTheme::dark());
 #endif
         glfwMakeContextCurrent(impl_->window.native_handle());
         glfwSwapInterval(1);
@@ -521,29 +507,33 @@ bool GlfwHubPlatform::initialize_ui(
         impl_->window.native_handle(), &x_scale, &y_scale);
     dpi_scale_ = std::max(x_scale, y_scale);
     HubTheme::apply(dpi_scale_, initialization.dark_theme);
+#ifdef _WIN32
+    apply_hub_window_chrome(glfwGetWin32Window(impl_->window.native_handle()), initialization.dark_theme);
+#endif
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    const std::string font_path = core::path_to_utf8(initialization.font_file);
-    if (!font_path.empty() &&
-        std::filesystem::is_regular_file(initialization.font_file)) {
-        io.Fonts->AddFontFromFileTTF(
-            font_path.c_str(), HubTheme::px(15.5f));
+    const auto brand_font_path = initialization.font_file.parent_path() / "SourceHanSansSC-Bold.otf";
+    if (!std::filesystem::is_regular_file(initialization.font_file) ||
+        !std::filesystem::is_regular_file(brand_font_path)) {
+        if (error) *error = "Hub Source Han Sans fonts are missing: " + core::path_to_utf8(initialization.font_file.parent_path());
+        ImGui::DestroyContext();
+        return false;
     }
-    std::filesystem::path chinese_font =
-        initialization.font_file.parent_path() / "NotoSansSC-Regular.otf";
-#ifdef _WIN32
-    if (!std::filesystem::is_regular_file(chinese_font))
-        chinese_font = L"C:\\Windows\\Fonts\\msyh.ttc";
-#endif
-    if (std::filesystem::is_regular_file(chinese_font)) {
-        ImFontConfig merge{};
-        merge.MergeMode = true;
-        merge.OversampleH = 2;
-        merge.OversampleV = 2;
-        const std::string chinese_path = core::path_to_utf8(chinese_font);
-        io.Fonts->AddFontFromFileTTF(
-            chinese_path.c_str(), HubTheme::px(15.5f), &merge,
-            io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+    static ImVector<ImWchar> hub_glyph_ranges;
+    ImFontGlyphRangesBuilder glyph_builder;
+    glyph_builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+    glyph_builder.AddText("SenTwin森境三维数字孪生平台");
+    glyph_builder.BuildRanges(&hub_glyph_ranges);
+    const auto font_path = core::path_to_utf8(initialization.font_file);
+    io.FontDefault = load_hub_interface_font(*io.Fonts, font_path.c_str(),
+        HubTheme::px(HubTheme::metrics().interface_base_font_size), hub_glyph_ranges.Data);
+    const auto brand_font_utf8 = core::path_to_utf8(brand_font_path);
+    impl_->brand_font = io.Fonts->AddFontFromFileTTF(brand_font_utf8.c_str(), HubTheme::px(15.5f), nullptr, hub_glyph_ranges.Data);
+    if (!io.FontDefault || !impl_->brand_font) {
+        if (error) *error = "Cannot load Hub Source Han Sans Medium/Bold fonts";
+        impl_->brand_font = nullptr;
+        ImGui::DestroyContext();
+        return false;
     }
     if (!ImGui_ImplGlfw_InitForOpenGL(impl_->window.native_handle(), true)) {
         ImGui::DestroyContext();
@@ -556,6 +546,24 @@ bool GlfwHubPlatform::initialize_ui(
         if (error) *error = "Cannot initialize ImGui OpenGL backend";
         return false;
     }
+    const auto upload_icon = [](unsigned int& texture, int width, int height, const unsigned char* pixels) {
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    };
+    for (unsigned i = 0; i < static_cast<unsigned>(HubIcon::Count); ++i) {
+        const auto& pixels = hub_icon_pixels[i];
+        upload_icon(impl_->ui_icon_textures[i], pixels.width, pixels.height, pixels.pixels);
+        hub_icon_textures[i] = {static_cast<ImTextureID>(impl_->ui_icon_textures[i]), float(pixels.width) / pixels.height,
+            {float(pixels.width), float(pixels.height)}};
+    }
+    impl_->startup_window.configure(initialization.font_file);
+    // Keep the established sidebar brand; the newly supplied PNG belongs to
+    // the independent startup splash only.
+    upload_icon(impl_->brand_texture, hub_brand_width, hub_brand_height, hub_brand_pixels);
+    glBindTexture(GL_TEXTURE_2D, 0);
     ui_initialized_ = true;
     return true;
 }
@@ -581,6 +589,9 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
     if (scale != dpi_scale_ || HubTheme::dark() != frame.dark_theme) {
         dpi_scale_ = scale;
         HubTheme::apply(dpi_scale_, frame.dark_theme);
+#ifdef _WIN32
+        apply_hub_window_chrome(glfwGetWin32Window(impl_->window.native_handle()), frame.dark_theme);
+#endif
     }
     // Apply palette before NewFrame so backgrounds/popups never use the old theme.
     ImGui_ImplOpenGL3_NewFrame();
@@ -606,6 +617,57 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
         ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::PopStyleVar();
 
+    const bool zh = g_hub_language == HubLanguage::ZhCN;
+    const bool native_startup = impl_->startup_window.update(frame.editor_starting, frame.editor_startup_failed,
+        frame.editor_startup_project, frame.editor_startup_stage, frame.editor_startup_detail, zh, frame.dark_theme);
+    if (impl_->startup_window.take_dismiss()) actions.dismiss_editor_startup = true;
+    if (!native_startup) {
+    const char* startup_popup = zh ? "启动编辑器###EditorStartup" : "Starting Editor###EditorStartup";
+    if ((frame.editor_starting || frame.editor_startup_failed) && !ImGui::IsPopupOpen(startup_popup))
+        ImGui::OpenPopup(startup_popup);
+    ImGui::SetNextWindowPos({viewport->WorkPos.x + viewport->WorkSize.x * .5f,
+        viewport->WorkPos.y + viewport->WorkSize.y * .5f}, ImGuiCond_Appearing, {.5f,.5f});
+    ImGui::SetNextWindowSize({std::min(HubTheme::px(HubTheme::metrics().startup_dialog_width),
+        viewport->WorkSize.x - HubTheme::px(32)), 0}, ImGuiCond_Appearing);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, HubTheme::px(HubTheme::metrics().dialog_padding));
+    if (ImGui::BeginPopupModal(startup_popup, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        widgets::Text(frame.editor_startup_project.c_str(), HubTextRole::DialogTitle);
+        const char* stage = frame.editor_startup_stage.c_str();
+        if (zh) {
+            static const std::pair<const char*, const char*> stages[] = {
+                {"Starting Editor", "正在启动编辑器"}, {"Validating installation and project", "正在校验安装与项目"},
+                {"Creating editor window", "正在创建编辑器窗口"}, {"Initializing Vulkan device", "正在初始化 Vulkan"},
+                {"Indexing project assets", "正在建立项目资源索引"}, {"Loading artifact registry", "正在加载 Artifact 索引"},
+                {"Initializing C# services", "正在初始化 C# 服务"}, {"Loading startup scene", "正在加载启动场景"},
+                {"Creating render resources and pipelines", "正在创建渲染资源与管线"},
+                {"Initializing fonts and editor interface", "正在初始化字体与界面"},
+                {"Preparing first frame", "正在准备首帧"}, {"Startup failed", "启动失败"}, {"Ready", "已就绪"}};
+            for (const auto& entry : stages) if (frame.editor_startup_stage == entry.first) { stage = entry.second; break; }
+        }
+        widgets::Text(stage, HubTextRole::Body, true);
+        if (frame.editor_starting) {
+            ImGui::Spacing();
+            widgets::StartupSpinner();
+            ImGui::Spacing();
+            widgets::Text(zh ? "准备好首帧后将自动显示编辑器。大型资源随后继续后台加载。" :
+                "The Editor appears when its first frame is ready. Large assets continue loading in the background.", HubTextRole::Caption, true);
+        }
+        if (frame.editor_startup_failed) {
+            widgets::Text(zh ? "编辑器启动失败或超时" : "Editor startup failed or timed out", HubTextRole::Body, true);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextUnformatted(frame.editor_startup_detail.c_str());
+            ImGui::PopTextWrapPos();
+            if (widgets::DialogButton(zh ? "关闭提示" : "Dismiss", HubButtonKind::Secondary)) {
+                actions.dismiss_editor_startup = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        if (!frame.editor_starting && !frame.editor_startup_failed) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+
+    }
     const char* creation_popup = g_hub_language == HubLanguage::ZhCN
         ? "创建项目###CreateProject" : "Create Project###CreateProject";
     if (frame.create_project.visible) {
@@ -626,7 +688,7 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
             ImGuiCond_Appearing, {0.5f, 0.5f});
     }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, HubTheme::px(HubTheme::metrics().dialog_padding));
-    if (ImGui::BeginPopupModal(creation_popup, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
+    if (ImGui::BeginPopupModal(creation_popup, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
         draw_create_project_form(frame, actions, project_name_buffer_, sizeof(project_name_buffer_), g_hub_language);
         if (actions.close_create_project_requested || !frame.create_project.visible) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -785,41 +847,100 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
 
     const auto& metrics = HubTheme::metrics();
     const auto& palette = HubTheme::palette();
-    const auto shell = HubShellLayout::calculate(viewport->WorkSize.x, viewport->WorkSize.y, dpi_scale_);
+    float title_height = 0;
+#ifdef _WIN32
+    extend_hub_window_content(glfwGetWin32Window(impl_->window.native_handle()), dpi_scale_);
+    title_height = HubTheme::px(36);
+    const float button_width = HubTheme::px(46);
+    auto* title_draw = ImGui::GetWindowDrawList();
+    const auto title_origin = viewport->WorkPos;
+    title_draw->AddRectFilled(title_origin, {title_origin.x + viewport->WorkSize.x, title_origin.y + title_height}, ImGui::ColorConvertFloat4ToU32(palette.sidebar));
+    double mouse_x = 0, mouse_y = 0;
+    glfwGetCursorPos(impl_->window.native_handle(), &mouse_x, &mouse_y);
+    const bool maximized = glfwGetWindowAttrib(impl_->window.native_handle(), GLFW_MAXIMIZED) != 0;
+    for (int control = 1; control < 4; ++control) {
+        const float width = button_width;
+        const float x = viewport->WorkSize.x - (4 - control) * button_width;
+        const ImVec2 low{title_origin.x + x, title_origin.y}, high{low.x + width, low.y + title_height};
+        const bool hovered = mouse_x >= x && mouse_x < x + width && mouse_y >= 0 && mouse_y < title_height;
+        if (hovered) title_draw->AddRectFilled(low, high, ImGui::ColorConvertFloat4ToU32(control == 3 ? ImVec4{0.80f,0.12f,0.18f,1} : palette.surface_hover));
+        ImGui::SetCursorPos({x, 0}); ImGui::PushID(control);
+        const bool clicked = ImGui::InvisibleButton("##CaptionControl", {width, title_height});
+        ImGui::PopID();
+        const auto ink = ImGui::ColorConvertFloat4ToU32(control == 3 && hovered ? ImVec4{1,1,1,1} : palette.text);
+        const ImVec2 center{low.x + width * 0.5f, low.y + title_height * 0.5f};
+        const float u = HubTheme::scale();
+        if (control == 1) {
+            title_draw->AddLine({center.x-5*u,center.y}, {center.x+5*u,center.y}, ink, u);
+            if (clicked) glfwIconifyWindow(impl_->window.native_handle());
+        } else if (control == 2) {
+            if (maximized) {
+                title_draw->AddRect({center.x-3*u,center.y-5*u},{center.x+5*u,center.y+3*u},ink,0,0,u);
+                title_draw->AddRectFilled({center.x-5*u,center.y-3*u},{center.x+3*u,center.y+5*u},ImGui::ColorConvertFloat4ToU32(hovered ? palette.surface_hover : palette.sidebar));
+                title_draw->AddRect({center.x-5*u,center.y-3*u},{center.x+3*u,center.y+5*u},ink,0,0,u);
+            } else title_draw->AddRect({center.x-5*u,center.y-5*u},{center.x+5*u,center.y+5*u},ink,0,0,u);
+            if (clicked) { if (maximized) glfwRestoreWindow(impl_->window.native_handle()); else glfwMaximizeWindow(impl_->window.native_handle()); }
+        } else {
+            title_draw->AddLine({center.x-5*u,center.y-5*u},{center.x+5*u,center.y+5*u},ink,u);
+            title_draw->AddLine({center.x+5*u,center.y-5*u},{center.x-5*u,center.y+5*u},ink,u);
+            if (clicked) glfwSetWindowShouldClose(impl_->window.native_handle(), GLFW_TRUE);
+        }
+    }
+#endif
+    const auto shell = HubShellLayout::calculate(viewport->WorkSize.x, viewport->WorkSize.y - title_height, dpi_scale_);
+    ImGui::SetCursorPos({0, title_height});
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0, 0});
     ImGui::PushStyleColor(ImGuiCol_ChildBg, palette.sidebar);
-    ImGui::BeginChild("##HubSidebar", {shell.sidebar_width, shell.height},
-        ImGuiChildFlags_None);
+    ImGui::BeginChild("##HubSidebar", {shell.sidebar_width, shell.height}, ImGuiChildFlags_None);
     const ImVec2 sidebar_origin = ImGui::GetWindowPos();
     ImGui::SetCursorPos(HubTheme::px(metrics.sidebar_header_padding));
-    ImGui::PushFont(nullptr, HubTheme::px(HubTheme::text_style(HubTextRole::Brand, HubTheme::dark()).size));
-    ImGui::TextUnformatted("Hub");
+    const ImVec2 brand_origin = ImGui::GetCursorPos();
+    const float brand_bottom = brand_origin.y + HubTheme::px(metrics.brand_icon_size);
+    const float brand_text_x = brand_origin.x + HubTheme::px(metrics.brand_icon_size + metrics.brand_text_gap);
+    ImGui::Image(static_cast<ImTextureID>(impl_->brand_texture),
+        HubTheme::px(ImVec2{metrics.brand_icon_size, metrics.brand_icon_size}));
+    // Anchor each text line to the logo rather than stacking with a fixed line gap.
+    ImGui::SetCursorPos({brand_text_x, brand_origin.y});
+    ImGui::PushFont(impl_->brand_font, HubTheme::px(metrics.brand_title_size));
+    ImGui::TextUnformatted("SenTwin森境");
     ImGui::PopFont();
-    ImGui::SetCursorPosX(HubTheme::px(metrics.sidebar_header_padding.x));
-    ImGui::PushStyleColor(ImGuiCol_Text, palette.text_muted);
-    ImGui::TextUnformatted(hub_text(HubTextId::HubBrandSubtitle));
-    ImGui::PopStyleColor();
-    ImGui::Dummy({0, HubTheme::px(metrics.brand_bottom_gap)});
+    ImGui::PushFont(nullptr, HubTheme::px(metrics.brand_subtitle_size));
+    ImGui::SetCursorPos({brand_text_x, brand_bottom - ImGui::GetTextLineHeight()});
+    ImGui::TextColored(palette.text_secondary, "%s", "三维数字孪生平台");
+    ImGui::PopFont();
+    // Set the gap explicitly, without adding two implicit ItemSpacing gaps.
+    ImGui::SetCursorPosY(std::max(brand_bottom,
+        ImGui::GetItemRectMax().y - ImGui::GetWindowPos().y) + HubTheme::px(metrics.brand_bottom_gap));
     ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2{0, 0.5f});
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{HubTheme::px(metrics.navigation_padding), 0});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{0, HubTheme::px(metrics.navigation_gap)});
+    ImGui::PushFont(nullptr, HubTheme::px(16));
     for (const auto& item : hub_navigation) {
         ImGui::PushID(static_cast<int>(item.page));
         ImGui::SetCursorPosX(HubTheme::px(metrics.navigation_margin));
         const bool selected = navigation_.page() == item.page;
-        const auto normal = HubTheme::navigation_style(selected ? HubControlState::Selected : HubControlState::Normal, HubTheme::dark());
-        const auto hover = HubTheme::navigation_style(selected ? HubControlState::Selected : HubControlState::Hovered, HubTheme::dark());
+        auto normal = HubTheme::navigation_style(selected ? HubControlState::Selected : HubControlState::Normal, HubTheme::dark());
+        auto hover = HubTheme::navigation_style(selected ? HubControlState::Selected : HubControlState::Hovered, HubTheme::dark());
         ImGui::PushStyleColor(ImGuiCol_Text, normal.text);
         ImGui::PushStyleColor(ImGuiCol_Button, normal.background);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover.background);
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, hover.background);
-        if (ImGui::Button(hub_text(item.text),
+        if (ImGui::Button("##Navigation",
             {std::max(1.0f, shell.sidebar_width - HubTheme::px(2 * metrics.navigation_margin)),
              HubTheme::px(metrics.navigation_height)})) navigation_.select(item.page);
+        const auto nav_min = ImGui::GetItemRectMin();
+        auto* nav_draw = ImGui::GetWindowDrawList();
+        const auto ink = ImGui::ColorConvertFloat4ToU32(normal.text);
+        nav_draw->AddText({nav_min.x + HubTheme::px(62), nav_min.y + (HubTheme::px(metrics.navigation_height) - ImGui::GetFontSize()) * 0.5f}, ink, hub_text(item.text));
+        const ImVec2 icon{nav_min.x + HubTheme::px(20), nav_min.y + HubTheme::px(13)};
+        DrawHubIcon(nav_draw, item.page == Page::Projects ? HubIcon::Projects
+            : item.page == Page::Settings ? HubIcon::Settings : HubIcon::Installs,
+            icon, HubTheme::px(ImVec2{20, 20}), ink);
         ImGui::PopStyleColor(4);
         ImGui::PopID();
     }
+    ImGui::PopFont();
     ImGui::PopStyleVar(3);
     ImGui::GetWindowDrawList()->AddLine(
         {sidebar_origin.x + shell.sidebar_width - 1, sidebar_origin.y},
@@ -829,16 +950,26 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
     ImGui::SameLine(0, 0);
-    const auto padding = navigation_.page() == Page::Settings
-        ? metrics.settings_padding : metrics.content_padding;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, HubTheme::px(padding));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette.background);
+    auto content_layout = HubProjectPageLayout::calculate(shell.content_width, shell.height, dpi_scale_);
+    if (title_height > 0) {
+        content_layout.origin.y = HubTheme::px(16);
+        content_layout.size.y = std::max(1.0f, shell.height - HubTheme::px(40));
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0, 0});
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{0, 0, 0, 0});
     ImGui::BeginChild("##HubMain", {0.0f, shell.height}, ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
+    ImGui::SetCursorPos(content_layout.origin);
     if (navigation_.page() == Page::Installs) {
         draw_hub_installs(frame, actions);
     } else if (navigation_.page() == Page::Settings) {
         draw_hub_settings(frame, actions);
     } else {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, HubTheme::px(ImVec2{18, 20}));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, HubTheme::px(5));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, palette.surface);
+    ImGui::BeginChild("##ProjectsSurface", content_layout.size, ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor(); ImGui::PopStyleVar(2);
     const HubProjectViewModel* selected_project = nullptr;
     if (frame.projects != nullptr && !frame.selected_project_uuid.empty()) {
         const auto selected = std::find_if(frame.projects->begin(), frame.projects->end(),
@@ -936,8 +1067,8 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
         } else {
             const float button_width = widgets::ButtonSize(hub_text(HubTextId::ClearSearch)).x;
             ImGui::SetCursorPosX(std::max(
-                0.0f, (ImGui::GetContentRegionAvail().x - button_width) * 0.5f));
-            if (widgets::NormalButton(hub_text(HubTextId::ClearSearch)))
+                0.0f, ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - button_width) * 0.5f));
+            if (widgets::ProjectActionButton(hub_text(HubTextId::ClearSearch), HubButtonKind::Primary, -1, true, HubTheme::px(ImVec2{120, 36})))
                 actions.clear_search_requested = true;
         }
     } else {
@@ -1022,9 +1153,9 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
         }
         ImGui::EndTable();
     }
+    ImGui::EndChild(); // Projects surface
     }
     ImGui::EndChild();
-    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(); // square outer panels
     ImGui::End();
@@ -1074,8 +1205,13 @@ void GlfwHubPlatform::framebuffer_size(
 
 void GlfwHubPlatform::shutdown_ui() {
     if (!ui_initialized_) return;
+    impl_->startup_window.close();
+    glDeleteTextures(static_cast<unsigned>(HubIcon::Count), impl_->ui_icon_textures);
+    hub_icon_textures.fill({});
+    if (impl_->brand_texture) { glDeleteTextures(1, &impl_->brand_texture); impl_->brand_texture = 0; }
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
+    impl_->brand_font = nullptr;
     ImGui::DestroyContext();
     ui_initialized_ = false;
 }

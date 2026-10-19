@@ -106,6 +106,15 @@ int main() {
     passed &= require(
         mesh.chunk_resident(0),
         "Completed Chunk upload did not become Resident");
+    const auto resident_lods = mesh.chunk_lod_state(0);
+    for (size_t lod = 0; lod < resident_lods.lod_count; ++lod)
+        passed &= require(resident_lods.lod_resident(lod) == mesh.lod_resident(0, lod) &&
+            resident_lods.lod_failed(lod) == mesh.lod_failed(0, lod),
+            "Per-traversal LOD snapshot changed residency or failure semantics");
+    passed &= require(!resident_lods.lod_resident(resident_lods.lod_count) &&
+        resident_lods.lod_failed(resident_lods.lod_count) &&
+        !mesh.chunk_lod_state(999).resident,
+        "LOD snapshot accepted invalid indices");
     error.clear();
     passed &= require(
         mesh.set_chunk_resident(
@@ -118,6 +127,8 @@ int main() {
         pool.statistics().allocation_count == allocations_before,
         "Resident Chunk was uploaded again");
     mesh.destroy();
+    passed &= require(!mesh.chunk_lod_state(0).resident && mesh.chunk_lod_state(0).failed,
+        "New snapshot after destroy retained stale residency");
 
     GpuMesh uploading_mesh;
     passed &= require(
@@ -186,6 +197,16 @@ int main() {
         "Partial Chunk release did not report only allocated Ranges");
     partial_range_mesh.destroy();
     uploading_mesh.destroy();
+    GpuMesh stale_mesh;
+    passed &= require(stale_mesh.enqueue_upload(VK_NULL_HANDLE, VK_NULL_HANDLE, queue, pool,
+        triangle_mesh(), &error), "Stale Range snapshot setup failed");
+    queue.process_frame();
+    const auto stale_range = stale_mesh.chunks()[0].vertex_range;
+    passed &= require(stale_mesh.chunk_lod_state(0).resident && pool.release({
+        stale_range.page_id, stale_range.offset, stale_range.size, stale_range.generation}) &&
+        !stale_mesh.chunk_lod_state(0).resident,
+        "Fresh per-traversal snapshot reused an expired GPU Range");
+    stale_mesh.destroy();
     queue.shutdown();
     passed &= require(
         pool.shutdown(),

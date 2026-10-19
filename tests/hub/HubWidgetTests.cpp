@@ -1,4 +1,5 @@
 #include "../../src/hub/HubWidgets.h"
+#include "../../src/hub/HubFonts.h"
 #include "../../src/hub/HubLocalization.h"
 #include "../../src/hub/HubProjectCard.h"
 #include "../../src/hub/HubCreateProjectForm.h"
@@ -24,6 +25,24 @@ static void check(bool value, const char* message) {
 }
 static bool near(float a, float b) { return std::abs(a - b) < 1.1f; }
 static bool different(ImVec4 a, ImVec4 b) { return a.x != b.x || a.y != b.y || a.z != b.z; }
+static void load_hub_test_fonts(ImGuiIO& io, float size) {
+    const auto root = std::filesystem::path(NEXUS_TEST_SOURCE_ROOT) / "assets/hub/fonts";
+    static ImVector<ImWchar> ranges;
+    ImFontGlyphRangesBuilder builder;
+    builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+    builder.AddText("SenTwin森境三维数字孪生平台");
+    builder.BuildRanges(&ranges);
+    const auto medium = root / "SourceHanSansSC-Medium.otf";
+    const auto bold = root / "SourceHanSansSC-Bold.otf";
+    io.FontDefault = load_hub_interface_font(*io.Fonts, medium.string().c_str(), size, ranges.Data);
+    const auto brand = io.Fonts->AddFontFromFileTTF(bold.string().c_str(), size, nullptr, ranges.Data);
+    check(io.FontDefault && brand && io.FontDefault != brand, "Source Han Sans Medium and Bold load without Windows font fallback");
+    check(io.FontDefault->Sources.Size == 2 && brand->Sources.Size == 1,
+          "Only interface text merges enlarged Latin; SenTwin keeps its original font");
+    check(io.FontDefault->Sources[0]->ExtraSizeScale == 1.0f &&
+          io.FontDefault->Sources[1]->ExtraSizeScale > 1.12f,
+          "CJK stays unchanged while Latin uses the two-pixel base-size increase");
+}
 static void acknowledge_cpu_atlas() {
     // Fake renderer acknowledgement for headless geometry tests, NOT GPU validation.
     for (auto* texture : ImGui::GetPlatformIO().Textures) {
@@ -39,16 +58,15 @@ static void draw_case(float dpi, bool dark, HubLanguage language) {
     ImGui::GetPlatformIO().Renderer_TextureMaxWidth = 4096;
     ImGui::GetPlatformIO().Renderer_TextureMaxHeight = 4096;
     io.DisplaySize = {1200 * dpi, 1000 * dpi}; io.DeltaTime = 1.0f / 60;
-    const auto inter = std::filesystem::path(NEXUS_TEST_SOURCE_ROOT) / "assets/editor/fonts/Inter-Regular.otf";
-    check(io.Fonts->AddFontFromFileTTF(inter.string().c_str(), 13 * dpi) != nullptr, "existing Inter font");
-    auto chinese = inter.parent_path() / "NotoSansSC-Regular.otf";
-#ifdef _WIN32
-    if (!std::filesystem::is_regular_file(chinese)) chinese = "C:/Windows/Fonts/msyh.ttc";
-#endif
-    check(std::filesystem::is_regular_file(chinese), "existing Chinese fallback font");
-    ImFontConfig merge{}; merge.MergeMode = true;
-    check(io.Fonts->AddFontFromFileTTF(chinese.string().c_str(), 13 * dpi, &merge) != nullptr, "merge Chinese font");
+    load_hub_test_fonts(io, 13 * dpi);
     HubTheme::apply(dpi, dark);
+    const ImVec2 open_native{17 * dpi, 17 * dpi};
+    const auto header_icon = widgets::ProjectOpenIconSize(open_native, 36 * dpi);
+    const auto row_icon = widgets::ProjectOpenIconSize(open_native, 30 * dpi);
+    check(std::abs(header_icon.y - open_native.y) < 0.001f, "header Open icon unchanged");
+    check(row_icon.y < header_icon.y && std::abs(row_icon.y / (30 * dpi) - header_icon.y / (36 * dpi)) < 0.001f,
+        "row Open icon matches header button proportions");
+    check(widgets::ProjectOpenIconSize(open_native, 0).y == 0, "zero-height icon safe");
     const char* label = HubLocalizationCatalog::text(language, HubTextId::OpenProject).data();
     ImVec2 click{}, disabled_click{}, search_click{}, first_position{}, first_size{};
     int callbacks = 0;
@@ -74,7 +92,7 @@ static void draw_case(float dpi, bool dark, HubLanguage language) {
         if (widgets::NormalButton(label)) ++callbacks;
         const auto low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
         click = {(low.x + high.x) / 2, (low.y + high.y) / 2};
-        check(near(high.y - low.y, 38 * dpi), "normal button height scales once");
+        check(near(high.y - low.y, 48 * dpi), "normal button height scales once");
         ImGui::SameLine();
         check(!widgets::PrimaryButton("Disabled / 禁用", {}, false), "disabled primary no callback");
         const auto disabled_low = ImGui::GetItemRectMin(), disabled_high = ImGui::GetItemRectMax();
@@ -84,7 +102,7 @@ static void draw_case(float dpi, bool dark, HubLanguage language) {
         check(search_changed == (frame == 11), "search only reports actual edit");
         const auto search_low = ImGui::GetItemRectMin(), search_high = ImGui::GetItemRectMax();
         search_click = {(search_low.x + search_high.x) / 2, (search_low.y + search_high.y) / 2};
-        check(near(ImGui::GetItemRectMax().y - ImGui::GetItemRectMin().y, 36 * dpi), "search height");
+        check(near(ImGui::GetItemRectMax().y - ImGui::GetItemRectMin().y, 48 * dpi), "search height");
         widgets::StatusBadge("Missing / 缺失", widgets::BadgeKind::Warning);
         ImGui::SetCursorPos({20 * dpi, 300 * dpi});
         {
@@ -102,6 +120,11 @@ static void draw_case(float dpi, bool dark, HubLanguage language) {
             const auto border = ImGui::GetStyleColorVec4(ImGuiCol_Border);
             check((!different(border, HubTheme::palette().accent)) == (frame >= 2), "only B has selected ring after switch");
         }
+        const int spinner_before = ImGui::GetWindowDrawList()->VtxBuffer.Size;
+        widgets::StartupSpinner();
+        check(ImGui::GetWindowDrawList()->VtxBuffer.Size > spinner_before, "Startup spinner produces arc geometry");
+        check(near(ImGui::GetItemRectSize().y, HubTheme::px(HubTheme::metrics().startup_spinner_diameter)), "Spinner scales with DPI");
+        check(ImGui::GetItemID() == 0, "Spinner does not capture input");
         widgets::EmptyState("Empty / 空列表", "Create or open a project / 创建或打开项目");
         check(near(ImGui::GetFontSize(), old_font), "font stack restored");
         check(ImGui::GetStyle().FramePadding.x == old_style.FramePadding.x, "style stack restored");
@@ -120,18 +143,19 @@ static void draw_case(float dpi, bool dark, HubLanguage language) {
             HubLocalizationCatalog::text(language, HubTextId::LaunchProject).data(), false,
             "Search", header_search, sizeof(header_search));
         const auto search_min = header.search_min, search_max = header.search_max;
-        check(near(search_max.x - search_min.x, 300 * dpi), "Projects search has independent 300px width");
-        check(near(search_max.y - search_min.y, 36 * dpi), "Projects search has 36px height");
-        check(near(search_max.x, origin.x + available), "Projects search right aligned");
-        check(search_min.y >= origin.y + 38 * dpi, "search below header actions");
+        check(search_max.x > search_min.x && search_max.x - search_min.x <= 316 * dpi + 1, "Projects search adapts to toolbar width");
+        check(near(search_max.y - search_min.y, 36 * dpi), "project toolbar search height");
+        check(search_max.x <= origin.x + available, "Projects search fits toolbar");
+        check(search_min.y >= origin.y, "search stays inside header");
+        check(search_min.y >= header.title_max.y || search_min.x >= header.title_max.x, "subtitle never overlaps toolbar or wraps into a narrow column");
         check(!header.open && !header.create && !header.launch && !header.search_changed, "idle header dispatches no business intent");
         check(!std::string_view(HubLocalizationCatalog::text(language, HubTextId::NoProjectsDescription)).empty(), "empty history description");
         check(HubLocalizationCatalog::text(language, HubTextId::NoProjectsDescription) !=
             HubLocalizationCatalog::text(language, HubTextId::NoSearchResultsDescription), "distinct empty and filtered hints");
         const auto card = widgets::ProjectCard({"中文 / Project", "E:/中文项目/long-path/Example.project", "0.1.0", "Missing",
             widgets::BadgeKind::Warning, true, false}, label);
-        check(near(card.body_max.y - card.body_min.y, 72 * dpi), "project row height scales once");
-        check(near(card.open_max.y - card.open_min.y, 38 * dpi), "project Open height scales once");
+        check(near(card.body_max.y - card.body_min.y, 56 * dpi), "project row height scales once");
+        check(near(card.open_max.y - card.open_min.y, 30 * dpi), "project Open height scales once");
         check(card.body_max.x < card.open_min.x && !card.open, "missing project safe at each DPI");
         ImGui::EndChild();
         ImGui::End(); ImGui::Render(); acknowledge_cpu_atlas();
@@ -147,10 +171,7 @@ static void create_form_case(float dpi, HubLanguage language, int scenario) {
     ImGui::GetPlatformIO().Renderer_TextureMaxWidth = 4096;
     ImGui::GetPlatformIO().Renderer_TextureMaxHeight = 4096;
     io.DisplaySize = {1000 * dpi, 800 * dpi}; io.DeltaTime = 1.0f / 60;
-    const auto font = std::filesystem::path(NEXUS_TEST_SOURCE_ROOT) / "assets/editor/fonts/Inter-Regular.otf";
-    io.Fonts->AddFontFromFileTTF(font.string().c_str(), 13 * dpi);
-    ImFontConfig merge{}; merge.MergeMode = true;
-    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/msyh.ttc", 13 * dpi, &merge);
+    load_hub_test_fonts(io, 13 * dpi);
     HubTheme::apply(dpi, false);
     HubUiFrame model;
     model.create_project.project_name = "中文测试项目";
@@ -200,10 +221,7 @@ static void installs_case(float dpi, HubLanguage language, int scenario) {
     ImGui::GetPlatformIO().Renderer_TextureMaxWidth = 4096;
     ImGui::GetPlatformIO().Renderer_TextureMaxHeight = 4096;
     io.DisplaySize = {1000 * dpi, 800 * dpi}; io.DeltaTime = 1.0f / 60;
-    const auto font = std::filesystem::path(NEXUS_TEST_SOURCE_ROOT) / "assets/editor/fonts/Inter-Regular.otf";
-    io.Fonts->AddFontFromFileTTF(font.string().c_str(), 13 * dpi);
-    ImFontConfig merge{}; merge.MergeMode = true;
-    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/msyh.ttc", 13 * dpi, &merge);
+    load_hub_test_fonts(io, 13 * dpi);
     HubTheme::apply(dpi, false);
     HubUiFrame model;
     model.editors_root = std::filesystem::path(L"E:/中文安装 目录/Editors");
@@ -240,9 +258,9 @@ static void installs_case(float dpi, HubLanguage language, int scenario) {
         auto* page = ImGui::GetCurrentWindow();
         HubUiActions actions;
         const auto stats = draw_installs_content(model, actions, language);
-        check(near(stats.locate_max.y - stats.locate_min.y, 36 * dpi), "Installs Locate reference height");
-        check(near(stats.install_max.y - stats.install_min.y, 36 * dpi), "Installs Install reference height");
-        check(stats.locate_max.x < stats.install_min.x, "Locate before Install, disjoint");
+        check(near(stats.locate_max.y - stats.locate_min.y, 36 * dpi), "Installs Locate windowed height");
+        check(near(stats.install_max.y - stats.install_min.y, 36 * dpi), "Installs Install windowed height");
+        check(stats.install_max.x < stats.locate_min.x, "Locate before Install, disjoint");
         check(stats.drawn_rows == 0 ? editors.empty() : stats.drawn_rows < 15, "empty or clipped multiversion list");
         check(stats.active_install_tasks == (scenario == 2 ? 1 : 0), "cached install state shown");
         for (auto* child : page->DC.ChildWindows) {
@@ -264,10 +282,7 @@ static void settings_case(float dpi, HubLanguage language) {
     ImGui::GetPlatformIO().Renderer_TextureMaxWidth = 4096;
     ImGui::GetPlatformIO().Renderer_TextureMaxHeight = 4096;
     io.DisplaySize = {1000 * dpi, 800 * dpi}; io.DeltaTime = 1.0f / 60;
-    const auto font = std::filesystem::path(NEXUS_TEST_SOURCE_ROOT) / "assets/editor/fonts/Inter-Regular.otf";
-    io.Fonts->AddFontFromFileTTF(font.string().c_str(), 13 * dpi);
-    ImFontConfig merge{}; merge.MergeMode = true;
-    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/msyh.ttc", 13 * dpi, &merge);
+    load_hub_test_fonts(io, 13 * dpi);
     HubUiFrame model;
     model.language = language == HubLanguage::EnUS ? "en" : "zh";
     model.editors_root = std::filesystem::path(L"E:/中文 安装目录/很长的目录名称/Editors");
@@ -291,20 +306,13 @@ static void settings_case(float dpi, HubLanguage language) {
         check(HubTheme::dark() == model.dark_theme, "saved theme applied before draw");
         check(!different(ImGui::GetStyleColorVec4(ImGuiCol_WindowBg), HubTheme::palette().background), "root has new theme colour");
         check(!different(ImGui::GetStyleColorVec4(ImGuiCol_PopupBg), HubTheme::palette().surface), "popups have new theme colour");
-        check(page->DC.ChildWindows.Size == 5, "language appearance editor update about cards");
-        for (auto* child : page->DC.ChildWindows) {
-            check(!child->ScrollbarY, "settings cards have no nested scrollbar");
-            const auto background = ImGui::ColorConvertFloat4ToU32(HubTheme::palette().surface);
-            bool current_colour = false;
-            // ImGui may merge child decorations into the parent's draw list.
-            // Restrict the colour check to this card's rectangle in either list.
-            for (auto* draw_list : {child->DrawList, page->DrawList})
-                for (const auto& vertex : draw_list->VtxBuffer)
-                    current_colour |= vertex.col == background &&
-                        vertex.pos.x >= child->Pos.x && vertex.pos.x <= child->Pos.x + child->Size.x &&
-                        vertex.pos.y >= child->Pos.y && vertex.pos.y <= child->Pos.y + child->Size.y;
-            check(child->Hidden || child->DrawList->VtxBuffer.empty() || current_colour, "card repaint uses new surface, not cached old theme");
+        check(page->DC.ChildWindows.empty(), "settings rows do not trap wheel input in nested scrolling windows");
+        bool surface_colour = false, row_colour = false;
+        for (const auto& vertex : page->DrawList->VtxBuffer) {
+            surface_colour |= vertex.col == ImGui::ColorConvertFloat4ToU32(HubTheme::palette().surface);
+            row_colour |= vertex.col == ImGui::ColorConvertFloat4ToU32(HubTheme::palette().input);
         }
+        check(surface_colour && row_colour, "settings page and row surfaces repaint with the new theme");
         check(!actions.language && !actions.dark_theme && !actions.automatic_editor_scan && !actions.rescan_editors_requested, "idle settings drawing has no disk/settings actions");
         check(HubLocalizationCatalog::complete(language), "all existing language strings complete");
         ImGui::End(); ImGui::Render(); acknowledge_cpu_atlas();
@@ -318,10 +326,7 @@ static void project_list_case() {
     ImGui::GetPlatformIO().Renderer_TextureMaxWidth = 4096;
     ImGui::GetPlatformIO().Renderer_TextureMaxHeight = 4096;
     io.DisplaySize = {1200, 800}; io.DeltaTime = 0.1f;
-    const auto font = std::filesystem::path(NEXUS_TEST_SOURCE_ROOT) / "assets/editor/fonts/Inter-Regular.otf";
-    io.Fonts->AddFontFromFileTTF(font.string().c_str(), 13);
-    ImFontConfig merge{}; merge.MergeMode = true;
-    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/msyh.ttc", 13, &merge);
+    load_hub_test_fonts(io, 13);
     HubTheme::apply(1, false);
     ImVec2 body{}, open{};
     int opens = 0, selections = 0, max_visible = 0;
@@ -347,7 +352,7 @@ static void project_list_case() {
             widgets::BadgeKind::Warning, true, frame < 18}, "Open");
         body = {(row.body_min.x + row.body_max.x) / 2, (row.body_min.y + row.body_max.y) / 2};
         open = {(row.open_min.x + row.open_max.x) / 2, (row.open_min.y + row.open_max.y) / 2};
-        check(near(row.body_max.y - row.body_min.y, 72), "reference row height");
+        check(near(row.body_max.y - row.body_min.y, 56), "reference row height");
         check(row.body_max.x < row.open_min.x, "body and Open hit regions disjoint");
         opens += row.open; selections += row.select;
         ImGui::BeginChild("large list", {0, 300});

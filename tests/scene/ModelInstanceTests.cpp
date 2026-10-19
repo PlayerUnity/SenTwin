@@ -1,4 +1,7 @@
 #include "../../src/scene/ModelInstance.h"
+#include "../../src/core/FrameDiagnostics.h"
+#include "../../src/rhi/vulkan/VisibilityFrameCacheKey.h"
+#include "../../src/rhi/vulkan/ModelMaterialFlags.h"
 #include "../../src/rhi/vulkan/GpuMeshCache.h"
 #include "../../src/scene/Frustum.h"
 #include "../../src/scene/GameObject.h"
@@ -81,7 +84,7 @@ int main() {
         "mesh-a", std::make_shared<nexus::rhi::vulkan::GpuMesh>());
     create_info.gpu_meshes.emplace(
         "mesh-b", std::make_shared<nexus::rhi::vulkan::GpuMesh>());
-    auto material = std::make_shared<MaterialAsset>();
+    auto material = std::make_shared<nexus::assets::MaterialAsset>();
     material->handle.uuid = "material-a";
     material->base_color = glm::vec4(0.8f, 0.1f, 0.2f, 0.6f);
     material->metallic = 0.7f;
@@ -126,6 +129,19 @@ int main() {
         "ModelInstance node did not retain multiple Mesh bindings");
     const ModelInstanceMaterial& instance_material =
         instance->material(AssetHandle{"material-a"});
+    passed &= require(!instance_material.use_vertex_colors &&
+        (static_cast<unsigned>(nexus::rhi::vulkan::model_material_flags(instance_material, true)) &
+            nexus::rhi::vulkan::kIgnoreModelVertexColors) != 0,
+        "Default model draw must bypass auxiliary black vertex colors");
+    auto tinted_material = instance_material;
+    tinted_material.use_vertex_colors = true;
+    const auto plain_flags = static_cast<unsigned>(
+        nexus::rhi::vulkan::model_material_flags(instance_material, true));
+    const auto tinted_flags = static_cast<unsigned>(
+        nexus::rhi::vulkan::model_material_flags(tinted_material, true));
+    passed &= require((plain_flags ^ tinted_flags) == nexus::rhi::vulkan::kIgnoreModelVertexColors &&
+        (plain_flags & 8) == 0,
+        "Vertex tint flag must not alter texture, alpha, sidedness or instancing bits");
     passed &= require(
         near(instance_material.base_color.r, 0.8f) &&
         near(instance_material.base_color.a, 0.6f) &&
@@ -179,7 +195,15 @@ int main() {
         instance->nodes()[2].world_transform_generation;
     const uint64_t stable_machine_bounds_generation =
         instance->nodes()[1].bounds_generation;
-    instance->update_world_transforms();
+    {
+        namespace fd = nexus::core::diagnostics;
+        fd::Frame stationary(true, nullptr);
+        instance->update_world_transforms();
+        passed &= require(instance->last_updated_nodes().empty() &&
+            fd::state.counters[static_cast<size_t>(fd::Counter::ModelWorldRecompute)] == 0 &&
+            fd::state.counters[static_cast<size_t>(fd::Counter::ModelBoundsRecompute)] == 0,
+            "Stationary update recomputed World Transform or Bounds");
+    }
     passed &= require(
         instance->nodes()[0].transform_generation ==
             stable_root_local_generation &&
@@ -380,13 +404,15 @@ int main() {
         [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); },
         &first_hit);
     bool second_hit = false;
+    const auto populated_generation = gpu_cache.topology_generation();
     auto shared_b = gpu_cache.acquire(
         version_one, 4096, 1,
         [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); },
         &second_hit);
     passed &= require(
         shared_a && shared_a == shared_b && !first_hit && second_hit &&
-        gpu_cache.statistics().upload_count == 1,
+        gpu_cache.statistics().upload_count == 1 &&
+        gpu_cache.topology_generation() == populated_generation,
         "GpuMeshCache did not share one upload between instances");
 
     nexus::rhi::vulkan::GpuMeshCache deletion_cache;
@@ -421,6 +447,7 @@ int main() {
     gpu_cache.collect_garbage(100);
     passed &= require(
         replacement && !old_version.expired() &&
+        gpu_cache.topology_generation() > populated_generation &&
         gpu_cache.statistics().retired_entries == 1,
         "Version replacement destroyed a GpuMesh still used by an instance");
     shared_b.reset();
@@ -473,5 +500,163 @@ int main() {
         second_cleanup.resources == 1 &&
         cleanup_cache.statistics().retired_entries == 0,
         "GpuMesh cleanup did not finish on a later frame");
+    namespace fd = nexus::core::diagnostics;
+    uint64_t material_signature = 0;
+    {
+        fd::Frame profile(true, nullptr);
+        material_signature = instance->visibility_material_signature();
+        for (int i = 0; i < 100; ++i)
+            passed &= require(instance->visibility_material_signature() == material_signature,
+                "Static material signature was not stable");
+        passed &= require(fd::state.counters[static_cast<size_t>(fd::Counter::VisibilityMaterialRebuild)] == 1 &&
+            fd::state.counters[static_cast<size_t>(fd::Counter::VisibilityMaterialReuse)] == 100,
+            "Static material signature rebuilt its table on cache hits");
+    }
+    const auto binding_version = instance->resource_binding_version();
+    instance->transform().position.x += 1;
+    instance->update_world_transforms();
+    instance->set_name("Renamed without rebinding");
+    instance->set_active(!instance->active());
+    passed &= require(instance->resource_binding_version() == binding_version,
+        "Ordinary Transform/name/Active changes invalidated resource membership");
+    auto version_clone = instance->clone("Undo replacement");
+    passed &= require(instance->visibility_material_signature() == material_signature &&
+        version_clone->visibility_material_signature() == material_signature,
+        "Transform or Undo clone changed immutable material contents");
+    passed &= require(version_clone->resource_binding_version() != binding_version,
+        "Replacement/Undo clone reused an old resource binding version");
+    instance->mark_resource_bindings_changed();
+    {
+        fd::Frame profile(true, nullptr);
+        passed &= require(instance->visibility_material_signature() == material_signature &&
+            fd::state.counters[static_cast<size_t>(fd::Counter::VisibilityMaterialRebuild)] == 1,
+            "Explicit binding version did not invalidate material signature");
+    }
+    material->use_vertex_colors = true;
+    ModelInstanceCreateInfo material_replacement_info;
+    material_replacement_info.model = model;
+    material_replacement_info.gpu_meshes.emplace("mesh-a", std::make_shared<nexus::rhi::vulkan::GpuMesh>());
+    material_replacement_info.gpu_meshes.emplace("mesh-b", std::make_shared<nexus::rhi::vulkan::GpuMesh>());
+    material_replacement_info.materials.push_back(material);
+    std::string replacement_error;
+    auto material_replacement = ModelInstance::create(std::move(material_replacement_info), &replacement_error);
+    passed &= require(material_replacement != nullptr, replacement_error.c_str());
+    passed &= require(material_replacement &&
+        material_replacement->material(AssetHandle{"material-a"}).use_vertex_colors &&
+        material_replacement->visibility_material_signature() != material_signature &&
+        instance->visibility_material_signature() == material_signature,
+        "Material replacement kept an old signature or mutated immutable old instance");
+    nexus::rhi::vulkan::GpuMesh replacement_a, replacement_b;
+    const auto original_gpu_identity = replacement_a.resource_identity();
+    replacement_a.destroy();
+    passed &= require(replacement_a.resource_identity() != original_gpu_identity &&
+        replacement_a.resource_identity() != replacement_b.resource_identity(),
+        "GPU replacement/reimport could reuse an old key identity");
+    {
+        using namespace nexus::rhi::vulkan;
+        SceneRenderData snapshot;
+        snapshot.extraction_scope = next_scene_render_scope();
+        snapshot.models.emplace_back();
+        auto& proxy = snapshot.models.back();
+        proxy.game_object_id = GameObjectId::generate();
+        proxy.runtime_instance = instance.get();
+        proxy.nodes.emplace_back();
+        proxy.nodes[0].world_transform_generation = 1;
+        proxy.nodes[0].bounds_generation = 1;
+        VulkanVisibilityViewInput view;
+        view.camera.viewport_width = 640;
+        view.camera.viewport_height = 480;
+        const auto key = make_visibility_cache_key(snapshot, view, 1);
+        GpuMeshChunk chunk;
+        VisibilityFrameCacheKey chunk_key;
+        append_visibility_chunk_key(chunk_key, chunk, 0);
+        chunk.vertex_range.generation = 1;
+        VisibilityFrameCacheKey modified_chunk_key;
+        append_visibility_chunk_key(modified_chunk_key, chunk, 0);
+        passed &= require(modified_chunk_key != chunk_key,
+            "Range Generation did not change visibility key");
+        chunk_key = modified_chunk_key;
+        ++chunk.vertex_range.offset;
+        modified_chunk_key = {};
+        append_visibility_chunk_key(modified_chunk_key, chunk, 0);
+        passed &= require(modified_chunk_key != chunk_key,
+            "Range replacement with equal generation did not invalidate visibility key");
+        chunk_key = modified_chunk_key;
+        chunk.residency = GpuMeshChunk::ResidencyState::Resident;
+        modified_chunk_key = {};
+        append_visibility_chunk_key(modified_chunk_key, chunk, 0);
+        passed &= require(modified_chunk_key != chunk_key,
+            "Residency completion did not invalidate visibility key");
+        ++snapshot.generation; // unrelated Scene edits are not membership changes
+        ++view.scene_generation;
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) == key,
+            "General Scene generation invalidated unchanged visibility contents");
+        view.camera.view_projection[3][0] += 1;
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Camera change failed to invalidate visibility key");
+        view.camera.view_projection[3][0] -= 1;
+        ++view.camera.viewport_width;
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Viewport resize failed to invalidate visibility key");
+        --view.camera.viewport_width;
+        view.depth_history_valid = !view.depth_history_valid;
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Hi-Z history validity was frozen");
+        view.depth_history_valid = !view.depth_history_valid;
+        ++proxy.nodes[0].bounds_generation;
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Bounds change failed to invalidate visibility key");
+        --proxy.nodes[0].bounds_generation;
+        ++proxy.nodes[0].world_transform_generation;
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Transform change failed to invalidate visibility key");
+        --proxy.nodes[0].world_transform_generation;
+        proxy.active = !proxy.active;
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Active change failed to invalidate visibility key");
+        proxy.active = !proxy.active;
+        auto saved = snapshot.models;
+        snapshot.models.clear();
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Deleted model retained old visibility membership");
+        snapshot.models = std::move(saved);
+        snapshot.models[0].runtime_instance = version_clone.get();
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Undo replacement retained old instance identity");
+        snapshot.models[0].runtime_instance = instance.get();
+        snapshot.extraction_scope = next_scene_render_scope();
+        passed &= require(make_visibility_cache_key(snapshot, view, 1) != key,
+            "Scene switch retained old extraction scope");
+    }
+    passed &= require(instance->resource_binding_version() != binding_version,
+        "Explicit resource binding mutation did not invalidate its collection");
+    {
+        auto branch = instance->clone("Local subtree verification");
+        ModelInstanceNode sibling;
+        sibling.parent_index = 0;
+        sibling.local_bounds = Aabb(glm::vec3(-0.5f), glm::vec3(0.5f));
+        sibling.local_transform = glm::translate(glm::mat4(1), glm::vec3(100, 0, 0));
+        branch->nodes().push_back(sibling);
+        branch->nodes()[0].children.push_back(3);
+        branch->update_world_transforms();
+        const auto sibling_world = branch->nodes()[3].world_transform_generation;
+        const auto sibling_bounds = branch->nodes()[3].bounds_generation;
+        branch->nodes()[1].local_transform[3][0] += 2;
+        branch->nodes()[1].mark_transform_dirty();
+        {
+            fd::Frame profile(true, nullptr);
+            branch->update_world_transforms();
+            passed &= require(fd::state.counters[static_cast<size_t>(fd::Counter::ModelWorldRecompute)] == 2 &&
+                branch->nodes()[3].world_transform_generation == sibling_world &&
+                branch->nodes()[3].bounds_generation == sibling_bounds,
+                "Parent edit recomputed an unrelated sibling subtree");
+        }
+        branch->nodes()[1].local_transform = glm::scale(glm::mat4(1), glm::vec3(-2, 3, 1));
+        branch->nodes()[1].mark_transform_dirty();
+        branch->update_world_transforms();
+        passed &= require(branch->nodes()[1].world_bounds.valid() && branch->nodes()[2].world_bounds.valid() &&
+            branch->nodes()[3].world_transform_generation == sibling_world,
+            "Negative scale broke Bounds or unrelated subtree isolation");
+    }
     return passed ? 0 : 1;
 }

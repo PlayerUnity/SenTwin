@@ -1,4 +1,5 @@
 #include "core/Log.h"
+#include "core/EditorStartupProgress.h"
 #include "core/EditorRuntimeContext.h"
 #include "core/ProjectContext.h"
 #include "core/ProjectLoader.h"
@@ -82,6 +83,7 @@ void print_project_load_error(
 }
 
 int startup_error(const std::string& message) {
+    nexus::core::startup::report("Startup failed", "failed", message);
     std::cerr << message << '\n';
 #ifdef _WIN32
     MessageBoxW(nullptr, std::filesystem::u8path(message).c_str(),
@@ -94,6 +96,15 @@ int startup_error(const std::string& message) {
 
 int main(int argc, char** argv) {
     const NativeCommandLine native = native_command_line(argc, argv);
+    const auto command_line = nexus::core::EditorCommandLine::parse_arguments(native.arguments);
+    if (!command_line.success()) {
+        std::cerr << command_line.message << '\n';
+        return 2;
+    }
+    if (!nexus::core::startup::configure(command_line.startup_status, command_line.startup_token))
+        return startup_error("Invalid or unavailable Hub startup channel");
+    nexus::core::startup::ExitGuard startup_guard;
+    nexus::core::startup::report("Validating installation and project");
     const auto executable_path_absolute = std::filesystem::absolute(
         native.executable_path).lexically_normal();
 #ifdef NEXUS_DEVELOPMENT_ROOT
@@ -139,13 +150,6 @@ int main(int argc, char** argv) {
                 "\nPath: " + nexus::core::path_to_utf8(
                     installation_validation.related_path)));
     nexus::runtime::DotNetHost dotnet_host;
-    const auto command_line =
-        nexus::core::EditorCommandLine::parse_arguments(native.arguments);
-    if (!command_line.success()) {
-        std::cerr << command_line.message << '\n'
-                  << nexus::core::EditorCommandLine::help_text();
-        return 2;
-    }
     if (command_line.help_requested) {
         std::cout << nexus::core::EditorCommandLine::help_text();
         return 0;
@@ -156,6 +160,7 @@ int main(int argc, char** argv) {
     std::string user_data_error;
     if (!user_data_context.valid(&editor_context, nullptr, &user_data_error) ||
         !user_data_context.ensure_writable_directories(&user_data_error)) {
+        nexus::core::startup::report("Startup failed", "failed", "Cannot initialize Editor user data: " + user_data_error);
         std::cerr << "Cannot initialize Editor user data: "
                   << user_data_error << '\n';
         return 4;
@@ -172,6 +177,8 @@ int main(int argc, char** argv) {
     const auto selection =
         nexus::core::EditorStartupProjectSelector::select(selection_request);
     if (!selection.success) {
+        nexus::core::startup::report("Startup failed", "failed", selection.error.empty()
+            ? selection.load_failure.message : selection.error);
         if (command_line.project_specified)
             print_project_load_error(selection.load_failure);
         else
@@ -190,6 +197,8 @@ int main(int argc, char** argv) {
                     project_validation.related_path));
     }
     nexus::core::ProjectContext project_context = selection.context;
+    if (nexus::core::startup::pending() && nexus::core::startup::current.project != project_context.project_uuid)
+        return startup_error("Hub startup project identity does not match selected project");
     const auto legacy_session_file = project_context.editor_session_path();
     project_context.editor_session_file =
         user_data_context.project_session_file(project_context.project_uuid);
@@ -219,6 +228,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error(context_error);
     }
     catch (const std::exception& error) {
+        nexus::core::startup::report("Startup failed", "failed", error.what());
         std::cerr << "Cannot initialize Nexus runtime root '"
                   << project_context.project_root.string()
                   << "': " << error.what() << '\n';
@@ -231,6 +241,7 @@ int main(int argc, char** argv) {
     if (development_compatibility) {
         if (!project_lifecycle.accept_development_project(
                 project_context, &lifecycle_error)) {
+            nexus::core::startup::report("Startup failed", "failed", lifecycle_error);
             std::cerr << "Cannot begin Project lifecycle: "
                       << lifecycle_error << '\n';
             return 3;
@@ -239,6 +250,7 @@ int main(int argc, char** argv) {
         const auto lifecycle_load =
             project_lifecycle.accept_loaded_project(selection.loaded_project);
         if (!lifecycle_load.success) {
+            nexus::core::startup::report("Startup failed", "failed", lifecycle_load.project_load.message);
             print_project_load_error(lifecycle_load.project_load);
             return 3;
         }
@@ -317,6 +329,7 @@ int main(int argc, char** argv) {
     }
     catch (const std::exception& error) {
         project_lifecycle.fail(error.what());
+        nexus::core::startup::report("Startup failed", "failed", error.what());
         NEXUS_ERROR("Fatal error: {}", error.what());
         if (project_lifecycle.begin_close()) {
             project_lifecycle.begin_script_close();

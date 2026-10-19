@@ -137,6 +137,20 @@ ScriptInspectorManifest::available_types(
     return result;
 }
 
+const ScriptInspectorType* ScriptInspectorManifest::unique_source_type(
+    std::string_view asset_uuid, const nexus::assets::AssetRegistry& registry, bool* ambiguous) const {
+    if (ambiguous) *ambiguous = false;
+    const auto* entry = registry.find_by_uuid(std::string(asset_uuid));
+    if (!entry || entry->missing || entry->type != nexus::assets::AssetType::CSharpScript) return nullptr;
+    const ScriptInspectorType* result = nullptr;
+    for (const auto& type : types_) {
+        if (std::find(type.source_asset_uuids.begin(), type.source_asset_uuids.end(), asset_uuid) == type.source_asset_uuids.end()) continue;
+        if (result) { if (ambiguous) *ambiguous = true; return nullptr; }
+        result = &type;
+    }
+    return result;
+}
+
 nexus::scene::ScriptSnapshot bind_script_type(
     const nexus::scene::ScriptSnapshot& current,
     const ScriptInspectorType& type,

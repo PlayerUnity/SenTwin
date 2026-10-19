@@ -1,6 +1,8 @@
 #include "../../src/editor/EditorCommandStack.h"
 #include "../../src/editor/ReparentGameObjectCommand.h"
 #include "../../src/editor/HierarchyReparentDropPolicy.h"
+#include "../../src/editor/HierarchyObjectDrag.h"
+#include "../../src/editor/BatchReparentGameObjectsCommand.h"
 #include "../../src/scene/GameObjectContainer.h"
 #include "../../src/scene/TransformComponent.h"
 
@@ -52,6 +54,8 @@ public:
 
     nexus::editor::EditorCommandResult reparent_game_object_for_command(
         const nexus::scene::GameObjectReparentRequest& request) override {
+        if(++reparent_calls==fail_on_reparent_call)
+            return nexus::editor::EditorCommandResult::failed("Injected commit failure");
         return objects.apply_reparent(request)
             ? nexus::editor::EditorCommandResult::ok()
             : nexus::editor::EditorCommandResult::failed(
@@ -87,6 +91,7 @@ public:
     }
 
     GameObjectContainer objects;
+    int reparent_calls=0,fail_on_reparent_call=-1;
 };
 
 std::unique_ptr<nexus::editor::ReparentGameObjectCommand> command(
@@ -320,5 +325,96 @@ int main() {
     resolver.objects.remove(child.id());
     passed &= require(!order_stack.undo(context).success,
         "Undo accepted a missing target object");
+    {
+        Resolver batch;
+        auto& a=batch.objects.create("A");auto& b=batch.objects.create("B");
+        auto& c=batch.objects.create("C");auto& parent=batch.objects.create("Parent");
+        auto& nested=batch.objects.create("Nested");
+        for(auto* object:{&a,&b,&c,&parent,&nested})object->add_component<TransformComponent>();
+        batch.objects.set_parent_at(nested.id(),a.id(),0);
+        a.component<TransformComponent>()->local_transform().position={2,3,4};
+        b.component<TransformComponent>()->local_transform().position={5,6,7};
+        parent.component<TransformComponent>()->local_transform().scale={-2,2,2};
+        parent.component<TransformComponent>()->local_transform().set_euler_radians({0,0,.4f});
+        batch.objects.update_world_transforms();
+        const auto aw=a.component<TransformComponent>()->world_transform(),bw=b.component<TransformComponent>()->world_transform();
+        const auto root_ids=[&] {
+            std::vector<GameObjectId> result;
+            for(const auto& item:batch.objects.objects())if(item&&!item->parent_id().valid())result.push_back(item->id());
+            return result;
+        };
+        const auto original_roots=root_ids();
+        const EditorCommandScope scope{"project","batch",31};
+        EditorCommandContext ctx{"project","batch",31,&batch};
+        auto roots=hierarchy_drag_roots({b.id(),nested.id(),a.id()},{a.id(),nested.id(),b.id(),c.id(),parent.id()},
+            [&](GameObjectId id){return batch.objects.find(id)->parent_id();});
+        passed&=require(roots==std::vector<GameObjectId>{a.id(),b.id()},"Drag roots must omit selected descendants and preserve hierarchy order");
+        HierarchyObjectDrag drag{scope,roots};const auto encoded=encode_hierarchy_drag(drag);
+        passed&=require(decode_hierarchy_drag(encoded.c_str(),static_cast<int>(encoded.size()+1),scope).has_value() &&
+            !decode_hierarchy_drag(encoded.c_str(),static_cast<int>(encoded.size()),scope) &&
+            !decode_hierarchy_drag(encoded.c_str(),static_cast<int>(encoded.size()+1),{"other","batch",31}) &&
+            !decode_hierarchy_drag(encoded.c_str(),static_cast<int>(encoded.size()+1),{"project","other",31}) &&
+            !decode_hierarchy_drag(encoded.c_str(),static_cast<int>(encoded.size()+1),{"project","batch",32}),
+            "Drag payload must validate size and all scope identities");
+        auto locate=[&](GameObjectId id){return batch.objects.location_of(id);};
+        const auto no_change=hierarchy_batch_drop(drag,c.id(),HierarchyReparentDropZone::Above,0,4,locate);
+        const auto below=hierarchy_batch_drop(drag,c.id(),HierarchyReparentDropZone::Below,0,4,locate);
+        passed&=require(no_change&&!no_change->changed&&below&&below->requests[0].target_sibling_index==1 &&
+            below->requests[1].target_sibling_index==2,"Batch sibling slot must subtract all removed roots");
+        passed&=require(!hierarchy_batch_drop(drag,a.id(),HierarchyReparentDropZone::Onto,0,4,locate),"Self target must be rejected");
+        auto onto=hierarchy_batch_drop(drag,parent.id(),HierarchyReparentDropZone::Onto,0,4,locate);
+        EditorCommandStack history(16);history.set_scope("project","batch");
+        passed&=require(onto&&history.execute(std::make_unique<BatchReparentGameObjectsCommand>(scope,onto->requests),ctx).success &&
+            history.undo_count()==1 && parent.children()==roots && nested.parent_id()==a.id() &&
+            near(aw,a.component<TransformComponent>()->world_transform()) && near(bw,b.component<TransformComponent>()->world_transform()),
+            "Batch reparent must preserve world under rotated negative-scale parent and create one Undo");
+        passed&=require(history.undo(ctx).success&&root_ids()==original_roots&&parent.children().empty() &&
+            near(aw,a.component<TransformComponent>()->world_transform())&&history.redo(ctx).success&&parent.children()==roots,
+            "Batch Undo/Redo must restore exact sibling order and world pose");
+        EditorCommandStack noop_history(8);noop_history.set_scope("project","batch");
+        passed&=require(noop_history.execute(std::make_unique<BatchReparentGameObjectsCommand>(scope,onto->requests),ctx).success &&
+            noop_history.undo_count()==0,"No-change batch must not enter history");
+        history.undo(ctx);
+        EditorCommandStack reorder_history(8);reorder_history.set_scope("project","batch");
+        passed&=require(reorder_history.execute(std::make_unique<BatchReparentGameObjectsCommand>(scope,below->requests),ctx).success &&
+            root_ids()==std::vector<GameObjectId>{c.id(),a.id(),b.id(),parent.id()} && reorder_history.undo_count()==1 &&
+            reorder_history.undo(ctx).success && root_ids()==original_roots && reorder_history.redo(ctx).success &&
+            root_ids()==std::vector<GameObjectId>{c.id(),a.id(),b.id(),parent.id()} && reorder_history.undo(ctx).success,
+            "Same-parent batch reorder must preserve relative order and exact Undo/Redo slots");
+        EditorCommandStack root_history(8);root_history.set_scope("project","batch");
+        root_history.execute(std::make_unique<BatchReparentGameObjectsCommand>(scope,onto->requests),ctx);
+        auto to_root=hierarchy_batch_drop(drag,{},HierarchyReparentDropZone::RootEnd,0,root_ids().size(),locate);
+        passed&=require(to_root&&root_history.execute(std::make_unique<BatchReparentGameObjectsCommand>(scope,to_root->requests),ctx).success &&
+            root_ids()==std::vector<GameObjectId>{c.id(),parent.id(),a.id(),b.id()} && parent.children().empty() &&
+            root_history.undo(ctx).success && parent.children()==roots && root_history.undo(ctx).success && root_ids()==original_roots,
+            "Batch move-to-root and consecutive Undo must restore both source and target sibling order");
+        batch.reparent_calls=0;batch.fail_on_reparent_call=2;
+        EditorCommandStack rejected(8);rejected.set_scope("project","batch");
+        passed&=require(!rejected.execute(std::make_unique<BatchReparentGameObjectsCommand>(scope,onto->requests),ctx).success &&
+            root_ids()==original_roots&&parent.children().empty()&&near(aw,a.component<TransformComponent>()->world_transform()) &&
+            rejected.undo_count()==0,"Failure after first staged move must roll back the complete batch");
+        batch.fail_on_reparent_call=-1;
+        parent.component<TransformComponent>()->local_transform().scale={-2,1,3};
+        a.component<TransformComponent>()->local_transform().set_euler_radians({0,0,.4f});
+        batch.objects.update_world_transforms();
+        passed&=require(batch.objects.can_reparent(onto->requests[0]).has_value() && !batch.objects.can_reparent(onto->requests[1]) &&
+            !rejected.execute(std::make_unique<BatchReparentGameObjectsCommand>(scope,onto->requests),ctx).success &&
+            root_ids()==original_roots && parent.children().empty(),"One non-TRS root must reject entire batch before mutation");
+        b.component<TransformComponent>()->local_transform().position={1.e7f,1.e7f,1.e7f};batch.objects.update_world_transforms();
+        passed&=require(!batch.objects.can_reparent(onto->requests[1]),"Large world coordinates must not loosen the shear rejection tolerance");
+        parent.component<TransformComponent>()->local_transform().scale={0,1,1};batch.objects.update_world_transforms();
+        passed&=require(!rejected.execute(std::make_unique<BatchReparentGameObjectsCommand>(scope,onto->requests),ctx).success &&
+            parent.children().empty(),"Singular parent must reject complete move");
+        passed&=require(!rejected.execute(std::make_unique<BatchReparentGameObjectsCommand>(EditorCommandScope{"project","batch",30},onto->requests),ctx).success,
+            "Expired batch command scope rejected");
+        HierarchyDragAssist assist;
+        passed&=require(!assist.expand(parent.id(),true,true,10)&&!assist.expand(parent.id(),true,true,10.6)&&
+            assist.expand(parent.id(),true,true,10.66)&&!assist.expand(parent.id(),false,true,11),"Hover expansion must wait 650ms and run once");
+        assist.reset();
+        passed&=require(assist.scroll(5,0,200,1,1)<0 && assist.scroll(195,0,200,1,1.01)==0 &&
+            assist.scroll(195,0,200,1,1.1)>0 && assist.scroll(-10,0,200,1,1.2)==0,"Edge scroll must be bounded, throttled and limited to panel");
+        assist.expand(parent.id(),true,true,20);assist.reset();
+        passed&=require(!assist.expand(parent.id(),true,true,21),"Cancel must reset hover timer");
+    }
     return passed ? 0 : 1;
 }

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <vector>
+#include <unordered_map>
 
 namespace nexus::rhi::vulkan {
 
@@ -145,6 +146,8 @@ private:
     mutable std::mutex mutex_;
     uint32_t next_page_id_ = 1;
     std::vector<std::unique_ptr<GpuPage>> pages_;
+    // Numeric positions only; rebuilt after erasure. Does not own GPU resources.
+    std::unordered_map<uint32_t, size_t> page_positions_;
 };
 
 } // namespace nexus::rhi::vulkan

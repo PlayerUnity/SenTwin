@@ -1,5 +1,13 @@
 # Nexus Engine 当前路线图
 
+## 2026-10-13 大模型导入性能
+
+sx1 完整导入事务历史基线为 185.15 秒，不能标记为已优化到 Unity 观察值。
+已修复 Chunk 平方级查询与缓存恢复固定 8 个/帧限制；真实首次可见与交互
+仍待用户验收。后续先测量、优化 UUID 查询及 CPU Cache 锁范围，然后处理转换、
+打包和验证的重复工作，保持事务安全与完整模型显示。
+详见[大模型性能计划](model-import-performance-plan.md)。
+
 ## 2026-10-09 UI 旋转边界
 
 数据和运行时旋转、嵌套变换、裁剪、命中、保存加载及 Inspector 角度编辑
@@ -430,3 +438,7 @@ Unity PlayerInput parity.
 Recommended next stage: add an Input diagnostics panel showing the active `.input`,
 routing owner, current Action values and generations. This improves debugging of
 focus/binding problems without broadening the supported device or interaction set.
+
+## C# 自动刷新交付边界（2026-10-16）
+
+本轮补齐外部源码变化到安全生效的闭环，含源码/程序集哈希门禁与运行中等待 Stop。不扩展 IDE 集成、运行中热更新、自动类重构或自动排队 Play。仍需用户使用自己的 IDE 验收；轮询实现和编译 Generation 磁盘缓存清理限制见 [script-auto-refresh.md](script-auto-refresh.md)。

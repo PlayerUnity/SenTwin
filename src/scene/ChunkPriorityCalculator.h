@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../assets/core/AssetBounds.h"
+#include "Frustum.h"
 
 #include <cstdint>
 #include <glm/glm.hpp>
@@ -16,6 +17,11 @@ struct ChunkPriorityView {
     float base_margin_ratio = 0.1f;
     float fast_motion_threshold = 10.0f;
     float fast_motion_margin_seconds = 0.25f;
+};
+
+struct PreparedChunkPriorityView {
+    ChunkPriorityView view;
+    Frustum frustum;
 };
 
 struct ChunkPriorityCandidate {
@@ -50,6 +56,7 @@ struct ChunkPriorityResult {
     float distance = 0.0f;
     float projected_area_pixels = 0.0f;
     uint32_t target_lod = 0;
+    float geometric_lod_cost = 0.0f;
 };
 
 class ChunkPriorityCalculator {
@@ -62,6 +69,17 @@ public:
         const ChunkPriorityView& scene_view,
         const ChunkPriorityView& game_view) const;
 
+    PreparedChunkPriorityView prepare_view(const ChunkPriorityView& view) const;
+    // Returns geometric values only. Frame history and selection must be
+    // applied every frame, even when this value is reused.
+    ChunkPriorityResult calculate_geometry(
+        const ChunkPriorityCandidate& chunk,
+        const PreparedChunkPriorityView& scene_view,
+        const PreparedChunkPriorityView& game_view) const;
+    ChunkPriorityResult apply_history(
+        const ChunkPriorityCandidate& chunk,
+        ChunkPriorityResult geometry) const;
+
 private:
     struct ViewResult {
         bool visible = false;
@@ -73,7 +91,7 @@ private:
 
     ViewResult evaluate_view(
         const ChunkPriorityCandidate& chunk,
-        const ChunkPriorityView& view) const;
+        const PreparedChunkPriorityView& prepared) const;
 
     ChunkPriorityWeights weights_;
 };

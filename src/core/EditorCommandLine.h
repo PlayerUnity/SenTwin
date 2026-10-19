@@ -19,6 +19,8 @@ struct EditorCommandLineResult {
     std::filesystem::path project_file;
     bool project_specified = false;
     bool help_requested = false;
+    std::filesystem::path startup_status;
+    std::string startup_token;
     EditorCommandLineError error = EditorCommandLineError::None;
     std::string message;
     std::string offending_argument;

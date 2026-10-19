@@ -1,7 +1,9 @@
 #include "GpuPageAllocator.h"
+#include "../../core/FrameDiagnostics.h"
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace {
 
@@ -90,8 +92,22 @@ bool GpuPage::release(const GpuAllocationHandle& handle) {
 
 std::optional<GpuBufferRange> GpuPage::resolve(
     const GpuAllocationHandle& handle) const {
-    if (!contains(handle)) return std::nullopt;
-    const AllocationRecord& record = allocations_.at(handle.offset);
+    if (!handle.valid() || handle.page_id != id_ ||
+        handle.offset > capacity_ || handle.size > capacity_ - handle.offset)
+        return std::nullopt;
+    const auto found = allocations_.find(handle.offset);
+    if (found == allocations_.end()) {
+        if (nexus::core::diagnostics::residency_details)
+            nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ResidencyAllocationStale);
+        return std::nullopt;
+    }
+    const AllocationRecord& record = found->second;
+    if (record.state != AllocationState::Allocated || record.size != handle.size ||
+        record.generation != handle.generation) {
+        if (nexus::core::diagnostics::residency_details)
+            nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ResidencyAllocationStale);
+        return std::nullopt;
+    }
     return GpuBufferRange{
         buffer_,
         handle.offset,
@@ -164,6 +180,7 @@ GpuPageId GpuPageAllocator::add_page(
     GpuPageId id{next_page_id_++};
     if (!id.valid()) id = {next_page_id_++};
     pages_.push_back(std::make_unique<GpuPage>(id, buffer, capacity));
+    page_positions_.emplace(id.value, pages_.size() - 1);
     return id;
 }
 
@@ -203,21 +220,32 @@ bool GpuPageAllocator::remove_empty_page(GpuPageId page_id) {
         });
     if (found == pages_.end()) return false;
     pages_.erase(found);
+    page_positions_.erase(page_id.value);
+    for (size_t i = 0; i < pages_.size(); ++i)
+        page_positions_.at(pages_[i]->id().value) = i;
     return true;
 }
 
 std::optional<GpuBufferRange> GpuPageAllocator::resolve(
     const GpuAllocationHandle& handle) const {
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope lock_profile(fd::Stage::ResidencyAllocatorLock, fd::residency_details);
     std::scoped_lock lock(mutex_);
+    lock_profile.finish();
     const GpuPage* page = find_page(handle.page_id);
+    fd::Scope allocation_profile(fd::Stage::ResidencyAllocationCheck, fd::residency_details);
     return page ? page->resolve(handle) : std::nullopt;
 }
 
 bool GpuPageAllocator::validate_range(
     const GpuBufferRange& range) const {
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope lock_profile(fd::Stage::ResidencyAllocatorLock, fd::residency_details);
     std::scoped_lock lock(mutex_);
+    lock_profile.finish();
     if (!range.valid()) return false;
     const GpuPage* page = find_page(range.page_id);
+    fd::Scope allocation_profile(fd::Stage::ResidencyAllocationCheck, fd::residency_details);
     if (!page || range.buffer != page->buffer() ||
         range.offset > page->capacity() ||
         range.size > page->capacity() - range.offset) {
@@ -263,20 +291,21 @@ GpuPageAllocatorStatistics GpuPageAllocator::statistics() const {
 void GpuPageAllocator::clear() {
     std::scoped_lock lock(mutex_);
     pages_.clear();
+    page_positions_.clear();
 }
 
 GpuPage* GpuPageAllocator::find_page(GpuPageId id) {
-    const auto found = std::find_if(
-        pages_.begin(), pages_.end(),
-        [id](const auto& page) { return page->id() == id; });
-    return found == pages_.end() ? nullptr : found->get();
+    return const_cast<GpuPage*>(std::as_const(*this).find_page(id));
 }
 
 const GpuPage* GpuPageAllocator::find_page(GpuPageId id) const {
-    const auto found = std::find_if(
-        pages_.begin(), pages_.end(),
-        [id](const auto& page) { return page->id() == id; });
-    return found == pages_.end() ? nullptr : found->get();
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope lookup_profile(fd::Stage::ResidencyPageLookup, fd::residency_details);
+    if (fd::residency_details) fd::count(fd::Counter::ResidencyPageProbes);
+    const auto found = page_positions_.find(id.value);
+    if (found == page_positions_.end() && fd::residency_details)
+        fd::count(fd::Counter::ResidencyPageMissing);
+    return found == page_positions_.end() ? nullptr : pages_[found->second].get();
 }
 
 } // namespace nexus::rhi::vulkan

@@ -7,6 +7,13 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <memory>
+#include <atomic>
+
+inline uint64_t next_model_resource_binding_version() {
+    static std::atomic<uint64_t> version{1};
+    return version.fetch_add(1, std::memory_order_relaxed);
+}
 
 enum class ModelRuntimeResourceType : uint8_t {
     Mesh,
@@ -35,6 +42,9 @@ struct ModelRuntimeResourceKey {
     auto operator<=>(const ModelRuntimeResourceKey&) const = default;
 };
 
+// Sharing these immutable identities does not extend any GPU resource lifetime.
+using ModelRuntimeResourceCollection = std::shared_ptr<const std::set<ModelRuntimeResourceKey>>;
+
 struct ModelRuntimeResourceReferenceSnapshot {
     ModelRuntimeResourceKey key;
     uint32_t instance_references = 0;
@@ -54,6 +64,9 @@ struct ModelRuntimeResourceReferenceSnapshot {
 
 class ModelRuntimeResourceReferenceTracker {
 public:
+    static ModelRuntimeResourceCollection prepare(std::vector<ModelRuntimeResourceKey> resources);
+    void set_prepared_owner_references(ModelRuntimeReferenceClass reference_class,
+        std::string owner, ModelRuntimeResourceCollection resources);
     void set_owner_references(
         ModelRuntimeReferenceClass reference_class,
         std::string owner,
@@ -63,7 +76,8 @@ public:
         const std::string& owner);
     void retain_owners(
         ModelRuntimeReferenceClass reference_class,
-        const std::set<std::string>& owners);
+        const std::set<std::string>& owners,
+        const std::set<std::string>& additional_owners = {});
     std::vector<ModelRuntimeResourceReferenceSnapshot> snapshot() const;
     ModelRuntimeResourceReferenceSnapshot find(
         const ModelRuntimeResourceKey& key) const;
@@ -91,6 +105,9 @@ private:
 
     mutable std::mutex mutex_;
     std::map<OwnerKey, std::set<ModelRuntimeResourceKey>> owners_;
+    // Fence-completed leases are removed individually. No per-resource churn
+    // when a frame reuses an immutable collection; find/snapshot fold leases in.
+    std::map<std::string, ModelRuntimeResourceCollection> in_flight_;
     std::map<
         ModelRuntimeResourceKey,
         ModelRuntimeResourceReferenceSnapshot> resources_;

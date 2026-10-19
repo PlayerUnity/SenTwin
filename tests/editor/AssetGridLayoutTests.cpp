@@ -4,6 +4,8 @@
 #include "editor/EditorTheme.h"
 #include "editor/EditorI18n.h"
 #include "editor/ProjectDirectoryDisplayList.h"
+#include "editor/ProjectFolderOperations.h"
+#include <chrono>
 #include <iostream>
 #include <limits>
 
@@ -13,6 +15,22 @@ int main() {
         if (!value) { ++failures; std::cerr << message << '\n'; }
     };
     using namespace nexus::editor;
+    {
+        const auto folder_test = std::filesystem::temp_directory_path()/
+            ("project-folder-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const auto assets = folder_test/"Assets";
+        std::filesystem::create_directories(assets);
+        std::filesystem::create_directories(folder_test/"Assets-other");
+        std::string error;
+        const auto created=create_project_folder(assets,assets,"中文 文件夹",error);
+        check(!created.empty() && std::filesystem::is_directory(created),"Chinese folder creation failed");
+        check(create_project_folder(assets,assets,"中文 文件夹",error).empty(),"Duplicate folder was overwritten");
+        check(create_project_folder(assets,folder_test/"Assets-other","Outside",error).empty(),
+            "Folder creation accepted an outside target with the same prefix");
+        for (const auto* name : {"", "..", "a/b", "a\\b", "CON", "LPT1.txt", "trailing.", "trailing "})
+            check(!valid_project_folder_name(name),"Invalid Windows folder name accepted");
+        std::filesystem::remove_all(folder_test);
+    }
     i18n::set_locale(i18n::Locale::ChineseSimplified);
     check(std::string_view(i18n::text("Project")) == "项目" &&
         std::string_view(i18n::window("Project")) == "项目###Project",
@@ -100,11 +118,43 @@ int main() {
         check(project.tree_width == 200 * dpi && project.thumbnail_size == 64 * dpi &&
             project.grid_padding.x == 12 * dpi && project.grid_padding.y == 8 * dpi,
             "Project reference dimensions must scale with DPI");
-        check(EditorTheme::color(EditorTheme::ColorToken::Accent).z > project.accent.z,
-            "Project styling must not overwrite other panels' blue accent");
+        check(EditorTheme::color(EditorTheme::ColorToken::Accent).z == project.accent.z &&
+            project.accent.z > project.accent.x,
+            "Project and other panels must share the same blue accent");
         const auto scaled = AssetGridLayout::calculate(EditorTheme::asset_grid_layout_input(158 * dpi, 7));
         check(scaled.columns == 2 && scaled.rows == 4 && scaled.cell_width == 74 * dpi &&
             scaled.cell_height == 102 * dpi && scaled.total_content_height == 438 * dpi, "Theme/DPI scaling inconsistent");
+    }
+    {
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(512,512);
+        io.DeltaTime = 1.f/60.f;
+        unsigned char* pixels = nullptr;
+        int width=0, height=0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        ImGui::NewFrame();
+        auto* icons = ImGui::GetBackgroundDrawList();
+        for (const float dpi : {1.f,1.25f,1.5f,2.f}) {
+            for (const auto icon : {nexus::core::EditorAssetIcon::Folder,
+                    nexus::core::EditorAssetIcon::File,nexus::core::EditorAssetIcon::Texture,
+                    nexus::core::EditorAssetIcon::Material,nexus::core::EditorAssetIcon::Model}) {
+                const auto before = icons->VtxBuffer.Size;
+                const float box = 64.f*dpi;
+                draw_project_asset_icon(*icons,ImVec2(10,10),box,icon);
+                check(icons->VtxBuffer.Size>before,"Asset icon did not emit geometry");
+                for (int i=before;i<icons->VtxBuffer.Size;++i) {
+                    const auto p=icons->VtxBuffer[i].pos;
+                    check(std::isfinite(p.x) && std::isfinite(p.y) && p.x>=9 && p.y>=9 &&
+                        p.x<=11+box && p.y<=11+box,"Asset icon escaped its DPI-scaled cell");
+                }
+            }
+        }
+        const auto before=icons->VtxBuffer.Size;
+        draw_project_asset_icon(*icons,ImVec2(0,0),0,nexus::core::EditorAssetIcon::Folder);
+        draw_project_asset_icon(*icons,ImVec2(0,0),std::numeric_limits<float>::quiet_NaN(),
+            nexus::core::EditorAssetIcon::Folder);
+        check(icons->VtxBuffer.Size==before,"Invalid icon size emitted geometry");
+        ImGui::EndFrame();
     }
     ImGui::DestroyContext();
     ProjectDirectoryCache cache;

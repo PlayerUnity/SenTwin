@@ -1,4 +1,7 @@
 #include "Scene.h"
+#include "../core/FrameDiagnostics.h"
+
+namespace fd = nexus::core::diagnostics;
 #include "ColliderComponent.h"
 #include "RigidbodyComponent.h"
 #include "UICanvasComponent.h"
@@ -61,6 +64,22 @@ bool matrix_equal(const glm::mat4& left, const glm::mat4& right) {
     for (int column = 0; column < 4; ++column)
         for (int row = 0; row < 4; ++row)
             if (left[column][row] != right[column][row]) return false;
+    return true;
+}
+
+bool matrix_nearly_equal(const glm::mat4& left, const glm::mat4& right) {
+    // Camera/light render snapshots are decomposed to Transform and then
+    // recomposed. Exact float equality makes an idle Scene appear modified
+    // every frame, invalidating visibility for every imported ModelNode.
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            const float a = left[column][row];
+            const float b = right[column][row];
+            if (!std::isfinite(a) || !std::isfinite(b)) return false;
+            const float scale = (std::max)({1.0f, std::abs(a), std::abs(b)});
+            if (std::abs(a - b) > 1.0e-6f * scale) return false;
+        }
+    }
     return true;
 }
 
@@ -216,6 +235,7 @@ void Scene::update(float time) {
 }
 
 void Scene::tick_scene_state(float delta_time) {
+    fd::Scope profile(fd::Stage::TransformBounds);
     (void)delta_time;
     std::erase_if(
         pending_parent_bindings_,
@@ -258,7 +278,7 @@ void Scene::tick_scene_state(float delta_time) {
                 return !object || !transform ||
                     game_objects_.active_in_hierarchy(object->id()) !=
                         cached_active ||
-                    !matrix_equal(
+                    !matrix_nearly_equal(
                         transform->world_transform(),
                         cached_transform);
             };
@@ -599,9 +619,10 @@ bool Scene::restore_game_object_snapshot_recursive(
             return false;
         }
     }
-    if (snapshot.parent_id.valid() &&
-        !game_objects_.set_parent(
-            object.id(), snapshot.parent_id, false)) {
+    const bool parent_restored = snapshot.sibling_index
+        ? game_objects_.set_parent_at(object.id(), snapshot.parent_id, *snapshot.sibling_index)
+        : (!snapshot.parent_id.valid() || game_objects_.set_parent(object.id(), snapshot.parent_id, false));
+    if (!parent_restored) {
         game_objects_.remove(object.id());
         if (error) *error = "Cannot restore GameObject parent";
         return false;
@@ -627,6 +648,7 @@ std::optional<GameObjectSnapshot> Scene::capture_game_object_subtree(
     snapshot.id = object->id();
     snapshot.parent_id = object->parent_id();
     snapshot.insertion_index = game_objects_.index_of(id);
+    if (const auto location=game_objects_.location_of(id)) snapshot.sibling_index=location->sibling_index;
     snapshot.name = object->name();
     snapshot.active = object->active();
     snapshot.layer = object->layer();
@@ -1632,11 +1654,14 @@ std::size_t Scene::mark_script_asset_missing(
 }
 
 const SceneRenderData& Scene::extract_render_data() const {
+    fd::Scope profile(fd::Stage::SceneExtract);
+    fd::count(render_data_cache_dirty_ ? fd::Counter::ExtractRebuild : fd::Counter::ExtractHit);
     if (!render_data_cache_dirty_) return render_data_cache_;
     std::vector<ModelRenderProxy> previous_models =
         std::move(render_data_cache_.models);
     SceneRenderData result;
     result.generation = content_generation_;
+    result.extraction_scope = render_extraction_scope_;
     result.camera_generation = camera_generation_;
     result.lighting_generation = lighting_generation_;
     result.shadow_settings_generation = shadow_settings_generation_;
@@ -2731,7 +2756,9 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             return false;
         }
 
-        asset_manager_.reload_material_assets();
+        // The project lifecycle already indexed assets. Loading a Scene must
+        // not repeat full Artifact repair before the first Editor frame.
+        asset_manager_.reload_material_assets(false);
 
         struct LoadedHierarchyLocation {
             GameObjectId id;
@@ -3574,6 +3601,7 @@ void Scene::refresh_material_references() {
 }
 
 void Scene::clear() {
+    render_extraction_scope_ = next_scene_render_scope();
     runtime_ui_button_presentation_.clear();
     // RenderProxyMeshRange owns GpuMesh references. Release them before the
     // runtime ModelInstances and before the renderer retires its page pool.

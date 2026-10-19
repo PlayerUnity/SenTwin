@@ -11,12 +11,18 @@
 #include "ProjectPrefabDropPolicy.h"
 #include "EditorTaskViewModel.h"
 #include "ScriptCompilationService.h"
+#include "ScriptSourceMonitor.h"
+#include "ScriptCompilationFeedback.h"
 #include "preview/AssetPreviewTypes.h"
 #include "../assets/MaterialAsset.h"
 #include "../assets/import/ModelAssetDeletionService.h"
 #include "../assets/prefab/PrefabCreationService.h"
 #include "../core/ProjectContext.h"
 #include "../core/PlatformShell.h"
+#include "ProjectFileOperations.h"
+#include "ModelAssetDrop.h"
+#include "IEditorCommand.h"
+#include <future>
 
 #include <filesystem>
 #include <functional>
@@ -27,6 +33,7 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <deque>
 
 class AssetManager;
 class Scene;
@@ -43,6 +50,7 @@ enum class ModelDeleteUiState : uint8_t {
 
 class EditorProjectPanel {
 public:
+    void set_file_mutation_guard(std::function<bool(const std::filesystem::path&)> guard) { file_mutation_guard_ = std::move(guard); }
     struct AssetPreviewUiStats {
         std::uint64_t visible_asset_count = 0;
         std::uint64_t preview_requested = 0;
@@ -64,11 +72,15 @@ public:
             const GameObjectId&, const std::filesystem::path&)>;
 
     static constexpr const char* kMaterialDragPayload = "NEXUS_MATERIAL_PATH";
-    static constexpr const char* kModelDragPayload = "NEXUS_MODEL_PATH";
+    static constexpr const char* kModelDragPayload = "MODEL_ASSET_UUID";
+    std::optional<std::filesystem::path> resolve_model_drag(const void* data, size_t size) const;
+    void set_model_drag_scene_generation(uint64_t generation) { model_drag_scene_generation_=generation; }
+    void set_hierarchy_drag_scope(nexus::editor::EditorCommandScope scope) { hierarchy_drag_scope_=std::move(scope); }
     static constexpr const char* kProjectAssetDragPayload =
         "NEXUS_PROJECT_ASSET_PATH";
 
     void set_asset_manager(AssetManager* asset_manager);
+    void queue_external_file_drop(std::vector<std::filesystem::path> paths, float x, float y);
     void set_game_object_prefab_drop_handler(
         GameObjectPrefabDropHandler handler) {
         game_object_prefab_drop_handler_ = std::move(handler);
@@ -147,6 +159,10 @@ public:
     std::vector<nexus::editor::EditorTaskViewModel> background_tasks() const;
     nexus::editor::ScriptCompilationSnapshot script_compilation_snapshot() const;
     nexus::editor::ScriptCompileJobState script_compile_state() const;
+    void configure_script_refresh(const std::filesystem::path& script_core);
+    void update_script_refresh(bool window_focused, bool playing);
+    bool scripts_ready_for_play(std::string& diagnostic);
+    nexus::editor::ScriptCompilationFeedback script_feedback() const;
     const std::vector<nexus::editor::ScriptCompileDiagnostic>&
         script_compile_diagnostics() const;
     const nexus::assets::AssetRegistry* asset_registry() const;
@@ -167,7 +183,19 @@ public:
 private:
     void ensure_assets_directory();
     void draw_context_menu();
+    void draw_common_file_actions(const std::filesystem::path& path, bool directory, bool mutate,bool delete_action=true);
+    void open_project_entry(const std::filesystem::path& path, bool directory);
+    void request_folder_rename(const std::filesystem::path& path);
+    bool start_file_operation(const std::filesystem::path& source, const std::filesystem::path& destination, bool remove);
+    bool poll_file_operation();
+    bool file_operation_busy() const { return file_operation_.valid(); }
+    void request_create_folder(const std::filesystem::path& parent);
+    void draw_create_folder_popup();
+    void consume_external_file_drop(const std::filesystem::path& directory, bool window_background = false);
     void draw_delete_confirmation();
+    void request_selection_delete();
+    void draw_batch_delete_confirmation();
+    void advance_batch_delete();
     void draw_rename_popup();
     void accept_material_drop(const std::filesystem::path& destination_directory);
     void reject_game_object_prefab_drop(const char* reason);
@@ -178,10 +206,16 @@ private:
         std::string* error);
     void create_material_asset();
     void create_csharp_script_asset();
+    void draw_create_script_popup();
+    std::filesystem::path create_script_directory_;
+    std::array<char, 128> create_script_name_{};
+    bool create_script_requested_ = false;
+    std::string create_script_error_;
     void create_input_action_asset();
     void notify_refreshed_csharp_changes();
-    void import_model_asset();
-    void import_model_asset_from_path(const std::filesystem::path& source);
+    void import_model_asset(const std::filesystem::path& directory = {});
+    void import_model_asset_from_path(const std::filesystem::path& source,
+        const std::filesystem::path& directory = {});
     bool poll_model_import_job();
     bool poll_model_delete_job();
     void draw_model_import_progress();
@@ -216,9 +250,23 @@ private:
 
 private:
     nexus::core::ProjectContext project_context_{};
+    std::future<nexus::editor::ProjectFileOperationResult> file_operation_;
+    std::shared_ptr<std::atomic_bool> file_operation_cancel_;
+    std::uint64_t file_operation_generation_ = 0, project_file_generation_ = 0;
+    std::uint64_t model_drag_generation_ = 0;
+    std::uint64_t model_drag_scene_generation_ = 0;
+    nexus::editor::EditorCommandScope hierarchy_drag_scope_;
+    std::function<bool(const std::filesystem::path&)> file_mutation_guard_;
+    std::filesystem::path context_item_path_, folder_rename_path_, cut_asset_path_;
+    bool context_popup_requested_ = false;
+    std::array<char, 256> folder_rename_name_{};
     nexus::assets::MeshImportSettings import_settings_{};
     std::filesystem::path root_path_;
     ProjectPanelState state_;
+    std::array<char,256> search_buffer_{};
+    std::vector<std::filesystem::path> batch_delete_candidates_;
+    std::deque<std::filesystem::path> batch_delete_queue_;
+    std::uint64_t batch_delete_generation_=0;
     std::filesystem::path missing_selected_asset_path_;
     ProjectAssetInteractionController asset_interactions_;
     ProjectDirectoryDisplayList display_list_;
@@ -232,6 +280,13 @@ private:
     std::optional<MaterialAsset> selected_material_;
     AssetManager* asset_manager_ = nullptr;
     bool project_closing_ = false;
+    struct ExternalFileDrop { std::vector<std::filesystem::path> paths; float x, y; };
+    std::vector<ExternalFileDrop> external_file_drops_;
+    std::deque<std::pair<std::filesystem::path,std::filesystem::path>> pending_external_imports_;
+    std::filesystem::path create_folder_parent_;
+    std::array<char,256> create_folder_name_{};
+    std::string create_folder_error_;
+    bool create_folder_focus_ = false, pending_folder_create_ = false;
     std::filesystem::path pending_move_source_;
     std::filesystem::path pending_move_directory_;
     std::filesystem::path delete_candidate_path_;
@@ -263,6 +318,10 @@ private:
     ProjectDirectoryCache directory_cache_;
     ProjectAssetEventQueue asset_event_queue_;
     nexus::editor::ScriptCompilationService owned_script_compilation_service_;
+    nexus::editor::ScriptSourceMonitor script_source_monitor_;
+    bool script_refresh_focused_ = false, script_refresh_playing_ = false;
+    bool script_play_check_started_ = false;
+    std::chrono::steady_clock::time_point script_play_check_at_{};
     nexus::editor::ScriptCompilationService* script_compilation_service_ =
         &owned_script_compilation_service_;
     std::optional<nexus::editor::EditorTaskViewModel> closing_script_task_;

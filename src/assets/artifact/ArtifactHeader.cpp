@@ -323,7 +323,12 @@ bool read_artifact_identity(
             "Artifact header file_size does not match the physical file");
         return false;
     }
-    if (identity.header.metadata_size > 16 * 1024 * 1024 ||
+    const uint64_t max_metadata_size =
+        identity.header.asset_type == AssetType::Model &&
+                identity.header.format_version == kBinaryArtifactFormatVersion
+            ? kMaxModelContainerMetadataBytes
+            : 16ull * 1024ull * 1024ull;
+    if (identity.header.metadata_size > max_metadata_size ||
         identity.header.metadata_offset > actual_file_size ||
         identity.header.metadata_size >
             actual_file_size - identity.header.metadata_offset) {
@@ -431,7 +436,12 @@ bool read_artifact_identity(
         set_error(error, "Artifact header identity or file size is invalid");
         return false;
     }
-    if (identity.header.metadata_size > 16 * 1024 * 1024 ||
+    const uint64_t max_metadata_size =
+        identity.header.asset_type == AssetType::Model &&
+                identity.header.format_version == kBinaryArtifactFormatVersion
+            ? kMaxModelContainerMetadataBytes
+            : 16ull * 1024ull * 1024ull;
+    if (identity.header.metadata_size > max_metadata_size ||
         identity.header.metadata_offset > actual_file_size ||
         identity.header.metadata_size >
             actual_file_size - identity.header.metadata_offset) {

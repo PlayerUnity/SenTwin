@@ -33,8 +33,33 @@ PlatformShellResult default_open(const std::filesystem::path& path) {
 
 } // namespace
 
-PlatformShell::PlatformShell(OpenOperation open)
-    : open_(open ? std::move(open) : default_open) {}
+PlatformShell::PlatformShell(OpenOperation open, OpenOperation reveal)
+    : open_(open ? std::move(open) : default_open), reveal_(std::move(reveal)) {}
+
+PlatformShellResult PlatformShell::open_directory(const std::filesystem::path& directory) const {
+    std::error_code error;
+    if (!directory.is_absolute() || directory != directory.lexically_normal() ||
+        !std::filesystem::is_directory(directory, error))
+        return failure(PlatformShellError::PathMissing, "Directory does not exist or path is invalid", directory);
+    return open_(directory);
+}
+
+PlatformShellResult PlatformShell::reveal(const std::filesystem::path& path) const {
+    std::error_code error;
+    if (!path.is_absolute() || path != path.lexically_normal() || !std::filesystem::exists(path, error))
+        return failure(PlatformShellError::PathMissing, "Path does not exist or is invalid", path);
+    if (reveal_) return reveal_(path);
+    if (std::filesystem::is_directory(path, error)) return open_directory(path);
+#ifdef _WIN32
+    const auto parameters = L"/select,\"" + path.wstring() + L"\"";
+    const auto result = reinterpret_cast<std::intptr_t>(ShellExecuteW(
+        nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL));
+    if (result > 32) return {PlatformShellError::None, {}, path, {}, true};
+    return failure(PlatformShellError::OpenFailed, "Cannot reveal file in Explorer", path, std::to_string(result));
+#else
+    return failure(PlatformShellError::PlatformUnsupported, "Reveal is not implemented on this platform", path);
+#endif
+}
 
 PlatformShellResult PlatformShell::open_file(
     const std::filesystem::path& file) const {

@@ -1,4 +1,6 @@
 #include "ChunkResidencyManager.h"
+#include "../../core/FrameDiagnostics.h"
+#include <numeric>
 
 #include <algorithm>
 #include <cmath>
@@ -21,12 +23,8 @@ bool protected_from_eviction(const ChunkBudgetDemand& demand) {
 
 const ChunkBudgetDecision* ChunkBudgetPlan::find(
     const ChunkResidencyKey& key) const {
-    const auto found = std::find_if(
-        decisions.begin(), decisions.end(),
-        [&](const ChunkBudgetDecision& decision) {
-            return decision.key == key;
-        });
-    return found == decisions.end() ? nullptr : &*found;
+    const auto found = decision_indices.find(key);
+    return found == decision_indices.end() ? nullptr : &decisions[found->second];
 }
 
 ChunkResidencyManager::ChunkResidencyManager(
@@ -364,10 +362,15 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
     ChunkBudgetPlan plan;
     plan.statistics.budget_bytes = policy.gpu_mesh_budget_bytes;
     plan.decisions.reserve(demands.size());
+    plan.decision_indices.reserve(demands.size());
+    std::vector<size_t> demand_order(demands.size());
+    std::iota(demand_order.begin(), demand_order.end(), 0);
+    nexus::core::diagnostics::Scope sort_profile(nexus::core::diagnostics::Stage::BudgetSort);
     std::stable_sort(
-        demands.begin(), demands.end(),
-        [](const ChunkBudgetDemand& left,
-           const ChunkBudgetDemand& right) {
+        demand_order.begin(), demand_order.end(),
+        [&](size_t left_index, size_t right_index) {
+            const auto& left = demands[left_index];
+            const auto& right = demands[right_index];
             const bool left_protected =
                 protected_from_eviction(left);
             const bool right_protected =
@@ -380,9 +383,11 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
                 return left.resident;
             return left.bytes < right.bytes;
         });
+    sort_profile.finish();
 
     uint64_t selected_bytes = 0;
-    for (const ChunkBudgetDemand& demand : demands) {
+    for (size_t demand_index : demand_order) {
+        const ChunkBudgetDemand& demand = demands[demand_index];
         ChunkBudgetDecision decision{
             demand.key,
             ChunkBudgetAction::None,
@@ -392,6 +397,7 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
         };
         if (demand.failed) {
             ++plan.statistics.failed;
+            plan.decision_indices.try_emplace(decision.key, plan.decisions.size());
             plan.decisions.push_back(std::move(decision));
             continue;
         }
@@ -448,6 +454,7 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
             decision.action = ChunkBudgetAction::BudgetBlocked;
             ++plan.statistics.budget_blocked;
         }
+        plan.decision_indices.try_emplace(decision.key, plan.decisions.size());
         plan.decisions.push_back(std::move(decision));
     }
     plan.statistics.selected_bytes = selected_bytes;

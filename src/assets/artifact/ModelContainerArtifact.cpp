@@ -1,6 +1,7 @@
 #include "ModelContainerArtifact.h"
 
 #include "ArtifactHeader.h"
+#include "../../core/Utf8Path.h"
 
 #include <algorithm>
 #include <array>
@@ -276,7 +277,7 @@ json index_json(const ModelContainerIndex& index) {
                 chunk.payload_ranges.meshlet_primitive)}});
     }
     return {{"modelUuid", index.model_ref.uuid}, {"name", index.name},
-        {"sourcePath", index.source_path.generic_string()},
+        {"sourcePath", nexus::core::path_to_utf8(index.source_path)},
         {"rootNode", index.root_node},
         {"materialRefs", handles_json(index.material_refs)},
         {"skeletonRef", index.skeleton_ref.uuid},
@@ -700,6 +701,10 @@ bool ModelContainerIndexWriter::write(
     append_string(metadata, index.model_ref.uuid);
     append_string(metadata, index.name);
     metadata.insert(metadata.end(), payload.begin(), payload.end());
+    if (metadata.size() > kMaxModelContainerMetadataBytes) {
+        fail(error, "Model Container metadata exceeds the supported limit");
+        return false;
+    }
     std::vector<uint8_t> header;
     header.insert(header.end(), kArtifactMagic.begin(), kArtifactMagic.end());
     auto append = [&header](auto value) {
@@ -758,6 +763,10 @@ bool ModelContainerIndexWriter::write(
     while ((kArtifactHeaderSizeV1 + metadata.size()) %
                kModelContainerPayloadAlignment != 0)
         metadata.push_back(static_cast<uint8_t>(' '));
+    if (metadata.size() > kMaxModelContainerMetadataBytes) {
+        fail(error, "Model Container metadata exceeds the supported limit");
+        return false;
+    }
     std::vector<uint8_t> header;
     header.insert(header.end(), kArtifactMagic.begin(), kArtifactMagic.end());
     auto append = [&header](auto value) {
@@ -809,7 +818,7 @@ bool ModelContainerIndexReader::read(
         }
         const uint64_t offset = 0;
         const uint64_t size = identity.header.metadata_size;
-        if (size > 16u*1024u*1024u) {
+        if (size > kMaxModelContainerMetadataBytes) {
             fail(error, "Model Container metadata range is invalid");
             return false;
         }
@@ -832,7 +841,8 @@ bool ModelContainerIndexReader::read(
         index = {};
         index.model_ref.uuid = value.at("modelUuid").get<std::string>();
         index.name = value.at("name").get<std::string>();
-        index.source_path = value.value("sourcePath", std::string{});
+        index.source_path = nexus::core::path_from_utf8(
+            value.value("sourcePath", std::string{}));
         index.root_node = value.at("rootNode").get<uint32_t>();
         const auto read_handles = [](const json& values) {
             std::vector<AssetHandle> handles;

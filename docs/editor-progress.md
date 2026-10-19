@@ -1,5 +1,289 @@
 # Nexus Engine 当前进度与交接说明
 
+## Editor 窗口品牌（2026-10-19）
+
+窗口标题改为 SenTwin，左上角/任务栏图标使用用户图片生成的多尺寸 application.ico，
+由 Windows 资源直接嵌入；不改 NexusEditor.exe 文件名、内部 API 或项目格式。
+Hub 左侧继续使用原 Logo，新 PNG 仅用于独立启动窗。Editor/Hub Debug 构建通过，
+ICO 七种尺寸与资源路径校验通过；实际桌面图标刷新效果待用户重启验收。
+
+## Hub 启动过渡与 Editor 首帧交接（2026-10-19）
+
+Windows 过渡现已改为独立无边框启动窗，按主屏工作区居中，不再跟随 Hub 移动。
+按用户后续要求，仅启动窗读取本次新 Logo，Hub 左侧恢复原 Logo；新增安装/包校验规则。实机已检查正常启动、
+新 Logo、独立窗口和移动 Hub 后启动窗不随动；5 项相关测试及 Debug Hub 包布局通过。
+
+Hub 显示真实阶段与居中转圈提示（不显示进度条或耗时），通过独立 token/ProjectUuid/PID
+状态通道等待首帧；内部计时仍用于超时和日志。
+Editor 隐藏初始化，成功呈现后显示并发出 Ready；失败、提前退出及 180 秒超时分别处理。
+进程创建成功不等于启动完成，不把 GPU/C# 加载搬进 Hub，不等待全部异步模型驻留。
+直接启动 Editor 保持原行为。独立项目实机已观察过渡页、Editor 显示、过渡关闭、关闭
+Hub 后 Editor 保持运行。一次自动化强制回切触发 GLFW 原生异常，未声称修复；
+完整边界、测试与未验收项见 [启动交接](hub-editor-startup.md)。
+补测修复快速退出丢失最后错误的竞态；真实失败弹窗已显示具体原因并可关闭。
+最终正常启动约 1.46 秒就绪（仅小项目单次数据），未出现额外控制台；8 项相关 CTest
+再次通过。真实 180 秒超时、打包版和多 DPI 仍未验收。
+
+## Scene 背景、默认停靠与调速提示（2026-10-19）
+
+读取用户正常退出时保存的 Session，并按实际打开窗口记录默认停靠结构和比例：
+右侧 Inspector 通高，左上 Hierarchy/Scene，左下 Project/Console。已有 Session 优先，
+Window → Reset Layout 可主动恢复新默认，不修改 Scene。
+Scene 使用独立编辑器天空配色分支，缩窄地平线灰雾、调整下半部与网格对比；
+Game/Player 保留原天空。右键+滚轮调速时显示基于初始 2.5 单位/秒的倍率，沿用输入路由。
+实现与验收范围见 [视觉规格](editor-visual-spec.md)。不是 Unity 像素级复刻；
+真实右键滚轮及不同 DPI 的交互待用户验收。
+
+## Project 搜索、缩略图和多选删除（2026-10-19）
+
+接通右上当前目录名称搜索、右下 16～128 尺寸滑条和紧凑列表、Ctrl+滚轮、固定锚点
+Ctrl/Shift 多选、文件区 Ctrl+A、统一批量删除确认及后台顺序恢复式删除。
+目录树和文件区有区分表面及可拖动边界；不修改 Scene/Undo，不新增完整 Unity 资产数据库能力。
+实机已检查搜索、滑条、分隔拖动、全选、右键保留多选和删除取消，实际修改键鼠标/滚轮
+及确认后的整条 UI 删除流程待用户验收。规则和清单见 [Project 文件区](project-browser.md)。
+
+## 用户自制编辑器图标接入（2026-10-19）
+
+用户提供 44 张 PNG，原字节及校验记录保存在 assets/editor/icons/custom。
+接入 Project 类型回退图标、Hierarchy 模型/相机/灯光/UI、变换工具及 Inspector 组件标题；
+保留真实资产缩略图、按钮回调、布局命中和缺图矢量回退。不读取桌面或 Infernux 路径。
+不支持的音频、Capsule/Mesh Collider、蒙皮/精灵渲染及动画组件不增加虚假入口。
+通用控件、手形平移和无既有 billboard 槽的图片保留未接入状态。
+独立固定图集避免中文字体在帧内重排导致 UV 失效；由既有 ImGui Vulkan 后端管理。
+完整对应、未接入资源和来源记录见[图标清单](../assets/editor/icons/custom/README.md)。
+
+## Hierarchy 最终验收状态（2026-10-19）
+
+当前不能判整体验收通过。21 项相关 CTest 已重建并通过，含批量移动回滚及真实 Scene 磁盘顺序测试；
+最终 Debug 构建已成功；独立 90 对象场景实际完成单对象换父、移根、同级插入及 Undo/Redo，
+日志确认世界误差 0、对象数量不变、每次拖动一条历史。两个项目新程序启动/退出均开启 Validation，
+未发现 Validation 错误。多选长拖尚未实机验收；sx1 副本实际已换为 689 节点模型，不能代替 sx1 测试。
+该模型只读源 Inspector 和双击聚焦已确认，但工具拖动未形成提交，保留人工复测疑点。
+已发现扁平列表仍每帧重建、搜索仍重复计算，性能复用要求尚未达标；本轮未扩展缓存架构。
+小场景指定 571 样本窗口 CPU P50/P95/Max 为 0.6250/0.7321/1.3811ms，88 逻辑行只绘制 36 行，
+但重建 571 次、复用 0。完整 13 项状态、统计口径、限制和手动清单见 [Hierarchy 最终验收](hierarchy-final-acceptance.md)。
+
+## Hierarchy 选择与基础操作（2026-10-18）
+
+复用 EditorSelection 完善范围锚点、多选右键目标、方向导航、输入焦点隔离和 Scene 事件定位。
+删除/剪切沿用组合命令，未支持的多选操作明确禁用；源节点保持只读。
+Debug 和 14 项相关 CTest 通过。真实面板已确认单击及重命名取消；组合键及其他实机项目
+尚未全部验收，详见[选择规则和验收清单](hierarchy-selection.md)。不继续扩展拖动。
+
+## Hierarchy 显示整理（2026-10-18）
+
+新增 Scene 标题和统一行样式，区分普通对象、模型实例及只读源节点；源根显示为“源层级”，
+不改变实际模型结构。展开箭头不再改变源节点选择，模型默认折叠；只读节点不暴露 owner 编辑入口。
+展开/滚动仅保存到 Editor Session，继续使用可见行裁剪。Debug、相关 CTest 与独立 AK117
+实际面板检查结果及未验证项见[显示规则与验收](hierarchy-presentation.md)。本轮不扩展源节点编辑或拖动。
+
+## Project 模型拖放统一（2026-10-17）
+
+Project → Scene / Hierarchy 已统一创建 Model GameObject，支持落点标记、根对象、
+子对象和同级插入反馈，沿用 CreateGameObjectCommand 与异步实例生命周期。
+拖动载荷改为项目/Scene Generation 和 Model Artifact UUID；Inspector 保留模型替换语义。
+Scene 放置目前复用 Bounds Picking，不是精确三角面贴合。
+NexusEditor Debug 构建成功，10 项相关 CTest 通过。
+真实鼠标拖放与大模型性能仍待人工验收，详见 [操作及边界](model-project-drag-drop.md)。
+
+2026-10-18 已修复普通 AssetRegistry 不包含 FBX/OBJ 导致所有拖动失败的问题，
+改用 PersistentArtifactRegistry 与模型预览一致的身份映射。Debug 构建和 6 项相关
+CTest 通过；独立 AK117 副本实际拖入 Scene、Hierarchy 空白及对象内部均成功，模型显示正常。
+其余组合及大模型性能仍待验收。
+
+## Editor 统一菜单与选择器（2026-10-17）
+
+添加组件、Model、Material、UI Texture、Font 和 C# Script 已接入共用搜索式选择器，
+提供分类、搜索、禁用原因、路径区分、键盘确认和取消、工作区边界约束；确认仍走
+原有命令系统，并重新校验当前项目、Scene、目标对象和资源身份。普通右键菜单沿用
+已有子菜单机制及统一主题，非模态菜单失焦关闭，模态确认保留；弹窗阻止底层 Scene/Game 输入。
+
+Debug 构建与 8 项相关 CTest 通过。独立项目实测了搜索、Esc、Enter 添加一次组件，
+查看材质列表及同名路径；未保存 Scene。方向键真实手感、其余类型完整绑定及
+Undo/Redo、项目切换、Game 输入隔离仍交由用户验收，详见 [验收步骤与限制](editor-popup-and-picker.md)。
+
+## Editor 视觉表面层级（2026-10-16）
+
+参照用户提供的 Unity 2022.3 截图，将应用底板、面板、标签、工具栏、输入框、浮动菜单统一到 `EditorTheme` 中的中性灰阶；Project、Hierarchy 和 Console 统一使用蓝色选中语义，组件标题保持中性灰。字体、窗口 ID、Dock 布局及 Scene/Game 渲染路径不变。颜色针对现有 sRGB Vulkan UI 输出集中转换，未修改模型或 Runtime UI Shader。
+
+NexusEditor Debug 构建和主题、Console、Project 状态、资源网格共 4 项 CTest 通过。独立测试项目已在 100% DPI、1920×1009 Swapchain 下启动，并查看真实窗口；本次启动日志未发现 Validation Error / VUID。多 DPI 控件测试是无窗口几何测试，不等于真实显示验收。菜单、Inspector 属性、Play/Stop、拖动停靠及其他 DPI 的完整人工验收仍待用户确认。详见 [视觉规格](editor-visual-spec.md)。
+
+## C# 自动刷新闭环（2026-10-16）
+
+编译反馈已收敛到底部统一状态区，错误计数切换 Console，编译诊断可打开对应源码；显示 Play 检查与手动重试提示，不自动排队运行。相关 9 项 CTest 与 Debug 构建通过，底部状态、Console/源码跳转和修复恢复已用独立测试项目真实验证。详情见 [编译反馈 UI](script-auto-refresh.md#编译反馈-ui)。
+
+外部脚本保存后台检测、增量资产事件、防抖编译、隔离 Generation 输出、源码/DLL 哈希校验、Play 前异步门禁和停止后应用已接入。Debug 构建与选定 10 项 CTest 通过；独立 Editor 已验证 AAA→BBB、Play 中等待 Stop、语法错误拒绝 Play 和修复恢复。外部写入采用文件工具模拟，VS/Rider 按钮操作等未人工验证项见 [验收记录](script-auto-refresh.md)。
+
+## Script 创建与挂载体验（2026-10-15）
+
+创建前命名、同目录生成匹配类名、Add Component 按编译类型搜索、Hierarchy/Inspector 脚本拖入、明确未绑定/编译状态及稳定 UUID 绑定已接入。保留单 ScriptComponent 限制；既有源码改名不自动进行类重构。验证范围与人工验收步骤见 [script-creation-workflow.md](script-creation-workflow.md)。
+
+## Project 右键文件与文件夹工作流
+
+补齐打开、资源管理器定位、相对/绝对路径复制、文件夹重命名、文件/文件夹剪切移动和删除确认。
+树形目录菜单在 TreePop 后统一打开，避免展开目录的 ImGui ID 作用域冲突。
+文件夹/非模型文件删除先移到当前项目 Library/DeletedAssets；不属于 Scene Undo。
+目录内模型保持 UUID，更新元数据及 Registry，并沿用运行时解绑与 GPU 延迟退休。
+明确未实现资产复制时的新 UUID 重映射和批量操作，不显示假能力。
+说明与验收边界见 [Project 右键菜单](project-context-menu.md)。
+
+## Project自定义目录与模型拖入
+
+新增创建文件夹、按当前Project目录导入模型，以及外部模型文件落点排队。
+保留原ModelImportJob事务、UUID、Registry提交、项目内模型拖移与Prefab拖放。
+目录不是资产，不生成目录UUID；旧调用未指定目标时仍兼容Assets/models。
+使用边界、测试与尚需真实UI验收的项目见
+[Project目录与导入工作流](project-folder-import-workflow.md)。
+
+## Project文件夹/文件图标与中文模型名称
+
+Project网格使用原创矢量黄色文件夹与折角文件图标，取代Folder、[File]等缩略图区文字占位。
+图标颜色集中在EditorTheme，不读取Windows Shell或Infernux图片，不新增GPU纹理缓存。
+已有Texture/Material/Model真实预览仍优先显示；失败状态以警示点和Tooltip保留。
+原单个Selectable继续拥有选择、双击、右键与拖拽，不增加重叠按钮。
+已测试100/125/150/200%图标几何边界、非法尺寸与目录缓存，真实UI外观待用户确认。
+
+中文模型修复：Model Container sourcePath显式UTF-8写入/解码，拖入Scene的对象名称、
+模型选择列表和FBM目录保持中文；不更改Artifact格式版本或UUID。
+中文FBX名称/路径、Container/Meta/Registry事务往返相关2项CTest已通过。
+未自动重新导入用户的地形1029；原失败文件需用户在新版中Reimport后再拖入。
+
+## 2026-10-15模型显示后查看：最终验收进行记录
+
+本轮不新增算法，已复核前六步边界并完成Editor Debug构建，相关18项及补充4项CTest
+共22/22通过。建立独立ProjectUuid的sx1验收副本，不覆盖原Demo。
+Release构建、实际配置与UI覆盖状态见[最终验收记录](model-viewing-final-acceptance.md)。
+不得把约3 FPS称为流畅，也不得把Debug Validation开销当作Release性能结论。
+
+## 2026-10-15第六步：镜头/对象变化最小优化
+
+确认Transform/Bounds已有局部更新，不为低耗时阶段另建缓存。
+已消除Visibility单次候选内逐LOD重复Chunk驻留校验，增加实际重算计数。
+NexusEditor Debug构建及16项相关CTest通过；真实sx1已加载并开启Validation。
+静止模型World/Bounds与Proxy Chunk Bounds重算为0，仍保留13625节点dirty扫描。
+本轮与历史双视口窗口不等条件，不宣称固定帧率或等条件性能提升。
+实测、剩余瓶颈与未验证UI项见[第六步记录](model-motion-local-update.md)。
+
+## 2026-10-15第五步构建与实测收尾
+
+5A/5B最终Editor Debug构建已完成；5C只改预算需求索引稳定排序，不改预算决策。
+相关12项CTest通过。真实sx1加载、删除、Undo与一次正常GPU关闭已检查。
+Key稳定约8.7～10ms，驻留约80～89ms，预算部分窗口35→24ms；完整帧仍约290～305ms，
+后续还出现427～432ms波动，不宣称固定收益或流畅。Scene内容变化、GPU历史重建及
+系统负载差异限制A/B归因。当前用户接管镜头测试，专项未验证项和最新数据见
+[第五步收尾](model-step-five-acceptance.md)。
+
+## Visibility Key 材料签名复用
+
+实际旧诊断版后台Trace确认Key约74.7ms。已实现ModelInstance不可变材料表签名按
+绑定版本复用，并将Key的Scene总Generation替换为提取作用域/候选身份，保留
+逐Chunk Residency/Range检查和逐帧Hi-Z。代码与自动测试不代表真实收益。
+最终完整Debug构建已通过，真实模型加载、删除/Undo已补做；剩余专项UI验收仍需明确区分。
+见[Visibility Key记录](model-visibility-key-optimization.md)。
+
+## Residency / GPU Range 检查优化
+
+已加入驻留细分诊断，实际sx1后台Trace发现页面重复查询与分配记录重复查找。
+已实现单次实时Range身份校验、单次记录查找和PageId数值位置索引；不缓存有效性，
+不改变上传和退休机制。最终Debug构建、实际模型加载/删除/Undo及GPU收尾已补做，
+具体计时与未验证项见第五步收尾，不把历史不同条件数据当严格完整帧收益。
+见[驻留检查记录](model-residency-range-optimization.md)。
+
+## 2026-10-14 Demand/LOD 命中后重复工作优化
+
+现有工作集原地复用、GpuMesh弱引用、几何值/历史权重分离、索引排序，以及同轮
+Residency快照复用已实现。Debug构建及10/10相关CTest通过。真实sx1静止双视口：
+Demand总P50 443.652→179.545ms，完整帧630.332→363.907ms，Draw1716/命令5917不变。
+Visibility仍约76ms，主要是命中判断的全资源Key准备，未以关闭剔除等方式跳过。
+用户已移动镜头，候选复制和引用重建均0，但Visibility/批次准备导致移动仍明显卡顿。
+删除/Undo、GPU收尾和最终版本补充验证见
+[Demand/LOD优化记录](model-demand-lod-optimization.md)。未宣称达到30/60FPS。
+
+## 2026-10-14 IndexedFallback 重复绑定优化
+
+只延后 collection 的无 Draw 绑定，并局部复用最终 Indexed 页 Buffer；Meshlet、
+DirectFallback、Legacy 与实例 Buffer 保留完整提交状态，Indexed 显式恢复实例
+PushConstant。Debug 构建与8/8相关CTest通过，真实sx1双视口/Validation/正常关闭完成。
+相同静止观察条件：PipelineBufferBind P50 98.179→2.871ms，完整帧725.428→632.634ms；
+模型 Draw 1716、间接命令5917保持不变，引用重建0。完整帧P95仍波动，低帧率未解决。
+真实GPU全路径强制覆盖、Release和移动轨迹对照未做，不把策略单测等同画面验证。
+详细计数、测试条件和剩余瓶颈见[命令记录诊断](model-command-record-diagnostics.md)。
+未继续实施材质缓存、Transform/Bounds、Demand/LOD或可见性优化。
+
+## 2026-10-14 Command Record拆解（未优化算法）
+
+Debug构建、6/6相关CTest和真实sx1静止/用户移动采样完成。静止的旧CommandRecord
+约244ms主要来自Pipeline/Buffer绑定约126ms、提交遍历约64ms；新增独占子计时后
+父阶段约3ms是时间归类变化，不是性能优化。移动造成批次布局失效时，材质句柄解析
+约211ms、额外批次准备约123ms。引用集合重建仍为0，References约0.07–0.10ms。
+最终版本补计轻量Descriptor touch和Cull实例复制；详见
+[命令记录诊断](model-command-record-diagnostics.md)。未执行Release/关闭Validation对照，
+诊断阶段未实施后续优化；其后绑定延后已完成（见上节），材质解析复用和Fallback分组缓存仍未实施。
+
+## 2026-10-14 资源引用按变化更新
+
+Debug Editor 构建及 6/6 相关 CTest 通过。真实 sx1 双视口静止窗口 References（含
+InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧）；完整帧仍
+826.368ms，尚未解决低帧率。新旧尺寸一致但未留存旧相机矩阵，不能当作严格轨迹 A/B。
+详情、剩余瓶颈与未验证项见 [引用维护记录](model-reference-maintenance.md)。
+
+## 2026-10-14 sx1 显示后完整帧定位（未改算法）
+
+- 增加默认关闭的完整宿主帧计时与缓存计数，5 秒限频 Trace，固定采样容量，
+  独占嵌套扣除及未归属残差；NexusEditor Debug 构建成功，相关 CTest 6/6 通过。
+- 实际启动 Demo，sx1 完整取景 Render Ready，RTX 3060 Laptop/Debug/Validation。
+  静止双视口窗口 P50 1129.991 ms；Chunk Demand/LOD 478.498 ms、引用含 InFlight
+  258.452 ms、Command Record 剩余 251.984 ms、Visibility 77.242 ms。
+  缓存仍全部命中，Bounds 约 3.374 ms、CPU Fence 等待约 0.104 ms。
+- 经用户确认删除实例后，清理完成空场景 256 样本 P50 13.033 ms/P95 14.841 ms。
+  删除事件所在帧仍约 2063 ms；Undo 保持 ID、恢复 Render Ready，但 GPU 缓存恢复
+  仍慢。未保存测试 Scene，磁盘 Scene 修改时间保持 2026-10-13 17:20:14。
+- 仅 Scene 的就绪短窗口 P50 1129.625 ms；因窗口宽度改变，不当作严格等尺寸 A/B。
+  相机只采集取景动画移动帧，连续自由导航仍未验证；低 FPS 窗口仅 5 帧，
+  P95 等于 Max，不能替代长时间统计或 Release 基准。
+- 排序和完整阶段 P50/P95/Max、日志位置、开关说明见
+  [完整帧诊断记录](model-frame-diagnostics.md)。下一步优先减少命中后仍执行的
+  Demand、引用集合和剩余命令准备工作，本步未声称修复 1 FPS。
+
+## 2026-10-13 sx1 场景加载与 Chunk 恢复
+
+- 最近日志确认导入事务完成，但缓存重放模型未完成 GPU 就绪；约 900 ms/帧，
+  模型 Draw 为 0。Chunk 调度对每个候选线性查询整个预算数组，恢复又硬限 8 个/帧。
+- 预算决策建立 Key→Index 哈希索引，保留原排序/决策；缓存恢复改用数量 256、
+  字节 32 MiB、CPU 分配入队约 2 ms 的三重预算，实际传输仍由现有上传队列限额。
+  单次分配不可抢占，允许一个超大任务推进，完整覆盖和延迟退休规则不变。
+- NexusEditor Debug 构建成功，相关 CTest 6/6 通过；新增 7193 项查找、移动/复制、
+  缺失 Key、数量/时间/字节预算与超大任务推进测试。测试计划构建及两组查找
+  47.137 ms，模拟小任务准入 29 帧；并非真实 GPU 或用户模型首帧数据。
+- 未重新导入用户 sx1，也未进行真实 GPU/鼠标验收；185.15 秒完整导入仍属待优化。
+  分阶段基线与后续顺序见[大模型性能计划](model-import-performance-plan.md)。
+
+## 2026-10-13 模型场景启动与删除后空场景维护
+
+- Demo 历史日志显示启动期间重复扫描 2175 个 Artifact，两次深度依赖修复各约
+  19 秒，均发生在 ImGui 首帧之前。启动允许复用有效持久依赖索引，Scene 加载
+  不再重复刷新已初始化的 Registry；手动 Refresh 仍执行完整修复。
+- 删除后 Active Model Demand 和模型 Draw 已归零，但残留 7161 个 Warm Mesh
+  引用每帧重新组织。现在按 GPU Cache 成员 Generation 更新 Warm 引用，未变化
+  的引用不重复移除/插入；按引用类别遍历，避免空 Instance 查询扫描全部 Warm 项。
+- 不同步清空 GPU Cache，不改变模型绘制、LOD、Chunk 或延迟退休规则。
+- NexusEditor Debug 构建成功；ModelArtifact、ModelInstance、
+  ModelRuntimeResourceReference、ModelDeleteLifecycle 四项 CTest 4/4 通过。
+- 对实际 Demo 项目只读检测：2175 个 Artifact，依赖重建 0 次，修复阶段
+  2626.13 ms。7161 个 Warm 引用的 120 次空运行引用保留操作为 0.521 ms。
+  这些不是完整编辑器启动时间或完整帧耗时；真实窗口体验尚未手动验收。
+- 缺失、损坏或过期索引仍需修复；首次导入后的模型在场渲染卡顿不属于本次
+  已验证的修复范围。请使用新 build/Debug/NexusEditor.exe，旧安装版本不会自动更新。
+
+## 2026-10-12 Hub 原生标题栏跟随主题
+
+- 移除强制浅色 Windows 标题栏策略；启动与切换深浅主题时同步原生标题栏。
+- Windows 11 使用 HubTheme 的背景、文字和边框颜色，旧系统按支持能力回退。
+- 保留系统装饰、关闭/最大化/最小化按钮、拖动和 Resize；不做无边框自绘窗口。
+- 新增真实原生窗口 DWM 属性测试；可见窗口的失焦、拖动及不同 DPI 外观仍需手测。
+- NexusHub Debug 构建成功，相关 CTest 4/4 通过；原生测试实际执行，确认
+  深色→浅色→深色的 DWM 属性及系统窗口样式，非跳过或仅模拟。
+
 ## 2026-10-09 Hub 中性显示名称
 
 - Hub 窗口、侧栏、关于页、中英文文案、文件选择标题及启动错误提示移除

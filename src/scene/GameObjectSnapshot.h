@@ -48,6 +48,8 @@ struct GameObjectSnapshot {
     GameObjectId id;
     GameObjectId parent_id;
     std::size_t insertion_index = 0;
+    // Container storage order is distinct from hierarchy sibling order.
+    std::optional<std::size_t> sibling_index;
     std::string name = "GameObject";
     bool active = true;
     std::uint8_t layer = 0;

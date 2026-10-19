@@ -21,6 +21,17 @@ int main() {
     }
     check(project_panel_search_matches("AK117.FBX", "ak117") &&
         !project_panel_search_matches("AK117.FBX", "texture"), "Current-directory search mismatch");
+    check(project_panel_search_matches("中文 空格.png","中文"),"UTF-8 filename search");
+    check(project_thumbnail_size(-999)==16&&project_thumbnail_size(999)==128&&
+        project_thumbnail_zoom(64,1)==72&&project_thumbnail_zoom(16,-1)==16&&
+        project_thumbnail_zoom(128,1)==128,"Thumbnail slider/wheel bounds");
+    const auto deletion=project_delete_roots(root,{root/"folder/child.png",root/"z.txt",root/"folder",root/"z.txt"});
+    check(deletion&&*deletion==std::vector<std::filesystem::path>{root/"folder",root/"z.txt"},
+        "Batch delete must deduplicate parent/child selections");
+    check(!project_delete_roots(root,{root})&&!project_delete_roots(root,{root/"../outside"})&&
+        !project_delete_roots(root,{root/"a.png.meta"}),"Unsafe bulk removal targets accepted");
+    const auto prefix_roots=project_delete_roots(root,{root/"a",root/"a-b",root/"a/child.txt"});
+    check(prefix_roots&&prefix_roots->size()==2,"Prefix sibling must not interrupt parent/child normalization");
     EditorSelection objects;
     const GameObjectId object{"stable-object"};
     objects.select(object);
@@ -77,7 +88,7 @@ int main() {
     interactions.click(state,entries,b,false,true);
     check(state.selected_assets == std::vector<ProjectAssetIdentity>{b,a}, "Range used stale order after sorting");
     entries[3].path=root/"renamed.png";
-    check(state.primary_asset==a && state.selection_anchor==a, "Refresh or rename changed UUID selection");
+    check(state.primary_asset==b && state.selection_anchor==a, "Shift primary or fixed anchor identity incorrect");
     const auto refreshed = entries;
     interactions.click(state,refreshed,c,false,true);
     check(state.selected_assets==std::vector<ProjectAssetIdentity>{c,b,a}, "Rebuilt entries lost stable anchor identity");
@@ -136,8 +147,9 @@ int main() {
     const auto anchor_before_context = state.selection_anchor;
     check(interactions.context_target(state,entries,a) && state.selected_assets.size()==2 && state.primary_asset==a &&
         state.selection_anchor==anchor_before_context, "Right click on selected item lost multi selection or anchor");
-    for (const auto op : {Operation::Rename,Operation::Delete,Operation::Reimport,Operation::Drag})
+    for (const auto op : {Operation::Rename,Operation::Reimport,Operation::Drag})
         check(!interactions.can_operate(state,a,op,true,false).allowed, "Unsupported batch operation was permitted");
+    check(interactions.can_operate(state,a,Operation::Delete,true,false).allowed,"Multi-selection delete must be enabled");
     check(interactions.context_target(state,entries,c) && state.selected_assets==std::vector<ProjectAssetIdentity>{c} &&
         state.primary_asset==c, "Right click on unselected item did not single select");
     check(interactions.can_operate(state,c,Operation::Rename,true,false).allowed, "Single asset rename rejected");
@@ -156,14 +168,29 @@ int main() {
     check(interactions.release(state,entries,a,false,false,1.0,200) ==
         ProjectAssetInteractionController::OpenAction::None, "First release opened an asset");
     check(interactions.release(state,entries,a,true,true,1.39,201) ==
-        ProjectAssetInteractionController::OpenAction::Asset && state.selected_assets == std::vector<ProjectAssetIdentity>{a},
-        "Reference double release must override modifier selection");
+        ProjectAssetInteractionController::OpenAction::None && state.selected_assets == std::vector<ProjectAssetIdentity>{a},
+        "Modifier clicks must never open assets");
     check(interactions.release(state,entries,a,false,false,1.80,202) ==
         ProjectAssetInteractionController::OpenAction::None, "Outside 0.4s opened asset");
     check(interactions.release(state,entries,b,false,false,1.90,203) ==
         ProjectAssetInteractionController::OpenAction::None, "Different identity counted as double click");
     interactions.click(state,entries,a,false,false);
     interactions.click(state,entries,c,true,true);
-    check(state.selected_assets == std::vector<ProjectAssetIdentity>{a,c}, "Ctrl must take precedence over Shift");
+    check(state.selected_assets == std::vector<ProjectAssetIdentity>{a,c,b}, "Ctrl Shift must append complete fixed-anchor range");
+    std::vector<Entry> many;
+    for(int i=0;i<1000;++i) many.push_back({{ProjectAssetIdentity::Kind::RelativePath,std::to_string(i)},root/std::to_string(i),std::to_string(i)});
+    interactions.click(state,many,many[100].identity,false,false);
+    interactions.click(state,many,many[900].identity,false,true);
+    check(state.selected_assets.size()==801,"Range must include offscreen rows");
+    interactions.click(state,many,many[500].identity,false,true);
+    check(state.selected_assets.size()==401&&state.selection_anchor==many[100].identity&&state.primary_asset==many[500].identity,
+        "Repeated Shift moved the anchor instead of shrinking the range");
+    interactions.click(state,many,many[950].identity,true,true);
+    check(state.selected_assets.size()==851,"Ctrl Shift union lost offscreen range members");
+    interactions.reset();
+    interactions.release(state,many,many[2].identity,true,false,5.0,301);
+    interactions.release(state,many,many[2].identity,true,false,5.1,302);
+    check(std::find(state.selected_assets.begin(),state.selected_assets.end(),many[2].identity)==state.selected_assets.end(),
+        "Rapid Ctrl clicks must toggle, not open or collapse the selection");
     return failures ? 1 : 0;
 }

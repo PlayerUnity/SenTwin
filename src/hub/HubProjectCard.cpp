@@ -21,11 +21,11 @@ ProjectCardResult ProjectCard(const ProjectCardData& data, const char* open_labe
     ProjectCardResult result;
     const auto& m = HubTheme::metrics();
     const auto origin = ImGui::GetCursorScreenPos();
-    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - HubTheme::px(m.project_list_right_padding));
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - 0.0f);
     const float height = HubTheme::px(m.project_card_height), gap = HubTheme::px(m.project_card_column_gap);
-    const auto open_size = ButtonSize(open_label);
-    const auto menu_size = HubTheme::px(m.icon_button_size);
-    const float menu_x = origin.x + width - HubTheme::px(m.project_card_right_padding) - menu_size.x;
+    const ImVec2 open_size{HubTheme::px(74), HubTheme::px(30)};
+    const auto menu_size = HubTheme::px(ImVec2{20, 32});
+    const float menu_x = origin.x + width - HubTheme::px(16) - menu_size.x;
     const float open_x = menu_x - gap - open_size.x;
     const float body_width = std::max(1.0f, open_x - gap - origin.x);
     ImGui::InvisibleButton("##ProjectBody", {body_width, height}, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
@@ -43,13 +43,8 @@ ProjectCardResult ProjectCard(const ProjectCardData& data, const char* open_labe
     const auto state = SurfaceState(true, data.selected, hovered, ImGui::IsMouseDown(0));
     const auto style = HubTheme::card_style(state, HubTheme::dark());
     auto* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, {origin.x + width, origin.y + height}, ImGui::ColorConvertFloat4ToU32(style.background), HubTheme::px(m.surface_rounding));
-    draw->AddRect(origin, {origin.x + width, origin.y + height}, ImGui::ColorConvertFloat4ToU32(style.border), HubTheme::px(m.surface_rounding), 0,
-        HubTheme::px(data.selected ? m.selection_border_width : m.border_width));
-    const float left = origin.x + HubTheme::px(m.project_card_padding.x);
-    const float metadata = std::min(HubTheme::px(m.project_card_metadata_width), body_width * 0.4f);
-    const float metadata_x = origin.x + body_width - metadata;
-    const float text_width = std::max(0.0f, metadata_x - gap - left);
+    draw->AddRectFilled(origin, {origin.x + width, origin.y + height}, ImGui::ColorConvertFloat4ToU32(!data.selected && !hovered && HubTheme::dark() ? ImVec4{47.0f/255,47.0f/255,47.0f/255,1} : style.background), 0);
+    const float left = origin.x + HubTheme::px(16);
     const auto text = [&](std::string_view value, HubTextRole role, ImVec2 position, float extent, ImVec4 color) {
         const auto spec = HubTheme::text_style(role, HubTheme::dark());
         ImGui::PushFont(nullptr, HubTheme::px(spec.size));
@@ -58,15 +53,20 @@ ProjectCardResult ProjectCard(const ProjectCardData& data, const char* open_labe
         draw->AddText(position, ImGui::ColorConvertFloat4ToU32(color), clipped.c_str());
         draw->PopClipRect(); ImGui::PopFont();
     };
-    const float name_size = HubTheme::px(HubTheme::text_style(HubTextRole::CardName, HubTheme::dark()).size);
-    const float path_size = HubTheme::px(HubTheme::text_style(HubTextRole::CardPath, HubTheme::dark()).size);
-    const float text_y = origin.y + (height - name_size - path_size - HubTheme::px(m.project_card_text_gap)) * 0.5f;
-    text(data.name, HubTextRole::CardName, {left, text_y}, text_width, style.text);
-    text(data.path, HubTextRole::CardPath, {left, text_y + name_size + HubTheme::px(m.project_card_text_gap)}, text_width, HubTheme::palette().text_secondary);
-    text(data.version, HubTextRole::CardPath, {metadata_x, text_y}, metadata, style.text);
-    text(data.status, HubTextRole::Caption, {metadata_x, text_y + name_size + HubTheme::px(m.project_card_text_gap)}, metadata, BadgeStyle(data.severity, HubTheme::dark()).text);
+    const float text_y = origin.y + (height - HubTheme::px(13)) * 0.5f;
+    const float name_width = std::min(HubTheme::px(140), body_width * 0.22f);
+    const float version_x = origin.x + body_width - HubTheme::px(170);
+    const float status_x = origin.x + body_width - HubTheme::px(100);
+    const auto row_text = HubTheme::dark() ? style.text : HubTheme::palette().text_secondary;
+    text(data.name, HubTextRole::CardName, {left, text_y}, name_width - gap, row_text);
+    text(data.path, HubTextRole::CardPath, {left + name_width + gap, text_y}, std::max(0.0f, version_x - left - name_width - 2 * gap), HubTheme::dark() ? ImVec4{178.0f/255,212.0f/255,254.0f/255,1} : HubTheme::palette().text_secondary);
+    text(data.version, HubTextRole::CardPath, {version_x, text_y}, std::max(0.0f, status_x - version_x - gap), row_text);
+    const auto status_color = data.severity == BadgeKind::Success ? HubTheme::palette().accent : BadgeStyle(data.severity, HubTheme::dark()).text;
+    const auto dot_color = data.severity == BadgeKind::Success ? ImVec4{67.0f/255,191.0f/255,0,1} : status_color;
+    draw->AddCircleFilled({status_x - HubTheme::px(8), origin.y + height * 0.5f}, HubTheme::px(4), ImGui::ColorConvertFloat4ToU32(dot_color));
+    text(data.status, HubTextRole::CardPath, {status_x, text_y}, std::max(0.0f, origin.x + body_width - status_x), status_color);
     ImGui::SetCursorScreenPos({open_x, origin.y + (height - open_size.y) * 0.5f});
-    const bool open_clicked = NormalButton(open_label, {}, data.can_open);
+    const bool open_clicked = ProjectActionButton(open_label, HubButtonKind::Secondary, 0, data.can_open, open_size);
     result.open_min = ImGui::GetItemRectMin(); result.open_max = ImGui::GetItemRectMax();
     // A double-click on Open is a single gesture, not two releases/two launches.
     auto* storage = ImGui::GetStateStorage();
@@ -74,9 +74,10 @@ ProjectCardResult ProjectCard(const ProjectCardData& data, const char* open_labe
     if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(0)) storage->SetInt(gesture_id, ImGui::IsMouseDoubleClicked(0) ? 1 : 0);
     if (open_clicked && storage->GetInt(gesture_id, 0) == 0) { result.open = true; result.select = true; }
     ImGui::SetCursorScreenPos({menu_x, origin.y + (height - menu_size.y) * 0.5f});
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{0, 0});
-    if (ImGui::Button("...", menu_size)) result.menu = true;
-    ImGui::PopStyleVar();
+    if (ImGui::InvisibleButton("##ProjectMenu", menu_size)) result.menu = true;
+    const auto dots = ImGui::ColorConvertFloat4ToU32(HubTheme::palette().accent);
+    for (int index = 0; index < 3; ++index)
+        draw->AddCircleFilled({menu_x + HubTheme::px(3 + 7 * index), origin.y + height * 0.5f}, HubTheme::px(3), dots);
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy({width, height});
     return result;

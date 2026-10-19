@@ -44,7 +44,7 @@ public:
     std::shared_ptr<MaterialAsset> material_asset(const std::string& id);
     std::shared_ptr<MaterialAsset> loaded_material_asset(const std::string& id) const;
     std::shared_ptr<MaterialAsset> default_material_asset();
-    void reload_material_assets();
+    void reload_material_assets(bool refresh_registries = true);
     const nexus::assets::AssetRegistry& asset_registry() const;
     const nexus::assets::AssetRegistry& artifact_registry() const;
     const nexus::assets::PersistentArtifactRegistry&
@@ -104,7 +104,8 @@ private:
     std::string primitive_mesh_name(PrimitiveMeshType type) const;
     std::string primitive_mesh_id(PrimitiveMeshType type) const;
     void refresh_asset_registry(const std::filesystem::path& asset_root);
-    void refresh_artifact_registry(const std::filesystem::path& artifact_root);
+    void refresh_artifact_registry(const std::filesystem::path& artifact_root,
+        bool allow_cached_dependencies = false);
     void load_registered_material_assets(const std::filesystem::path& asset_root);
 
 private:

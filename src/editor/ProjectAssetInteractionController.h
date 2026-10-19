@@ -21,9 +21,9 @@ public:
     OperationResult can_operate(const ProjectPanelState& state, const ProjectAssetIdentity& id,
         Operation operation, bool supported, bool busy) const {
         if (busy) return {false,"Project asset operations are unavailable while the project is busy or closing."};
-        if (state.selected_assets.size() > 1)
+        if (state.selected_assets.size() > 1 && operation != Operation::Delete)
             return {false,operation == Operation::Drag ? "Multi-asset drag is not supported." : "Batch asset operations are not supported."};
-        if (state.selected_assets.size() != 1 || state.selected_assets.front() != id)
+        if (std::find(state.selected_assets.begin(),state.selected_assets.end(),id)==state.selected_assets.end())
             return {false,"The asset is no longer selected."};
         if (!supported) return {false,"This operation is not supported for this asset type."};
         return {true,""};
@@ -37,7 +37,11 @@ public:
     }
     OpenAction release(ProjectPanelState& state, std::span<const ProjectDirectoryDisplayEntry> entries,
         const ProjectAssetIdentity& id, bool ctrl, bool shift, double time, std::uint64_t event) {
-        const bool double_click = last_release_ == id && time >= last_release_time_ && time - last_release_time_ < 0.4;
+        if(ctrl||shift) {
+            last_release_.reset(); last_release_time_=-1;
+            return click(state,entries,id,ctrl,shift,false,event);
+        }
+        const bool double_click = !ctrl && !shift && last_release_ == id && time >= last_release_time_ && time - last_release_time_ < 0.4;
         last_release_ = id; last_release_time_ = time;
         return click(state, entries, id, ctrl, shift, double_click, event);
     }
@@ -50,24 +54,25 @@ public:
             [&](const auto& e) { return e.identity == id; });
         if (target == entries.end()) return OpenAction::None;
         if (double_click && last_open_ == id && last_open_event_ == event) return OpenAction::None;
-        const auto anchor = state.primary_asset ? std::find_if(entries.begin(),entries.end(),
-            [&](const auto& e) { return e.identity == *state.primary_asset; }) : entries.end();
-        if (ctrl && !double_click) {
-            if (std::find(state.selected_assets.begin(),state.selected_assets.end(),id) != state.selected_assets.end())
-                state.remove_selection(id);
-            else state.select(id,true);
-            state.selection_anchor = id;
-        } else if (shift && !double_click && anchor != entries.end()) {
-            state.selected_assets.clear();
+        const auto anchor = state.selection_anchor ? std::find_if(entries.begin(),entries.end(),
+            [&](const auto& e) { return e.identity == *state.selection_anchor; }) : entries.end();
+        if (shift && !double_click && anchor != entries.end()) {
+            if (!ctrl) state.selected_assets.clear();
             const auto first = std::min(anchor,target), last = std::max(anchor,target);
             for (auto it = first; it <= last; ++it)
                 if (std::find(state.selected_assets.begin(),state.selected_assets.end(),it->identity) == state.selected_assets.end())
                     state.selected_assets.push_back(it->identity);
+            state.primary_asset = id;
             state.inspector_source = InspectorSelectionSource::ProjectAsset;
+        } else if (ctrl && !double_click) {
+            if (std::find(state.selected_assets.begin(),state.selected_assets.end(),id) != state.selected_assets.end())
+                state.remove_selection(id);
+            else state.select(id,true);
+            state.selection_anchor = id;
         } else {
             state.select(id);
         }
-        if (!double_click || (last_open_ == id && last_open_event_ == event)) return OpenAction::None;
+        if (ctrl || shift || !double_click || (last_open_ == id && last_open_event_ == event)) return OpenAction::None;
         last_open_ = id;
         last_open_event_ = event;
         return target->directory ? OpenAction::Directory : OpenAction::Asset;

@@ -38,6 +38,7 @@ struct ScriptCompileRequest {
     std::filesystem::path project_root;
     std::filesystem::path temp_root;
     std::filesystem::path output_directory;
+    std::filesystem::path previous_manifest;
     std::filesystem::path script_core_assembly;
     std::filesystem::path compiler_executable;
     std::string build_configuration = "Debug";
@@ -73,6 +74,7 @@ struct ScriptCompileResult {
     std::string error;
     bool success = false;
     bool cancelled = false;
+    bool sources_changed = false;
 };
 
 class ScriptCompileJob {

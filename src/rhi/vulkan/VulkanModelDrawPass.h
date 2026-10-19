@@ -425,6 +425,7 @@ private:
     };
     struct DrawBatchLayoutCache {
         uint64_t key = 0;
+        uint64_t model_transform_generation = 0;
         std::vector<size_t> draw_to_batch;
         std::vector<ChunkInstanceBatch> batches;
         bool valid = false;

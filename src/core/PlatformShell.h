@@ -29,11 +29,14 @@ public:
     using OpenOperation = std::function<PlatformShellResult(
         const std::filesystem::path&)>;
 
-    explicit PlatformShell(OpenOperation open = {});
+    explicit PlatformShell(OpenOperation open = {}, OpenOperation reveal = {});
     PlatformShellResult open_file(const std::filesystem::path& file) const;
+    PlatformShellResult open_directory(const std::filesystem::path& directory) const;
+    PlatformShellResult reveal(const std::filesystem::path& path) const;
 
 private:
     OpenOperation open_;
+    OpenOperation reveal_;
 };
 
 } // namespace nexus::core

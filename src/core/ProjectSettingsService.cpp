@@ -87,6 +87,7 @@ Json serialize(const ProjectSettings& value) {
                 value.import_defaults.generate_missing_tangents},
             {"import_materials", value.import_defaults.import_materials},
             {"import_textures", value.import_defaults.import_textures},
+            {"use_vertex_colors", value.import_defaults.use_vertex_colors},
             {"generate_mesh_chunks",
                 value.import_defaults.generate_mesh_chunks},
             {"max_triangles_per_chunk",
@@ -128,6 +129,7 @@ ProjectSettings deserialize(const Json& document) {
         importing.at("import_materials").get<bool>();
     value.import_defaults.import_textures =
         importing.at("import_textures").get<bool>();
+    value.import_defaults.use_vertex_colors = importing.value("use_vertex_colors", false);
     value.import_defaults.generate_mesh_chunks =
         importing.at("generate_mesh_chunks").get<bool>();
     value.import_defaults.max_triangles_per_chunk =

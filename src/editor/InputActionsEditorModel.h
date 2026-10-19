@@ -27,6 +27,7 @@ public:
     bool close(InputActionsCloseDecision decision, std::string* error = nullptr);
     void project_closed() noexcept;
     void asset_deleted(const std::filesystem::path& path) noexcept;
+    void asset_moved(const std::filesystem::path& source, const std::filesystem::path& destination);
 
     std::size_t add_map(std::string name = "New Action Map");
     bool remove_map(std::size_t index);

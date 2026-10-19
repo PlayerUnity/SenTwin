@@ -370,6 +370,7 @@ private:
     size_t last_model_cleanup_queued_ = 0;
     uint64_t last_model_cleanup_queued_bytes_ = 0;
     uint64_t content_generation_ = 1;
+    uint64_t render_extraction_scope_ = next_scene_render_scope();
     uint64_t camera_generation_ = 1;
     uint64_t lighting_generation_ = 1;
     uint64_t shadow_settings_generation_ = 1;

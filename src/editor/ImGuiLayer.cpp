@@ -1,12 +1,20 @@
 #include "ImGuiLayer.h"
 #include "EditorTheme.h"
+#include "EditorPicker.h"
 #include "EditorI18n.h"
+#include "EditorIconAtlas.h"
+#include <stb_image.h>
+#include <fstream>
+#include <vector>
+#include <cstring>
 
 #include "../core/Log.h"
+#include "../core/Utf8Path.h"
 #include "../scene/Scene.h"
 #include "../input/GLFWPlatformInputBackend.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 #include <ImGuizmo.h>
@@ -16,8 +24,10 @@
 #include <filesystem>
 #include <iterator>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace {
+std::unordered_map<GLFWwindow*,ImGuiLayer*> file_drop_owners;
 
 void check_imgui_vk_result(VkResult result) {
     if (result != VK_SUCCESS) {
@@ -125,11 +135,52 @@ void ImGuiLayer::init(
     if (std::filesystem::exists(medium_path))
         io.Fonts->AddFontFromFileTTF(
             medium_path.string().c_str(), editor_font_size, &medium_config);
+    // Let the existing Vulkan backend own upload/destruction of an immutable
+    // editor atlas, separate from the lazy/repacking CJK font texture.
+    init_vulkan_backend();
+    // Editor-only user artwork. All disk/decode work happens once at init.
+    nexus::editor::icons::reset();
+    nexus::editor::icons::texture=std::make_unique<ImTextureData>();
+    auto& icon_texture=*nexus::editor::icons::texture;
+    icon_texture.Create(ImTextureFormat_RGBA32,1024,1024);
+    std::memset(icon_texture.Pixels,0,icon_texture.GetSizeInBytes());
+    icon_texture.UseColors=true;
+    ImGui::RegisterUserTexture(&icon_texture);
+    int pack_x=1,pack_y=1,pack_height=0;
+    size_t icon_count=0;
+    for (auto& entry : nexus::editor::icons::entries) {
+        const auto path = editor_context.icon_root / "custom" /
+            (std::string(entry.name) + ".png");
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file) continue; // Built-in vector fallback remains available.
+        const auto length = file.tellg();
+        if (length <= 0 || length > 1024 * 1024) continue;
+        std::vector<unsigned char> encoded(static_cast<size_t>(length));
+        file.seekg(0); file.read(reinterpret_cast<char*>(encoded.data()), length);
+        int w=0,h=0,channels=0;
+        if (!file || !stbi_info_from_memory(encoded.data(),static_cast<int>(encoded.size()),&w,&h,&channels)
+            || w<=0 || h<=0 || w>256 || h>256) continue;
+        auto* pixels=stbi_load_from_memory(encoded.data(),static_cast<int>(encoded.size()),&w,&h,&channels,4);
+        if (!pixels) continue;
+        if(pack_x+w+1>icon_texture.Width) { pack_x=1; pack_y+=pack_height+2; pack_height=0; }
+        if(pack_y+h+1<=icon_texture.Height) {
+            ++icon_count;
+            entry.x=pack_x; entry.y=pack_y; entry.w=w; entry.h=h;
+            for (int y=0;y<h;++y)
+                std::memcpy(icon_texture.GetPixelsAt(pack_x,pack_y+y),pixels+y*w*4,size_t(w)*4);
+            pack_x+=w+2; pack_height=std::max(pack_height,h);
+        }
+        stbi_image_free(pixels);
+    }
+    NEXUS_INFO("Editor custom icons loaded: {}/{} (built-in fallback for missing icons)",
+        icon_count,nexus::editor::icons::entries.size());
     EditorTheme::apply(dpi_scale);
     NEXUS_INFO("Editor UI DPI scale initialized: {:.0f}%", dpi_scale * 100.0f);
     ImGui_ImplGlfw_InitForVulkan(window_, true);
+    file_drop_owners[window_]=this;
+    previous_file_drop_callback_=glfwSetDropCallback(window_,glfw_file_drop_callback);
+    file_drop_installed_=true;
 
-    init_vulkan_backend();
     NEXUS_INFO("ImGui layer initialized successfully");
 }
 
@@ -140,6 +191,12 @@ void ImGuiLayer::remove_preview_texture(uint64_t descriptor) {
     if(descriptor) ImGui_ImplVulkan_RemoveTexture(reinterpret_cast<VkDescriptorSet>(descriptor));
 }
 void ImGuiLayer::cleanup() {
+    if (file_drop_installed_ && window_) {
+        // Do not clobber a callback installed after ours.
+        const auto current=glfwSetDropCallback(window_,previous_file_drop_callback_);
+        if (current!=glfw_file_drop_callback) glfwSetDropCallback(window_,current);
+        file_drop_owners.erase(window_); file_drop_installed_=false;
+    }
     editor_layer_.begin_project_close();
     shutdown_vulkan_backend();
 
@@ -170,6 +227,11 @@ void ImGuiLayer::cleanup() {
                 project_context_, session_state_, session_error))
             NEXUS_WARN("Cannot save Editor session: {}", session_error);
         ImGui_ImplGlfw_Shutdown();
+        if(nexus::editor::icons::texture) {
+            ImGui::UnregisterUserTexture(nexus::editor::icons::texture.get());
+            nexus::editor::icons::texture.reset();
+        }
+        nexus::editor::icons::reset();
         ImGui::DestroyContext();
         context_initialized_ = false;
     }
@@ -181,6 +243,23 @@ void ImGuiLayer::cleanup() {
 
 void ImGuiLayer::begin_project_close() {
     editor_layer_.begin_project_close();
+}
+
+void ImGuiLayer::glfw_file_drop_callback(GLFWwindow* window,int count,const char** paths) {
+    const auto found=file_drop_owners.find(window);
+    if (found==file_drop_owners.end()) return;
+    auto* self=found->second;
+    try {
+        std::vector<std::filesystem::path> files;
+        for (int i=0;i<std::min(count,64);++i)
+            if (paths && paths[i]) files.push_back(nexus::core::path_from_utf8(paths[i]));
+        double x=0,y=0; glfwGetCursorPos(window,&x,&y);
+        // Callback only copies values. Routing and job submission happen in Project::draw.
+        self->editor_layer_.queue_project_external_drop(std::move(files),float(x),float(y));
+    } catch (const std::exception& error) {
+        NEXUS_WARN("Cannot queue external model drop: {}",error.what());
+    }
+    if (self->previous_file_drop_callback_) self->previous_file_drop_callback_(window,count,paths);
 }
 
 std::optional<nexus::editor::EditorSceneCameraSession>
@@ -375,6 +454,7 @@ void ImGuiLayer::begin_frame() {
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
+    nexus::editor::update_editor_popup_focus();
     ImGuizmo::BeginFrame();
 
     editor_layer_.draw();

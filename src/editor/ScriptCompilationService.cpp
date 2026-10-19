@@ -34,12 +34,21 @@ std::uint64_t next_published_generation(
         const auto manifest_path = project_context.library_root /
             "ScriptAssemblies" / "ScriptManifest.json";
         std::ifstream stream(manifest_path, std::ios::binary);
-        if (!stream) return 1;
-        const auto manifest = nlohmann::json::parse(stream);
-        const auto generation = manifest.find("generation");
-        if (generation == manifest.end() || !generation->is_number_unsigned())
-            return 1;
-        const auto published = generation->get<std::uint64_t>();
+        std::uint64_t published = 0;
+        if (stream) {
+            const auto manifest = nlohmann::json::parse(stream);
+            published = manifest.value("generation", std::uint64_t{0});
+        }
+        const auto generations = project_context.library_root / "ScriptAssemblies" / "Generations";
+        if (std::filesystem::exists(generations))
+            for (const auto& entry : std::filesystem::directory_iterator(generations)) {
+                const auto name = entry.path().filename().string();
+                const auto separator = name.find('-');
+                if (separator != std::string::npos) {
+                    try { published = std::max(published, static_cast<std::uint64_t>(std::stoull(name.substr(0, separator)))); }
+                    catch (...) {}
+                }
+            }
         return published == std::numeric_limits<std::uint64_t>::max()
             ? published : published + 1;
     } catch (...) {
@@ -86,6 +95,7 @@ void ScriptCompilationService::configure(
     closing_ = false;
     close_timed_out_ = false;
     pending_ = false;
+    deferred_result_.reset(); runtime_active_ = false; source_events_pending_ = false;
     diagnostics_.clear();
     script_diagnostics_.clear();
     metrics_ = {};
@@ -100,6 +110,7 @@ void ScriptCompilationService::configure(
 }
 
 void ScriptCompilationService::begin_project_close() {
+    deferred_result_.reset();
     closing_ = true;
     configured_ = false;
     pending_ = false;
@@ -156,6 +167,7 @@ void ScriptCompilationService::notify_asset_event(
 void ScriptCompilationService::request_compile() {
     if (!configured_ || closing_) return;
     pending_ = true;
+    deferred_result_.reset();
     ready_at_ = clock_() + kDebounce;
     if (job_.busy()) {
         active_obsolete_ = true;
@@ -167,8 +179,12 @@ void ScriptCompilationService::request_compile() {
 void ScriptCompilationService::update(
     const nexus::assets::AssetRegistry& source_registry) {
     if (auto result = job_.take_result()) finish(std::move(*result));
+    if (!runtime_active_ && deferred_result_ && !source_events_pending_) {
+        auto result = std::move(*deferred_result_); deferred_result_.reset();
+        finish(std::move(result));
+    }
     if (!configured_ || closing_ || !pending_ || job_.busy() ||
-        clock_() < ready_at_)
+        source_events_pending_ || clock_() < ready_at_)
         return;
     start_pending(source_registry);
 }
@@ -182,10 +198,12 @@ void ScriptCompilationService::start_pending(
     request.compile_generation = next_compile_generation_++;
     request.project_root = project_context_.project_root;
     request.temp_root = project_context_.temp_root;
-    request.output_directory =
-        project_context_.library_root / "ScriptAssemblies";
+    request.output_directory = project_context_.library_root / "ScriptAssemblies" / "Generations" /
+        (std::to_string(request.compile_generation) + "-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     request.script_core_assembly =
         editor_context_.managed_assemblies_root / "Nexus.ScriptCore.dll";
+    request.previous_manifest = script_compilation_snapshot().manifest_path;
     request.compiler_executable = editor_context_.script_compiler_executable;
 #ifdef NDEBUG
     request.build_configuration = "Release";
@@ -212,6 +230,7 @@ void ScriptCompilationService::start_pending(
     if (!job_.start(std::move(request), &error)) {
         visible_state_ = ScriptCompileJobState::Failed;
         last_error_ = error;
+        { std::scoped_lock lock(snapshot_mutex_); published_snapshot_.latest_failed = true; published_snapshot_.latest_diagnostic = error; }
         NEXUS_ERROR("C# Script compilation could not be queued: {}", error);
         return;
     }
@@ -276,6 +295,11 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
         return;
     }
     if (!result.success) {
+        if (result.sources_changed) {
+            NEXUS_TRACE("Discarded script output whose source content changed during compilation");
+            // The source monitor/queued events schedule the latest version.
+            // Do not spin compiling an unregistered/missing-metadata source.
+        }
         visible_state_ = ScriptCompileJobState::Failed;
         last_error_ = result.error.empty()
             ? "C# Script compilation failed"
@@ -300,6 +324,11 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
         return;
     }
     visible_state_ = ScriptCompileJobState::Publishing;
+    if (runtime_active_) {
+        deferred_result_ = std::move(result);
+        NEXUS_INFO("C# Script compilation completed; waiting for Stop before applying.");
+        return;
+    }
     std::string publish_error;
     if (!artifact_publisher_ ||
         !artifact_publisher_(result, &publish_error)) {
@@ -308,6 +337,8 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
             ? "Cannot update Script assembly ArtifactRegistry entry"
             : publish_error;
         NEXUS_ERROR("C# Script compilation publication failed: {}", last_error_);
+        { std::scoped_lock lock(snapshot_mutex_);
+          published_snapshot_.latest_failed = true; published_snapshot_.latest_diagnostic = last_error_; }
         return;
     }
     diagnostics_.clear();
@@ -333,6 +364,7 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
 
 void ScriptCompilationService::request_cancel() {
     pending_ = false;
+    deferred_result_.reset();
     active_obsolete_ = true;
     job_.request_cancel();
     visible_state_ = ScriptCompileJobState::Cancelled;
@@ -358,7 +390,7 @@ ScriptCompilationService::task_view() const {
     const ScriptCompileJobState current = state();
     if (current == ScriptCompileJobState::Idle) return std::nullopt;
     EditorTaskState task_state = EditorTaskState::Running;
-    float progress = 0.5f;
+    float progress = 0.0f;
     if (closing_ && job_.busy()) {
         task_state = EditorTaskState::CancelRequested;
         progress = 0.95f;
@@ -378,6 +410,7 @@ ScriptCompilationService::task_view() const {
     }
     std::ostringstream name;
     name << "Project C# Scripts";
+    if (deferred_result_) { name << " - waiting for Stop"; task_state = EditorTaskState::Waiting; }
     if (closing_) name << " (closing)";
     if (metrics_.source_count != 0 || current == ScriptCompileJobState::Completed)
         name << " (" << metrics_.source_count << " sources, "
@@ -389,7 +422,7 @@ ScriptCompilationService::task_view() const {
         started_at_ == std::chrono::steady_clock::time_point{}
             ? 0.0
             : std::chrono::duration<double>(clock_() - started_at_).count(),
-        last_error_, job_.busy(), true};
+        last_error_, job_.busy(), !editor_task_active(task_state)};
 }
 
 ScriptCompilationSnapshot

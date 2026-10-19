@@ -20,7 +20,10 @@ bool decompose_transform(const glm::mat4& matrix, Transform& transform) {
                 !std::isfinite(rebuilt[column][row])) {
                 return false;
             }
-            magnitude = std::max(magnitude, std::abs(matrix[column][row]));
+            // Translation magnitude must not hide shear in the linear basis.
+            // Industrial scenes can be millions of units from the origin.
+            if(column<3 && row<3)
+                magnitude = std::max(magnitude, std::abs(matrix[column][row]));
             maximum_error = std::max(
                 maximum_error,
                 std::abs(matrix[column][row] - rebuilt[column][row]));

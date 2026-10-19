@@ -258,7 +258,7 @@ json encode(const MaterialAsset& a) {
         {"metallic", a.metallic}, {"roughness", a.roughness}, {"emissive", vec3(a.emissive)},
         {"normalScale", a.normal_scale}, {"occlusionStrength", a.occlusion_strength},
         {"alphaMode", static_cast<uint8_t>(a.alpha_mode)}, {"alphaCutoff", a.alpha_cutoff},
-        {"doubleSided", a.double_sided}, {"textures", textures}};
+        {"doubleSided", a.double_sided}, {"useVertexColors", a.use_vertex_colors}, {"textures", textures}};
 }
 
 json encode(const TextureAsset& a) {
@@ -314,7 +314,11 @@ void decode(const json& j, MaterialAsset& a) {
     a.metallic=j.at("metallic"); a.roughness=j.at("roughness"); a.emissive=as_vec3(j.at("emissive"));
     a.normal_scale=j.at("normalScale"); a.occlusion_strength=j.at("occlusionStrength");
     a.alpha_mode=static_cast<AlphaMode>(j.at("alphaMode").get<uint8_t>()); a.alpha_cutoff=j.at("alphaCutoff");
-    a.double_sided=j.at("doubleSided"); a.textures.clear();
+    a.double_sided=j.at("doubleSided");
+    // Old imported materials did not explicitly request vertex tinting. Do not
+    // multiply DCC auxiliary (often black) color channels into their textures.
+    a.use_vertex_colors=j.value("useVertexColors", false);
+    a.textures.clear();
     for (const json& x:j.at("textures")) { MaterialTextureBinding t;
         t.semantic=static_cast<MaterialTextureSemantic>(x.at("semantic").get<uint8_t>()); t.texture_ref=as_handle(x.at("texture"));
         t.texcoord_set=x.at("texcoord"); t.uv_transform=as_mat3(x.at("uvTransform")); const json& c=x.at("channels");

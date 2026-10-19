@@ -254,6 +254,9 @@ set(SHADER_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_SOURCES
     "${SHADER_SOURCE_DIR}/player_present.vert"
     "${SHADER_SOURCE_DIR}/player_present.frag"
+    "${SHADER_SOURCE_DIR}/selection_mask.vert"
+    "${SHADER_SOURCE_DIR}/selection_mask.frag"
+    "${SHADER_SOURCE_DIR}/selection_outline.frag"
     "${SHADER_SOURCE_DIR}/mesh.vert"
     "${SHADER_SOURCE_DIR}/mesh.frag"
     "${SHADER_SOURCE_DIR}/procedural_sky.vert"
@@ -320,6 +323,7 @@ set(NEXUS_CORE_SOURCES
     src/core/ProjectCreationService.cpp
     src/core/EditorCommandLine.h
     src/core/EditorCommandLine.cpp
+    src/core/EditorStartupProgress.cpp
     src/core/EditorStartupProjectSelector.h
     src/core/EditorStartupProjectSelector.cpp
     src/core/EditorUserDataContext.h
@@ -403,6 +407,7 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorConsole.cpp
     src/editor/EditorProjectPanel.h
     src/editor/EditorProjectPanel.cpp
+    src/editor/ProjectFileOperations.cpp
     src/editor/PrefabCreationProjectUpdater.h
     src/editor/PrefabCreationProjectUpdater.cpp
     src/editor/PrefabSourceLinkService.h
@@ -415,6 +420,7 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/ModelDeleteJob.cpp
     src/editor/ScriptCompileJob.h
     src/editor/ScriptCompileJob.cpp
+    src/editor/ScriptSourceState.cpp
     src/editor/ScriptCompilationQuery.h
     src/editor/ScriptCompilationService.h
     src/editor/ScriptCompilationService.cpp
@@ -493,6 +499,9 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorHierarchyFilter.cpp
     src/editor/EditorTheme.h
     src/editor/EditorTheme.cpp
+    src/editor/HierarchyPresentation.cpp
+    src/editor/EditorPicker.h
+    src/editor/EditorPicker.cpp
     src/editor/ImGuiLayer.h
     src/editor/ImGuiLayer.cpp
     src/editor/ProjectDirectoryCache.h
@@ -699,6 +708,7 @@ set(NEXUS_VULKAN_SOURCES
     src/VulkanSwapchain.cpp
     src/VulkanOffscreenRenderTarget.h
     src/VulkanOffscreenRenderTarget.cpp
+    src/rhi/vulkan/VulkanSelectionOutline.cpp
     src/VulkanBufferUtils.h
     src/VulkanBufferUtils.cpp
     src/PrimitiveMeshFactory.h
@@ -743,7 +753,7 @@ set(NEXUS_PLATFORM_SOURCES
 
 if(WIN32)
     file(TO_NATIVE_PATH
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/icons/nexus.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/icons/application.ico"
         NEXUS_ICON_NATIVE_PATH
     )
     string(REPLACE "\\" "\\\\" NEXUS_ICON_PATH "${NEXUS_ICON_NATIVE_PATH}")
@@ -868,6 +878,9 @@ add_executable(NexusEditor
     ${NEXUS_RHI_SOURCES}
 )
 target_include_directories(NexusEditor PRIVATE ${STB_INCLUDE_DIR})
+if(MSVC)
+    set_source_files_properties(src/editor/EditorLayer.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+endif()
 
 # Standalone bootstrap: explicit source list, NOT the Editor/Core aggregate.
 # Independent Player host: published Scene services, no Editor layer/bootstrap.
@@ -1101,6 +1114,7 @@ add_executable(NexusHub
     src/hub/ProjectTemplateCatalog.cpp
     src/hub/HubApplication.h
     src/hub/HubApplication.cpp
+    src/core/EditorStartupProgress.cpp
     src/hub/HubProjectViewModel.h
     src/hub/HubProjectViewModel.cpp
     src/hub/HubProjectController.h
@@ -1119,6 +1133,7 @@ add_executable(NexusHub
     src/hub/HubErrorPresenter.cpp
     src/hub/HubTheme.h
     src/hub/HubTheme.cpp
+    src/hub/HubWindowChrome.cpp
     src/hub/HubWidgets.h
     src/hub/HubWidgets.cpp
     src/hub/HubProjectCard.cpp
@@ -1129,6 +1144,7 @@ add_executable(NexusHub
     src/hub/HubLocalization.cpp
     src/hub/HubPlatform.h
     src/hub/HubPlatform.cpp
+    src/hub/HubStartupWindow.cpp
     src/hub/HubPlatformShell.h
     src/hub/HubPlatformShell.cpp
     ${NEXUS_HUB_CORE_SOURCES}
@@ -1151,7 +1167,7 @@ target_link_libraries(NexusHub
         bcrypt
 )
 if(WIN32)
-    target_link_libraries(NexusHub PRIVATE comdlg32 shell32)
+    target_link_libraries(NexusHub PRIVATE comdlg32 shell32 gdiplus)
 endif()
 
 target_compile_definitions(NexusHub
@@ -1408,7 +1424,11 @@ install(FILES
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/ManagedLicenses.json"
     DESTINATION "Editors/${PROJECT_VERSION}"
     COMPONENT Editor)
-install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/fonts/"
+install(FILES
+    "${CMAKE_SOURCE_DIR}/assets/hub/fonts/SourceHanSansSC-Medium.otf"
+    "${CMAKE_SOURCE_DIR}/assets/hub/fonts/SourceHanSansSC-Bold.otf"
+    "${CMAKE_SOURCE_DIR}/assets/hub/fonts/SourceHanSans-OFL.txt"
+    "${CMAKE_SOURCE_DIR}/assets/hub/fonts/README.md"
     DESTINATION "Hub/Resources/fonts"
     COMPONENT Hub
 )
@@ -1416,6 +1436,8 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/icons/"
     DESTINATION "Hub/Resources/icons"
     COMPONENT Hub
 )
+install(FILES "${CMAKE_SOURCE_DIR}/assets/hub/icons/hub-brand.png"
+    DESTINATION "Hub/Resources/icons" COMPONENT Hub)
 configure_file(
     "${CMAKE_SOURCE_DIR}/packaging/README-Windows.txt"
     "${CMAKE_CURRENT_BINARY_DIR}/README-Windows.txt"
@@ -1720,6 +1742,15 @@ if(BUILD_TESTING)
     target_link_libraries(NexusHubThemeTests PRIVATE imgui::imgui)
     add_test(NAME NexusHubThemeTests COMMAND NexusHubThemeTests)
 
+    if(WIN32)
+        add_executable(NexusHubWindowChromeTests tests/hub/HubWindowChromeTests.cpp
+            src/hub/HubWindowChrome.cpp src/hub/HubTheme.cpp)
+        target_include_directories(NexusHubWindowChromeTests PRIVATE src)
+        target_link_libraries(NexusHubWindowChromeTests PRIVATE imgui::imgui dwmapi)
+        add_test(NAME NexusHubWindowChromeTests COMMAND NexusHubWindowChromeTests)
+        set_tests_properties(NexusHubWindowChromeTests PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
     add_executable(NexusHubWidgetTests
         tests/hub/HubWidgetTests.cpp
         src/hub/HubTheme.cpp
@@ -1761,6 +1792,7 @@ if(BUILD_TESTING)
     add_executable(NexusHubApplicationTests
         tests/hub/HubApplicationTests.cpp
         src/hub/HubApplication.cpp
+        src/core/EditorStartupProgress.cpp
         src/hub/HubProjectViewModel.cpp
         src/hub/HubProjectController.cpp
         src/hub/ProjectValidationJob.cpp
@@ -2042,6 +2074,17 @@ if(BUILD_TESTING)
     add_test(NAME NexusEditorCommandLineTests
         COMMAND NexusEditorCommandLineTests)
 
+    add_executable(NexusEditorStartupProgressTests tests/hub/EditorStartupProgressTests.cpp src/core/EditorStartupProgress.cpp)
+    target_link_libraries(NexusEditorStartupProgressTests PRIVATE nlohmann_json::nlohmann_json)
+    add_test(NAME NexusEditorStartupProgressTests COMMAND NexusEditorStartupProgressTests)
+    add_executable(NexusHubStartupWindowTests tests/hub/HubStartupWindowTests.cpp src/hub/HubStartupWindow.cpp src/hub/HubTheme.cpp)
+    target_link_libraries(NexusHubStartupWindowTests PRIVATE imgui::imgui)
+    target_compile_definitions(NexusHubStartupWindowTests PRIVATE NEXUS_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    if(WIN32)
+        target_link_libraries(NexusHubStartupWindowTests PRIVATE gdiplus)
+    endif()
+    add_test(NAME NexusHubStartupWindowTests COMMAND NexusHubStartupWindowTests)
+
     add_executable(NexusEditorStartupProjectSelectorTests
         tests/core/EditorStartupProjectSelectorTests.cpp
         src/core/Log.cpp
@@ -2254,6 +2297,12 @@ if(BUILD_TESTING)
         NAME NexusEditorSelectionTests
         COMMAND NexusEditorSelectionTests)
 
+    add_executable(NexusHierarchyInteractionTests
+        tests/editor/HierarchyInteractionTests.cpp
+        src/editor/EditorSelection.cpp src/scene/GameObjectId.cpp)
+    target_include_directories(NexusHierarchyInteractionTests PRIVATE src)
+    add_test(NAME NexusHierarchyInteractionTests COMMAND NexusHierarchyInteractionTests)
+
     add_executable(NexusEditorProjectLifecycleTests
         tests/editor/EditorProjectLifecycleTests.cpp
         src/editor/EditorProjectLifecycle.cpp
@@ -2419,7 +2468,7 @@ if(BUILD_TESTING)
     target_include_directories(
         NexusReparentGameObjectCommandTests PRIVATE src)
     target_link_libraries(
-        NexusReparentGameObjectCommandTests PRIVATE glm::glm)
+        NexusReparentGameObjectCommandTests PRIVATE glm::glm nlohmann_json::nlohmann_json)
     add_test(
         NAME NexusReparentGameObjectCommandTests
         COMMAND NexusReparentGameObjectCommandTests)
@@ -2440,6 +2489,40 @@ if(BUILD_TESTING)
     add_test(
         NAME NexusEditorTaskViewModelTests
         COMMAND NexusEditorTaskViewModelTests)
+
+    add_executable(NexusEditorPickerTests
+        tests/editor/EditorPickerTests.cpp
+        src/editor/EditorPicker.cpp
+        src/editor/EditorTheme.cpp)
+    target_include_directories(NexusEditorPickerTests PRIVATE src)
+    target_link_libraries(NexusEditorPickerTests PRIVATE imgui::imgui)
+    add_test(NAME NexusEditorPickerTests COMMAND NexusEditorPickerTests)
+
+    add_executable(NexusEditorThemeTests
+        tests/editor/EditorThemeTests.cpp
+        src/editor/EditorTheme.cpp)
+    target_include_directories(NexusEditorThemeTests PRIVATE src)
+    target_link_libraries(NexusEditorThemeTests PRIVATE imgui::imgui)
+    add_test(NAME NexusEditorThemeTests COMMAND NexusEditorThemeTests)
+
+    add_executable(NexusHierarchyPresentationTests
+        tests/editor/HierarchyPresentationTests.cpp
+        src/editor/HierarchyPresentation.cpp
+        src/editor/EditorTheme.cpp)
+    target_include_directories(NexusHierarchyPresentationTests PRIVATE src)
+    target_link_libraries(NexusHierarchyPresentationTests PRIVATE imgui::imgui)
+    add_test(NAME NexusHierarchyPresentationTests COMMAND NexusHierarchyPresentationTests)
+
+    add_executable(NexusSelectionOutlineTests
+        tests/editor/SelectionOutlineTests.cpp src/scene/GameObjectId.cpp)
+    target_include_directories(NexusSelectionOutlineTests PRIVATE src)
+    add_test(NAME NexusSelectionOutlineTests COMMAND NexusSelectionOutlineTests)
+
+    add_executable(NexusModelAssetDropTests
+        tests/editor/ModelAssetDropTests.cpp src/scene/GameObjectId.cpp)
+    target_include_directories(NexusModelAssetDropTests PRIVATE src)
+    target_link_libraries(NexusModelAssetDropTests PRIVATE glm::glm)
+    add_test(NAME NexusModelAssetDropTests COMMAND NexusModelAssetDropTests)
 
     add_executable(NexusEditorConsoleTests
         tests/editor/EditorConsoleTests.cpp
@@ -2602,6 +2685,8 @@ if(BUILD_TESTING)
         tests/scene/ModelRuntimeResourceReferenceTests.cpp
         src/scene/ModelRuntimeResourceReferences.cpp
     )
+    add_executable(NexusFrameDiagnosticsTests tests/core/FrameDiagnosticsTests.cpp)
+    add_test(NAME NexusFrameDiagnosticsTests COMMAND NexusFrameDiagnosticsTests)
     add_test(
         NAME NexusModelRuntimeResourceReferenceTests
         COMMAND NexusModelRuntimeResourceReferenceTests)
@@ -2663,6 +2748,8 @@ if(BUILD_TESTING)
 
     add_executable(NexusModelArtifactTests
         tests/assets/ModelArtifactTests.cpp
+        src/editor/ProjectFileOperations.cpp
+        src/core/ProjectContext.cpp
         src/editor/preview/ModelPreviewSource.cpp
         src/assets/CpuAssetCache.cpp
         src/assets/artifact/ArtifactHeader.cpp
@@ -2900,9 +2987,18 @@ if(BUILD_TESTING)
         NAME NexusProjectAssetEventQueueTests
         COMMAND NexusProjectAssetEventQueueTests)
 
+    add_executable(NexusScriptCreationModelTests tests/editor/ScriptCreationModelTests.cpp)
+    target_include_directories(NexusScriptCreationModelTests PRIVATE src)
+    add_test(NAME NexusScriptCreationModelTests COMMAND NexusScriptCreationModelTests)
+    add_executable(NexusScriptSourceMonitorTests tests/editor/ScriptSourceMonitorTests.cpp src/editor/ScriptSourceState.cpp)
+    target_include_directories(NexusScriptSourceMonitorTests PRIVATE src)
+    target_link_libraries(NexusScriptSourceMonitorTests PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+    add_test(NAME NexusScriptSourceMonitorTests COMMAND NexusScriptSourceMonitorTests)
+
     add_executable(NexusScriptCompilationServiceTests
         tests/editor/ScriptCompilationServiceTests.cpp
         src/editor/ScriptCompileJob.cpp
+        src/editor/ScriptSourceState.cpp
         src/editor/ScriptCompilationService.cpp
         src/editor/EditorTaskViewModel.cpp
         src/assets/registry/AssetRegistry.cpp
@@ -2916,7 +3012,8 @@ if(BUILD_TESTING)
 
     add_executable(NexusScriptCompileJobIntegrationTests
         tests/editor/ScriptCompileJobIntegrationTests.cpp
-        src/editor/ScriptCompileJob.cpp)
+        src/editor/ScriptCompileJob.cpp
+        src/editor/ScriptSourceState.cpp)
     target_include_directories(NexusScriptCompileJobIntegrationTests PRIVATE src)
     target_link_libraries(NexusScriptCompileJobIntegrationTests PRIVATE
         nlohmann_json::nlohmann_json Threads::Threads)

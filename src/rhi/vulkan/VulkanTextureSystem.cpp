@@ -4,6 +4,7 @@
 #include "../../assets/artifact/ModelArtifact.h"
 #include "../../assets/texture/DefaultTextureAssets.h"
 #include "../../core/Log.h"
+#include "../../core/FrameDiagnostics.h"
 #include "../../VulkanBufferUtils.h"
 
 #include <algorithm>
@@ -649,17 +650,26 @@ VulkanUiTextureBinding VulkanTextureSystem::request_ui_image(
 void VulkanTextureSystem::touch_descriptor(
     VkDescriptorSet descriptor_set) {
     if (descriptor_set == VK_NULL_HANDLE) return;
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope lookup_profile(fd::Stage::DescriptorLookup);
     const auto key = descriptor_keys_.find(
         reinterpret_cast<uintptr_t>(descriptor_set));
-    if (key == descriptor_keys_.end()) return;
+    if (key == descriptor_keys_.end()) {
+        fd::count(fd::Counter::DescriptorMiss);
+        return;
+    }
     const auto entry = descriptors_.find(key->second);
-    if (entry != descriptors_.end())
+    if (entry != descriptors_.end()) {
+        fd::count(fd::Counter::DescriptorHit);
         entry->second.last_used_frame = frame_;
+    } else fd::count(fd::Counter::DescriptorMiss);
 }
 
 VulkanTextureHandle VulkanTextureSystem::create_material_handle(
     const VulkanMaterialTextureDemand& demand,
     bool permanent) {
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope material_profile(fd::Stage::MaterialBinding);
     if (!asset_manager_ || descriptor_pool_ == VK_NULL_HANDLE)
         return {};
     static constexpr std::array<const char*, 6> semantics{
@@ -699,13 +709,18 @@ VulkanTextureHandle VulkanTextureSystem::create_material_handle(
     const VulkanMaterialGpuUvData uv_data =
         material_uv_data(demand);
     key += "|uv=" + std::to_string(material_uv_hash(uv_data));
+    fd::Scope lookup_profile(fd::Stage::DescriptorLookup);
     if (const auto found = descriptors_.find(key);
         found != descriptors_.end()) {
+        fd::count(fd::Counter::DescriptorHit);
         found->second.last_used_frame = frame_;
         found->second.permanent =
             found->second.permanent || permanent;
         return VulkanTextureHandle(found->second.descriptor_set);
     }
+    fd::count(fd::Counter::DescriptorMiss);
+    lookup_profile.finish();
+    fd::Scope create_profile(fd::Stage::DescriptorCreate);
 
     DescriptorEntry entry;
     entry.last_used_frame = frame_;
@@ -764,6 +779,7 @@ VulkanTextureHandle VulkanTextureSystem::create_material_handle(
     vkUpdateDescriptorSets(
         device_, static_cast<uint32_t>(writes.size()),
         writes.data(), 0, nullptr);
+    fd::count(fd::Counter::DescriptorUpdate);
     const VkDescriptorSet result = entry.descriptor_set;
     descriptor_keys_.emplace(
         reinterpret_cast<uintptr_t>(result), key);

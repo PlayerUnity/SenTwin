@@ -64,5 +64,16 @@ int main() {
             shared, 69, ChunkDemandSource::SceneInstance) &&
         demands.statistics().warm_cached_meshes == 0,
         "Warm Cache did not become an active demand when reused");
+    const auto before_reuse = demands.statistics();
+    demands.reuse_frame(7);
+    passed &= require(demands.contains(shared) &&
+        demands.statistics().active_demand_meshes == before_reuse.active_demand_meshes &&
+        demands.statistics().scene_sources == before_reuse.scene_sources &&
+        demands.statistics().chunk_candidates == before_reuse.chunk_candidates &&
+        demands.statistics().warm_cached_meshes == 6,
+        "Stationary demand reuse rebuilt/lost membership or stale warm count");
+    demands.begin_frame(0); // delete/project switch must use the invalidation path
+    passed &= require(!demands.contains(shared) && demands.statistics().chunk_candidates == 0,
+        "Deleted demand survived a new membership frame");
     return passed ? 0 : 1;
 }

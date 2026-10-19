@@ -7,6 +7,7 @@
 #include "editor/EditorCamera.h"
 #ifndef NEXUS_STANDALONE_RENDERER
 #include "editor/ImGuiLayer.h"
+#include "rhi/vulkan/VulkanSelectionOutline.h"
 #endif
 #include "editor/EditorTaskViewModel.h"
 #include "runtime/RuntimeResourcePaths.h"
@@ -45,6 +46,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -197,6 +199,8 @@ private:
     void publish_editor_background_tasks(float delta_time);
 
     struct PendingModelUpload {
+        // Membership is complete before this upload is queued, then immutable.
+        uint64_t reference_version = next_model_resource_binding_version();
         ModelInstanceCreateInfo create_info;
         std::string display_name;
         std::string source_label;
@@ -423,6 +427,10 @@ private:
     std::vector<void*> game_uniform_buffers_mapped_;
 
     EditorCamera editor_camera_;
+    glm::mat4 diagnostic_view_projection_[2]{glm::mat4(1.0f), glm::mat4(1.0f)};
+    bool diagnostic_camera_initialized_[2]{false, false};
+    bool diagnostic_model_present_ = false;
+    bool diagnostic_model_ready_ = false;
     bool performance_baseline_enabled_ = false;
     std::filesystem::path performance_baseline_scene_;
 #ifdef NEXUS_STANDALONE_RENDERER
@@ -435,6 +443,9 @@ private:
     Scene owned_scene_;
     Scene& scene_;
     VulkanOffscreenRenderTarget offscreen_render_target_;
+#ifndef NEXUS_STANDALONE_RENDERER
+    nexus::rhi::vulkan::VulkanSelectionOutline selection_outline_;
+#endif
     VulkanOffscreenRenderTarget game_render_target_;
     nexus::rhi::vulkan::ResizeDebounce
         scene_resize_debounce_{0};
@@ -482,5 +493,18 @@ private:
     uint64_t preview_completed_frame_=0;
     std::vector<VkFence> images_in_flight_;
     uint32_t current_frame_ = 0;
+    uint32_t startup_presented_frames_ = 0;
     bool is_drawing_ = false;
+    uint64_t warm_mesh_reference_generation_ = 0;
+    uint64_t warm_texture_reference_generation_ = 0;
+    struct ReferenceCollectionEntry {
+        uint64_t version = 0;
+        ModelRuntimeResourceCollection resources;
+    };
+    std::map<std::string, ReferenceCollectionEntry> instance_reference_collections_;
+    std::map<std::string, ReferenceCollectionEntry> pending_reference_collections_;
+    std::vector<uint64_t> submitted_reference_versions_;
+    ModelRuntimeResourceCollection submitted_reference_collection_;
+    std::set<std::string> warm_mesh_reference_owners_;
+    std::set<std::string> warm_texture_reference_owners_;
 };

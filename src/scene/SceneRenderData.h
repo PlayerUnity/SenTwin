@@ -7,6 +7,12 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <vector>
+#include <atomic>
+
+inline uint64_t next_scene_render_scope() {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 
 class CameraComponent;
 class DirectionalLightComponent;
@@ -63,6 +69,8 @@ struct SceneDirectionalLightRenderData {
 };
 
 struct SceneRenderData {
+    // Scene lifetime identity, independent of camera/content edits; not serialized.
+    uint64_t extraction_scope = 0;
     uint64_t generation = 0;
     uint64_t camera_generation = 0;
     uint64_t lighting_generation = 0;

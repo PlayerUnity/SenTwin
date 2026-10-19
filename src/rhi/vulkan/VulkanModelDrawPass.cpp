@@ -1,4 +1,9 @@
 #include "VulkanModelDrawPass.h"
+#include "ModelDrawBindingState.h"
+#include "ModelMaterialFlags.h"
+#include "../../core/FrameDiagnostics.h"
+
+namespace fd = nexus::core::diagnostics;
 
 #include "../../VulkanBufferUtils.h"
 #include "../../core/Log.h"
@@ -920,12 +925,14 @@ uint32_t VulkanModelDrawPass::submit_indirect_batch(
     VkBuffer count_buffer,
     VkDeviceSize count_offset) {
     if (command_count == 0) return 0;
+    fd::count(fd::Counter::ModelIndirectCommands, command_count);
     if (multi_draw_indirect_enabled_ &&
         draw_indirect_count_enabled_ &&
         count_buffer != VK_NULL_HANDLE) {
         // Reserved for a compacted GPU-visible command count. Current
         // batches already have a CPU-known contiguous count.
         if (draw_indirect_count_uses_khr_) {
+            fd::count(fd::Counter::ModelDrawCalls);
             draw_indexed_indirect_count_khr_(
                 command_buffer,
                 indirect_buffer,
@@ -935,6 +942,7 @@ uint32_t VulkanModelDrawPass::submit_indirect_batch(
                 command_count,
                 sizeof(VkDrawIndexedIndirectCommand));
         } else {
+            fd::count(fd::Counter::ModelDrawCalls);
             vkCmdDrawIndexedIndirectCount(
                 command_buffer,
                 indirect_buffer,
@@ -947,6 +955,7 @@ uint32_t VulkanModelDrawPass::submit_indirect_batch(
         return 1;
     }
     if (multi_draw_indirect_enabled_) {
+        fd::count(fd::Counter::ModelDrawCalls);
         vkCmdDrawIndexedIndirect(
             command_buffer,
             indirect_buffer,
@@ -958,6 +967,7 @@ uint32_t VulkanModelDrawPass::submit_indirect_batch(
     for (uint32_t command_index = 0;
          command_index < command_count;
          ++command_index) {
+        fd::count(fd::Counter::ModelDrawCalls);
         vkCmdDrawIndexedIndirect(
             command_buffer,
             indirect_buffer,
@@ -992,6 +1002,7 @@ bool VulkanModelDrawPass::bind_compatibility_instance_buffer(
     }
     const VkDeviceSize offset = 0;
     const VkBuffer buffer = instance_buffers_[image_index];
+    fd::count(fd::Counter::ModelVertexBind);
     vkCmdBindVertexBuffers(
         command_buffer, 1, 1, &buffer, &offset);
     return true;
@@ -999,6 +1010,8 @@ bool VulkanModelDrawPass::bind_compatibility_instance_buffer(
 
 VulkanModelDrawPassResult VulkanModelDrawPass::execute(
     const VulkanModelDrawPassInput& input) {
+    fd::Scope model_profile(input.scene_view ? fd::Stage::SceneModelRecord : fd::Stage::GameModelRecord);
+    fd::count(input.scene_view ? fd::Counter::SceneModelPass : fd::Counter::GameModelPass);
     VulkanModelDrawPassResult result;
     if (!input.visible_draws || !input.texture_system ||
         !input.visibility_system || !input.hi_z ||
@@ -1160,6 +1173,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
     VkDescriptorSet bound_texture_descriptor =
         input.fallback_texture_descriptor;
     const VkDeviceSize instance_offset = 0;
+    fd::count(fd::Counter::ModelVertexBind);
     vkCmdBindVertexBuffers(
         command_buffer, 1, 1,
         &instance_buffer, &instance_offset);
@@ -1168,8 +1182,12 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
         scene_view
         ? scene_draw_batch_cache_
         : game_draw_batch_cache_;
+    fd::Scope batch_profile(fd::Stage::BatchPreparation);
+    // Camera and Hi-Z changes affect visibility, but not the layout of an
+    // unchanged ordered draw list.  Rebuilding thousands of material/mesh
+    // groups on every camera move stalls fragmented industrial models.
     uint64_t draw_batch_cache_key =
-        visible_draws.cache_key_hash;
+        visible_draws.draw_layout_signature;
     hash_combine(
         draw_batch_cache_key,
         input.texture_system->binding_generation());
@@ -1181,12 +1199,19 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
     if (draw_batch_cache_hit) {
         for (size_t batch_index :
              draw_batch_cache.draw_to_batch) {
+            fd::count(fd::Counter::DrawLayoutCheck);
             if (batch_index >= draw_batch_cache.batches.size()) {
                 draw_batch_cache_hit = false;
                 break;
             }
         }
     }
+    const bool reuse_instance_data =
+        draw_batch_cache_hit &&
+        draw_batch_cache.model_transform_generation ==
+            visible_draws.model_transform_generation;
+    fd::count(draw_batch_cache_hit ? fd::Counter::BatchHit : fd::Counter::BatchMiss);
+    fd::count(reuse_instance_data ? fd::Counter::InstanceReuse : fd::Counter::InstanceUpdate);
     const auto draw_batch_build_begin =
         std::chrono::steady_clock::now();
     auto& instance_batches = draw_batch_cache.batches;
@@ -1211,7 +1236,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             visible_draws.chunk_models.size());
     } else {
         for (ChunkInstanceBatch& batch : instance_batches) {
-            batch.instances.clear();
+            fd::count(fd::Counter::CachedBatchTouch);
+            if (!reuse_instance_data) batch.instances.clear();
             batch.occlusion_first_command = 0;
             batch.occlusion_command_count = 0;
             batch.gpu_instance_first = 0;
@@ -1225,6 +1251,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
     for (size_t draw_index = 0;
          draw_index < visible_draws.chunk_models.size();
          ++draw_index) {
+        fd::count(fd::Counter::VisibleChunkVisit);
         const auto& draw =
             visible_draws.chunk_models[draw_index];
         const ModelInstance* instance = draw.instance;
@@ -1265,6 +1292,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                 gpu_mesh->chunks()[chunk_index];
             const ModelInstanceMaterial& material =
                 instance->material(chunk.material_ref);
+            fd::count(fd::Counter::MaterialLookup);
             const bool effective_double_sided =
                 material.double_sided ||
                 transform_reverses_winding(draw.transform);
@@ -1305,8 +1333,6 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                 if (!texture_handle.valid())
                     texture_handle =
                         input.texture_system->fallback_handle();
-                const float alpha_mode =
-                    static_cast<float>(material.alpha_mode);
                 GpuInstanceData instance_template{
                     glm::mat4(1.0f),
                     glm::mat4(1.0f),
@@ -1315,22 +1341,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                         material.metallic,
                         material.roughness,
                         material.alpha_cutoff,
-                        alpha_mode +
-                            (effective_double_sided ? 4.0f : 0.0f) +
-                            (material.base_color_texture_ref.valid()
-                                ? 16.0f : 0.0f) +
-                            (material.normal_texture_ref.valid()
-                                ? 32.0f : 0.0f) +
-                            (material.metallic_texture_ref.valid()
-                                ? 64.0f : 0.0f) +
-                            (material.roughness_texture_ref.valid()
-                                ? 128.0f : 0.0f) +
-                            (material.occlusion_texture_ref.valid()
-                                ? 256.0f : 0.0f) +
-                            (material.emissive_texture_ref.valid()
-                                ? 512.0f : 0.0f) +
-                            (material.packed_metallic_roughness
-                                ? 1024.0f : 0.0f)),
+                        model_material_flags(material, effective_double_sided)),
                 };
                 ChunkInstanceBatch static_batch;
                 static_batch.mesh = gpu_mesh;
@@ -1386,11 +1397,14 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             // conservative visibility error can never punch holes through
             // the model.
             batch.lod == 0;
-        GpuInstanceData dynamic_instance = batch.instance_template;
-        dynamic_instance.model = draw.transform;
-        dynamic_instance.normal_matrix =
-            glm::transpose(glm::inverse(draw.transform));
-        batch.instances.push_back(dynamic_instance);
+        if (!reuse_instance_data) {
+            fd::Scope instance_profile(fd::Stage::InstanceUpdate);
+            GpuInstanceData dynamic_instance = batch.instance_template;
+            dynamic_instance.model = draw.transform;
+            dynamic_instance.normal_matrix =
+                glm::transpose(glm::inverse(draw.transform));
+            batch.instances.push_back(dynamic_instance);
+        }
     }
     if (!draw_batch_cache_hit) {
         draw_batch_cache.key = draw_batch_cache_key;
@@ -1401,8 +1415,11 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
     } else {
         ++frame_statistics_.draw_batch_cache_hits;
     }
+    draw_batch_cache.model_transform_generation =
+        visible_draws.model_transform_generation;
     const auto draw_batch_build_end =
         std::chrono::steady_clock::now();
+    batch_profile.finish();
     const double dynamic_update_ms =
         std::chrono::duration<double, std::milli>(
             draw_batch_build_end -
@@ -1421,6 +1438,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
         : std::chrono::duration<double, std::milli>(
             draw_batch_build_end -
             draw_batch_build_begin).count();
+    fd::Scope guard_profile(fd::Stage::DrawGuardPreparation);
     frame_statistics_.draw_batches += instance_batches.size();
     for (const ChunkInstanceBatch& batch : instance_batches)
         frame_statistics_.instances += batch.instances.size();
@@ -1436,6 +1454,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
         ChunkIndexedBatchKeyHash>
         current_indexed_chunk_batch_keys;
     for (const ChunkInstanceBatch& batch : instance_batches) {
+        fd::count(fd::Counter::GuardBatchVisit);
         const auto& chunk =
             batch.mesh->chunks()[batch.chunk];
         const bool meshlet_candidate =
@@ -1515,6 +1534,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                 indexed_chunk_batches);
         }
     }
+    guard_profile.finish();
+    fd::Scope cull_profile(fd::Stage::CullCommandRecord);
     if (gpu_meshlet_compute_available &&
         !instance_batches.empty()) {
         vkCmdEndRenderPass(command_buffer);
@@ -1577,11 +1598,13 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             command_buffer, VK_PIPELINE_STAGE_HOST_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
             1, &host_barrier, 0, nullptr, 0, nullptr);
+        fd::count(fd::Counter::ModelPipelineBind);
         vkCmdBindPipeline(
             command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
             occlusion_pipeline_);
         const VkDescriptorSet occlusion_set =
             occlusion_descriptor;
+        fd::count(fd::Counter::ModelDescriptorBind);
         vkCmdBindDescriptorSets(
             command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
             occlusion_pipeline_layout_, 0, 1, &occlusion_set,
@@ -1596,15 +1619,19 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
         for (ChunkInstanceBatch& batch : instance_batches) {
             const uint32_t available =
                 kMaximumGpuInstances - simulated_instance_cursor;
+            fd::count(fd::Counter::CullBatchVisit);
             const uint32_t instance_count = std::min<uint32_t>(
                 available,
                 static_cast<uint32_t>(batch.instances.size()));
             if (instance_count == 0) continue;
-            std::memcpy(
-                static_cast<GpuInstanceData*>(instance_mapped) +
-                    simulated_instance_cursor,
-                batch.instances.data(),
-                instance_count * sizeof(GpuInstanceData));
+            {
+                fd::Scope instance_copy_profile(fd::Stage::InstanceUpdate);
+                std::memcpy(
+                    static_cast<GpuInstanceData*>(instance_mapped) +
+                        simulated_instance_cursor,
+                    batch.instances.data(),
+                    instance_count * sizeof(GpuInstanceData));
+            }
             batch.gpu_instance_first =
                 simulated_instance_cursor;
             batch.gpu_instances_written = true;
@@ -1789,19 +1816,23 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             VK_SUBPASS_CONTENTS_INLINE);
         vkCmdSetViewport(command_buffer, 0, 1, &viewport);
         vkCmdSetScissor(command_buffer, 0, 1, &scissor);
+        fd::count(fd::Counter::ModelPipelineBind);
         vkCmdBindPipeline(
             command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
             input.graphics_pipeline);
         bound_pipeline = input.graphics_pipeline;
+        fd::count(fd::Counter::ModelDescriptorBind);
         vkCmdBindDescriptorSets(
             command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
             input.pipeline_layout, 0, 1, &descriptor_set, 0, nullptr);
         bound_texture_descriptor =
             input.fallback_texture_descriptor;
+        fd::count(fd::Counter::ModelDescriptorBind);
         vkCmdBindDescriptorSets(
             command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
             input.pipeline_layout, 1, 1, &bound_texture_descriptor,
             0, nullptr);
+        fd::count(fd::Counter::ModelVertexBind);
         vkCmdBindVertexBuffers(
             command_buffer, 1, 1,
             &instance_buffer, &instance_offset);
@@ -1812,6 +1843,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             cull_query_first + 3);
     }
 
+    cull_profile.finish();
+    fd::Scope traversal_profile(fd::Stage::DrawTraversal);
     struct IndexedFallbackBatch {
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkDescriptorSet texture_descriptor = VK_NULL_HANDLE;
@@ -1991,7 +2024,42 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             return true;
         };
 
+    // Collection must not mutate command-buffer graphics state. All actual
+    // chunk draws explicitly prepare their state after submission ownership
+    // has been accepted. Binding 1 is the valid instance buffer bound above
+    // (and restored after the compute/graphics pass transition).
+    auto bind_chunk_batch = [&](ModelDrawBindingPhase phase,
+                                const ChunkInstanceBatch& batch) {
+        return emit_model_draw_bindings(phase, [&] {
+            fd::Scope bind_profile(fd::Stage::PipelineBufferBind);
+            if (bound_pipeline != batch.pipeline) {
+                fd::count(fd::Counter::ModelPipelineBind);
+                vkCmdBindPipeline(command_buffer,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS, batch.pipeline);
+                bound_pipeline = batch.pipeline;
+                ++frame_statistics_.pipeline_switches;
+            }
+            if (bound_texture_descriptor != batch.texture_descriptor) {
+                fd::count(fd::Counter::ModelDescriptorBind);
+                vkCmdBindDescriptorSets(command_buffer,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS, input.pipeline_layout,
+                    1, 1, &batch.texture_descriptor, 0, nullptr);
+                bound_texture_descriptor = batch.texture_descriptor;
+                ++frame_statistics_.material_switches;
+            }
+            batch.mesh->bind_chunk(command_buffer, batch.chunk);
+        });
+    };
+    auto push_instanced_mode = [&] {
+        PushConstantObject push_constant{};
+        push_constant.material_factors.w = 8.0f;
+        vkCmdPushConstants(command_buffer, input.pipeline_layout,
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            0, sizeof(PushConstantObject), &push_constant);
+    };
+
     for (ChunkInstanceBatch& batch : instance_batches) {
+        fd::count(fd::Counter::SubmitBatchVisit);
         if (batch.instances.empty()) continue;
         const uint32_t available =
             kMaximumGpuInstances - instance_write_cursor_;
@@ -2000,24 +2068,9 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                 available,
                 static_cast<uint32_t>(batch.instances.size()))
             : 0;
-        if (bound_pipeline != batch.pipeline) {
-            vkCmdBindPipeline(
-                command_buffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                batch.pipeline);
-            bound_pipeline = batch.pipeline;
-            ++frame_statistics_.pipeline_switches;
-        }
-        if (bound_texture_descriptor != batch.texture_descriptor) {
-            vkCmdBindDescriptorSets(
-                command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                input.pipeline_layout, 1, 1, &batch.texture_descriptor,
-                0, nullptr);
-            bound_texture_descriptor = batch.texture_descriptor;
-            ++frame_statistics_.material_switches;
-        }
         if (instance_count > 0) {
             if (!batch.gpu_instances_written) {
+                fd::Scope instance_upload_profile(fd::Stage::InstanceUpdate);
                 auto* destination = static_cast<GpuInstanceData*>(
                     instance_mapped) +
                     instance_write_cursor_;
@@ -2030,16 +2083,6 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                     batch.gpu_instance_first ==
                     instance_write_cursor_);
             }
-            PushConstantObject push_constant{};
-            push_constant.material_factors.w = 8.0f;
-            vkCmdPushConstants(
-                command_buffer,
-                input.pipeline_layout,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0,
-                sizeof(PushConstantObject),
-                &push_constant);
-            batch.mesh->bind_chunk(command_buffer, batch.chunk);
             const auto& gpu_chunk =
                 batch.mesh->chunks()[batch.chunk];
             const auto* gpu_lod =
@@ -2071,6 +2114,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                     instance_write_cursor_ += instance_count;
                     continue;
                 }
+                bind_chunk_batch(ModelDrawBindingPhase::MeshletDraw, batch);
+                push_instanced_mode();
                 input.visibility_system->record_meshlet_submitted(
                     batch.occlusion_command_count);
                 const uint32_t vulkan_draw_calls =
@@ -2117,6 +2162,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                         instance_write_cursor_ += instance_count;
                         continue;
                     }
+                    bind_chunk_batch(ModelDrawBindingPhase::DirectDraw, batch);
+                    push_instanced_mode();
                     ++result.indexed_fallback_draws;
                     batch.mesh->draw_chunk_instanced(
                         command_buffer,
@@ -2129,6 +2176,13 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                         scene_view,
                         batch.mesh->source_handle().uuid,
                         false, true, false, true);
+                } else {
+                    bind_chunk_batch(ModelDrawBindingPhase::IndexedCollection, batch);
+                    fd::count(fd::Counter::DeferredCollectionBatches);
+                    // Conservative count: the two unconditional chunk buffer
+                    // binds removed from collection; pipeline/descriptor
+                    // savings are reported by the actual native call counts.
+                    fd::count(fd::Counter::SkippedBindingCalls, 2);
                 }
             }
             instance_write_cursor_ += instance_count;
@@ -2145,6 +2199,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                     batch,
                     ChunkSubmissionPath::DirectFallback))
                 continue;
+            bind_chunk_batch(ModelDrawBindingPhase::DirectDraw, batch);
             const GpuInstanceData& source = batch.instances[index];
             PushConstantObject push_constant{};
             push_constant.model = source.model;
@@ -2158,7 +2213,6 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                 0,
                 sizeof(PushConstantObject),
                 &push_constant);
-            batch.mesh->bind_chunk(command_buffer, batch.chunk);
             batch.mesh->draw_chunk(
                 command_buffer, batch.chunk, batch.lod);
             ++result.draw_calls;
@@ -2169,6 +2223,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
         }
     }
 
+    traversal_profile.finish();
+    fd::Scope indexed_profile(fd::Stage::IndexedCommandRecord);
     // Flatten every compatible small-Mesh batch into one contiguous region
     // of the per-frame Indirect Command Buffer. Each batch keeps a Range in
     // that region and is submitted with one MultiDrawIndirect call when the
@@ -2204,35 +2260,58 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             contiguous_indexed_commands.size());
     }
 
+    // Fresh page-binding state: preceding meshlet/direct draws can have
+    // chunk-relative offsets. Never inherit it across command buffers,
+    // render passes, layouts or compute/graphics transitions.
+    ModelDrawBindingState indexed_page_bindings;
     for (const IndexedFallbackBatch& batch :
          indexed_fallback_batches) {
+        fd::count(fd::Counter::IndexedBatchVisit);
         if (batch.commands.empty()) continue;
-        if (bound_pipeline != batch.pipeline) {
-            vkCmdBindPipeline(
-                command_buffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                batch.pipeline);
-            bound_pipeline = batch.pipeline;
-            ++frame_statistics_.pipeline_switches;
-        }
-        if (bound_texture_descriptor != batch.texture_descriptor) {
-            vkCmdBindDescriptorSets(
-                command_buffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                input.pipeline_layout, 1, 1,
-                &batch.texture_descriptor, 0, nullptr);
-            bound_texture_descriptor = batch.texture_descriptor;
-            ++frame_statistics_.material_switches;
-        }
-        const VkDeviceSize page_offset = 0;
-        vkCmdBindVertexBuffers(
-            command_buffer, 0, 1,
-            &batch.vertex_buffer, &page_offset);
-        vkCmdBindIndexBuffer(
-            command_buffer,
-            batch.index_buffer,
-            0,
-            VK_INDEX_TYPE_UINT32);
+        emit_model_draw_bindings(ModelDrawBindingPhase::IndexedSubmission, [&] {
+            fd::Scope indexed_bind_profile(fd::Stage::PipelineBufferBind);
+            if (bound_pipeline != batch.pipeline) {
+                fd::count(fd::Counter::ModelPipelineBind);
+                vkCmdBindPipeline(
+                    command_buffer,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    batch.pipeline);
+                bound_pipeline = batch.pipeline;
+                ++frame_statistics_.pipeline_switches;
+            }
+            if (bound_texture_descriptor != batch.texture_descriptor) {
+                fd::count(fd::Counter::ModelDescriptorBind);
+                vkCmdBindDescriptorSets(
+                    command_buffer,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    input.pipeline_layout, 1, 1,
+                    &batch.texture_descriptor, 0, nullptr);
+                bound_texture_descriptor = batch.texture_descriptor;
+                ++frame_statistics_.material_switches;
+            }
+            const VkDeviceSize page_offset = 0;
+            if (indexed_page_bindings.require_vertex(
+                    reinterpret_cast<uintptr_t>(batch.vertex_buffer), page_offset)) {
+                fd::count(fd::Counter::ModelVertexBind);
+                vkCmdBindVertexBuffers(command_buffer, 0, 1,
+                    &batch.vertex_buffer, &page_offset);
+            } else {
+                fd::count(fd::Counter::SkippedBindingCalls);
+            }
+            if (indexed_page_bindings.require_index(
+                    reinterpret_cast<uintptr_t>(batch.index_buffer), 0,
+                    VK_INDEX_TYPE_UINT32)) {
+                fd::count(fd::Counter::ModelIndexBind);
+                vkCmdBindIndexBuffer(command_buffer, batch.index_buffer,
+                    0, VK_INDEX_TYPE_UINT32);
+            } else {
+                fd::count(fd::Counter::SkippedBindingCalls);
+            }
+        });
+        // Direct overflow draws carry object push constants. Indexed draws
+        // must restore instance addressing instead of relying on collection
+        // having left the correct mode in the command buffer.
+        push_instanced_mode();
         const uint32_t vulkan_draw_calls =
             submit_indirect_batch(
             command_buffer,
@@ -2255,6 +2334,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             vulkan_draw_calls);
     }
 
+    indexed_profile.finish();
+    fd::Scope legacy_profile(fd::Stage::LegacyCommandRecord);
     // Imported models retain their ModelNode hierarchy. Non-chunk legacy
     // meshes keep the direct draw path; Chunk meshes were submitted above.
     // instance nodes without flattening them into independent scene mesh entries.
@@ -2268,6 +2349,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
         for (size_t submesh_index = 0;
              submesh_index < submeshes.size();
              ++submesh_index) {
+            fd::count(fd::Counter::LegacySubmeshVisit);
+            fd::count(fd::Counter::MaterialLookup);
             const ModelInstanceMaterial& material =
                 instance->material(
                     submeshes[submesh_index].material_ref);
@@ -2286,6 +2369,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                 material_pipeline = input.double_sided_pipeline;
             }
             if (bound_pipeline != material_pipeline) {
+                fd::count(fd::Counter::ModelPipelineBind);
                 vkCmdBindPipeline(
                     command_buffer,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -2303,6 +2387,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                 texture_handle.bindable_descriptor();
             if (bound_texture_descriptor !=
                 material_descriptor) {
+                fd::count(fd::Counter::ModelDescriptorBind);
                 vkCmdBindDescriptorSets(
                     command_buffer,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -2318,28 +2403,11 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             push_constant.normal_matrix =
                 glm::transpose(glm::inverse(push_constant.model));
             push_constant.base_color = material.base_color;
-            const float alpha_mode =
-                static_cast<float>(material.alpha_mode);
             push_constant.material_factors = glm::vec4(
                 material.metallic,
                 material.roughness,
                 material.alpha_cutoff,
-                alpha_mode +
-                    (effective_double_sided ? 4.0f : 0.0f) +
-                    (material.base_color_texture_ref.valid()
-                        ? 16.0f : 0.0f) +
-                    (material.normal_texture_ref.valid()
-                        ? 32.0f : 0.0f) +
-                    (material.metallic_texture_ref.valid()
-                        ? 64.0f : 0.0f) +
-                    (material.roughness_texture_ref.valid()
-                        ? 128.0f : 0.0f) +
-                    (material.occlusion_texture_ref.valid()
-                        ? 256.0f : 0.0f) +
-                    (material.emissive_texture_ref.valid()
-                        ? 512.0f : 0.0f) +
-                    (material.packed_metallic_roughness
-                        ? 1024.0f : 0.0f));
+                model_material_flags(material, effective_double_sided));
             vkCmdPushConstants(
                 command_buffer,
                 input.pipeline_layout,
@@ -2359,6 +2427,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
     }
 
 
+    legacy_profile.finish();
     if (gpu_meshlet_compute_available &&
         !instance_batches.empty()) {
         vkCmdWriteTimestamp(

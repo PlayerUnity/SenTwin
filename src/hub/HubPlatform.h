@@ -107,6 +107,10 @@ struct HubEditorVersionConflictViewModel {
 };
 
 struct HubUiFrame {
+    bool editor_starting = false;
+    bool editor_startup_failed = false;
+    std::string editor_startup_project, editor_startup_stage, editor_startup_detail;
+    double editor_startup_seconds = 0;
     const std::vector<HubProjectViewModel>* projects = nullptr;
     const std::vector<HubUiNotice>* notices = nullptr;
     const std::vector<HubPresentedError>* errors = nullptr;
@@ -137,6 +141,7 @@ struct HubUiFrame {
 };
 
 struct HubUiActions {
+    bool dismiss_editor_startup = false;
     std::optional<std::string> search_query;
     std::optional<std::string> selected_project_uuid;
     bool new_project_requested = false;

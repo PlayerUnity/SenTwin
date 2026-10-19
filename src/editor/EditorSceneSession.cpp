@@ -212,6 +212,34 @@ EditorSessionLoadResult EditorSceneSession::load(
         result.state.panel_layout =
             document.value("panel_layout", std::string{});
         result.state.ui_editor_open = document.value("ui_editor_open", false);
+        if(const auto it=document.find("hierarchy");it!=document.end() && it->is_object()) {
+            const auto& hierarchy=*it;
+            auto& observation=result.state.hierarchy;
+            if(hierarchy.contains("expanded_objects") && hierarchy["expanded_objects"].is_array())
+                for(const auto& id:hierarchy["expanded_objects"]) {
+                    if(observation.expanded_objects.size()>=4096) break;
+                    if(id.is_string()) {
+                        const auto value=id.get<std::string>();
+                        if(!value.empty() && value.size()<=128 &&
+                            std::find(observation.expanded_objects.begin(),observation.expanded_objects.end(),value)==observation.expanded_objects.end())
+                            observation.expanded_objects.push_back(value);
+                    }
+                }
+            if(hierarchy.contains("expanded_nodes") && hierarchy["expanded_nodes"].is_array())
+                for(const auto& node:hierarchy["expanded_nodes"]) {
+                    if(observation.expanded_nodes.size()>=4096) break;
+                    if(!node.is_object() || !node.contains("object_id") || !node["object_id"].is_string() ||
+                        !node.contains("source_path") || !node["source_path"].is_string()) continue;
+                    EditorSessionState::HierarchyObservation::SourceNode value{
+                        node["object_id"].get<std::string>(),node["source_path"].get<std::string>()};
+                    if(!value.object_id.empty() && value.object_id.size()<=128 && !value.source_path.empty() && value.source_path.size()<=4096)
+                        observation.expanded_nodes.push_back(std::move(value));
+                }
+            if(hierarchy.contains("scroll_y") && hierarchy["scroll_y"].is_number()) {
+                const auto scroll=hierarchy["scroll_y"].get<float>();
+                if(std::isfinite(scroll)) observation.scroll_y=std::clamp(scroll,0.0f,100000000.0f);
+            }
+        }
         if (document.contains("ui_canvas_positions") && document["ui_canvas_positions"].is_array()) {
             for (const auto& item : document["ui_canvas_positions"]) {
                 if (result.state.ui_canvas_positions.size() >= 4096) break;
@@ -278,6 +306,18 @@ bool EditorSceneSession::save(
         {"panel_layout", state.panel_layout},
         {"ui_editor_open", state.ui_editor_open},
         {"ui_canvas_positions", canvas_positions},
+        {"hierarchy", [&] {
+            auto nodes=nlohmann::json::array();
+            for(const auto& node:state.hierarchy.expanded_nodes)
+                if(nodes.size()<4096 && !node.object_id.empty() && node.object_id.size()<=128 &&
+                    !node.source_path.empty() && node.source_path.size()<=4096)
+                    nodes.push_back({{"object_id",node.object_id},{"source_path",node.source_path}});
+            auto objects=nlohmann::json::array();
+            for(const auto& id:state.hierarchy.expanded_objects)
+                if(objects.size()<4096 && !id.empty() && id.size()<=128) objects.push_back(id);
+            return nlohmann::json{{"expanded_objects",objects},{"expanded_nodes",nodes},
+                {"scroll_y",std::isfinite(state.hierarchy.scroll_y)?std::clamp(state.hierarchy.scroll_y,0.0f,100000000.0f):0.0f}};
+        }()},
         {"ui_locale", state.ui_locale == "en" ? "en" : "zh"},
         {"scene_camera", {
             {"position", state.scene_camera.position},

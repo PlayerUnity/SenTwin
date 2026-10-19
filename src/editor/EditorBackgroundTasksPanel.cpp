@@ -128,7 +128,10 @@ void EditorBackgroundTasksPanel::draw_status_bar(
     const std::vector<EditorTaskViewModel>& tasks,
     const EditorStatusMetrics& metrics,
     const std::string& recent_error,
-    bool* tasks_open) {
+    bool* tasks_open,
+    const ScriptCompilationFeedback& script,
+    const OpenLogCallback& open_console,
+    const OpenLogCallback& open_source) {
     size_t active = 0;
     size_t measured = 0;
     double progress = 0.0;
@@ -144,11 +147,62 @@ void EditorBackgroundTasksPanel::draw_status_bar(
     const float height = EditorTheme::metrics().status_bar_height;
     ImGui::SetNextWindowPos({viewport->WorkPos.x, viewport->WorkPos.y + viewport->WorkSize.y - height});
     ImGui::SetNextWindowSize({viewport->WorkSize.x, height});
+    ImGui::SetNextWindowViewport(viewport->ID);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, EditorTheme::size(8.0f, 3.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::color(EditorTheme::ColorToken::Toolbar));
     ImGui::Begin("##EditorStatusBar", nullptr,
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::PopStyleColor();
+    const char* spinner[] = {"|", "/", "-", "\\"};
+    char script_text[256]{};
+    std::snprintf(script_text, sizeof(script_text), "%s%s%s###ScriptStatus",
+        script.busy ? spinner[static_cast<int>(ImGui::GetTime() * 4.0) % 4] : "",
+        script.busy ? " " : "", i18n::text(script.label));
+    ImGui::PushStyleColor(ImGuiCol_Text, script.failed
+        ? EditorTheme::color(EditorTheme::ColorToken::Error) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+    if (ImGui::Selectable(script_text, false, 0,
+            {std::min(EditorTheme::px(285.0f), viewport->WorkSize.x * 0.40f), 0.0f})) {
+        if (script.failed && open_console) open_console();
+        ImGui::OpenPopup("ScriptStatusDetails");
+    }
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", i18n::text(script.label), i18n::text("Click for compilation details"));
+    ImGui::SetNextWindowPos({viewport->WorkPos.x + EditorTheme::px(8.0f),
+        viewport->WorkPos.y + viewport->WorkSize.y - height - EditorTheme::px(4.0f)},
+        ImGuiCond_Always, {0.0f, 1.0f});
+    ImGui::SetNextWindowSizeConstraints({0.0f, 0.0f},
+        {std::max(1.0f, viewport->WorkSize.x - EditorTheme::px(16.0f)),
+         std::max(EditorTheme::px(100.0f), viewport->WorkSize.y - height - EditorTheme::px(16.0f))});
+    if (ImGui::BeginPopup("ScriptStatusDetails")) {
+        ImGui::TextUnformatted(i18n::text(script.label));
+        ImGui::Text("%s: %.1fs | %s: %zu | %s: %zu", i18n::text("Elapsed"),
+            script.elapsed_seconds, i18n::text("Errors"), script.errors, i18n::text("Warnings"), script.warnings);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + EditorTheme::px(480.0f));
+        if (!script.detail.empty()) ImGui::TextWrapped("%s", script.detail.c_str());
+        ImGui::TextWrapped("%s", i18n::text("Play is not queued. After checking or compiling, click Play again."));
+        ImGui::PopTextWrapPos();
+        if (ImGui::Button(i18n::text("Console")) && open_console) { open_console(); ImGui::CloseCurrentPopup(); }
+        if (open_source) {
+            ImGui::SameLine();
+            if (ImGui::Button(i18n::text("Open Source"))) { open_source(); ImGui::CloseCurrentPopup(); }
+        }
+        ImGui::EndPopup();
+    }
+    if (script.errors || script.warnings) {
+        ImGui::SameLine();
+        char diagnostics[96]{};
+        std::snprintf(diagnostics, sizeof(diagnostics), "%s %zu / %s %zu###ScriptDiagnostics",
+            i18n::text("Errors"), script.errors, i18n::text("Warnings"), script.warnings);
+        if (ImGui::SmallButton(diagnostics) && open_console) open_console();
+        if (open_source) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(i18n::text("Open Source"))) open_source();
+        }
+    }
+    ImGui::SameLine();
     char task_text[64]{};
     if (active > 0 && measured == 0)
         std::snprintf(task_text, sizeof(task_text), "Tasks %zu | Working", active);
@@ -164,7 +218,7 @@ void EditorBackgroundTasksPanel::draw_status_bar(
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", recent_error.c_str());
     }
     ImGui::End();
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
 }
 
 } // namespace nexus::editor

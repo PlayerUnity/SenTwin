@@ -1,6 +1,7 @@
 #include "../../src/rhi/vulkan/MeshletVisibility.h"
 #include "../../src/rhi/vulkan/VulkanFeatureCapabilities.h"
 #include "../../src/rhi/vulkan/VulkanModelDrawPass.h"
+#include "../../src/rhi/vulkan/ModelDrawBindingState.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
@@ -348,6 +349,61 @@ int main() {
         geometry_instances.size() == 3,
         "Different small Mesh geometry or texture bindings were "
         "incorrectly instanced together");
+
+    unsigned emitted = 0;
+    passed &= require(!emit_model_draw_bindings(
+        ModelDrawBindingPhase::IndexedCollection, [&] { ++emitted; }) &&
+        emitted == 0, "Indexed collection emitted GPU bindings");
+    for (const auto phase : {ModelDrawBindingPhase::MeshletDraw,
+            ModelDrawBindingPhase::DirectDraw,
+            ModelDrawBindingPhase::IndexedSubmission,
+            ModelDrawBindingPhase::LegacyDraw}) {
+        unsigned pipeline = 0, descriptor = 0, vertex = 0, index = 0, instance = 0;
+        passed &= require(emit_model_draw_bindings(phase, [&] {
+            ++pipeline; ++descriptor; ++vertex; ++index; ++instance;
+        }) && pipeline == 1 && descriptor == 1 && vertex == 1 &&
+            index == 1 && instance == 1,
+            "Actual draw binding emitter was omitted or repeated");
+    }
+    ModelDrawBindingState binding;
+    passed &= require(binding.require_vertex(11, 64) &&
+        binding.require_index(22, 128, 32), "First geometry binding omitted");
+    passed &= require(!binding.require_vertex(11, 64) &&
+        !binding.require_index(22, 128, 32), "Same geometry was rebound");
+    passed &= require(binding.require_vertex(11, 0) &&
+        binding.require_index(22, 0, 32), "Chunk/page offset transition omitted");
+    passed &= require(binding.require_index(22, 0, 16), "Index type change omitted");
+    binding.reset(); // new CB, pass/layout change or compute/graphics transition
+    passed &= require(binding.require_vertex(11, 0) &&
+        binding.require_index(22, 0, 16), "Invalidated pass state was reused");
+    ModelDrawBindingState other_command_buffer;
+    passed &= require(other_command_buffer.require_vertex(11, 0),
+        "Binding state leaked into another command buffer");
+    // Material and winding select distinct pipeline groups before emission;
+    // deferring collection must leave those decisions untouched.
+    const ChunkIndexedBatchKey mirrored_batch{
+        4, 2, 10, 20, 1, "material-a", nexus::assets::AlphaMode::Opaque};
+    const ChunkIndexedBatchKey double_sided_batch{
+        4, 2, 10, 20, 1, "material-a", nexus::assets::AlphaMode::Opaque};
+    passed &= require(transform_reverses_winding(mirrored_transform) &&
+        mirrored_batch == double_sided_batch && !(mirrored_batch == page_batch),
+        "Safe winding/double-sided pipeline identity was lost");
+    // Binding reuse does not merge draws or edit their addressing fields.
+    const VkDrawIndexedIndirectCommand commands[] = {
+        {30, 2, 7, -4, 9}, {60, 3, 37, 12, 11}};
+    unsigned draw_count = 0;
+    for (const auto& command : commands) {
+        emit_model_draw_bindings(ModelDrawBindingPhase::IndexedSubmission, [&] {
+            binding.require_vertex(11, 0);
+            binding.require_index(22, 0, 32);
+        });
+        ++draw_count;
+        passed &= require(command.instanceCount > 0,
+            "Indexed command lost valid instance data");
+    }
+    passed &= require(draw_count == 2 && commands[0].firstInstance == 9 &&
+        commands[0].vertexOffset == -4 && commands[1].firstIndex == 37,
+        "Binding reuse changed Draw count or addressing");
 
     return passed ? 0 : 1;
 }

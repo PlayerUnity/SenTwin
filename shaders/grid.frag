@@ -69,8 +69,8 @@ void main() {
     vec2 minor_derivative = fwidth(coordinate);
     float lod_factor = smoothstep(
         0.3, 0.6, max(minor_derivative.x, minor_derivative.y));
-    float near_grid_alpha = minor * 0.25 + major * 0.4;
-    float far_grid_alpha = major * 0.4;
+    float near_grid_alpha = minor * 0.18 + major * 0.30;
+    float far_grid_alpha = major * 0.30;
     float line_alpha = mix(
         near_grid_alpha, far_grid_alpha, lod_factor);
 
@@ -84,5 +84,5 @@ void main() {
     if (alpha < 0.005) discard;
 
     gl_FragDepth = depth;
-    out_color = vec4(vec3(0.8), alpha);
+    out_color = vec4(vec3(0.32), alpha);
 }

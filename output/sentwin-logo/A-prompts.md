@@ -1,0 +1,15 @@
+# A · Forest spirit
+
+Generator: built-in image_gen; specific model not disclosed. Original PNG outputs copied without alteration. Requested 1:1, approximately 1536 x 1536; actual dimensions not reported by tool.
+
+## A1
+
+Palette: light fresh green + deep forest green; soft cyan-blue background. Lower-left composition.
+
+A complete square 1:1 image, approximately 1536 x 1536. One extremely simplified cute baby-like forest spirit character, upright and emerging from the lower-left corner, its large rounded silhouette filling 85–95% of the canvas, decisively anchored to that corner rather than centered. Construct its body and head from only 4–7 large merged rounded shapes. Its single distinctive feature is one thick, broad, rounded-tip sprout growing from its head. Use light fresh green and deep forest green as the only two character colors, with a maximum of two broad internal color regions. Two simple friendly eyes use those same two character colors, with no extra colors. A solid soft cyan-blue background fills every open area. Add an extremely, extremely subtle, almost imperceptible sense of depth through a barely-there neo-skeuomorphic treatment. Keep the whole image visually simple and legible as a small silhouette. No text, watermark, borders, frames, cards, presentation masks, extra subjects, scenery, fragile lines, sharp tips, unnecessary outlines, tiny details, decorative marks, photoreal materials, dramatic bevels, glossy hotspots, deep occlusion, extrusion, strong 3D effects, or external cast shadows. The background is uniform, with no texture, vignette, or lighting variation.
+
+## A2
+
+Palette: warm golden yellow + deep pine green; soft indigo-blue background. Lower-right composition.
+
+A complete square 1:1 image, approximately 1536 x 1536. One extremely simplified cute baby-like forest spirit character, upright and emerging from the lower-right corner, its large rounded silhouette filling 85–95% of the canvas, decisively anchored to that corner rather than centered. Construct its body and head from only 4–7 large merged rounded shapes. Its single distinctive feature is one thick, broad, rounded-tip sprout growing from its head. Use warm golden yellow and deep pine green as the only two character colors, with a maximum of two broad internal color regions. Two simple friendly eyes use those same two character colors, with no extra colors. A solid soft indigo-blue background fills every open area. Add an extremely, extremely subtle, almost imperceptible sense of depth through a barely-there neo-skeuomorphic treatment. Keep the whole image visually simple and legible as a small silhouette. No text, watermark, borders, frames, cards, presentation masks, extra subjects, scenery, fragile lines, sharp tips, unnecessary outlines, tiny details, decorative marks, photoreal materials, dramatic bevels, glossy hotspots, deep occlusion, extrusion, strong 3D effects, or external cast shadows. The background is uniform, with no texture, vignette, or lighting variation.

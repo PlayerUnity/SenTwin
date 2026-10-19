@@ -1,4 +1,5 @@
 #include "GameObjectContainer.h"
+#include "../core/FrameDiagnostics.h"
 
 #include <algorithm>
 #include <charconv>
@@ -277,6 +278,7 @@ bool GameObjectContainer::active_in_hierarchy(
 }
 
 void GameObjectContainer::update_world_transforms() {
+    nexus::core::diagnostics::Scope profile(nexus::core::diagnostics::Stage::TransformBounds);
     hierarchy_.update_world_transforms();
 }
 

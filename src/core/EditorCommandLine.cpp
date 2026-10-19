@@ -55,6 +55,17 @@ EditorCommandLineResult EditorCommandLine::parse_arguments(
     EditorCommandLineResult result;
     for (size_t index = 0; index < arguments.size(); ++index) {
         const std::string& argument = arguments[index];
+        if (argument == "--startup-status" || argument == "--startup-token") {
+            if (index + 1 >= arguments.size() || arguments[index + 1].empty() || arguments[index + 1].starts_with("--"))
+                return failure(EditorCommandLineError::UnknownArgument, "Missing startup channel argument", argument);
+            const auto value = arguments[++index];
+            if (argument == "--startup-status" && result.startup_status.empty())
+                result.startup_status = std::filesystem::u8path(value);
+            else if (argument == "--startup-token" && result.startup_token.empty())
+                result.startup_token = value;
+            else return failure(EditorCommandLineError::UnknownArgument, "Duplicate startup channel argument", argument);
+            continue;
+        }
         if (argument == "--help" || argument == "-h") {
             result.help_requested = true;
             continue;
@@ -79,6 +90,10 @@ EditorCommandLineResult EditorCommandLine::parse_arguments(
             "Unknown NexusEditor command-line argument: " + argument,
             argument);
     }
+    if ((!result.startup_status.empty() || !result.startup_token.empty()) &&
+        (!result.startup_status.is_absolute() || result.startup_token.size() != 32 ||
+         result.startup_token.find_first_not_of("0123456789abcdef") != std::string::npos))
+        return failure(EditorCommandLineError::UnknownArgument, "Invalid startup channel (absolute path and 32-digit token required)");
     return result;
 }
 

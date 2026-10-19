@@ -1,10 +1,12 @@
 #pragma once
 
 #include "../core/Log.h"
+#include "ScriptCompileJob.h"
 
 #include <functional>
 #include <string>
 #include <vector>
+#include <span>
 
 struct EditorConsoleEntry {
     EditorLogMessage message;
@@ -31,12 +33,17 @@ class EditorConsole {
 public:
     using LocateAssetCallback = std::function<void(const std::string&)>;
     using LocateObjectCallback = std::function<void(const std::string&)>;
+    using OpenScriptCallback = std::function<void(const nexus::editor::ScriptCompileDiagnostic&)>;
+    void reveal_script_errors() { reveal_scripts_ = true; paused_ = false; show_error_ = true; search_[0] = '\0'; }
     void draw(
         const LocateAssetCallback& locate_asset,
-        const LocateObjectCallback& locate_object);
+        const LocateObjectCallback& locate_object,
+        std::span<const nexus::editor::ScriptCompileDiagnostic> diagnostics = {},
+        const OpenScriptCallback& open_script = {});
     bool error_pause_enabled() const noexcept { return error_pause_; }
 
 private:
+    bool reveal_scripts_ = false;
     EditorConsoleModel model_;
     bool show_info_ = true;
     bool show_warning_ = true;

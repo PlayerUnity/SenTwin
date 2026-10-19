@@ -232,12 +232,20 @@ int main() {
     editor_state.scene_camera.pitch_radians = -0.5f;
     editor_state.scene_camera.valid = true;
     editor_state.selected_game_object_uuid = "game-object-stable-id";
+    editor_state.hierarchy.expanded_objects = {"owner-a", "owner-b"};
+    editor_state.hierarchy.expanded_nodes = {{"owner-a", "Root/中文节点"}};
+    editor_state.hierarchy.scroll_y = 123.5f;
     editor_state.project_directory = existing_directory;
     error.clear();
     passed &= require(EditorSceneSession::save(
         project, editor_state, error),
         "versioned Editor session must save");
     const auto editor_restored = EditorSceneSession::load(project);
+    passed &= require(editor_restored.state.hierarchy.expanded_objects.size() == 2 &&
+        editor_restored.state.hierarchy.expanded_nodes.size() == 1 &&
+        editor_restored.state.hierarchy.expanded_nodes[0].source_path == "Root/中文节点" &&
+        editor_restored.state.hierarchy.scroll_y == 123.5f,
+        "Hierarchy expansion and scroll restore as session-only values");
     passed &= require(
         editor_restored.loaded && !editor_restored.project_mismatch &&
         editor_restored.state.project_uuid == project.project_uuid &&
@@ -268,10 +276,14 @@ int main() {
         auto legacy_document = nlohmann::json::parse(input);
         legacy_document.erase("ui_editor_open");
         legacy_document.erase("ui_canvas_positions");
+        legacy_document.erase("hierarchy");
         input.close();
         std::ofstream output(project.editor_session_path(), std::ios::trunc);
         output << legacy_document.dump(2); output.close();
         const auto legacy_panel = EditorSceneSession::load(project);
+        passed &= require(legacy_panel.loaded && legacy_panel.state.hierarchy.expanded_objects.empty() &&
+            legacy_panel.state.hierarchy.expanded_nodes.empty() && legacy_panel.state.hierarchy.scroll_y == 0,
+            "Old session without Hierarchy observation remains compatible");
         passed &= require(legacy_panel.loaded && !legacy_panel.state.ui_editor_open &&
             legacy_panel.state.ui_canvas_positions.empty() &&
             legacy_panel.state.panel_layout == editor_state.panel_layout,

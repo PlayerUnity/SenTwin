@@ -62,7 +62,9 @@ public:
     EditorLaunchResult launch(
         const core::ProjectContext& project,
         const EditorInstallation& editor_installation,
-        bool allow_new_instance = false);
+        bool allow_new_instance = false,
+        const std::filesystem::path& startup_status = {},
+        const std::string& startup_token = {});
     bool focus_existing(std::string_view project_uuid, std::string* error = nullptr);
     void refresh_process_states();
     const std::vector<EditorProcessRecord>& processes() const { return processes_; }

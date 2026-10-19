@@ -65,6 +65,16 @@ struct GpuMeshChunkReleaseResult {
     bool released_anything() const { return range_count != 0; }
 };
 
+// Short-lived value snapshot. Consume before any upload/release mutation;
+// it is not a cross-frame validity cache and owns no GPU resources.
+struct GpuMeshChunkLodState {
+    size_t lod_count = 0;
+    bool resident = false;
+    bool failed = true;
+    bool lod_resident(size_t lod) const { return lod < lod_count && resident; }
+    bool lod_failed(size_t lod) const { return lod >= lod_count || failed; }
+};
+
 class GpuMesh {
 public:
     GpuMesh();
@@ -105,6 +115,7 @@ public:
         uint32_t first_instance) const;
 
     const AssetHandle& source_handle() const { return source_handle_; }
+    uint64_t resource_identity() const { return resource_identity_; }
     const std::string& name() const { return name_; }
     uint32_t vertex_count() const { return vertex_count_; }
     uint32_t index_count() const { return index_count_; }
@@ -135,6 +146,7 @@ public:
         std::string* error = nullptr,
         GpuMeshChunkReleaseResult* release_result = nullptr);
     bool chunk_resident(size_t chunk_index) const;
+    GpuMeshChunkLodState chunk_lod_state(size_t chunk_index) const;
     bool lod_resident(
         size_t chunk_index,
         size_t lod_level) const;
@@ -179,6 +191,7 @@ private:
     std::shared_ptr<GpuUploadTicket> vertex_upload_;
     std::shared_ptr<GpuUploadTicket> index_upload_;
     bool staged_outline_ = false;
+    uint64_t resource_identity_ = 0;
 };
 
 class GpuMeshUploader {

@@ -1,6 +1,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "EditorLayer.h"
 #include "ViewportImageLayout.h"
+#include "SceneViewPresentation.h"
 #include "../runtime/SceneRuntimeMutation.h"
 #include "../scene/ColliderComponent.h"
 #include "../scene/RigidbodyComponent.h"
@@ -21,12 +22,16 @@
 #include "EditorShortcutRouting.h"
 #include "EditorSceneSession.h"
 #include "EditorHierarchyFilter.h"
+#include "HierarchyPresentation.h"
+#include "HierarchyInteraction.h"
+#include "BatchReparentGameObjectsCommand.h"
 #include "HierarchyReparentDropPolicy.h"
 #include "HierarchyCommandGroup.h"
 #include "PrefabSourceLinkService.h"
 #include "EditorInspectorModel.h"
 #include "ScenePickingPolicy.h"
 #include "EditorTheme.h"
+#include "EditorIconAtlas.h"
 #include "EditorI18n.h"
 #include "BuildSettingsPanel.h"
 #include "../player/PlayerRuntimeContext.h"
@@ -218,15 +223,22 @@ bool draw_icon_button(
     const bool pressed = ImGui::IsItemClicked();
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    const ImU32 background = selected
-        ? IM_COL32(58, 116, 176, 255)
-        : hovered ? IM_COL32(74, 74, 78, 255) : IM_COL32(48, 48, 52, 220);
-    const ImU32 foreground = IM_COL32(225, 225, 230, 255);
-    draw_list->AddRectFilled(top_left, top_left + size, background, 4.0f);
-    draw_list->AddRect(top_left, top_left + size, IM_COL32(90, 90, 96, 255), 4.0f);
+    const auto button_color = selected ? EditorTheme::ColorToken::Selection :
+        ImGui::IsItemActive() ? EditorTheme::ColorToken::ControlActive :
+        hovered ? EditorTheme::ColorToken::Hover : EditorTheme::ColorToken::Control;
+    const ImU32 background = ImGui::GetColorU32(EditorTheme::color(button_color));
+    const ImU32 foreground = ImGui::GetColorU32(ImGuiCol_Text);
+    const float rounding = ImGui::GetStyle().FrameRounding;
+    draw_list->AddRectFilled(top_left, top_left + size, background, rounding);
+    draw_list->AddRect(top_left, top_left + size,
+        ImGui::GetColorU32(ImGuiCol_Border), rounding);
 
     const ImVec2 center = top_left + ImVec2(size.x * 0.5f, size.y * 0.5f);
-    switch (icon) {
+    const char* custom_icon=icon==EditorIcon::Move?"tool_move":icon==EditorIcon::Rotate?"tool_rotate":
+        icon==EditorIcon::Scale?"tool_scale":"";
+    const float glyph_size=std::min(size.x,size.y)*.8f;
+    if (!nexus::editor::icons::draw(*draw_list,
+        ImVec2(center.x-glyph_size*.5f,center.y-glyph_size*.5f),glyph_size,custom_icon)) switch (icon) {
     case EditorIcon::Play:
         draw_list->AddTriangleFilled(
             center + ImVec2(-4.0f, -7.0f),
@@ -418,6 +430,14 @@ EditorLayer::EditorLayer() {
     if (!result.success())
         NEXUS_ERROR("Cannot register built-in Runtime Behaviors: {}",
             result.diagnostic);
+    project_panel_.set_file_mutation_guard([this](const std::filesystem::path& path) {
+        if (input_actions_editor_.dirty() && (input_actions_editor_.path() == path ||
+            nexus::editor::project_asset_descendant(path, input_actions_editor_.path()))) {
+            NEXUS_WARN("请先保存或放弃 Input Actions 的未保存修改，再移动或删除其文件/文件夹。");
+            return false;
+        }
+        return true;
+    });
     project_panel_.set_game_object_prefab_drop_handler(
         [this](const GameObjectId& object_id,
                const std::filesystem::path& directory) {
@@ -509,13 +529,17 @@ void EditorLayer::set_contexts(
         NEXUS_ERROR("Cannot reset Runtime Input actions for Project switch: {}",
             input_error);
     }
+    hierarchy_session_closing_=false;
+    hierarchy_close_observation_={};
     project_lifecycle_ = project_lifecycle;
     command_scene_identity_.clear();
     command_scene_generation_ = 0;
     project_panel_.set_project_context(project_context_);
+    script_play_block_reason_.clear();
     auto* lifecycle_compilation = project_lifecycle_
         ? project_lifecycle_->script_compilation_service() : nullptr;
     project_panel_.set_script_compilation_service(lifecycle_compilation);
+    project_panel_.configure_script_refresh(editor_context_.managed_assemblies_root / "Nexus.ScriptCore.dll");
     if (!lifecycle_compilation)
         project_panel_.set_script_compilation_context(
             editor_context_, project_lifecycle_
@@ -597,6 +621,19 @@ void EditorLayer::set_scene(
 
 void EditorLayer::restore_editor_session(
     const nexus::editor::EditorSessionState& state) {
+    if(state.project_uuid==project_context_.project_uuid &&
+        state.current_scene.lexically_normal()==scene_document_.path().lexically_normal()) {
+        hierarchy_observation_=state.hierarchy;
+        hierarchy_restore_scroll_=state.hierarchy.scroll_y;
+        for(const auto& value:state.hierarchy.expanded_objects) {
+            const auto id=GameObjectId::from_string(value);
+            if(scene_ && scene_->game_object(id)) hierarchy_expanded_ids_.insert(id);
+        }
+        for(const auto& value:state.hierarchy.expanded_nodes) {
+            const auto id=GameObjectId::from_string(value.object_id);
+            if(scene_ && scene_->game_object(id)) hierarchy_restore_nodes_[id].insert(value.source_path);
+        }
+    }
     ui_editor_panel_.set_open(state.ui_editor_open);
     ui_editor_pending_positions_ = state.ui_canvas_positions;
     ui_editor_pending_scene_ = state.current_scene;
@@ -613,6 +650,7 @@ void EditorLayer::restore_editor_session(
 
 void EditorLayer::capture_editor_session(
     nexus::editor::EditorSessionState& state) const {
+    state.hierarchy=hierarchy_session_closing_?hierarchy_close_observation_:hierarchy_observation_;
     state.current_scene = scene_document_.path();
     state.selected_game_object_uuid = selection_.primary_id().value();
     state.project_directory = project_panel_.session_directory();
@@ -673,6 +711,124 @@ void EditorLayer::select_game_object(const GameObjectId& id) {
     project_panel_.show_game_object_inspector();
 }
 
+void EditorLayer::start_hierarchy_object_drag(const GameObject& object) {
+    if(!scene_ || !authoring_edits_allowed() || hierarchy_drag_cancelled_)return;
+    if(hierarchy_drag_payload_.empty()) {
+        if(!selection_.contains(object.id()) || selection_.model_node()) select_game_object(object.id());
+        hierarchy_pending_selection_id_={};
+        std::vector<GameObjectId> order;
+        std::unordered_set<GameObjectId> visited;
+        std::function<void(GameObjectId)> append=[&](GameObjectId id) {
+            const auto* item=scene_->game_object(id);
+            if(!item || !visited.insert(id).second)return;
+            order.push_back(id);
+            for(const auto& child:item->children()) append(child);
+        };
+        for(const auto& item:scene_->game_objects()) if(item && !item->parent_id().valid()) append(item->id());
+        const auto roots=nexus::editor::hierarchy_drag_roots(selection_.selected_ids(),order,[&](GameObjectId id) {
+            const auto* item=scene_->game_object(id);return item?item->parent_id():GameObjectId{};
+        });
+        if(roots.empty() || roots.size()>4096)return;
+        hierarchy_drag_payload_=nexus::editor::encode_hierarchy_drag({current_command_scope(),roots});
+    }
+    ImGui::SetDragDropPayload(nexus::editor::kHierarchyObjectDragPayload,hierarchy_drag_payload_.c_str(),
+        hierarchy_drag_payload_.size()+1,ImGuiCond_Once);
+    ImGui::Text("Move %zu selected object(s)",selection_.size());
+}
+
+void EditorLayer::accept_hierarchy_object_drop(const ImGuiPayload& payload,const GameObjectId& target,
+    nexus::editor::HierarchyReparentDropZone zone,ImVec2 min,ImVec2 max) {
+    if(!scene_ || hierarchy_drag_cancelled_)return;
+    const auto drag=nexus::editor::decode_hierarchy_drag(payload.Data,payload.DataSize,current_command_scope());
+    std::optional<nexus::editor::HierarchyBatchDrop> drop;
+    const char* reason="Expired Project/Scene drag identity";
+    if(drag) {
+        const auto* object=scene_->game_object(target);
+        std::size_t roots=0;
+        for(const auto& item:scene_->game_objects())if(item&&!item->parent_id().valid())++roots;
+        drop=nexus::editor::hierarchy_batch_drop(*drag,target,zone,object?object->children().size():0,roots,
+            [&](GameObjectId id){return scene_->query_hierarchy_location(id);});
+        reason="Self, missing target or invalid hierarchy";
+        if(drop) {
+            for(const auto& request:drop->requests) {
+                if(!scene_->can_reparent(request)) {
+                    drop.reset(); reason="Cannot preserve world Transform: cycle, singular Parent or non-TRS shear";break;
+                }
+            }
+        }
+    }
+    const bool valid=drop.has_value();
+    const auto color=ImGui::GetColorU32(valid?ImGuiCol_DragDropTarget:ImGuiCol_PlotHistogram);
+    auto* draw=ImGui::GetWindowDrawList();
+    using Zone=nexus::editor::HierarchyReparentDropZone;
+    if(zone==Zone::Onto||zone==Zone::RootEnd)draw->AddRect(min,max,color,0,ImDrawFlags_None,EditorTheme::px(2));
+    else {const float y=zone==Zone::Above?min.y:max.y;draw->AddLine({min.x,y},{max.x,y},color,EditorTheme::px(2));}
+    hierarchy_drag_hovered_=true;
+    if(!valid) {ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);ImGui::SetTooltip("%s",reason);}
+    else {
+        const auto& first=drop->requests.front();
+        const auto* parent=scene_->game_object(first.target_parent_id);
+        ImGui::SetTooltip("Move %zu root(s)\nParent: %s\nSibling index: %zu\n%s",drop->requests.size(),
+            parent?parent->name().c_str():"Scene Root",first.target_sibling_index,
+            drop->changed?"Keep World Transform":"No change (no Undo entry)");
+    }
+    if(hierarchy_drag_assist_.expand(target,!hierarchy_expanded_ids_.contains(target),valid&&zone==Zone::Onto,ImGui::GetTime()))
+        hierarchy_expanded_ids_.insert(target);
+    if(payload.IsDelivery() && valid && drop->changed)hierarchy_object_drop_=std::move(drop);
+}
+
+void EditorLayer::reveal_hierarchy_selection() {
+    if(!scene_ || selection_.empty()) return;
+    hierarchy_reveal_id_=selection_.primary_id();
+    hierarchy_reveal_node_.reset();
+    hierarchy_search_buffer_.fill('\0');
+    hierarchy_component_filter_=HierarchyComponentFilter::All;
+    const auto* object=scene_->game_object(hierarchy_reveal_id_);
+    for(std::size_t depth=0;object && depth<scene_->game_objects().size();++depth) {
+        const auto parent=object->parent_id();
+        if(!parent.valid()) break;
+        hierarchy_expanded_ids_.insert(parent);
+        object=scene_->game_object(parent);
+    }
+    if(const auto& selected=selection_.model_node()) {
+        const auto* owner=scene_->game_object(selected->game_object_id);
+        const auto* model=owner?owner->component<ModelComponent>():nullptr;
+        const auto* instance=model?model->runtime_instance():nullptr;
+        if(instance && selected->node_index<instance->nodes().size()) {
+            hierarchy_reveal_node_=selected->node_index;
+            hierarchy_expanded_ids_.insert(selected->game_object_id);
+            auto parent=instance->nodes()[selected->node_index].parent_index;
+            for(std::size_t depth=0;parent<instance->nodes().size() && depth<instance->nodes().size();++depth) {
+                hierarchy_expanded_model_nodes_[selected->game_object_id].insert(parent);
+                parent=instance->nodes()[parent].parent_index;
+            }
+        }
+    }
+}
+
+bool EditorLayer::hierarchy_selection_can_delete() const {
+    if(!authoring_edits_allowed() || !scene_ || selection_.empty() || selection_.model_node()) return false;
+    for(const auto& id:selection_.selected_ids()) {
+        const auto* object=scene_->game_object(id);
+        if(!object || object->component<CameraComponent>() || object->component<DirectionalLightComponent>()) return false;
+    }
+    return true;
+}
+
+void EditorLayer::request_hierarchy_delete_selection() {
+    if(!hierarchy_selection_can_delete()) return;
+    hierarchy_multi_delete_requests_.clear();
+    for(const auto& id:selection_.selected_ids()) {
+        const auto* object=scene_->game_object(id); bool nested=false;
+        for(auto parent=object->parent_id();parent.valid();) {
+            if(selection_.contains(parent)){nested=true;break;}
+            const auto* owner=scene_->game_object(parent);
+            parent=owner?owner->parent_id():GameObjectId{};
+        }
+        if(!nested) hierarchy_multi_delete_requests_.push_back(id);
+    }
+}
+
 std::string EditorLayer::command_scene_id() const {
     return scene_ == nullptr ? std::string{} : command_scene_identity_;
 }
@@ -687,6 +843,16 @@ void EditorLayer::begin_new_scene_generation(
     const std::filesystem::path& scene_path,
     bool preserve_document_identity) {
     (void)scene_path;
+    pending_model_asset_drop_.reset();
+    hierarchy_cpu_samples_.clear();hierarchy_stats_time_=0;
+    hierarchy_stats_rows_=hierarchy_stats_drawn_=hierarchy_stats_rebuilds_=hierarchy_stats_search_rebuilds_=0;
+    hierarchy_object_drop_.reset(); hierarchy_drag_payload_.clear(); hierarchy_drag_assist_.reset(); hierarchy_drag_cancelled_=false;
+    hierarchy_reveal_id_={}; hierarchy_reveal_node_.reset(); hierarchy_paste_parent_.reset();
+    hierarchy_observation_={};
+    hierarchy_restore_scroll_=0.0f;
+    hierarchy_restore_nodes_.clear();
+    hierarchy_context_source_node_=false;
+    reset_inspector_pickers();
     ui_editor_panel_.clear_scene();
     ui_editor_workspace_ = {};
     ui_editor_canvas_previews_.clear(); ui_editor_preview_versions_.clear();
@@ -790,6 +956,7 @@ void EditorLayer::reset_command_scope() {
     gizmo_cancelled_until_release_ = false;
     gizmo_world_before_ = glm::mat4(1.0f);
     hierarchy_reparent_request_.reset();
+    hierarchy_object_drop_.reset();hierarchy_drag_payload_.clear();hierarchy_drag_assist_.reset();hierarchy_drag_cancelled_=false;
     hierarchy_pending_selection_id_ = {};
     hierarchy_selection_anchor_ = {};
     hierarchy_clipboard_snapshots_.clear();
@@ -1516,6 +1683,7 @@ void EditorLayer::select_game_object_after_command(
     const GameObjectId& game_object_id) {
     if (game_object_id.valid() && game_object_exists(game_object_id)) {
         select_game_object(game_object_id);
+        reveal_hierarchy_selection();
         const auto* object = scene_->game_object(game_object_id);
         for (std::size_t depth = 0; object && depth <= scene_->game_objects().size(); ++depth) {
             const auto parent = object->parent_id();
@@ -1825,7 +1993,7 @@ EditorLayer::reparent_game_object_for_command(
             "Reparent request is no longer valid",
             nexus::editor::EditorCommandError::InvalidProperty);
     scene_->notify_game_object_reparented(*result);
-    select_game_object(request.object_id);
+    // Moving a selection must not collapse a multi-selection to its last root.
     if (result->target.parent_id.valid())
         hierarchy_force_open_ids_.insert(result->target.parent_id);
     return nexus::editor::EditorCommandResult::ok();
@@ -1862,7 +2030,7 @@ EditorLayer::restore_reparent_state_for_command(
         object->component<TransformComponent>()->local_transform() =
             *local_transform;
     scene_->notify_game_object_reparented(*result);
-    select_game_object(id);
+    // Undo/Redo preserve the current stable-ID selection.
     if (location.parent_id.valid())
         hierarchy_force_open_ids_.insert(location.parent_id);
     return nexus::editor::EditorCommandResult::ok();
@@ -1921,6 +2089,11 @@ void EditorLayer::redo_editor_command() {
 }
 
 void EditorLayer::validate_selection() {
+    if(hierarchy_selection_anchor_.valid() && (!scene_ || !scene_->game_object(hierarchy_selection_anchor_)))
+        hierarchy_selection_anchor_={};
+    if(hierarchy_reveal_id_.valid() && (!scene_ || !scene_->game_object(hierarchy_reveal_id_))) {
+        hierarchy_reveal_id_={};hierarchy_reveal_node_.reset();
+    }
     if (selection_.empty()) return;
     if (scene_ == nullptr) {
         selection_.clear();
@@ -1938,7 +2111,7 @@ void EditorLayer::validate_selection() {
             object ? object->component<ModelComponent>() : nullptr;
         if (model == nullptr || model->runtime_instance() == nullptr ||
             node->node_index >= model->runtime_instance()->nodes().size()) {
-            selection_.clear_model_node();
+            selection_.clear(); // Expired source selection must not acquire owner edit rights.
         }
     }
 }
@@ -2119,6 +2292,8 @@ void EditorLayer::refresh_input_routing() {
     context.editor_workspace_input_captured = ui_editor_panel_.open() && !scene_camera_captured_ &&
         !input_backend_->cursor_locked() && ui_editor_navigation_visible_ &&
         (over_ui_editor || ui_editor_navigation_focused_ || ui_editor_pan_button_ >= 0);
+    context.editor_workspace_input_captured = context.editor_workspace_input_captured ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     context.imgui_text_input_active = context.editor_window_valid &&
         ImGui::GetIO().WantTextInput;
     context.scene_view_visible = scene_view_visible_ &&
@@ -2233,6 +2408,8 @@ void EditorLayer::synchronize_asset_preview_session() {
 }
 
 void EditorLayer::draw() {
+    project_panel_.set_model_drag_scene_generation(command_scene_generation_);
+    project_panel_.set_hierarchy_drag_scope(current_command_scope());
     pump_player_build();
     pump_runtime_input_asset_loads();
     synchronize_asset_preview_session();
@@ -2264,9 +2441,12 @@ void EditorLayer::draw() {
     }
     synchronize_project_lifecycle();
     pump_scene_load_request();
+    project_panel_.set_model_drag_scene_generation(command_scene_generation_);
+    project_panel_.set_hierarchy_drag_scope(current_command_scope());
     reconcile_active_edit_session();
     refresh_input_routing();
     process_scene_shortcuts();
+    project_panel_.update_script_refresh(!ImGui::GetIO().AppFocusLost, play_mode_controller_.is_playing());
     draw_main_menu_bar();
     draw_new_scene_dialog();
     draw_unsaved_scene_dialog();
@@ -2279,6 +2459,7 @@ void EditorLayer::draw() {
     draw_hierarchy();
     draw_inspector();
     draw_project();
+    commit_model_instance_drop();
     draw_input_actions_editor();
     draw_build_settings();
     if(auto* service=asset_preview_session_.service();service && asset_preview_gpu_consumer_)
@@ -2297,9 +2478,28 @@ void EditorLayer::draw() {
             project_panel_.locate_asset(uuid);
         },
         [this]() { open_trace_log_directory(); });
+    auto script_feedback = project_panel_.script_feedback();
+    if (!script_play_block_reason_.empty()) {
+        if (script_feedback.busy && script_feedback.detail.empty()) {
+            script_feedback.detail = script_play_block_reason_;
+        } else if (!script_feedback.busy && !script_feedback.failed && script_feedback.current) {
+            script_feedback.label = "C# checked - click Play again";
+            script_feedback.retry_play = true;
+        }
+    }
+    nexus::editor::EditorBackgroundTasksPanel::OpenLogCallback open_script;
+    for (const auto& diagnostic : project_panel_.script_compile_diagnostics()) {
+        if (diagnostic.path.empty() && diagnostic.asset_uuid.empty()) continue;
+        open_script = [this, diagnostic]() {
+            const auto result = project_panel_.open_script_source(diagnostic.asset_uuid, diagnostic.path);
+            if (!result.success) NEXUS_WARN("Cannot open script source: {}", result.message);
+        };
+        if (diagnostic.severity != "Warning") break;
+    }
     background_tasks_panel_.draw_status_bar(
         tasks, status_metrics_, task_history_.recent_error(),
-        &background_tasks_open_);
+        &background_tasks_open_, script_feedback,
+        [this]() { console_.reveal_script_errors(); }, open_script);
 }
 
 bool EditorLayer::update_play_runtime(float delta_time) {
@@ -2637,6 +2837,10 @@ bool EditorLayer::take_close_confirmed() {
 }
 
 void EditorLayer::begin_project_close() {
+    if(!hierarchy_session_closing_) {
+        hierarchy_close_observation_=hierarchy_observation_;
+        hierarchy_session_closing_=true;
+    }
     const auto placements = ui_editor_workspace_.capture();
     if (!placements.empty()) {
         ui_editor_pending_positions_ = placements;
@@ -2754,10 +2958,6 @@ void EditorLayer::process_scene_shortcuts() {
     }
     if (pressed(nexus::input::NexusKey::Y)) {
         redo_editor_command();
-        return;
-    }
-    if (pressed(nexus::input::NexusKey::D)) {
-        duplicate_selected_object();
         return;
     }
 
@@ -3020,7 +3220,7 @@ void EditorLayer::draw_main_menu_bar() {
             if (ImGui::MenuItem(
                     ui::text("Duplicate"), "Ctrl+D", false,
                     authoring_edits_allowed() && scene_ != nullptr &&
-                    !selection_.empty())) {
+                    selection_.size()==1 && hierarchy_selection_can_delete())) {
                 duplicate_selected_object();
             }
             ImGui::EndMenu();
@@ -3045,6 +3245,9 @@ void EditorLayer::draw_main_menu_bar() {
         }
 
         if (ImGui::BeginMenu(ui::text("Window"))) {
+            if (ImGui::MenuItem(ui::text("Reset Layout")))
+                dock_layout_initialized_ = false;
+            ImGui::Separator();
             bool open = ui_editor_panel_.open();
             if (ImGui::MenuItem(ui::text("UI Editor"), nullptr, &open))
                 ui_editor_panel_.set_open(open);
@@ -3128,9 +3331,10 @@ void EditorLayer::setup_default_dock_layout(unsigned int dockspace_id) {
     ImGui::DockBuilderSetNodeSize(dockspace_id, ImGui::GetMainViewport()->WorkSize);
 
     ImGuiID center_id = dockspace_id;
-    ImGuiID left_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Left, 0.20f, nullptr, &center_id);
-    ImGuiID right_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Right, 0.24f, nullptr, &center_id);
-    ImGuiID bottom_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Down, 0.26f, nullptr, &center_id);
+    using namespace nexus::editor::scene_view;
+    ImGuiID right_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Right, inspector_fraction, nullptr, &center_id);
+    ImGuiID bottom_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Down, project_fraction, nullptr, &center_id);
+    ImGuiID left_id = ImGui::DockBuilderSplitNode(center_id, ImGuiDir_Left, hierarchy_fraction, nullptr, &center_id);
 
     ImGui::DockBuilderDockWindow(nexus::editor::i18n::window("Hierarchy"), left_id);
     ImGui::DockBuilderDockWindow(nexus::editor::i18n::window("Inspector"), right_id);
@@ -3147,7 +3351,7 @@ void EditorLayer::draw_dockspace() {
     ImGui::SetNextWindowPos(viewport->WorkPos + ImVec2(0.0f, main_toolbar_height()));
     ImGui::SetNextWindowSize(ImVec2(
         viewport->WorkSize.x,
-        std::max(1.0f, viewport->WorkSize.y - main_toolbar_height())));
+        std::max(1.0f, viewport->WorkSize.y - main_toolbar_height() - EditorTheme::metrics().status_bar_height)));
     ImGui::SetNextWindowViewport(viewport->ID);
 
     ImGuiWindowFlags window_flags =
@@ -3162,7 +3366,9 @@ void EditorLayer::draw_dockspace() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::color(EditorTheme::ColorToken::Background));
     ImGui::Begin("EditorDockSpace", nullptr, window_flags);
+    ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
 
     ImGuiID dockspace_id = ImGui::GetID("NexusEditorDockSpace");
@@ -3185,6 +3391,7 @@ void EditorLayer::draw_toolbar() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, EditorTheme::size(4.0f, 3.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::color(EditorTheme::ColorToken::Toolbar));
     ImGui::Begin("Toolbar", nullptr,
         ImGuiWindowFlags_NoTitleBar |
         ImGuiWindowFlags_NoScrollbar |
@@ -3195,6 +3402,7 @@ void EditorLayer::draw_toolbar() {
         ImGuiWindowFlags_NoCollapse |
         ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::PopStyleVar(4);
+    ImGui::PopStyleColor();
 
     std::string scene_label = scene_document_.path().empty()
         ? nexus::editor::i18n::text("Untitled")
@@ -3368,6 +3576,13 @@ EditorLayer::capture_play_session_snapshot(
 
 bool EditorLayer::enter_play_mode() {
     using namespace nexus::editor;
+    std::string script_diagnostic;
+    if (!project_panel_.scripts_ready_for_play(script_diagnostic)) {
+        script_play_block_reason_ = script_diagnostic;
+        NEXUS_WARN("Cannot enter Play Mode: {}", script_diagnostic);
+        return false;
+    }
+    script_play_block_reason_.clear();
     const PlayEnterPreflightResult preflight =
         evaluate_play_enter_preflight(play_enter_preflight_input());
     if (!preflight.ready()) {
@@ -3389,7 +3604,7 @@ bool EditorLayer::enter_play_mode() {
     hierarchy_rename_activated_ = false;
     hierarchy_reparent_request_.reset();
     inspector_remove_component_request_.reset();
-    inspector_add_component_popup_open_ = false;
+    reset_inspector_pickers();
 
     nexus::scene::SceneAuthoringSnapshot authoring_scene;
     const auto capture = nexus::scene::capture_authoring_snapshot(
@@ -3776,13 +3991,23 @@ void EditorLayer::draw_viewport() {
         }
         if (const ImGuiPayload* payload =
                 ImGui::AcceptDragDropPayload(
-                    EditorProjectPanel::kModelDragPayload)) {
-            const char* path_text =
-                static_cast<const char*>(payload->Data);
-            if (path_text && payload->DataSize > 1) {
-                create_model_object_from_path(
-                    std::filesystem::path(path_text));
-            }
+                    EditorProjectPanel::kModelDragPayload,
+                    ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+            const auto position=model_drop_scene_position(ImGui::GetIO().MousePos);
+            if(position) {
+                const auto clip=scene_projection_matrix_*scene_view_matrix_*glm::vec4(*position,1);
+                if(clip.w>0) {
+                    const auto p=ImVec2(scene_viewport_min_.x+(clip.x/clip.w*0.5f+0.5f)*scene_viewport_size_.x,
+                        scene_viewport_min_.y+(clip.y/clip.w*0.5f+0.5f)*scene_viewport_size_.y);
+                    auto* draw=ImGui::GetWindowDrawList();
+                    draw->PushClipRect(scene_viewport_min_,ImVec2(scene_viewport_min_.x+scene_viewport_size_.x,scene_viewport_min_.y+scene_viewport_size_.y),true);
+                    draw->AddCircle(p,8,IM_COL32(255,165,40,255),20,2);
+                    draw->AddLine(ImVec2(p.x-12,p.y),ImVec2(p.x+12,p.y),IM_COL32(255,165,40,255),2);
+                    draw->AddLine(ImVec2(p.x,p.y-12),ImVec2(p.x,p.y+12),IM_COL32(255,165,40,255),2);
+                    draw->PopClipRect();
+                }
+                accept_model_instance_drop(*payload,{{},scene_->game_objects().size()},position);
+            } else ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
         }
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                 EditorProjectPanel::kProjectAssetDragPayload)) {
@@ -3843,7 +4068,28 @@ void EditorLayer::draw_viewport() {
         }
     }
 
-    draw_selected_object_highlight();
+    // Display only: use the same routed Scene input as the camera controls.
+    // No ImGui item is created, so this overlay cannot steal viewport input.
+    const bool speed_adjusting = scene_keyboard_active && !scene_camera_input_blocked_ &&
+        routed_input_.scene_view.mouse_button_down(nexus::input::NexusMouseButton::Right) &&
+        routed_input_.scene_view.scroll_delta().y != 0.f;
+    if (speed_adjusting) scene_speed_hud_until_ = ImGui::GetTime() + 1.0;
+    if (scene_keyboard_active && !scene_camera_input_blocked_ && ImGui::GetTime() < scene_speed_hud_until_ &&
+        scene_viewport_size_.x > 140 && scene_viewport_size_.y > 90) {
+        char label[64];
+        std::snprintf(label, sizeof(label), "%.2fx", nexus::editor::scene_view::speed_multiplier(scene_camera_speed_));
+        const float scale = EditorTheme::metrics().dpi_scale;
+        const float font_size = ImGui::GetFontSize() * 1.5f;
+        const auto text_size = ImGui::GetFont()->CalcTextSizeA(font_size, FLT_MAX, 0, label);
+        const ImVec2 center = scene_viewport_min_ + scene_viewport_size_ * .5f;
+        const ImVec2 half(std::max(54.f * scale, text_size.x * .5f + 20.f * scale), 34.f * scale);
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(scene_viewport_min_, scene_viewport_min_ + scene_viewport_size_, true);
+        draw->AddRectFilled(center - half, center + half, IM_COL32(10,10,10,180), 9.f * scale);
+        draw->AddText(ImGui::GetFont(), font_size, center - text_size * .5f, IM_COL32_WHITE, label);
+        draw->PopClipRect();
+    }
+
     draw_physics_debug_overlay();
     draw_transform_gizmo();
     draw_view_gizmo();
@@ -4254,95 +4500,9 @@ bool EditorLayer::capture_runtime_input(
     return true;
 }
 
-void EditorLayer::draw_model_instance_node(
-    ModelInstance& instance,
-    uint32_t node_index) {
-    if (node_index >= instance.nodes().size()) return;
-    const ModelInstanceNode& node = instance.nodes()[node_index];
-    ImGuiTreeNodeFlags flags =
-        ImGuiTreeNodeFlags_OpenOnArrow |
-        ImGuiTreeNodeFlags_SpanAvailWidth;
-    const GameObject* model_object =
-        scene_ ? scene_->game_object_for_model(&instance) : nullptr;
-    const auto filtered_nodes = model_object != nullptr
-        ? hierarchy_visible_model_nodes_.find(model_object->id())
-        : hierarchy_visible_model_nodes_.end();
-    if (hierarchy_filter_active_ &&
-        filtered_nodes != hierarchy_visible_model_nodes_.end() &&
-        !filtered_nodes->second.contains(node_index)) {
-        return;
-    }
-    const auto& node_selection = selection_.model_node();
-    if (model_object != nullptr && node_selection &&
-        node_selection->game_object_id == model_object->id() &&
-        node_selection->node_index == node_index) {
-        flags |= ImGuiTreeNodeFlags_Selected;
-    }
-    if (node.children.empty()) {
-        flags |= ImGuiTreeNodeFlags_Leaf |
-            ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    }
-    ImGui::PushID(static_cast<int>(node_index));
-    if (hierarchy_filter_active_ &&
-        filtered_nodes != hierarchy_visible_model_nodes_.end() &&
-        !node.children.empty()) {
-        ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-    }
-    const bool open = ImGui::TreeNodeEx(
-        node.name.empty() ? "Unnamed Model Node" : node.name.c_str(),
-        flags);
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-        if (model_object != nullptr)
-        selection_.select_model_node(model_object->id(), node_index);
-        project_panel_.show_game_object_inspector();
-    }
-    if (ImGui::IsItemHovered() && !node.meshes.empty()) {
-        ImGui::SetTooltip(
-            "%zu Mesh binding(s)\n%s",
-            node.meshes.size(),
-            node.source_node_path.c_str());
-    }
-    if (open && !node.children.empty()) {
-        bool all_children_collapsed = node.children.size() >= 128;
-        if (all_children_collapsed) {
-            for (uint32_t child_index : node.children) {
-                if (child_index >= instance.nodes().size()) continue;
-                const ModelInstanceNode& child = instance.nodes()[child_index];
-                ImGui::PushID(static_cast<int>(child_index));
-                const ImGuiID child_id = ImGui::GetID(
-                    child.name.empty()
-                        ? "Unnamed Model Node" : child.name.c_str());
-                ImGui::PopID();
-                if (ImGui::GetStateStorage()->GetBool(child_id, false)) {
-                    all_children_collapsed = false;
-                    break;
-                }
-            }
-        }
-        if (nexus::editor::hierarchy_should_virtualize(
-                node.children.size(), !all_children_collapsed,
-                hierarchy_filter_active_)) {
-            ImGuiListClipper clipper;
-            clipper.Begin(static_cast<int>(node.children.size()));
-            while (clipper.Step()) {
-                for (int row = clipper.DisplayStart;
-                     row < clipper.DisplayEnd; ++row) {
-                    draw_model_instance_node(
-                        instance, node.children[static_cast<size_t>(row)]);
-                }
-            }
-        } else {
-            for (uint32_t child_index : node.children) {
-                draw_model_instance_node(instance, child_index);
-            }
-        }
-        ImGui::TreePop();
-    }
-    ImGui::PopID();
-}
 
 void EditorLayer::begin_rename_game_object(const GameObject& object) {
-    if (!authoring_edits_allowed()) return;
+    if (!authoring_edits_allowed() || selection_.model_node()) return;
     if (renaming_game_object_id_ == object.id()) {
         hierarchy_rename_focus_requested_ = true;
         return;
@@ -4406,44 +4566,57 @@ void EditorLayer::draw_flat_model_node(const HierarchyFlatRow& row) {
     ModelInstance* instance = model ? model->runtime_instance() : nullptr;
     if (!instance || row.model_node_index >= instance->nodes().size()) return;
     const auto& node = instance->nodes()[row.model_node_index];
-    ImGui::Indent(row.depth * ImGui::GetStyle().IndentSpacing);
     ImGui::PushID(row.object_id.value().c_str());
     ImGui::PushID(static_cast<int>(row.model_node_index));
-    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
-        ImGuiTreeNodeFlags_SpanAvailWidth |
-        ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (node.children.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
     const auto& selected_node = selection_.model_node();
-    if (selected_node && selected_node->game_object_id == row.object_id &&
-        selected_node->node_index == row.model_node_index)
-        flags |= ImGuiTreeNodeFlags_Selected;
     const bool previous_open = hierarchy_expanded_model_nodes_[row.object_id]
         .contains(row.model_node_index);
-    ImGui::SetNextItemOpen(
-        hierarchy_filter_active_ || previous_open, ImGuiCond_Always);
-    const bool open = ImGui::TreeNodeEx(
-        node.name.empty() ? "Unnamed Model Node" : node.name.c_str(), flags);
-    if (open) hierarchy_expanded_model_nodes_[row.object_id]
+    const bool root=row.model_node_index==instance->root_node();
+    const auto result=nexus::editor::draw_hierarchy_row({
+        root?nexus::editor::i18n::text("Source Hierarchy"):
+            (node.name.empty()?nexus::editor::i18n::text("Unnamed Model Node"):node.name.c_str()),
+        row.depth,nexus::editor::HierarchyRowKind::SourceNode,nexus::editor::HierarchyRowState::None,
+        !node.children.empty(),hierarchy_filter_active_||previous_open,
+        selected_node && selected_node->game_object_id==row.object_id && selected_node->node_index==row.model_node_index,
+        scene_->game_object_active_in_hierarchy(row.object_id)});
+    if (!hierarchy_filter_active_ && result.open) hierarchy_expanded_model_nodes_[row.object_id]
         .insert(row.model_node_index);
-    else hierarchy_expanded_model_nodes_[row.object_id]
+    else if(!hierarchy_filter_active_) hierarchy_expanded_model_nodes_[row.object_id]
         .erase(row.model_node_index);
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+    if (result.name_clicked) {
+        hierarchy_pending_selection_id_={};
+        hierarchy_selection_anchor_={};
         selection_.select_model_node(row.object_id, row.model_node_index);
         project_panel_.show_game_object_inspector();
     }
-    if (ImGui::IsItemHovered() && !node.meshes.empty())
-        ImGui::SetTooltip("%zu Mesh binding(s)\n%s",
-            node.meshes.size(), node.source_node_path.c_str());
+    if(result.arrow_clicked) {
+        hierarchy_pending_selection_id_={};
+        auto& paths=hierarchy_observation_.expanded_nodes;
+        std::erase_if(paths,[&](const auto& value) {
+            return value.object_id==row.object_id.value() && value.source_path==node.source_node_path;
+        });
+        if(result.open && !node.source_node_path.empty()) paths.push_back({row.object_id.value(),node.source_node_path});
+    }
+    if(ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        selection_.select_model_node(row.object_id,row.model_node_index);
+        hierarchy_selection_anchor_={};
+        project_panel_.show_game_object_inspector();
+        hierarchy_context_source_node_=true;
+        hierarchy_row_right_clicked_=true;
+        hierarchy_context_target_=nexus::editor::hierarchy_create_target(current_command_scope(),
+            nexus::editor::HierarchyCreateRegion::ObjectRow,row.object_id);
+    }
+    if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s\n%s: %s\n%zu Mesh\n%s",
+        nexus::editor::i18n::text("Imported source node; not a GameObject."),
+        node.name.c_str(),nexus::editor::i18n::text("Owner"),object->name().c_str(),
+        node.meshes.size(),node.source_node_path.c_str());
     ImGui::PopID();
     ImGui::PopID();
-    ImGui::Unindent(row.depth * ImGui::GetStyle().IndentSpacing);
 }
 
 void EditorLayer::draw_game_object_node(GameObject& object) {
     if (!hierarchy_object_visible(object.id())) return;
     if (!hierarchy_flat_mode_) hierarchy_drawn_ids_.push_back(object.id());
-    if (hierarchy_flat_mode_)
-        ImGui::Indent(hierarchy_flat_depth_ * ImGui::GetStyle().IndentSpacing);
     ImGui::PushID(object.id().value().c_str());
 
     ModelComponent* model = object.component<ModelComponent>();
@@ -4451,17 +4624,6 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
         model ? model->runtime_instance() : nullptr;
     const bool has_children =
         !object.children().empty() || model_instance != nullptr;
-    ImGuiTreeNodeFlags flags =
-        ImGuiTreeNodeFlags_OpenOnArrow |
-        ImGuiTreeNodeFlags_SpanAvailWidth;
-    if (!has_children)
-        flags |= ImGuiTreeNodeFlags_Leaf |
-            ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (hierarchy_flat_mode_)
-        flags |= ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (selection_.contains(object.id()) && !selection_.model_node())
-        flags |= ImGuiTreeNodeFlags_Selected;
-
     bool open = false;
     if (renaming_game_object_id_ == object.id()) {
         ImGui::SetNextItemWidth(
@@ -4492,24 +4654,36 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
             hierarchy_rename_activated_ = false;
         }
     } else {
-        if (hierarchy_flat_mode_)
-            ImGui::SetNextItemOpen(
-                hierarchy_expanded_ids_.contains(object.id()) ||
-                hierarchy_force_open_ids_.contains(object.id()) ||
-                hierarchy_filter_active_, ImGuiCond_Always);
-        else if (hierarchy_force_open_ids_.contains(object.id()))
-            ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-        open = ImGui::TreeNodeEx(
-            object.name().empty() ? "GameObject" : object.name().c_str(),
-            flags);
-        if (hierarchy_flat_mode_ && has_children) {
+        using Kind=nexus::editor::HierarchyRowKind;
+        using State=nexus::editor::HierarchyRowState;
+        State state=State::None;
+        if(model) {
+            if(!model->model_ref().valid()) state=State::Unassigned;
+            else if(model_instance && !model_instance->render_ready()) {
+                state=model_instance->initial_load_state()==ModelInitialLoadState::Failed?State::Failed:
+                    model_instance->initial_load_state()==ModelInitialLoadState::Cancelled?State::Cancelled:State::Loading;
+            } else if(!model_instance) {
+                const bool missing=std::any_of(scene_->missing_model_instances().begin(),scene_->missing_model_instances().end(),
+                    [&](const auto& candidate){return candidate.game_object_id==object.id();});
+                state=missing?State::Missing:State::Loading;
+            }
+        }
+        const auto kind=model?Kind::ModelInstance:object.component<CameraComponent>()?Kind::Camera:
+            object.component<DirectionalLightComponent>()?Kind::Light:
+            object.component<UICanvasComponent>()||object.component<UIRectComponent>()?Kind::UI:Kind::Object;
+        const auto ui_icon=object.component<UIButtonComponent>()?"ui_button":
+            object.component<UITextComponent>()?"ui_text":object.component<UIImageComponent>()?"ui_image":"";
+        const auto row=nexus::editor::draw_hierarchy_row({object.name().empty()?"GameObject":object.name().c_str(),
+            hierarchy_flat_depth_,kind,state,has_children,
+            hierarchy_expanded_ids_.contains(object.id())||hierarchy_force_open_ids_.contains(object.id())||hierarchy_filter_active_,
+            selection_.contains(object.id())&&!selection_.model_node(),scene_->game_object_active_in_hierarchy(object.id()),ui_icon});
+        open=row.open;
+        if (has_children && !hierarchy_filter_active_) {
             if (open) hierarchy_expanded_ids_.insert(object.id());
             else hierarchy_expanded_ids_.erase(object.id());
         }
-        const bool row_double_clicked =
-            ImGui::IsItemHovered() &&
-            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-        const bool row_left_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        const bool row_double_clicked = row.double_clicked;
+        const bool row_left_clicked = row.name_clicked;
         const ImVec2 row_min = ImGui::GetItemRectMin();
         const ImVec2 row_max = ImGui::GetItemRectMax();
         const ImVec2 mouse = ImGui::GetMousePos();
@@ -4521,6 +4695,11 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
         if (hierarchy_right_click_available_ &&
             in_rect(row_min, row_max)) {
             hierarchy_row_right_clicked_ = true;
+            hierarchy_context_source_node_ = false;
+            nexus::editor::hierarchy_select_context(selection_,object.id());
+            hierarchy_selection_anchor_=object.id();
+            hierarchy_pending_selection_id_={};
+            project_panel_.show_game_object_inspector();
             hierarchy_context_target_ =
                 nexus::editor::hierarchy_create_target(
                     current_command_scope(),
@@ -4530,41 +4709,9 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
         hierarchy_force_open_ids_.erase(object.id());
         const ImVec2 hierarchy_item_min = ImGui::GetItemRectMin();
         const ImVec2 hierarchy_item_max = ImGui::GetItemRectMax();
-        if (model_instance != nullptr &&
-            !model_instance->render_ready()) {
-            const char* state = "Loading";
-            if (model_instance->initial_load_state() ==
-                    ModelInitialLoadState::Failed)
-                state = "Failed";
-            else if (model_instance->initial_load_state() ==
-                         ModelInitialLoadState::Cancelled)
-                state = "Cancelled";
-            ImGui::SameLine();
-            ImGui::TextDisabled(
-                "[%s %.0f%%]",
-                state,
-                model_instance->initial_load_progress() * 100.0f);
-        } else if (model != nullptr && model_instance == nullptr) {
-            const bool missing = std::any_of(
-                scene_->missing_model_instances().begin(),
-                scene_->missing_model_instances().end(),
-                [&](const Scene::MissingModelInstance& candidate) {
-                    return candidate.game_object_id == object.id();
-                });
-            ImGui::SameLine();
-            if (missing) {
-                ImGui::TextColored(
-                    EditorTheme::color(EditorTheme::ColorToken::Error),
-                    "[Missing Model]");
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip(
-                        "UUID: %s",
-                        model->model_ref().uuid.c_str());
-                }
-            } else {
-                ImGui::TextDisabled("[Loading]");
-            }
-        }
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s",object.name().c_str(),
+            nexus::editor::i18n::text(model?"Model Instance (GameObject)":"Scene GameObject"));
+        if(row.arrow_clicked) hierarchy_pending_selection_id_={};
         if (row_left_clicked && !row_double_clicked) {
             hierarchy_pending_selection_id_ = object.id();
             hierarchy_pending_ctrl_ = ImGui::GetIO().KeyCtrl;
@@ -4582,80 +4729,19 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
             scene_focus_requested_ = true;
         }
 
-        if (ImGui::BeginDragDropSource(
-                ImGuiDragDropFlags_SourceAllowNullID)) {
-            hierarchy_drag_scene_generation_ = scene_->lifetime_generation();
-            const std::string& id = object.id().value();
-            ImGui::SetDragDropPayload(
-                "NEXUS_GAME_OBJECT",
-                id.c_str(),
-                id.size() + 1);
-            ImGui::TextUnformatted(object.name().c_str());
+        if (!hierarchy_drag_cancelled_ && authoring_edits_allowed() &&
+            ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+            start_hierarchy_object_drag(object);
             ImGui::EndDragDropSource();
         }
         if (ImGui::BeginDragDropTarget()) {
-            if (const ImGuiPayload* payload =
-                    ImGui::AcceptDragDropPayload(
-                        "NEXUS_GAME_OBJECT",
-                        ImGuiDragDropFlags_AcceptBeforeDelivery)) {
-                const char* id =
-                    static_cast<const char*>(payload->Data);
-                const GameObjectId dragged =
-                    GameObjectId::from_string(id ? id : "");
-                const auto dragged_location =
-                    scene_->query_hierarchy_location(dragged);
-                const auto target_location =
-                    scene_->query_hierarchy_location(object.id());
-                const float height = hierarchy_item_max.y - hierarchy_item_min.y;
-                const float relative_y = ImGui::GetIO().MousePos.y -
-                    hierarchy_item_min.y;
-                const auto zone = relative_y < height / 3.0f
-                    ? nexus::editor::HierarchyReparentDropZone::Above
-                    : relative_y > height * 2.0f / 3.0f
-                        ? nexus::editor::HierarchyReparentDropZone::Below
-                        : nexus::editor::HierarchyReparentDropZone::Onto;
-                const bool same_scene_drag =
-                    hierarchy_drag_scene_generation_ ==
-                    scene_->lifetime_generation();
-                const auto request = same_scene_drag && dragged_location && target_location
-                    ? nexus::editor::make_hierarchy_reparent_request(
-                        dragged, *dragged_location, object.id(),
-                        *target_location, object.children().size(), 0,
-                        zone, true)
-                    : std::nullopt;
-                const auto plan = request
-                    ? scene_->can_reparent(*request) : std::nullopt;
-                const bool valid = plan && plan->kind !=
-                    nexus::scene::GameObjectReparentKind::NoChange;
-                const ImU32 color = ImGui::GetColorU32(valid
-                    ? ImGuiCol_DragDropTarget : ImGuiCol_PlotHistogram);
-                ImDrawList* draw_list = ImGui::GetWindowDrawList();
-                if (zone == nexus::editor::HierarchyReparentDropZone::Onto)
-                    draw_list->AddRect(
-                        hierarchy_item_min, hierarchy_item_max, color, 2.0f,
-                        0, 2.0f);
-                else {
-                    const float y = zone ==
-                        nexus::editor::HierarchyReparentDropZone::Above
-                        ? hierarchy_item_min.y : hierarchy_item_max.y;
-                    draw_list->AddLine(
-                        ImVec2(hierarchy_item_min.x, y),
-                        ImVec2(hierarchy_item_max.x, y), color, 2.0f);
-                }
-                if (!valid) ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
-                if (plan) {
-                    const GameObject* target_parent = plan->target.parent_id.valid()
-                        ? scene_->game_object(plan->target.parent_id) : nullptr;
-                    ImGui::SetTooltip(
-                        "Parent: %s\nSibling Index: %zu%s",
-                        target_parent ? target_parent->name().c_str() : "Scene Root",
-                        plan->target.sibling_index,
-                        valid ? "" : "\nNo change");
-                } else {
-                    ImGui::SetTooltip("Reparent not allowed");
-                }
-                if (payload->IsDelivery() && valid)
-                    hierarchy_reparent_request_ = plan->request;
+            if (const auto* payload=ImGui::AcceptDragDropPayload(nexus::editor::kHierarchyObjectDragPayload,
+                ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+                const float height=hierarchy_item_max.y-hierarchy_item_min.y;
+                const float y=ImGui::GetIO().MousePos.y-hierarchy_item_min.y;
+                using Zone=nexus::editor::HierarchyReparentDropZone;
+                const auto zone=y<height/3?Zone::Above:y>height*2/3?Zone::Below:Zone::Onto;
+                accept_hierarchy_object_drop(*payload,object.id(),zone,hierarchy_item_min,hierarchy_item_max);
             }
             if (const ImGuiPayload* payload =
                     ImGui::AcceptDragDropPayload(
@@ -4671,16 +4757,29 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
             }
             if (const ImGuiPayload* payload =
                     ImGui::AcceptDragDropPayload(
-                        EditorProjectPanel::kModelDragPayload)) {
-                const auto route = nexus::editor::route_asset_reference_drop({
-                    nexus::editor::ProjectAssetDragKind::Model,
-                    nexus::editor::AssetReferenceDropTarget::SceneObject,
-                    object.component<MeshRendererComponent>() != nullptr,
-                    object.component<ModelComponent>() != nullptr, false});
-                const char* path = static_cast<const char*>(payload->Data);
-                if (route == nexus::editor::AssetReferenceDropAction::
-                        SetModelReference && path)
-                    assign_model_to_object(object.id(), path);
+                        EditorProjectPanel::kModelDragPayload,
+                        ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+                const float height=hierarchy_item_max.y-hierarchy_item_min.y;
+                const float y=ImGui::GetIO().MousePos.y-hierarchy_item_min.y;
+                using Zone=nexus::editor::HierarchyReparentDropZone;
+                const auto zone=y<height/3?Zone::Above:y>height*2/3?Zone::Below:Zone::Onto;
+                const auto location=scene_->query_hierarchy_location(object.id());
+                if(location) {
+                    const auto target=nexus::editor::model_hierarchy_drop_location(object.id(),*location,
+                        object.children().size(),0,zone);
+                    auto* draw=ImGui::GetWindowDrawList();
+                    const auto color=ImGui::GetColorU32(ImGuiCol_DragDropTarget);
+                    if(zone==Zone::Onto) draw->AddRect(hierarchy_item_min,hierarchy_item_max,color,2.0f,ImDrawFlags_None,2.0f);
+                    else {
+                        float line=zone==Zone::Above?hierarchy_item_min.y:hierarchy_item_max.y;
+                        draw->AddLine(ImVec2(hierarchy_item_min.x,line),ImVec2(hierarchy_item_max.x,line),color,2);
+                    }
+                    accept_model_instance_drop(*payload,target);
+                    hierarchy_drag_hovered_=true;
+                    if(hierarchy_drag_assist_.expand(object.id(),!hierarchy_expanded_ids_.contains(object.id()),
+                        zone==Zone::Onto && authoring_edits_allowed(),ImGui::GetTime()))
+                        hierarchy_expanded_ids_.insert(object.id());
+                }
             }
             if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                     EditorProjectPanel::kProjectAssetDragPayload)) {
@@ -4688,30 +4787,15 @@ void EditorLayer::draw_game_object_node(GameObject& object) {
                 if (path && (std::filesystem::path(path).extension() == ".prefab" ||
                     std::filesystem::path(path).extension() == ".nprefab"))
                     instantiate_prefab_from_path(std::filesystem::path(path), object.id());
+                else if (path && std::filesystem::path(path).extension() == ".cs" && payload->IsDelivery())
+                    attach_script_from_path(object, std::filesystem::path(path));
             }
             ImGui::EndDragDropTarget();
         }
 
     }
 
-    if (!hierarchy_flat_mode_ && open && has_children) {
-        if (model_instance != nullptr &&
-            model_instance->root_node() <
-                model_instance->nodes().size()) {
-            draw_model_instance_node(
-                *model_instance, model_instance->root_node());
-        }
-        const std::vector<GameObjectId> children = object.children();
-        for (const GameObjectId& child_id : children) {
-            if (GameObject* child = scene_->game_object(child_id);
-                child != nullptr && hierarchy_object_visible(child_id))
-                draw_game_object_node(*child);
-        }
-        ImGui::TreePop();
-    }
     ImGui::PopID();
-    if (hierarchy_flat_mode_)
-        ImGui::Unindent(hierarchy_flat_depth_ * ImGui::GetStyle().IndentSpacing);
 }
 
 void EditorLayer::rebuild_hierarchy_filter() {
@@ -4792,6 +4876,7 @@ bool EditorLayer::hierarchy_object_visible(
 }
 
 void EditorLayer::draw_hierarchy() {
+    const auto hierarchy_started=std::chrono::steady_clock::now();
     if (renaming_game_object_id_.valid() &&
         (!scene_ || !scene_->game_object(renaming_game_object_id_))) {
         auto context = command_context();
@@ -4834,91 +4919,105 @@ void EditorLayer::draw_hierarchy() {
         return;
     }
 
-    const bool hierarchy_has_keyboard_context =
-        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
-        ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
-    const bool hierarchy_popup_open =
-        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-    const bool hierarchy_keyboard_active =
-        hierarchy_has_keyboard_context &&
-        routed_input_.editor_shortcuts_allowed &&
-        !hierarchy_popup_open;
-    if (hierarchy_keyboard_active &&
-        authoring_edits_allowed() &&
-        ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
-        if (GameObject* object = scene_->game_object(selection_.primary_id()))
-            begin_rename_game_object(*object);
+    validate_selection();
+    const bool hierarchy_keyboard_active = nexus::editor::hierarchy_keyboard_allowed({
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows),
+        routed_input_.editor_shortcuts_allowed,
+        ImGui::GetIO().WantTextInput,
+        ImGui::IsAnyItemActive(),
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId),
+        renaming_game_object_id_.valid(),
+        !ImGui::GetIO().AppFocusLost});
+    hierarchy_object_drop_.reset();
+    hierarchy_drag_hovered_=false;
+    if(const auto* payload=ImGui::GetDragDropPayload();payload && payload->IsDataType(nexus::editor::kHierarchyObjectDragPayload)) {
+        if(ImGui::IsKeyPressed(ImGuiKey_Escape,false)||ImGui::GetIO().AppFocusLost||!authoring_edits_allowed()) {
+            hierarchy_drag_cancelled_=true;
+            hierarchy_drag_payload_.clear();hierarchy_drag_assist_.reset();ImGui::ClearDragDrop();
+        }
+    } else if(!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        hierarchy_drag_cancelled_=false;hierarchy_drag_payload_.clear();hierarchy_drag_assist_.reset();
     }
-    if (hierarchy_keyboard_active && authoring_edits_allowed()) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-            hierarchy_multi_delete_requests_.clear();
-            for (const GameObjectId& id : selection_.selected_ids()) {
-                const GameObject* object = scene_->game_object(id);
-                if (!object || object->component<CameraComponent>() ||
-                    object->component<DirectionalLightComponent>()) continue;
-                bool ancestor_selected = false;
-                for (GameObjectId parent = object->parent_id(); parent.valid();) {
-                    if (selection_.contains(parent)) {
-                        ancestor_selected = true;
-                        break;
-                    }
-                    const GameObject* parent_object = scene_->game_object(parent);
-                    parent = parent_object ? parent_object->parent_id() : GameObjectId{};
-                }
-                if (!ancestor_selected)
-                    hierarchy_multi_delete_requests_.push_back(id);
-            }
+    for(const auto key:{ImGuiKey_UpArrow,ImGuiKey_DownArrow,ImGuiKey_LeftArrow,ImGuiKey_RightArrow}) {
+        const auto* data=ImGui::GetKeyData(key);
+        if(data->Down && data->DownDuration==0.0f)
+            NEXUS_TRACE("HierarchyNavigationInput Key={} Allowed={} Focused={} Routed={} Text={} ActiveId={} Popup={} Rename={} Owner={}",
+                static_cast<int>(key),hierarchy_keyboard_active,
+                ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows),routed_input_.editor_shortcuts_allowed,
+                ImGui::GetIO().WantTextInput,GImGui->ActiveId,
+                ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId),renaming_game_object_id_.valid(),ImGui::GetKeyOwner(key));
+    }
+    if (hierarchy_keyboard_active && !selection_.model_node() && authoring_edits_allowed()) {
+        const auto& io=ImGui::GetIO();
+        if(selection_.size()==1 && ImGui::IsKeyPressed(ImGuiKey_F2,false))
+            if(auto* object=scene_->game_object(selection_.primary_id())) begin_rename_game_object(*object);
+        if(ImGui::IsKeyPressed(ImGuiKey_Delete,false)) request_hierarchy_delete_selection();
+        if(io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D,false)) duplicate_selected_object();
+        if(io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C,false)) copy_selected_game_objects();
+        if(io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_X,false) &&
+            hierarchy_selection_can_delete() && copy_selected_game_objects())
+            request_hierarchy_delete_selection();
+        if(io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V,false) &&
+            hierarchy_clipboard_scope_==current_command_scope() && !hierarchy_clipboard_snapshots_.empty()) {
+            hierarchy_paste_requested_=true;
+            hierarchy_paste_parent_.reset();
         }
-        const ImGuiIO& io = ImGui::GetIO();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copy_selected_game_objects();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) {
-            const bool cut = ImGui::IsKeyPressed(ImGuiKey_X, false);
-            std::vector<nexus::scene::GameObjectSubtreeSnapshot> captured;
-            std::vector<GameObjectId> roots;
-            bool valid = true;
-            for (const GameObjectId& id : selection_.selected_ids()) {
-                const GameObject* object = scene_->game_object(id);
-                if (!object) continue;
-                if (cut && (object->component<CameraComponent>() ||
-                    object->component<DirectionalLightComponent>())) {
-                    NEXUS_WARN("Hierarchy cut rejected for a protected object");
-                    valid = false;
-                    break;
-                }
-                bool ancestor_selected = false;
-                for (GameObjectId parent = object->parent_id(); parent.valid();) {
-                    if (selection_.contains(parent)) {
-                        ancestor_selected = true;
-                        break;
-                    }
-                    const GameObject* parent_object = scene_->game_object(parent);
-                    parent = parent_object ? parent_object->parent_id() : GameObjectId{};
-                }
-                if (ancestor_selected) continue;
-                std::string error;
-                auto snapshot = nexus::scene::capture_subtree(*scene_, id, &error);
-                if (!snapshot) {
-                    NEXUS_WARN("Hierarchy clipboard capture failed: {}", error);
-                    valid = false;
-                    break;
-                }
-                captured.push_back(std::move(*snapshot));
-                roots.push_back(id);
-            }
-            if (valid && !captured.empty()) {
-                hierarchy_clipboard_snapshots_ = std::move(captured);
-                hierarchy_clipboard_scope_ = current_command_scope();
-                if (cut) hierarchy_multi_delete_requests_ = std::move(roots);
-            }
-        }
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) &&
-            hierarchy_clipboard_scope_ == current_command_scope() &&
-            !hierarchy_clipboard_snapshots_.empty())
-            hierarchy_paste_requested_ = true;
     }
 
     validate_selection();
     rebuild_hierarchy_filter();
+    std::erase_if(hierarchy_expanded_ids_,[&](const auto& id){return !scene_->game_object(id);});
+    std::erase_if(hierarchy_expanded_model_nodes_,[&](const auto& entry){return !scene_->game_object(entry.first);});
+    std::erase_if(hierarchy_observation_.expanded_nodes,[&](const auto& value){return !scene_->game_object(GameObjectId::from_string(value.object_id));});
+    for(auto it=hierarchy_restore_nodes_.begin();it!=hierarchy_restore_nodes_.end();) {
+        const auto* object=scene_->game_object(it->first);
+        const auto* model=object?object->component<ModelComponent>():nullptr;
+        const auto* instance=model?model->runtime_instance():nullptr;
+        if(!object || !model || !model->model_ref().valid()) {it=hierarchy_restore_nodes_.erase(it);continue;}
+        if(!instance) {
+            const bool missing=std::any_of(scene_->missing_model_instances().begin(),scene_->missing_model_instances().end(),
+                [&](const auto& value){return value.game_object_id==it->first;});
+            if(missing) it=hierarchy_restore_nodes_.erase(it); else ++it;
+            continue;
+        }
+        for(uint32_t node=0;node<instance->nodes().size();++node)
+            if(it->second.contains(instance->nodes()[node].source_node_path)) hierarchy_expanded_model_nodes_[it->first].insert(node);
+        it=hierarchy_restore_nodes_.erase(it);
+    }
+    const auto title=scene_document_.path().empty()?std::string(nexus::editor::i18n::text("Untitled Scene")):
+        nexus::core::path_to_utf8(scene_document_.path().stem());
+    ImGui::PushID("HierarchySceneHeader");
+    nexus::editor::draw_hierarchy_row({title.c_str(),0,nexus::editor::HierarchyRowKind::Scene});
+    if(scene_modified()) {
+        auto* draw=ImGui::GetWindowDrawList(); const auto p=ImGui::GetItemRectMax();
+        draw->AddText(ImVec2(p.x-EditorTheme::px(15),ImGui::GetItemRectMin().y),ImGui::GetColorU32(EditorTheme::color(EditorTheme::ColorToken::Warning)),"*");
+    }
+    if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s",scene_document_.path().empty()?title.c_str():nexus::core::path_to_utf8(scene_document_.path()).c_str());
+    if(ImGui::BeginDragDropTarget()) {
+        const auto min=ImGui::GetItemRectMin(),max=ImGui::GetItemRectMax();
+        if(const auto* payload=ImGui::AcceptDragDropPayload(nexus::editor::kHierarchyObjectDragPayload,ImGuiDragDropFlags_AcceptBeforeDelivery))
+            accept_hierarchy_object_drop(*payload,{},nexus::editor::HierarchyReparentDropZone::RootEnd,min,max);
+        if(const auto* payload=ImGui::AcceptDragDropPayload(EditorProjectPanel::kModelDragPayload,ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+            std::size_t count=0;for(const auto& item:scene_->game_objects())if(item&&!item->parent_id().valid())++count;
+            accept_model_instance_drop(*payload,{{},count});
+        }
+        ImGui::EndDragDropTarget();
+    }
+    ImGui::PopID();
+    ImGui::Separator();
+    // Hierarchy owns row navigation; ImGui child-window navigation otherwise
+    // captures arrows for scrolling before the stable-ID selection handler.
+    ImGui::BeginChild("##HierarchyRows",ImVec2(0,0),ImGuiChildFlags_None,
+        ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoNavInputs);
+    if(const auto* payload=ImGui::GetDragDropPayload();payload && !hierarchy_drag_cancelled_ &&
+        (payload->IsDataType(nexus::editor::kHierarchyObjectDragPayload)||payload->IsDataType(EditorProjectPanel::kModelDragPayload))) {
+        const auto& rect=ImGui::GetCurrentWindow()->InnerRect;
+        const auto mouse=ImGui::GetIO().MousePos;
+        if(mouse.x>=rect.Min.x&&mouse.x<rect.Max.x) {
+            const auto delta=hierarchy_drag_assist_.scroll(mouse.y,rect.Min.y,rect.Max.y,EditorTheme::px(1),ImGui::GetTime());
+            if(delta!=0)ImGui::SetScrollY(std::max(0.0f,ImGui::GetScrollY()+delta));
+        }
+    }
     // Flat rows use one fixed indent step per parent, matching the compact
     // Infernux hierarchy instead of inheriting the global ImGui tree width.
     ImGui::PushStyleVar(
@@ -4953,13 +5052,99 @@ void EditorLayer::draw_hierarchy() {
         ++root_count;
         append_hierarchy_object_rows(object->id(), 0, rows);
     }
+    if(hierarchy_keyboard_active && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt) {
+        using Direction=nexus::editor::HierarchyDirection;
+        std::optional<Direction> direction;
+        if(ImGui::IsKeyPressed(ImGuiKey_UpArrow)) direction=Direction::Up;
+        else if(ImGui::IsKeyPressed(ImGuiKey_DownArrow)) direction=Direction::Down;
+        else if(ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) direction=Direction::Left;
+        else if(ImGui::IsKeyPressed(ImGuiKey_RightArrow)) direction=Direction::Right;
+        if(direction) {
+            std::vector<nexus::editor::HierarchyNavigationRow> navigation;
+            navigation.reserve(rows.size()); std::optional<std::size_t> current;
+            for(std::size_t i=0;i<rows.size();++i) {
+                const auto& row=rows[i]; bool children=false,open=false;
+                const auto* object=scene_->game_object(row.object_id);
+                const auto* model=object?object->component<ModelComponent>():nullptr;
+                const auto* instance=model?model->runtime_instance():nullptr;
+                if(row.model_node && instance && row.model_node_index<instance->nodes().size()) {
+                    children=!instance->nodes()[row.model_node_index].children.empty();
+                    open=hierarchy_filter_active_ || hierarchy_expanded_model_nodes_[row.object_id].contains(row.model_node_index);
+                } else if(object) {
+                    children=!object->children().empty() || (instance && instance->root_node()<instance->nodes().size());
+                    open=hierarchy_filter_active_ || hierarchy_expanded_ids_.contains(row.object_id) || hierarchy_force_open_ids_.contains(row.object_id);
+                }
+                navigation.push_back({row.object_id,row.model_node_index,row.depth,row.model_node,children,open});
+                const auto& selected=selection_.model_node();
+                if(row.model_node ? selected && selected->game_object_id==row.object_id && selected->node_index==row.model_node_index :
+                    !selected && selection_.primary_id()==row.object_id) current=i;
+            }
+            auto action=nexus::editor::hierarchy_navigate(navigation,current,*direction);
+            NEXUS_TRACE("HierarchyNavigationResult Rows={} Current={} Selected={} Expanded={}",rows.size(),
+                current?static_cast<int>(*current):-1,action.selected?static_cast<int>(*action.selected):-1,
+                action.expanded?static_cast<int>(*action.expanded):-1);
+            if(action.expanded && current && !hierarchy_filter_active_) {
+                const auto& row=rows[*current];
+                if(row.model_node) {
+                    auto& expanded=hierarchy_expanded_model_nodes_[row.object_id];
+                    if(*action.expanded) expanded.insert(row.model_node_index); else expanded.erase(row.model_node_index);
+                    const auto* object=scene_->game_object(row.object_id);
+                    const auto* model=object?object->component<ModelComponent>():nullptr;
+                    const auto* instance=model?model->runtime_instance():nullptr;
+                    if(instance && row.model_node_index<instance->nodes().size()) {
+                        const auto& path=instance->nodes()[row.model_node_index].source_node_path;
+                        auto& paths=hierarchy_observation_.expanded_nodes;
+                        std::erase_if(paths,[&](const auto& value){return value.object_id==row.object_id.value() && value.source_path==path;});
+                        if(*action.expanded && !path.empty()) paths.push_back({row.object_id.value(),path});
+                    }
+                } else {
+                    if(*action.expanded) hierarchy_expanded_ids_.insert(row.object_id);
+                    else hierarchy_expanded_ids_.erase(row.object_id);
+                }
+            }
+            if(action.selected) {
+                auto index=*action.selected;
+                const bool range=ImGui::GetIO().KeyShift && (*direction==Direction::Up || *direction==Direction::Down);
+                // Shift ranges are GameObjects only; never promote a source node into editable selection.
+                if(range && rows[index].model_node) {
+                    if(*direction==Direction::Down) while(index+1<rows.size() && rows[index].model_node) ++index;
+                    else while(index>0 && rows[index].model_node) --index;
+                }
+                const auto& row=rows[index];
+                if(row.model_node) {
+                    selection_.select_model_node(row.object_id,row.model_node_index);
+                    hierarchy_selection_anchor_={};
+                } else nexus::editor::hierarchy_select_click(selection_,hierarchy_drawn_ids_,hierarchy_selection_anchor_,row.object_id,false,range);
+                project_panel_.show_game_object_inspector();
+                hierarchy_reveal_id_=row.object_id;
+                hierarchy_reveal_node_=row.model_node?std::optional<uint32_t>(row.model_node_index):std::nullopt;
+                hierarchy_restore_scroll_.reset();
+            }
+        }
+    }
+    if(hierarchy_reveal_id_.valid()) {
+        for(std::size_t i=0;i<rows.size();++i) {
+            const auto& row=rows[i];
+            if(row.object_id!=hierarchy_reveal_id_ || row.model_node!=hierarchy_reveal_node_.has_value() ||
+                (row.model_node && row.model_node_index!=*hierarchy_reveal_node_)) continue;
+            const float y=static_cast<float>(i)*nexus::editor::hierarchy_row_stride();
+            const float height=std::max(nexus::editor::hierarchy_row_stride(),ImGui::GetContentRegionAvail().y);
+            const float scroll=ImGui::GetScrollY();
+            if(y<scroll || y+nexus::editor::hierarchy_row_stride()>scroll+height)
+                ImGui::SetScrollY(std::max(0.0f,y-height*.5f));
+            break;
+        }
+        hierarchy_reveal_id_={}; hierarchy_reveal_node_.reset();
+        hierarchy_restore_scroll_.reset();
+    }
+    std::size_t hierarchy_visible_row_count=0;
     if (rows.empty()) {
         ImGui::TextDisabled(
             "%s", hierarchy_filter_active_
                 ? nexus::editor::i18n::text("No matching GameObjects")
                 : nexus::editor::i18n::text("Scene is empty"));
     } else {
-        const float row_height = ImGui::GetFrameHeightWithSpacing();
+        const float row_height = nexus::editor::hierarchy_row_stride();
         if (hierarchy_rename_focus_requested_ &&
             renaming_game_object_id_.valid()) {
             for (std::size_t row = 0; row < rows.size(); ++row) {
@@ -4977,6 +5162,7 @@ void EditorLayer::draw_hierarchy() {
         while (clipper.Step()) {
             for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 ++visible_rows;
+                ++hierarchy_visible_row_count;
                 const float before_y = ImGui::GetCursorPosY();
                 const HierarchyFlatRow& item = rows[static_cast<size_t>(row)];
                 hierarchy_flat_depth_ = item.depth;
@@ -4992,6 +5178,14 @@ void EditorLayer::draw_hierarchy() {
             NEXUS_TRACE("Hierarchy FlatRows={} VisibleRows={}",
                 rows.size(), visible_rows);
     }
+    if(hierarchy_restore_scroll_ && hierarchy_restore_nodes_.empty()) {
+        ImGui::SetScrollY(*hierarchy_restore_scroll_);
+        hierarchy_restore_scroll_.reset();
+    }
+    hierarchy_observation_.scroll_y=ImGui::GetScrollY();
+    hierarchy_observation_.expanded_objects.clear();
+    for(const auto& id:hierarchy_expanded_ids_) hierarchy_observation_.expanded_objects.push_back(id.value());
+    std::sort(hierarchy_observation_.expanded_objects.begin(),hierarchy_observation_.expanded_objects.end());
     if (hierarchy_pending_selection_id_.valid() &&
         ImGui::IsMouseDragging(ImGuiMouseButton_Left))
         hierarchy_pending_selection_id_ = {};
@@ -4999,16 +5193,8 @@ void EditorLayer::draw_hierarchy() {
         ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         const GameObjectId id = hierarchy_pending_selection_id_;
         if (scene_->game_object(id)) {
-            if (hierarchy_pending_shift_) {
-                selection_.select_range(hierarchy_drawn_ids_,
-                    hierarchy_selection_anchor_, id, hierarchy_pending_ctrl_);
-            } else if (hierarchy_pending_ctrl_) {
-                selection_.toggle(id);
-                hierarchy_selection_anchor_ = id;
-            } else {
-                select_game_object(id);
-                hierarchy_selection_anchor_ = id;
-            }
+            nexus::editor::hierarchy_select_click(selection_,hierarchy_drawn_ids_,
+                hierarchy_selection_anchor_,id,hierarchy_pending_ctrl_,hierarchy_pending_shift_);
             project_panel_.show_game_object_inspector();
         }
         hierarchy_pending_selection_id_ = {};
@@ -5017,8 +5203,10 @@ void EditorLayer::draw_hierarchy() {
         ImGui::GetContentRegionAvail().x,
         std::max(24.0f, ImGui::GetContentRegionAvail().y));
     ImGui::InvisibleButton("##HierarchyRootDrop", drop_size);
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
         selection_.clear();
+        hierarchy_selection_anchor_={};
+    }
     const ImVec2 root_mouse = ImGui::GetMousePos();
     const ImVec2 root_min = ImGui::GetItemRectMin();
     const ImVec2 root_max = ImGui::GetItemRectMax();
@@ -5030,38 +5218,16 @@ void EditorLayer::draw_hierarchy() {
             nexus::editor::hierarchy_create_target(
                 current_command_scope(),
                 nexus::editor::HierarchyCreateRegion::Background);
+        hierarchy_context_source_node_=false;
         hierarchy_row_right_clicked_ = true;
     }
     if (ImGui::BeginDragDropTarget()) {
-        if (const ImGuiPayload* payload =
-                ImGui::AcceptDragDropPayload(
-                    "NEXUS_GAME_OBJECT",
-                    ImGuiDragDropFlags_AcceptBeforeDelivery)) {
-            const char* id = static_cast<const char*>(payload->Data);
-            const GameObjectId dragged =
-                GameObjectId::from_string(id ? id : "");
-            const auto dragged_location =
-                scene_->query_hierarchy_location(dragged);
-            const bool same_scene_drag =
-                hierarchy_drag_scene_generation_ ==
-                scene_->lifetime_generation();
-            const auto request = same_scene_drag && dragged_location
-                ? nexus::editor::make_hierarchy_reparent_request(
-                    dragged, *dragged_location, {}, {}, 0, root_count,
-                    nexus::editor::HierarchyReparentDropZone::RootEnd, true)
-                : std::nullopt;
-            const auto plan = request
-                ? scene_->can_reparent(*request) : std::nullopt;
-            const bool valid = plan && plan->kind !=
-                nexus::scene::GameObjectReparentKind::NoChange;
-            if (!valid) ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
-            ImGui::SetTooltip(valid
-                ? "Parent: Scene Root\nSibling Index: %zu"
-                : "Reparent not allowed",
-                plan ? plan->target.sibling_index : 0);
-            if (payload->IsDelivery() && valid)
-                hierarchy_reparent_request_ = plan->request;
-        }
+        if (const auto* payload=ImGui::AcceptDragDropPayload(nexus::editor::kHierarchyObjectDragPayload,
+            ImGuiDragDropFlags_AcceptBeforeDelivery))
+            accept_hierarchy_object_drop(*payload,{},nexus::editor::HierarchyReparentDropZone::RootEnd,root_min,root_max);
+        if (const auto* payload=ImGui::AcceptDragDropPayload(EditorProjectPanel::kModelDragPayload,
+                ImGuiDragDropFlags_AcceptBeforeDelivery))
+            accept_model_instance_drop(*payload,{{},root_count});
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                 EditorProjectPanel::kProjectAssetDragPayload)) {
             const char* path = static_cast<const char*>(payload->Data);
@@ -5076,45 +5242,101 @@ void EditorLayer::draw_hierarchy() {
         ImGui::OpenPopup("HierarchyContextMenu");
     if (ImGui::BeginPopup("HierarchyContextMenu")) {
         const auto target = hierarchy_context_target_;
-        if (target.parent_id.valid()) {
+        if(hierarchy_context_source_node_) {
+            ImGui::TextDisabled("%s",nexus::editor::i18n::text("Imported source node; not a GameObject."));
+            ImGui::TextDisabled("%s",nexus::editor::i18n::text("Select its owner to edit Transform or components."));
+            const bool valid=target.scope==current_command_scope() && scene_->game_object(target.parent_id);
+            if(ImGui::MenuItem(nexus::editor::i18n::text("Select Owner"),nullptr,false,valid)) select_game_object(target.parent_id);
+        } else if (target.parent_id.valid()) {
             GameObject* object = scene_->game_object(target.parent_id);
             if (object && nexus::editor::validate_hierarchy_create_target(
                     target, current_command_scope(),
                     [&](GameObjectId id) {
                         return scene_->game_object(id) != nullptr;
                     }).success) {
-                if (!selection_.contains(object->id()))
+                if (!selection_.contains(object->id()) || selection_.model_node())
                     select_game_object(object->id());
+                const bool single=selection_.size()==1;
+                const bool editable=authoring_edits_allowed();
+                if(!single) ImGui::TextDisabled("%s",nexus::editor::i18n::text("Multiple selection: Rename, Duplicate, Create Child and Save as Prefab require one object."));
+                ImGui::BeginDisabled(!single || !editable);
                 draw_hierarchy_create_menu(target, true);
+                ImGui::EndDisabled();
                 ImGui::Separator();
-                if (ImGui::MenuItem(nexus::editor::i18n::text("Rename")))
+                if (ImGui::MenuItem(nexus::editor::i18n::text("Rename"), "F2",false,single&&editable))
                     begin_rename_game_object(*object);
                 if (ImGui::MenuItem(
                         nexus::editor::i18n::text("Save as Prefab"), nullptr,
-                        false, authoring_edits_allowed()))
+                        false, editable&&single))
                     hierarchy_save_prefab_request_ =
                         nexus::editor::hierarchy_prefab_save_request(
                             current_command_scope(), object->id());
                 const bool protected_runtime_object =
                     object->component<CameraComponent>() != nullptr ||
                     object->component<DirectionalLightComponent>() != nullptr;
-                if (ImGui::MenuItem("Duplicate", nullptr, false,
-                        !protected_runtime_object))
+                if (ImGui::MenuItem(nexus::editor::i18n::text("Duplicate"), "Ctrl+D", false,
+                        editable&&single&&!protected_runtime_object))
                     hierarchy_duplicate_request_ = object->id();
-                if (ImGui::MenuItem("Delete", nullptr, false,
-                        !protected_runtime_object))
-                    hierarchy_delete_request_ = object->id();
+                if(protected_runtime_object) ImGui::TextDisabled("%s",nexus::editor::i18n::text("Camera and Directional Light are protected from Delete and Duplicate."));
+                ImGui::Separator();
+                if(ImGui::MenuItem(nexus::editor::i18n::text("Copy"),"Ctrl+C",false,editable&&!selection_.empty()))
+                    copy_selected_game_objects();
+                if(ImGui::MenuItem(nexus::editor::i18n::text("Cut"),"Ctrl+X",false,hierarchy_selection_can_delete()) && copy_selected_game_objects())
+                    request_hierarchy_delete_selection();
+                const bool can_paste=editable && hierarchy_clipboard_scope_==current_command_scope() && !hierarchy_clipboard_snapshots_.empty();
+                if(ImGui::MenuItem(nexus::editor::i18n::text("Paste"),"Ctrl+V",false,can_paste)) {
+                    hierarchy_paste_requested_=true; hierarchy_paste_parent_.reset();
+                }
+                if (ImGui::MenuItem(nexus::editor::i18n::text("Delete"), "Delete", false,
+                        hierarchy_selection_can_delete()))
+                    request_hierarchy_delete_selection();
+                if(editable && !hierarchy_selection_can_delete() && !protected_runtime_object)
+                    ImGui::TextDisabled("%s",nexus::editor::i18n::text("Selection contains protected objects; Delete and Cut are unavailable."));
             } else {
                 ImGui::CloseCurrentPopup();
             }
         } else {
             draw_hierarchy_create_menu(target, false);
+            ImGui::Separator();
+            const bool can_paste=authoring_edits_allowed() && hierarchy_clipboard_scope_==current_command_scope() && !hierarchy_clipboard_snapshots_.empty();
+            if(ImGui::MenuItem(nexus::editor::i18n::text("Paste"),"Ctrl+V",false,can_paste)) {
+                hierarchy_paste_requested_=true;hierarchy_paste_parent_=GameObjectId{};
+            }
         }
         ImGui::EndPopup();
     }
 
     if (hierarchy_reparent_request_)
         submit_hierarchy_reparent(*hierarchy_reparent_request_);
+    if(hierarchy_object_drop_ && !hierarchy_drag_cancelled_) {
+        auto drop=std::move(*hierarchy_object_drop_);hierarchy_object_drop_.reset();
+        if(drop.scope==current_command_scope() && drop.changed) {
+            const auto count=scene_->game_objects().size();
+            const auto undo_before=command_stack_.undo_count();
+            std::vector<glm::mat4> worlds;
+            for(const auto& request:drop.requests) {
+                const auto state=query_reparent_transform(request.object_id);worlds.push_back(state?state->world:glm::mat4(1));
+            }
+            auto context=command_context();
+            std::unique_ptr<nexus::editor::IEditorCommand> command;
+            if(drop.requests.size()==1) command=std::make_unique<nexus::editor::ReparentGameObjectCommand>(
+                context.project_id,context.scene_id,context.scene_generation,drop.requests[0]);
+            else command=std::make_unique<nexus::editor::BatchReparentGameObjectsCommand>(drop.scope,drop.requests);
+            const auto result=command_stack_.execute(std::move(command),context);
+            if(!result.success && !result.reported)NEXUS_WARN("Hierarchy move rejected: {}",result.error);
+            if(result.success)for(std::size_t i=0;i<drop.requests.size();++i) {
+                const auto location=query_reparent_location(drop.requests[i].object_id);
+                const auto state=query_reparent_transform(drop.requests[i].object_id);
+                float error=0;
+                if(state)for(int c=0;c<4;++c)for(int r=0;r<4;++r)error=std::max(error,std::abs(worlds[i][c][r]-state->world[c][r]));
+                NEXUS_TRACE("HierarchyDropResult ObjectId='{}' Parent='{}' Sibling={} WorldError={} ObjectsBefore={} ObjectsAfter={} UndoBefore={} UndoAfter={} Roots={}",
+                    drop.requests[i].object_id.value(),location?location->parent_id.value():"Missing",location?location->sibling_index:0,
+                    error,count,scene_->game_objects().size(),undo_before,command_stack_.undo_count(),drop.requests.size());
+            }
+            validate_selection();
+        }
+    }
+    if(!hierarchy_drag_hovered_)hierarchy_drag_assist_.hover={};
     if (hierarchy_duplicate_request_.valid()) {
         duplicate_object_with_command(hierarchy_duplicate_request_);
     }
@@ -5157,15 +5379,37 @@ void EditorLayer::draw_hierarchy() {
     hierarchy_multi_delete_requests_.clear();
     if (hierarchy_paste_requested_) {
         hierarchy_paste_requested_ = false;
-        paste_game_objects_from_clipboard();
+        paste_game_objects_from_clipboard(hierarchy_paste_parent_);
+        hierarchy_paste_parent_.reset();
     }
 
     ImGui::PopStyleVar();
+    ImGui::EndChild();
     ImGui::End();
+    const double hierarchy_ms=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-hierarchy_started).count();
+    // Bounded samples, formatted only once per four seconds; never Console spam.
+    if(hierarchy_cpu_samples_.size()<1024)hierarchy_cpu_samples_.push_back(hierarchy_ms);
+    hierarchy_stats_rows_+=rows.size();hierarchy_stats_drawn_+=hierarchy_visible_row_count;
+    ++hierarchy_stats_rebuilds_;
+    if(hierarchy_filter_active_)++hierarchy_stats_search_rebuilds_;
+    const double now=ImGui::GetTime();
+    if(now-hierarchy_stats_time_>=4.0 && !hierarchy_cpu_samples_.empty()) {
+        std::sort(hierarchy_cpu_samples_.begin(),hierarchy_cpu_samples_.end());
+        const auto percentile=[&](double fraction){return hierarchy_cpu_samples_[static_cast<std::size_t>(
+            (hierarchy_cpu_samples_.size()-1)*fraction)];};
+        NEXUS_TRACE("HierarchyStats SceneGeneration={} ObjectCount={} Frames={} Samples={} FlatRowsAvg={} DrawnRowsAvg={} ListRebuild={} ListReuse=0 SearchRebuild={} CpuP50Ms={:.4f} CpuP95Ms={:.4f} CpuMaxMs={:.4f}",
+            command_scene_generation_,scene_?scene_->game_objects().size():0,hierarchy_stats_rebuilds_,hierarchy_cpu_samples_.size(),
+            static_cast<double>(hierarchy_stats_rows_)/hierarchy_stats_rebuilds_,
+            static_cast<double>(hierarchy_stats_drawn_)/hierarchy_stats_rebuilds_,hierarchy_stats_rebuilds_,hierarchy_stats_search_rebuilds_,
+            percentile(.5),percentile(.95),hierarchy_cpu_samples_.back());
+        hierarchy_cpu_samples_.clear();hierarchy_stats_rows_=hierarchy_stats_drawn_=0;
+        hierarchy_stats_rebuilds_=hierarchy_stats_search_rebuilds_=0;hierarchy_stats_time_=now;
+    }
 }
 
-void EditorLayer::copy_selected_game_objects() {
-    if (!scene_ || !authoring_edits_allowed()) return;
+bool EditorLayer::copy_selected_game_objects() {
+    if (!scene_ || !authoring_edits_allowed() || selection_.model_node()) return false;
     std::vector<nexus::scene::GameObjectSubtreeSnapshot> captured;
     for (const auto& id : selection_.selected_ids()) {
         const auto* object = scene_->game_object(id);
@@ -5179,13 +5423,15 @@ void EditorLayer::copy_selected_game_objects() {
         if (nested) continue;
         std::string error;
         auto snapshot = nexus::scene::capture_subtree(*scene_, id, &error);
-        if (!snapshot) { NEXUS_WARN("Clipboard capture failed: {}", error); return; }
+        if (!snapshot) { NEXUS_WARN("Clipboard capture failed: {}", error); return false; }
         captured.push_back(std::move(*snapshot));
     }
     if (!captured.empty()) {
         hierarchy_clipboard_snapshots_ = std::move(captured);
         hierarchy_clipboard_scope_ = current_command_scope();
+        return true;
     }
+    return false;
 }
 
 void EditorLayer::paste_game_objects_from_clipboard(std::optional<GameObjectId> parent) {
@@ -5302,8 +5548,13 @@ bool EditorLayer::draw_component_header(
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_AllowOverlap;
     if (default_open) flags |= ImGuiTreeNodeFlags_DefaultOpen;
     const std::string header_label =
-        std::string(nexus::editor::i18n::text(label)) + "###" + label;
-    const bool expanded = ImGui::CollapsingHeader(header_label.c_str(), flags);
+        std::string(nexus::editor::icons::component(component_type).empty()?"":"      ") +
+        nexus::editor::i18n::text(label) + "###" + label;
+    const bool expanded = EditorTheme::section_header(header_label.c_str(), flags);
+    const auto header_min=ImGui::GetItemRectMin();
+    nexus::editor::icons::draw(*ImGui::GetWindowDrawList(),
+        ImVec2(header_min.x+EditorTheme::px(20),header_min.y+2),
+        ImGui::GetTextLineHeight(),nexus::editor::icons::component(component_type));
     const float button_width = ImGui::CalcTextSize("...").x +
         ImGui::GetStyle().FramePadding.x * 2.0f;
     ImGui::SameLine(std::max(
@@ -5329,129 +5580,140 @@ bool EditorLayer::draw_component_header(
         inspector_remove_component_request_ != component_type;
 }
 
+std::string EditorLayer::inspector_picker_scope(const GameObject& object) const {
+    return project_context_.project_uuid + "|" + command_scene_identity_ + "|" +
+        std::to_string(command_scene_generation_) + "|" + object.id().value();
+}
+
+void EditorLayer::reset_inspector_pickers() {
+    for (auto* picker : {&component_picker_, &model_picker_, &material_picker_,
+                         &texture_picker_, &font_picker_, &script_picker_}) picker->cancel();
+    inspector_add_component_popup_open_ = false;
+    inspector_add_component_object_id_ = {};
+}
+
+void EditorLayer::open_asset_picker(
+    nexus::editor::EditorPickerState& picker, const char* popup,
+    const GameObject& object, nexus::assets::AssetType type,
+    const std::string& current, bool allow_none) {
+    using namespace nexus::editor;
+    using nexus::assets::AssetType;
+    std::vector<PickerItem> items;
+    if (!scene_) return;
+    if (allow_none) items.push_back({"action:none",
+        type == AssetType::Font ? "Default (Inter)" : i18n::text("None"), {}, {}, true, {}});
+    const auto& assets = scene_->asset_manager();
+    // Registry snapshot only on opening; no recursive disk scan or per-frame I/O.
+    const auto entries = type == AssetType::Model ? assets.artifact_registry().entries() :
+        assets.asset_registry().entries();
+    for (const auto& entry : entries) {
+        if (entry.type != type) continue;
+        auto path = entry.relative_path;
+        if (type == AssetType::Model) {
+            const auto source = assets.reference_source_path(entry.handle.uuid);
+            if (!source) continue;
+            path = source->lexically_relative(project_context_.assets_root);
+            if (path.empty() || path.is_absolute() || *path.begin() == "..") continue;
+        }
+        items.push_back({entry.handle.uuid, nexus::core::path_to_utf8(path.filename()),
+            nexus::core::path_to_utf8(path), nexus::core::path_to_utf8(path.parent_path()),
+            !entry.missing, entry.missing ? i18n::text("Missing Asset") : ""});
+    }
+    picker.open(popup, inspector_picker_scope(object), std::move(items),
+        current.empty() && allow_none ? "action:none" : current);
+}
+
 void EditorLayer::draw_add_component_popup(GameObject& object) {
-    ImGui::Spacing();
-    ImGui::Separator();
-    if (ImGui::Button(nexus::editor::i18n::text("Add Component"), ImVec2(-1.0f, 0.0f))) {
+    using namespace nexus::editor;
+    refresh_script_inspector_manifest();
+    ImGui::Spacing(); ImGui::Separator();
+    if (ImGui::Button(i18n::text("Add Component"), ImVec2(-1.0f, 0.0f))) {
         auto context = command_context();
         finish_active_edit_session_before_begin(context);
-        inspector_component_search_.fill('\0');
+        std::vector<ComponentType> existing;
+        for (const auto& descriptor : component_descriptors())
+            if (object.has_component(descriptor.component_type)) existing.push_back(descriptor.component_type);
+        std::vector<PickerItem> items;
+        for (const auto& entry : build_inspector_component_menu(existing, {})) {
+            if (!entry.descriptor || entry.descriptor->component_type == ComponentType::Behavior) continue;
+            items.push_back({"component:" + std::to_string(static_cast<unsigned>(entry.descriptor->stable_type_id)),
+                i18n::text(std::string(entry.descriptor->display_name).c_str()),
+                std::string(entry.descriptor->display_name), std::string(entry.descriptor->category),
+                entry.enabled(), i18n::text(entry.unavailable_reason.c_str())});
+        }
+        const auto behavior_constraint = can_add_component(existing, ComponentType::Behavior);
+        for (const auto* descriptor : runtime_behavior_registry_.descriptors()) {
+            if (!descriptor) continue;
+            items.push_back({"behavior:" + descriptor->stable_behavior_type_id.value, descriptor->display_name,
+                descriptor->category, "Runtime Behaviors", behavior_constraint.allowed(),
+                component_constraint_reason(behavior_constraint)});
+        }
+        if (const auto* registry = project_panel_.asset_registry()) {
+            for (const auto* type : script_inspector_manifest_.available_types(*registry)) {
+                const auto source = std::find_if(type->source_asset_uuids.begin(), type->source_asset_uuids.end(),
+                    [&](const auto& uuid) {
+                        const auto* entry = registry->find_by_uuid(uuid);
+                        return entry && !entry->missing && entry->type == nexus::assets::AssetType::CSharpScript;
+                    });
+                if (source == type->source_asset_uuids.end()) continue;
+                items.push_back({"script:" + type->type_id, type->type_name, *source, i18n::text("C# Scripts"),
+                    !object.has_component(ComponentType::Script), object.has_component(ComponentType::Script)
+                        ? "Only one Script component is currently supported" : ""});
+            }
+        }
         inspector_add_component_object_id_ = object.id();
-        inspector_add_component_popup_open_ = true;
-        ImGui::OpenPopup("AddComponentPopup");
+        component_picker_.open("AddComponentPopup", inspector_picker_scope(object), std::move(items));
     }
-
-    if (!ImGui::BeginPopup("AddComponentPopup")) {
-        inspector_add_component_popup_open_ = false;
-        inspector_add_component_object_id_ = {};
-        return;
-    }
-    if (inspector_add_component_object_id_ != object.id() || !scene_) {
-        ImGui::CloseCurrentPopup();
-        inspector_add_component_popup_open_ = false;
-        inspector_add_component_object_id_ = {};
-        ImGui::EndPopup();
-        return;
-    }
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(EditorTheme::px(320.0f));
-    ImGui::InputTextWithHint(
-        "##ComponentSearch", nexus::editor::i18n::text("Search components..."),
-        inspector_component_search_.data(), inspector_component_search_.size());
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        ImGui::CloseCurrentPopup();
-        inspector_add_component_popup_open_ = false;
-        inspector_add_component_object_id_ = {};
-        ImGui::EndPopup();
-        return;
-    }
-
+    accept_script_drop(object);
+    const auto chosen = draw_editor_picker("AddComponentPopup", i18n::text("Add Component"),
+        component_picker_, inspector_picker_scope(object));
+    inspector_add_component_popup_open_ = component_picker_.model.active();
+    if (!chosen || !scene_ || !authoring_edits_allowed() || inspector_add_component_object_id_ != object.id()) return;
+    // Recheck live constraints, never apply a captured pointer or an old object's result.
     std::vector<ComponentType> existing;
-    for (const auto& descriptor : nexus::editor::component_descriptors())
-        if (object.has_component(descriptor.component_type))
-            existing.push_back(descriptor.component_type);
-    const auto entries = nexus::editor::build_inspector_component_menu(
-        existing, inspector_component_search_.data());
-    const auto lower = [](std::string value) {
-        std::ranges::transform(value, value.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        return value;
-    };
-    const std::string behavior_search = lower(inspector_component_search_.data());
-    const auto behavior_constraint = nexus::editor::can_add_component(
-        existing, ComponentType::Behavior);
-    bool behavior_heading = false;
-    for (const auto* descriptor : runtime_behavior_registry_.descriptors()) {
-        if (!descriptor) continue;
-        const std::string searchable = lower(
-            descriptor->display_name + " " + descriptor->category);
-        if (!behavior_search.empty() &&
-            searchable.find(behavior_search) == std::string::npos)
-            continue;
-        if (!behavior_heading) {
-            ImGui::SeparatorText("Runtime Behaviors");
-            behavior_heading = true;
-        }
-        std::string label = descriptor->display_name;
-        if (!behavior_constraint.allowed())
-            label += " (" + nexus::editor::component_constraint_reason(
-                behavior_constraint) + ")";
-        if (ImGui::MenuItem(label.c_str(), nullptr, false,
-                behavior_constraint.allowed())) {
-            nexus::scene::BehaviorSnapshot behavior_snapshot;
-            behavior_snapshot.behavior_type_id =
-                descriptor->stable_behavior_type_id;
-            behavior_snapshot.execution_order = descriptor->execution_order;
+    for (const auto& descriptor : component_descriptors())
+        if (object.has_component(descriptor.component_type)) existing.push_back(descriptor.component_type);
+    if (chosen->starts_with("script:")) {
+        if (object.has_component(ComponentType::Script)) return;
+        if (const auto* registry = project_panel_.asset_registry())
+            for (const auto* type : script_inspector_manifest_.available_types(*registry)) {
+                if (*chosen != "script:" + type->type_id) continue;
+                const auto source = std::find_if(type->source_asset_uuids.begin(), type->source_asset_uuids.end(),
+                    [&](const auto& uuid) {
+                        const auto* entry = registry->find_by_uuid(uuid);
+                        return entry && !entry->missing && entry->type == nexus::assets::AssetType::CSharpScript;
+                    });
+                if (source != type->source_asset_uuids.end()) attach_script_type(object, *type, *source);
+                return;
+            }
+    } else if (chosen->starts_with("behavior:")) {
+        if (!can_add_component(existing, ComponentType::Behavior).allowed()) return;
+        for (const auto* descriptor : runtime_behavior_registry_.descriptors()) {
+            if (!descriptor || *chosen != "behavior:" + descriptor->stable_behavior_type_id.value) continue;
+            nexus::scene::BehaviorSnapshot snapshot;
+            snapshot.behavior_type_id = descriptor->stable_behavior_type_id;
+            snapshot.execution_order = descriptor->execution_order;
             for (const auto& property : descriptor->property_descriptors)
-                behavior_snapshot.serialized_properties.push_back(
-                    {property.property_id, property.default_value});
+                snapshot.serialized_properties.push_back({property.property_id, property.default_value});
             auto context = command_context();
-            const auto result = command_stack_.execute(
-                std::make_unique<nexus::editor::AddComponentCommand>(
-                    context.project_id, context.scene_id,
-                    context.scene_generation, object.id(),
-                    ComponentType::Behavior,
-                    nexus::scene::ComponentSnapshot{
-                        std::move(behavior_snapshot)}),
-                context);
-            if (!result.success && !result.reported)
-                NEXUS_ERROR("Add Behavior failed: {}", result.error);
-            ImGui::CloseCurrentPopup();
-            inspector_add_component_popup_open_ = false;
-            inspector_add_component_object_id_ = {};
-            break;
+            const auto result = command_stack_.execute(std::make_unique<AddComponentCommand>(
+                context.project_id, context.scene_id, context.scene_generation, object.id(),
+                ComponentType::Behavior, nexus::scene::ComponentSnapshot{std::move(snapshot)}), context);
+            if (!result.success && !result.reported) NEXUS_ERROR("Add Behavior failed: {}", result.error);
+            return;
+        }
+    } else {
+        for (const auto& descriptor : component_descriptors()) {
+            if (*chosen != "component:" + std::to_string(static_cast<unsigned>(descriptor.stable_type_id))) continue;
+            if (!can_add_component(existing, descriptor.component_type).allowed()) return;
+            auto context = command_context();
+            const auto result = command_stack_.execute(std::make_unique<AddComponentCommand>(
+                context.project_id, context.scene_id, context.scene_generation, object.id(),
+                descriptor.component_type), context);
+            if (!result.success && !result.reported) NEXUS_ERROR("Add Component failed: {}", result.error);
+            return;
         }
     }
-    std::string_view category;
-    for (const auto& entry : entries) {
-        if (!entry.descriptor) continue;
-        if (entry.descriptor->component_type == ComponentType::Behavior)
-            continue;
-        if (entry.descriptor->category != category) {
-            category = entry.descriptor->category;
-            ImGui::SeparatorText(std::string(category).c_str());
-        }
-        std::string label(entry.descriptor->display_name);
-        if (!entry.enabled())
-            label += " (" + entry.unavailable_reason + ")";
-        if (ImGui::MenuItem(label.c_str(), nullptr, false, entry.enabled())) {
-            auto context = command_context();
-            const auto result = command_stack_.execute(
-                std::make_unique<nexus::editor::AddComponentCommand>(
-                    context.project_id, context.scene_id,
-                    context.scene_generation, object.id(),
-                    entry.descriptor->component_type),
-                context);
-            if (!result.success && !result.reported)
-                NEXUS_ERROR("Add Component failed: {}", result.error);
-            ImGui::CloseCurrentPopup();
-            inspector_add_component_popup_open_ = false;
-            inspector_add_component_object_id_ = {};
-            break;
-        }
-    }
-    ImGui::EndPopup();
 }
 
 void EditorLayer::submit_inspector_component_commands(GameObject& object) {
@@ -5836,15 +6098,16 @@ void EditorLayer::draw_model_component(
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
                 EditorProjectPanel::kModelDragPayload)) {
-            const char* path = static_cast<const char*>(payload->Data);
-            if (path) assign_model_to_object(object.id(), path);
+            if (const auto path=project_panel_.resolve_model_drag(payload->Data,payload->DataSize))
+                assign_model_to_object(object.id(), *path);
         }
         ImGui::EndDragDropTarget();
     }
     if (ImGui::Button(nexus::editor::i18n::text("Select Model..."))) {
         auto context = command_context();
         finish_active_edit_session_before_begin(context);
-        ImGui::OpenPopup("ModelAssetPicker");
+        open_asset_picker(model_picker_, "ModelAssetPicker", object,
+            nexus::assets::AssetType::Model, component.model_ref().uuid);
     }
     ImGui::SameLine();
     if (ImGui::Button(nexus::editor::i18n::text("Clear Model"))) {
@@ -5864,18 +6127,14 @@ void EditorLayer::draw_model_component(
                 NEXUS_ERROR("Cannot clear Model reference: {}", result.error);
         }
     }
-    if (ImGui::BeginPopup("ModelAssetPicker")) {
-        const auto paths = project_panel_.model_asset_paths();
-        if (paths.empty()) ImGui::TextDisabled("No Model assets found");
-        for (const auto& path : paths) {
-            ImGui::PushID(path.string().c_str());
-            if (ImGui::Selectable(path.stem().string().c_str())) {
-                assign_model_to_object(object.id(), path);
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndPopup();
+    if (const auto chosen = nexus::editor::draw_editor_picker("ModelAssetPicker",
+            nexus::editor::i18n::text("Select Model..."), model_picker_, inspector_picker_scope(object))) {
+        const auto& assets = scene_->asset_manager();
+        const auto* entry = assets.artifact_registry().find_by_uuid(*chosen);
+        const auto path = assets.reference_source_path(*chosen);
+        if (entry && !entry->missing && entry->type == nexus::assets::AssetType::Model && path)
+            assign_model_to_object(object.id(), *path);
+        else NEXUS_WARN("Model picker: selected asset is no longer available; reopen the picker");
     }
     // A Model reference command may RuntimeDetach and destroy the previous
     // ModelInstance while drawing the controls above. Never carry a cached
@@ -6022,7 +6281,8 @@ void EditorLayer::draw_mesh_renderer_component(
     if (ImGui::Button(nexus::editor::i18n::text("Select Material..."))) {
         auto context = command_context();
         finish_active_edit_session_before_begin(context);
-        ImGui::OpenPopup("MaterialAssetPicker");
+        open_asset_picker(material_picker_, "MaterialAssetPicker", object,
+            nexus::assets::AssetType::Material, component.material_ref().handle.uuid);
     }
     ImGui::SameLine();
     if (ImGui::Button(nexus::editor::i18n::text("Clear Material"))) {
@@ -6043,22 +6303,12 @@ void EditorLayer::draw_mesh_renderer_component(
                 NEXUS_ERROR("Cannot clear Material reference: {}", result.error);
         }
     }
-    if (ImGui::BeginPopup("MaterialAssetPicker")) {
-        const std::vector<std::filesystem::path> material_paths =
-            project_panel_.material_asset_paths();
-        if (material_paths.empty())
-            ImGui::TextDisabled("No Material assets found");
-        for (const std::filesystem::path& material_path : material_paths) {
-            const std::string label = material_path.stem().string();
-            ImGui::PushID(material_path.string().c_str());
-            if (ImGui::Selectable(label.c_str())) {
-                assign_material_to_object(
-                    object.id(), material_path);
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndPopup();
+    if (const auto chosen = nexus::editor::draw_editor_picker("MaterialAssetPicker",
+            nexus::editor::i18n::text("Select Material..."), material_picker_, inspector_picker_scope(object))) {
+        const auto* entry = scene_->asset_manager().asset_registry().find_by_uuid(*chosen);
+        if (entry && !entry->missing && entry->type == nexus::assets::AssetType::Material)
+            assign_material_to_object(object.id(), project_context_.assets_root / entry->relative_path);
+        else NEXUS_WARN("Material picker: selected asset is no longer available; reopen the picker");
     }
 
     const bool uses_default_material =
@@ -6501,33 +6751,20 @@ void EditorLayer::draw_ui_image_component(
     if (ImGui::Button("Select Texture...")) {
         auto context = command_context();
         finish_active_edit_session_before_begin(context);
-        ImGui::OpenPopup("UIImageTexturePicker");
+        open_asset_picker(texture_picker_, "UIImageTexturePicker", object,
+            nexus::assets::AssetType::Texture, data.texture_ref.uuid, true);
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(data.texture_ref.uuid.empty());
     if (ImGui::Button("Clear Texture")) assign_texture({});
     ImGui::EndDisabled();
-    if (ImGui::BeginPopup("UIImageTexturePicker")) {
-        if (ImGui::Selectable("None", data.texture_ref.uuid.empty())) {
-            assign_texture({});
-            ImGui::CloseCurrentPopup();
-        }
-        bool found_texture = false;
-        for (const auto& entry : registry.entries()) {
-            if (entry.type != nexus::assets::AssetType::Texture || entry.missing)
-                continue;
-            found_texture = true;
-            const auto label = nexus::core::path_to_utf8(entry.relative_path);
-            ImGui::PushID(entry.handle.uuid.c_str());
-            if (ImGui::Selectable(label.c_str(),
-                    entry.handle.uuid == data.texture_ref.uuid)) {
-                assign_texture(entry.handle.uuid);
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::PopID();
-        }
-        if (!found_texture) ImGui::TextDisabled("No Texture assets found");
-        ImGui::EndPopup();
+    if (const auto chosen = nexus::editor::draw_editor_picker("UIImageTexturePicker",
+            nexus::editor::i18n::text("Select Texture..."), texture_picker_, inspector_picker_scope(object))) {
+        const auto* entry = registry.find_by_uuid(*chosen);
+        if (*chosen == "action:none") assign_texture({});
+        else if (entry && !entry->missing && entry->type == nexus::assets::AssetType::Texture)
+            assign_texture(*chosen);
+        else NEXUS_WARN("Texture picker: selected asset is no longer available; reopen the picker");
     }
     if (!data.texture_ref.uuid.empty() &&
         (!texture_entry || texture_entry->missing ||
@@ -6639,31 +6876,30 @@ void EditorLayer::draw_ui_text_component(GameObject& object, UITextComponent& te
             !current_font->missing
             ? nexus::core::path_to_utf8(current_font->relative_path.filename())
             : "Missing Font (default fallback)";
-    if (ImGui::BeginCombo("Font", font_label.c_str())) {
-        const auto assign_font = [&](const std::string& uuid) {
-            if (uuid == data.font_ref.uuid) return;
-            auto context = command_context();
-            finish_active_edit_session_before_begin(context);
-            const auto result = command_stack_.execute(
-                std::make_unique<nexus::editor::ComponentPropertyCommand>(
-                    context.project_id, context.scene_id, context.scene_generation,
-                    object.id(), ComponentType::UIText,
-                    ComponentPropertyId::UITextFontUuid,
-                    ComponentPropertyValue{data.font_ref.uuid},
-                    ComponentPropertyValue{uuid},
-                    "ui-text-font:" + object.id().value()), context);
-            if (!result.success && !result.reported)
-                NEXUS_ERROR("Cannot assign UI font: {}", result.error);
-        };
-        if (ImGui::Selectable("Default (Inter)", data.font_ref.uuid.empty()))
-            assign_font({});
-        for (const auto& font : registry.entries()) {
-            if (font.type != nexus::assets::AssetType::Font || font.missing) continue;
-            const auto name = nexus::core::path_to_utf8(font.relative_path.filename());
-            if (ImGui::Selectable(name.c_str(), data.font_ref.uuid == font.handle.uuid))
-                assign_font(font.handle.uuid);
-        }
-        ImGui::EndCombo();
+    const auto assign_font = [&](const std::string& uuid) {
+        if (uuid == data.font_ref.uuid) return;
+        auto context = command_context();
+        finish_active_edit_session_before_begin(context);
+        const auto result = command_stack_.execute(
+            std::make_unique<nexus::editor::ComponentPropertyCommand>(
+                context.project_id, context.scene_id, context.scene_generation,
+                object.id(), ComponentType::UIText,
+                ComponentPropertyId::UITextFontUuid,
+                ComponentPropertyValue{data.font_ref.uuid},
+                ComponentPropertyValue{uuid},
+                "ui-text-font:" + object.id().value()), context);
+        if (!result.success && !result.reported) NEXUS_ERROR("Cannot assign UI font: {}", result.error);
+    };
+    if (ImGui::Button(("Font: " + font_label + "###SelectUITextFont").c_str(), ImVec2(-1,0)))
+        open_asset_picker(font_picker_, "UITextFontPicker", object,
+            nexus::assets::AssetType::Font, data.font_ref.uuid, true);
+    if (const auto chosen = nexus::editor::draw_editor_picker("UITextFontPicker", "Font",
+            font_picker_, inspector_picker_scope(object))) {
+        const auto* entry = registry.find_by_uuid(*chosen);
+        if (*chosen == "action:none") assign_font({});
+        else if (entry && !entry->missing && entry->type == nexus::assets::AssetType::Font)
+            assign_font(*chosen);
+        else NEXUS_WARN("Font picker: selected asset is no longer available; reopen the picker");
     }
     if (data.font_ref.valid() && !current_font)
         ImGui::TextDisabled("Font UUID: %s", data.font_ref.uuid.c_str());
@@ -7011,30 +7247,93 @@ void EditorLayer::process_script_property_item(
     inspector_script_property_id_.clear();
 }
 
+void EditorLayer::refresh_script_inspector_manifest() {
+    const auto compilation = project_panel_.script_compilation_snapshot();
+    if (compilation.project_uuid != project_context_.project_uuid) {
+        script_inspector_manifest_.clear();
+        script_inspector_manifest_generation_ = 0;
+        script_inspector_manifest_path_.clear();
+        return;
+    }
+    if (compilation.project_uuid != script_inspector_project_uuid_ ||
+        compilation.project_generation != script_inspector_project_generation_ ||
+        compilation.compile_generation != script_inspector_manifest_generation_ ||
+        compilation.manifest_path != script_inspector_manifest_path_) {
+        script_inspector_project_uuid_ = compilation.project_uuid;
+        script_inspector_project_generation_ = compilation.project_generation;
+        script_inspector_manifest_generation_ = compilation.compile_generation;
+        script_inspector_manifest_path_ = compilation.manifest_path;
+        script_inspector_manifest_error_.clear();
+        if (compilation.available) {
+            if (!script_inspector_manifest_.load(compilation.manifest_path, &script_inspector_manifest_error_))
+                script_inspector_manifest_.clear();
+        } else script_inspector_manifest_.clear();
+    }
+}
+
+void EditorLayer::attach_script_type(GameObject& object,
+    const nexus::editor::ScriptInspectorType& type, const std::string& asset_uuid, bool replace) {
+    if (!authoring_edits_allowed() || !scene_) return;
+    auto context = command_context();
+    finish_active_edit_session_before_begin(context);
+    if (object.has_component(ComponentType::Script)) {
+        if (replace) {
+            const auto captured = nexus::scene::capture_component_snapshot(*object.component<nexus::scene::ScriptComponent>());
+            if (captured) {
+                const auto before = std::get<nexus::scene::ScriptSnapshot>(*captured);
+                execute_script_snapshot_command(object, "binding", before,
+                    nexus::editor::bind_script_type(before, type, asset_uuid));
+            }
+            return;
+        }
+        NEXUS_WARN("Script drop rejected: object already has a Script component. Use its selector to replace it.");
+        return;
+    }
+    auto snapshot = nexus::editor::bind_script_type({}, type, asset_uuid);
+    const auto result = command_stack_.execute(
+        std::make_unique<nexus::editor::AddComponentCommand>(context.project_id, context.scene_id,
+            context.scene_generation, object.id(), ComponentType::Script,
+            nexus::scene::ComponentSnapshot{std::move(snapshot)}), context);
+    if (!result.success && !result.reported) NEXUS_ERROR("Cannot attach Script: {}", result.error);
+}
+
+void EditorLayer::attach_script_from_path(GameObject& object, const std::filesystem::path& path, bool replace) {
+    if (!authoring_edits_allowed() || !scene_) return;
+    const auto* registry = project_panel_.asset_registry();
+    const auto relative = path.lexically_relative(project_context_.assets_root);
+    if (!registry || relative.empty() || relative.is_absolute() || *relative.begin() == "..") return;
+    const auto* entry = registry->find_by_path(relative);
+    if (!entry || entry->missing || entry->type != nexus::assets::AssetType::CSharpScript) return;
+    refresh_script_inspector_manifest();
+    bool ambiguous = false;
+    const auto* selected = script_inspector_manifest_.unique_source_type(entry->handle.uuid, *registry, &ambiguous);
+    if (ambiguous) { NEXUS_WARN("Script contains multiple attachable types; choose one using Add Component."); return; }
+    if (!selected) { NEXUS_WARN("Script is not ready. Wait for compilation or fix C# diagnostics before attaching."); return; }
+    attach_script_type(object, *selected, entry->handle.uuid, replace);
+}
+
+void EditorLayer::accept_script_drop(GameObject& object, bool replace) {
+    if (!authoring_edits_allowed() || !ImGui::BeginDragDropTarget()) return;
+    if (const auto* payload = ImGui::AcceptDragDropPayload(EditorProjectPanel::kProjectAssetDragPayload)) {
+        if (payload->IsDelivery() && payload->Data && payload->DataSize > 0) {
+            const auto* text = static_cast<const char*>(payload->Data);
+            if (text[payload->DataSize - 1] == '\0') attach_script_from_path(object, std::filesystem::path(text), replace);
+        }
+    }
+    ImGui::EndDragDropTarget();
+}
+
 void EditorLayer::draw_script_component(
     GameObject& object,
     nexus::scene::ScriptComponent& component,
     bool read_only) {
     const bool expanded = read_only
-        ? ImGui::CollapsingHeader("Script", ImGuiTreeNodeFlags_DefaultOpen)
+        ? EditorTheme::section_header("Script", ImGuiTreeNodeFlags_DefaultOpen)
         : draw_component_header(object, ComponentType::Script, "Script", true);
     if (!expanded)
         return;
     const auto compilation = project_panel_.script_compilation_snapshot();
-    if (compilation.compile_generation != script_inspector_manifest_generation_ ||
-        compilation.manifest_path != script_inspector_manifest_path_) {
-        script_inspector_manifest_generation_ = compilation.compile_generation;
-        script_inspector_manifest_path_ = compilation.manifest_path;
-        script_inspector_manifest_error_.clear();
-        if (compilation.available) {
-            if (!script_inspector_manifest_.load(
-                    compilation.manifest_path,
-                    &script_inspector_manifest_error_))
-                script_inspector_manifest_.clear();
-        } else {
-            script_inspector_manifest_.clear();
-        }
-    }
+    refresh_script_inspector_manifest();
     std::string capture_error;
     const auto captured = nexus::scene::capture_component_snapshot(
         component, &capture_error);
@@ -7056,33 +7355,53 @@ void EditorLayer::draw_script_component(
     const char* selection_label = selected_type
         ? selected_type->type_name.c_str()
         : component.script_type_id().empty()
-            ? compiling ? "Compiling..."
-                : compilation.latest_failed ? "Compile Failed"
-                : "None"
+            ? compiling ? nexus::editor::i18n::text("Compiling...")
+                : compilation.latest_failed ? nexus::editor::i18n::text("Compile Failed")
+                : nexus::editor::i18n::text("Select a script...")
             : component.script_type_id().c_str();
     if (read_only) ImGui::BeginDisabled();
-    if (ImGui::BeginCombo("Script", selection_label)) {
-        if (ImGui::Selectable("None", component.script_type_id().empty()))
-            execute_script_snapshot_command(object, "binding", before,
-                nexus::editor::clear_script_binding(before));
-        if (registry) {
-            for (const auto* type :
-                 script_inspector_manifest_.available_types(*registry)) {
-                const auto source = std::find_if(type->source_asset_uuids.begin(),
-                    type->source_asset_uuids.end(), [&](const auto& uuid) {
-                        const auto* entry = registry->find_by_uuid(uuid);
-                        return entry && !entry->missing && entry->type ==
-                            nexus::assets::AssetType::CSharpScript;
-                    });
-                if (source == type->source_asset_uuids.end()) continue;
-                const bool selected = component.script_type_id() == type->type_id &&
-                    component.script_asset_uuid() == *source;
-                if (ImGui::Selectable(type->type_name.c_str(), selected))
-                    execute_script_snapshot_command(object, "binding", before,
-                        nexus::editor::bind_script_type(before, *type, *source));
+    if (ImGui::Button((std::string("Script: ") + selection_label + "###SelectScriptType").c_str(), ImVec2(-1,0))) {
+        std::vector<nexus::editor::PickerItem> items{{"action:none", "None", {}, {}, true, {}}};
+        if (registry) for (const auto* type : script_inspector_manifest_.available_types(*registry)) {
+            for (const auto& uuid : type->source_asset_uuids) {
+                const auto* entry = registry->find_by_uuid(uuid);
+                if (!entry || entry->missing || entry->type != nexus::assets::AssetType::CSharpScript) continue;
+                items.push_back({type->type_id + "|" + uuid, type->type_name,
+                    nexus::core::path_to_utf8(entry->relative_path), "C# Scripts", true, {}});
             }
         }
-        ImGui::EndCombo();
+        script_picker_.open("ScriptTypePicker", inspector_picker_scope(object), std::move(items),
+            component.script_type_id().empty() ? "action:none" : component.script_type_id() + "|" + component.script_asset_uuid());
+    }
+    if (const auto chosen = nexus::editor::draw_editor_picker("ScriptTypePicker", "C# Script",
+            script_picker_, inspector_picker_scope(object)); chosen && !read_only) {
+        if (*chosen == "action:none")
+            execute_script_snapshot_command(object, "binding", before,
+                nexus::editor::clear_script_binding(before));
+        else if (registry) {
+            bool applied = false;
+            for (const auto* type : script_inspector_manifest_.available_types(*registry)) {
+                for (const auto& uuid : type->source_asset_uuids) {
+                    if (*chosen != type->type_id + "|" + uuid) continue;
+                    const auto* entry = registry->find_by_uuid(uuid);
+                    if (!entry || entry->missing || entry->type != nexus::assets::AssetType::CSharpScript) continue;
+                    execute_script_snapshot_command(object, "binding", before,
+                        nexus::editor::bind_script_type(before, *type, uuid));
+                    applied = true; break;
+                }
+                if (applied) break;
+            }
+            if (!applied) NEXUS_WARN("Script picker: selected type is no longer available; reopen the picker");
+        }
+    }
+    if (!read_only) accept_script_drop(object, true);
+    if (selected_type && registry) {
+        const auto* source = registry->find_by_uuid(component.script_asset_uuid());
+        if (source) {
+            ImGui::TextDisabled("Source: %s", nexus::core::path_to_utf8(source->relative_path).c_str());
+            if (ImGui::SmallButton("Open Source")) project_panel_.open_script_source(component.script_asset_uuid());
+            ImGui::TextDisabled("File rename preserves class name and ScriptTypeId; rename code using your IDE.");
+        }
     }
     if (compiling)
         ImGui::TextDisabled(
@@ -7241,7 +7560,7 @@ bool EditorLayer::draw_asset_inspector_preview(
 
     const bool material_path=asset_path.extension()==".mat" || asset_path.extension()==".nmat" ||
         asset_path.extension()==".nmaterial";
-    if(!ImGui::CollapsingHeader("Asset Preview",ImGuiTreeNodeFlags_DefaultOpen)) {
+    if(!EditorTheme::section_header("Asset Preview",ImGuiTreeNodeFlags_DefaultOpen)) {
         inspector_model_preview_dragging_=false;
         hide_inspector_asset_preview();return !material_path;
     }
@@ -7364,6 +7683,21 @@ bool EditorLayer::draw_asset_inspector_preview(
 }
 
 void EditorLayer::draw_inspector() {
+    const auto* picker_target = scene_ ? scene_->game_object(selection_.primary_id()) : nullptr;
+    const auto picker_scope = picker_target &&
+        project_panel_.inspector_source() != InspectorSelectionSource::ProjectAsset
+        ? inspector_picker_scope(*picker_target) : std::string{};
+    for (auto* picker : {&component_picker_, &model_picker_, &material_picker_,
+                         &texture_picker_, &font_picker_, &script_picker_})
+        picker->validate(picker_scope);
+    if (picker_target) {
+        if (!picker_target->has_component(ComponentType::Model)) model_picker_.cancel();
+        if (!picker_target->has_component(ComponentType::MeshRenderer)) material_picker_.cancel();
+        if (!picker_target->has_component(ComponentType::UIImage)) texture_picker_.cancel();
+        if (!picker_target->has_component(ComponentType::UIText)) font_picker_.cancel();
+        if (!picker_target->has_component(ComponentType::Script)) script_picker_.cancel();
+    }
+    inspector_add_component_popup_open_ = component_picker_.model.active();
     const bool inspector_visible = ImGui::Begin(nexus::editor::i18n::window("Inspector"));
     if (!inspector_visible) {
         inspector_model_preview_dragging_=false;
@@ -7481,6 +7815,44 @@ void EditorLayer::draw_inspector() {
         ImGui::End();
         return;
     }
+    const auto& selected_node = selection_.model_node();
+    if (selected_node &&
+        selected_node->game_object_id == component_object->id()) {
+        ModelComponent* model =
+            component_object->component<ModelComponent>();
+        ModelInstance* instance =
+            model != nullptr ? model->runtime_instance() : nullptr;
+        if (instance != nullptr &&
+            selected_node->node_index < instance->nodes().size()) {
+            const ModelInstanceNode& node =
+                instance->nodes()[selected_node->node_index];
+            ImGui::TextUnformatted(nexus::editor::i18n::text("Source Node (Read Only)"));
+            ImGui::Separator();
+            ImGui::Text("Name: %s",
+                node.name.empty() ? "Unnamed Model Node" : node.name.c_str());
+            ImGui::Text("Node Index: %u", selected_node->node_index);
+            ImGui::TextDisabled(
+                "Owner GameObject: %s", component_object->name().c_str());
+            if (node.parent_index == nexus::assets::kInvalidModelNodeIndex)
+                ImGui::TextDisabled("Parent Node: None");
+            else
+                ImGui::TextDisabled(
+                    "Parent Node Index: %u", node.parent_index);
+            ImGui::Text("Mesh Bindings: %zu", node.meshes.size());
+            if (!node.source_node_path.empty())
+                ImGui::TextWrapped(
+                    "Source Path: %s", node.source_node_path.c_str());
+            ImGui::Spacing();
+            ImGui::TextWrapped("%s", nexus::editor::i18n::text(
+                "Imported source node; not a GameObject."));
+            ImGui::TextWrapped("%s", nexus::editor::i18n::text(
+                "Select its owner to edit Transform or components."));
+            if (ImGui::Button(nexus::editor::i18n::text("Select Owner")))
+                select_game_object(component_object->id());
+            ImGui::End();
+            return;
+        }
+    }
     if (scene_) {
         if (const auto* link = scene_->prefab_instance_link(component_object->id())) {
             ImGui::TextDisabled("Prefab: %s", link->prefab_asset_uuid.uuid.c_str());
@@ -7531,41 +7903,6 @@ void EditorLayer::draw_inspector() {
         }
     }
 
-    const auto& selected_node = selection_.model_node();
-    if (selected_node &&
-        selected_node->game_object_id == component_object->id()) {
-        ModelComponent* model =
-            component_object->component<ModelComponent>();
-        ModelInstance* instance =
-            model != nullptr ? model->runtime_instance() : nullptr;
-        if (instance != nullptr &&
-            selected_node->node_index < instance->nodes().size()) {
-            const ModelInstanceNode& node =
-                instance->nodes()[selected_node->node_index];
-            ImGui::TextUnformatted("Model Node (Read Only)");
-            ImGui::Separator();
-            ImGui::Text("Name: %s",
-                node.name.empty() ? "Unnamed Model Node" : node.name.c_str());
-            ImGui::Text("Node Index: %u", selected_node->node_index);
-            ImGui::TextDisabled(
-                "Owner GameObject: %s", component_object->name().c_str());
-            if (node.parent_index == nexus::assets::kInvalidModelNodeIndex)
-                ImGui::TextDisabled("Parent Node: None");
-            else
-                ImGui::TextDisabled(
-                    "Parent Node Index: %u", node.parent_index);
-            ImGui::Text("Mesh Bindings: %zu", node.meshes.size());
-            if (!node.source_node_path.empty())
-                ImGui::TextWrapped(
-                    "Source Path: %s", node.source_node_path.c_str());
-            ImGui::Spacing();
-            ImGui::TextDisabled(
-                "ModelNode is imported read-only data. Select its owner "
-                "GameObject to edit Transform, Active or components.");
-            ImGui::End();
-            return;
-        }
-    }
 
     draw_game_object_header(*component_object);
     ImGui::Separator();
@@ -7770,7 +8107,7 @@ void EditorLayer::draw_inspector() {
 
 void EditorLayer::draw_transform_gizmo() {
     if (!authoring_edits_allowed()) return;
-    if (scene_hand_tool_active_ || scene_ == nullptr) {
+    if (scene_hand_tool_active_ || scene_ == nullptr || selection_.model_node()) {
         if (gizmo_transform_transaction_.active() &&
             gizmo_transform_transaction_.descriptor().source ==
                 nexus::editor::EditorEditSource::Gizmo) {
@@ -8071,6 +8408,7 @@ void EditorLayer::select_scene_object_at(const ImVec2& mouse_position) {
     } else if (closest_selection.valid()) {
         select_game_object(closest_selection.game_object_id);
     }
+    if(closest_selection.valid()) reveal_hierarchy_selection();
 }
 
 void EditorLayer::draw_physics_debug_overlay() {
@@ -8261,83 +8599,6 @@ void EditorLayer::draw_physics_debug_overlay() {
     draw->PopClipRect();
 }
 
-void EditorLayer::draw_selected_object_highlight() {
-    const GameObject* selected_object = selected_game_object();
-    if (selected_object == nullptr ||
-        selected_object->component<MeshRendererComponent>() == nullptr) {
-        return;
-    }
-    const TransformComponent* transform =
-        selected_object->component<TransformComponent>();
-    if (transform == nullptr) return;
-    const glm::mat4 model = transform->world_transform();
-    const glm::mat4 view_projection = scene_projection_matrix_ * scene_view_matrix_;
-    const std::array<glm::vec3, 8> corners{{
-        {-0.5f, -0.5f, -0.5f},
-        {0.5f, -0.5f, -0.5f},
-        {-0.5f, 0.5f, -0.5f},
-        {0.5f, 0.5f, -0.5f},
-        {-0.5f, -0.5f, 0.5f},
-        {0.5f, -0.5f, 0.5f},
-        {-0.5f, 0.5f, 0.5f},
-        {0.5f, 0.5f, 0.5f}
-    }};
-
-    float min_x = std::numeric_limits<float>::max();
-    float min_y = std::numeric_limits<float>::max();
-    float max_x = std::numeric_limits<float>::lowest();
-    float max_y = std::numeric_limits<float>::lowest();
-    bool has_visible_corner = false;
-
-    for (const glm::vec3& corner : corners) {
-        glm::vec4 clip = view_projection * model * glm::vec4(corner, 1.0f);
-        if (clip.w <= 0.001f) {
-            continue;
-        }
-
-        glm::vec3 ndc = glm::vec3(clip) / clip.w;
-        if (ndc.z < 0.0f || ndc.z > 1.0f) {
-            continue;
-        }
-
-        const float screen_x =
-            scene_viewport_min_.x + (ndc.x * 0.5f + 0.5f) * scene_viewport_size_.x;
-        const float screen_y =
-            scene_viewport_min_.y + (ndc.y * 0.5f + 0.5f) * scene_viewport_size_.y;
-
-        min_x = std::min(min_x, screen_x);
-        min_y = std::min(min_y, screen_y);
-        max_x = std::max(max_x, screen_x);
-        max_y = std::max(max_y, screen_y);
-        has_visible_corner = true;
-    }
-
-    if (!has_visible_corner) {
-        return;
-    }
-
-    const float padding = 4.0f;
-    min_x = std::max(min_x - padding, scene_viewport_min_.x);
-    min_y = std::max(min_y - padding, scene_viewport_min_.y);
-    max_x = std::min(max_x + padding, scene_viewport_min_.x + scene_viewport_size_.x);
-    max_y = std::min(max_y + padding, scene_viewport_min_.y + scene_viewport_size_.y);
-
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddRect(
-        ImVec2(min_x, min_y),
-        ImVec2(max_x, max_y),
-        IM_COL32(255, 210, 70, 230),
-        0.0f,
-        0,
-        2.0f);
-    draw_list->AddRect(
-        ImVec2(min_x - 1.0f, min_y - 1.0f),
-        ImVec2(max_x + 1.0f, max_y + 1.0f),
-        IM_COL32(20, 20, 20, 150),
-        0.0f,
-        0,
-        1.0f);
-}
 
 void EditorLayer::draw_view_gizmo() {
     if (scene_viewport_size_.x <= 1.0f || scene_viewport_size_.y <= 1.0f) {
@@ -8498,6 +8759,8 @@ void EditorLayer::draw_project() {
                 request_runtime_input_asset_load(affected_uuid);
             }
         }
+        if (event.type == ProjectAssetEventType::Moved)
+            input_actions_editor_.asset_moved(event.path, event.destination);
         if (event.type == ProjectAssetEventType::Deleted ||
             event.type == ProjectAssetEventType::DeleteCompleted)
             input_actions_editor_.asset_deleted(event.path);
@@ -8901,7 +9164,7 @@ void EditorLayer::draw_input_actions_editor() {
                     ImGui::SameLine();if(ImGui::Button("Up##Binding")&&input_actions_selected_binding_>0){input_actions_editor_.move_binding(input_actions_selected_map_,input_actions_selected_action_,input_actions_selected_binding_,input_actions_selected_binding_-1);--input_actions_selected_binding_;}
                     ImGui::SameLine();if(ImGui::Button("Down##Binding")&&input_actions_selected_binding_+1<action->bindings.size()){input_actions_editor_.move_binding(input_actions_selected_map_,input_actions_selected_action_,input_actions_selected_binding_,input_actions_selected_binding_+1);++input_actions_selected_binding_;}
                 }
-                if(ImGui::CollapsingHeader("Advanced")){
+                if(EditorTheme::section_header("Advanced")){
                     ImGui::TextWrapped("Action UUID: %s",action->uuid.c_str());
                     ImGui::TextWrapped("Map UUID: %s",map->uuid.c_str());
                     ImGui::TextWrapped("Asset UUID: %s",asset.uuid.c_str());
@@ -8949,6 +9212,10 @@ void EditorLayer::draw_console() {
         [this](const std::string& id) {
             const GameObjectId object_id = GameObjectId::from_string(id);
             if (scene_ && scene_->game_object(object_id)) select_game_object(object_id);
+        }, project_panel_.script_compile_diagnostics(),
+        [this](const nexus::editor::ScriptCompileDiagnostic& diagnostic) {
+            const auto result = project_panel_.open_script_source(diagnostic.asset_uuid, diagnostic.path);
+            if (!result.success) NEXUS_WARN("Cannot open script source: {}", result.message);
         });
 }
 
@@ -9034,27 +9301,94 @@ bool EditorLayer::assign_model_to_object(
     return result.success;
 }
 
-bool EditorLayer::create_model_object_from_path(
-    const std::filesystem::path& path) {
-    if (!authoring_edits_allowed()) return false;
-    if (!scene_) return false;
-    nexus::assets::ModelSourceMeta meta;
-    std::string error;
-    if (!nexus::assets::load_model_source_meta(
-            nexus::assets::model_meta_path(path), meta, &error) ||
-        meta.model_artifact_uuid.empty()) {
-        NEXUS_ERROR("Cannot create Model GameObject '{}': {}",
-            path.string(), error);
-        return false;
+void EditorLayer::accept_model_instance_drop(const ImGuiPayload& payload,
+    const nexus::editor::ModelDropLocation& location,std::optional<glm::vec3> world_position) {
+    project_panel_.set_model_drag_scene_generation(command_scene_generation_);
+    bool valid=authoring_edits_allowed() && scene_ && !ImGui::GetIO().AppFocusLost &&
+        !ImGui::IsKeyDown(ImGuiKey_Escape) &&
+        project_panel_.resolve_model_drag(payload.Data,payload.DataSize).has_value();
+    const GameObject* parent=valid && location.parent.valid()?scene_->game_object(location.parent):nullptr;
+    if(location.parent.valid()) {
+        const auto* transform=parent?parent->component<TransformComponent>():nullptr;
+        valid=valid && transform && std::isfinite(glm::determinant(transform->world_transform())) &&
+            std::abs(glm::determinant(transform->world_transform()))>1e-7f;
     }
-    GameObjectSnapshot snapshot = scene_->make_game_object_snapshot(
-        GameObjectSnapshotKind::Model, {});
-    snapshot.name = scene_->make_unique_game_object_name(
-        path.stem().string());
-    snapshot.model = ModelComponentSnapshot{
-        AssetHandle{meta.model_artifact_uuid}};
+    if(world_position && !nexus::editor::finite_position(*world_position)) valid=false;
+    if(!valid) { ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed); ImGui::SetTooltip("Model cannot be placed here"); return; }
+    ImGui::SetTooltip("Create Model Instance\nParent: %s\nSibling Index: %zu%s",
+        parent?parent->name().c_str():"Scene Root",location.index,
+        world_position?"\nPosition: existing bounds / ground / camera fallback":"\nLocal position: (0, 0, 0)");
+    if(!payload.IsDelivery()) return;
+    PendingModelAssetDrop request;
+    std::memcpy(&request.asset,payload.Data,sizeof(request.asset));
+    request.scope=current_command_scope(); request.location=location; request.world_position=world_position;
+    pending_model_asset_drop_=std::move(request);
+}
+
+std::optional<glm::vec3> EditorLayer::model_drop_scene_position(const ImVec2& mouse) const {
+    if(!scene_ || scene_viewport_size_.x<=1 || scene_viewport_size_.y<=1) return {};
+    const auto ray=nexus::editor::model_drop_ray(scene_projection_matrix_*scene_view_matrix_,
+        {(mouse.x-scene_viewport_min_.x)/scene_viewport_size_.x,(mouse.y-scene_viewport_min_.y)/scene_viewport_size_.y});
+    if(!ray) return {};
+    float closest=std::numeric_limits<float>::max();
+    const auto test=[&](const Aabb& bounds) {
+        float distance=0;
+        if(intersect_ray_aabb(ray->origin,ray->direction,bounds,distance) && distance<closest) closest=distance;
+    };
+    const auto& data=scene_->extract_render_data();
+    for(const auto& mesh:data.mesh_renderers) {
+        const auto* object=scene_->game_object(mesh.game_object_id);
+        if(mesh.active && mesh.mesh_ready && object && !object->editor_hidden()) test(mesh.world_bounds);
+    }
+    for(const auto& model:data.models) {
+        const auto* object=scene_->game_object(model.game_object_id);
+        if(!model.active || !model.runtime_ready() || !object || object->editor_hidden()) continue;
+        for(const auto& node:model.nodes) if(node.mesh_range_count) test(node.world_bounds);
+    }
+    return closest<std::numeric_limits<float>::max()
+        ?ray->origin+ray->direction*closest:nexus::editor::model_drop_fallback(*ray);
+}
+
+void EditorLayer::commit_model_instance_drop() {
+    if(!pending_model_asset_drop_) return;
+    auto request=std::exchange(pending_model_asset_drop_,std::nullopt);
+    project_panel_.set_model_drag_scene_generation(command_scene_generation_);
+    if(!scene_ || !authoring_edits_allowed() || request->scope!=current_command_scope() ||
+        ImGui::GetIO().AppFocusLost || ImGui::IsKeyDown(ImGuiKey_Escape)) return;
+    const auto path=project_panel_.resolve_model_drag(&request->asset,sizeof(request->asset));
+    if(!path) return;
+    const auto model_uuid=scene_->asset_manager().model_artifact_uuid_for_source(*path);
+    if(!model_uuid) { NEXUS_WARN("Cannot place Model '{}': no usable imported Artifact; finish import first",nexus::core::path_to_utf8(*path)); return; }
+    const auto parent_id=request->location.parent;
+    const auto* parent=parent_id.valid()?scene_->game_object(parent_id):nullptr;
+    if(parent_id.valid() && !parent) return;
+    if(parent) {
+        const auto* transform=parent->component<TransformComponent>();
+        if(!transform || !std::isfinite(glm::determinant(transform->world_transform())) ||
+            std::abs(glm::determinant(transform->world_transform()))<1e-7f) return;
+    }
+    auto snapshot=scene_->make_game_object_snapshot(GameObjectSnapshotKind::Model,parent_id);
+    snapshot.sibling_index=request->location.index;
+    snapshot.name=scene_->make_unique_game_object_name(nexus::core::path_to_utf8(path->stem()));
+    snapshot.model=ModelComponentSnapshot{AssetHandle{*model_uuid}};
+    if(request->world_position) {
+        glm::mat4 world(1); world[3]=glm::vec4(*request->world_position,1);
+        if(parent) {
+            const auto* transform=parent->component<TransformComponent>();
+            if(!transform || !std::isfinite(glm::determinant(transform->world_transform())) ||
+                std::abs(glm::determinant(transform->world_transform()))<1e-7f) return;
+            world=glm::inverse(transform->world_transform())*world;
+        }
+        if(!snapshot.transform.set_from_matrix(world) || !nexus::editor::finite_position(snapshot.transform.position)) return;
+    }
     create_game_object_from_snapshot(std::move(snapshot));
-    return true;
+    // Selection is performed by the same CreateGameObjectCommand used elsewhere.
+    for(auto ancestor=parent_id;ancestor.valid();) {
+        hierarchy_expanded_ids_.insert(ancestor);
+        const auto* object=scene_->game_object(ancestor);
+        if(!object) break;
+        ancestor=object->parent_id();
+    }
 }
 
 bool EditorLayer::instantiate_prefab_from_path(
@@ -9306,7 +9640,9 @@ void EditorLayer::create_game_object_from_snapshot(
 }
 
 void EditorLayer::duplicate_selected_object() {
-    if (!authoring_edits_allowed() || selection_.empty()) return;
+    if (!authoring_edits_allowed() || selection_.size()!=1 || selection_.model_node()) return;
+    const auto* object=scene_?scene_->game_object(selection_.primary_id()):nullptr;
+    if(!object || object->component<CameraComponent>() || object->component<DirectionalLightComponent>()) return;
     duplicate_object_with_command(selection_.primary_id());
 }
 
@@ -9325,7 +9661,7 @@ void EditorLayer::duplicate_object_with_command(
 
 void EditorLayer::delete_selected_object() {
     if (!authoring_edits_allowed() || scene_ == nullptr ||
-        selection_.empty()) return;
+        selection_.empty() || selection_.model_node()) return;
     const GameObjectId deleted_id = selection_.primary_id();
     auto context = command_context();
     const auto result = command_stack_.execute(

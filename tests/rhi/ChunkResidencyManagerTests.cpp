@@ -1,6 +1,8 @@
 #include "../../src/rhi/vulkan/ChunkResidencyManager.h"
 
 #include <iostream>
+#include <chrono>
+#include <algorithm>
 
 using namespace nexus::rhi::vulkan;
 
@@ -368,5 +370,92 @@ int main() {
         cleared.reference_count == 0,
         "Visibility shutdown did not clear Chunk Residency state");
 
+    std::vector<ChunkBudgetDemand> industrial_demands;
+    for (uint32_t index = 0; index < 7193; ++index) {
+        industrial_demands.push_back({
+            {"industrial-mesh-" + std::to_string(index), 0},
+            3672, 100000.0f, 0, true, false, false, false,
+            false, false, true});
+    }
+    const auto lookup_started = std::chrono::steady_clock::now();
+    const auto industrial_plan = manager.plan_budget(industrial_demands, 1);
+    auto copied_plan = industrial_plan;
+    auto moved_plan = std::move(copied_plan);
+    for (const auto& demand : industrial_demands) {
+        passed &= require(
+            has_action(industrial_plan, demand.key, ChunkBudgetAction::Load) &&
+            has_action(moved_plan, demand.key, ChunkBudgetAction::Load),
+            "Industrial plan lookup or move/copy lost a required Chunk");
+    }
+    passed &= require(!industrial_plan.find({"missing", 0}),
+        "Missing budget key resolved to another Chunk");
+    std::cout << "7193 Chunk plan build and indexed lookups: "
+        << std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - lookup_started).count() << " ms\n";
+
+    ChunkRestoreFrameBudget restore;
+    for (size_t index = 0; index < 256; ++index)
+        passed &= require(restore.try_admit(3672, 0.5),
+            "Small cached Chunks still throttled to eight per frame");
+    passed &= require(!restore.try_admit(3672, 0.5), "Chunk count budget exceeded");
+    ChunkRestoreFrameBudget time_budget;
+    passed &= require(time_budget.try_admit(1, 0.0) &&
+        !time_budget.try_admit(1, 2.0), "Restore CPU time budget exceeded");
+    ChunkRestoreFrameBudget byte_budget;
+    passed &= require(byte_budget.try_admit(byte_budget.maximum_bytes, 0.0) &&
+        !byte_budget.try_admit(1, 0.0), "Restore byte budget exceeded");
+    ChunkRestoreFrameBudget oversized;
+    passed &= require(oversized.try_admit(oversized.maximum_bytes + 1, 0.0) &&
+        !oversized.try_admit(1, 0.0), "Oversized Chunk starved or escaped budget");
+    size_t remaining = 7193;
+    size_t restore_frames = 0;
+    while (remaining != 0) {
+        ChunkRestoreFrameBudget frame_budget;
+        while (remaining != 0 && frame_budget.try_admit(3672, 0.5)) --remaining;
+        ++restore_frames;
+    }
+    passed &= require(restore_frames == 29,
+        "Small Chunk restore still requires about 900 admission frames");
+    std::cout << "7193 small Chunk admissions (synthetic CPU time): "
+        << restore_frames << " frames\n";
+    passed &= require(!chunk_residency_update_required(true, true),
+        "Validated unchanged resident chunk repeated restoration");
+    passed &= require(chunk_residency_update_required(true, false) &&
+        chunk_residency_update_required(false, true) &&
+        chunk_residency_update_required(false, false),
+        "Residency reuse suppressed eviction, upload/failure retry or cleanup");
+    {
+        std::vector<ChunkBudgetDemand> inputs;
+        for (uint32_t i = 0; i < 1000; ++i) {
+            ChunkBudgetDemand demand;
+            demand.key = {"stable-order-test", i};
+            demand.bytes = (i % 7 + 1) * 1024;
+            demand.priority = static_cast<float>(i % 11);
+            demand.requested = true;
+            demand.resident = i % 3 == 0;
+            demand.loading = i % 23 == 0;
+            demand.used_this_frame = i % 17 == 0;
+            demand.selected = i % 31 == 0;
+            demand.initial_coverage_required = i % 41 == 0;
+            inputs.push_back(std::move(demand));
+        }
+        auto expected = inputs;
+        const auto protect = [](const ChunkBudgetDemand& d) {
+            return d.loading || d.used_this_frame || d.selected || d.initial_coverage_required;
+        };
+        std::stable_sort(expected.begin(), expected.end(), [&](const auto& left, const auto& right) {
+            if (protect(left) != protect(right)) return protect(left);
+            if (left.priority != right.priority) return left.priority > right.priority;
+            if (left.resident != right.resident) return left.resident;
+            return left.bytes < right.bytes;
+        });
+        ChunkResidencyManager ordering_manager;
+        const auto ordered = ordering_manager.plan_budget(std::move(inputs), 1000, {});
+        passed &= require(ordered.decisions.size() == expected.size(), "Budget sort dropped demands");
+        for (size_t i = 0; i < expected.size(); ++i)
+            passed &= require(ordered.decisions[i].key == expected[i].key &&
+                ordered.find(expected[i].key) == &ordered.decisions[i],
+                "Index sort changed legacy stable order or decision lookup identity");
+    }
     return passed ? 0 : 1;
 }

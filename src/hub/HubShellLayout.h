@@ -9,8 +9,8 @@ namespace nexus::hub {
 enum class HubPage : unsigned char { Projects, Installs, Settings };
 struct HubNavigationItem { HubPage page; HubTextId text; };
 inline constexpr std::array<HubNavigationItem, 3> hub_navigation{{
-    {HubPage::Projects, HubTextId::Projects}, {HubPage::Installs, HubTextId::Installs2},
-    {HubPage::Settings, HubTextId::Settings2}}};
+    {HubPage::Projects, HubTextId::Projects}, {HubPage::Settings, HubTextId::Settings2},
+    {HubPage::Installs, HubTextId::Installs2}}};
 class HubNavigationState {
 public:
     HubPage page() const { return page_; }
@@ -34,6 +34,28 @@ struct HubShellLayout {
         const float sidebar = std::min(width, m.sidebar_width * s);
         return {sidebar, std::max(0.0f, width - sidebar), height,
                 {std::ceil(m.window_min.x * s), std::ceil(m.window_min.y * s)}};
+    }
+};
+// Original 1920x1080 canvas: list surface (298,105,1581,798), empty surface
+// (285,100,1581,798). Windowed layouts keep type/control sizes and reduce margins.
+struct HubContentLayout {
+    ImVec2 origin{}, size{};
+    static HubContentLayout calculate(float width, float height, float dpi, bool empty) {
+        const float s = HubTheme::sanitize_scale(dpi);
+        const bool reference = width >= 1665 * s;
+        const float left = (reference ? (empty ? 30 : 43) : 24) * s;
+        const float top = (reference ? (empty ? 100 : 105) : 24) * s;
+        return {{left, top}, {reference ? 1581 * s : std::max(1.0f, width - 2 * left),
+            reference ? std::max(1.0f, std::min(798 * s, height - top - 24 * s)) : std::max(1.0f, height - top - 24 * s)}};
+    }
+};
+// Project-page flow at the Infernux-sized window. Margins stay modest;
+// the content surface grows with the window rather than shrinking typography.
+struct HubProjectPageLayout {
+    static HubContentLayout calculate(float width, float height, float dpi) {
+        const float s = HubTheme::sanitize_scale(dpi);
+        return {{20 * s, 52 * s}, {std::max(1.0f, width - 40 * s),
+            std::max(1.0f, height - 76 * s)}};
     }
 };
 // Responsive toolbar, independent of language; pass measured localised button widths.

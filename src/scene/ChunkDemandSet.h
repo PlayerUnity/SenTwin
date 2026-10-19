@@ -31,6 +31,7 @@ struct ChunkDemandSetStatistics {
 class ChunkDemandSet {
 public:
     void begin_frame(uint64_t warm_cache_entries);
+    void reuse_frame(uint64_t warm_cache_entries);
     bool add(
         const ChunkDemandMeshKey& key,
         size_t chunk_count,

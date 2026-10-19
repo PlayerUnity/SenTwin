@@ -97,7 +97,7 @@ void AssetManager::initialize_asset_registry() {
 }
 
 void AssetManager::initialize_artifact_registry() {
-    refresh_artifact_registry(project_context_.artifact_root());
+    refresh_artifact_registry(project_context_.artifact_root(), true);
 }
 
 void AssetManager::cleanup() {
@@ -217,13 +217,15 @@ std::shared_ptr<MaterialAsset> AssetManager::default_material_asset() {
     return asset;
 }
 
-void AssetManager::reload_material_assets() {
+void AssetManager::reload_material_assets(bool refresh_registries) {
     std::shared_ptr<MaterialAsset> default_asset = default_material_asset();
     material_assets_.clear();
     material_assets_[default_asset->handle.uuid] = std::move(default_asset);
     const std::filesystem::path asset_root = project_context_.assets_root;
-    refresh_asset_registry(asset_root);
-    refresh_artifact_registry(project_context_.artifact_root());
+    if (refresh_registries || artifact_registry_generation_.load() == 0) {
+        refresh_asset_registry(asset_root);
+        refresh_artifact_registry(project_context_.artifact_root());
+    }
     load_registered_material_assets(asset_root);
 }
 
@@ -508,6 +510,9 @@ bool AssetManager::apply_project_asset_deleted(
             if (entry.source_path.lexically_normal() !=
                 path.lexically_normal())
                 continue;
+            if (const auto state = persistent_artifact_registry_.source_state(entry.source_uuid);
+                state == nexus::assets::ArtifactLifecycleState::Deleted ||
+                state == nexus::assets::ArtifactLifecycleState::Deleting) return true;
             persistent_artifact_registry_.mark_source_missing(
                 entry.source_uuid);
             source_state_changed = true;
@@ -735,11 +740,13 @@ bool AssetManager::apply_script_compilation_completed(
         if (error) *error = "Script assembly belongs to another Project";
         return false;
     }
-    const std::filesystem::path expected =
-        (project_context_.library_root / "ScriptAssemblies" /
-         "ProjectScripts.dll").lexically_normal();
+    const auto output_root = (project_context_.library_root / "ScriptAssemblies").lexically_normal();
+    const auto expected = assembly_path.lexically_normal();
+    const auto relative = expected.lexically_relative(output_root);
     if (!assembly_path.is_absolute() ||
-        assembly_path.lexically_normal() != expected) {
+        relative.empty() || relative.is_absolute() || *relative.begin() == ".." ||
+        expected.filename() != "ProjectScripts.dll" ||
+        (expected.parent_path() != output_root && expected.parent_path().parent_path() != output_root / "Generations")) {
         if (error) *error = "Script assembly path is outside the Project ScriptAssemblies output";
         return false;
     }
@@ -749,8 +756,7 @@ bool AssetManager::apply_script_compilation_completed(
     entry.type = nexus::assets::AssetType::ScriptAssembly;
     // ScriptAssembly paths are rooted at Library; other artifact types remain
     // rooted at Library/Artifacts.
-    entry.relative_path = std::filesystem::path("ScriptAssemblies") /
-        "ProjectScripts.dll";
+    entry.relative_path = expected.lexically_relative(project_context_.library_root);
     entry.file_size = std::filesystem::file_size(expected, filesystem_error);
     if (!filesystem_error)
         entry.last_write_time =
@@ -769,7 +775,10 @@ bool AssetManager::apply_script_compilation_completed(
         change.type = nexus::assets::AssetRegistryChangeType::Added;
     }
     change.current = entry;
-    const auto registration = artifact_registry_.register_asset(entry, error);
+    const auto* existing_script = artifact_registry_.find_by_uuid(entry.handle.uuid);
+    const auto registration = existing_script && existing_script->relative_path != entry.relative_path
+        ? artifact_registry_.apply_moved(entry, error)
+        : artifact_registry_.register_asset(entry, error);
     if (registration != nexus::assets::AssetRegistrationResult::Added &&
         registration != nexus::assets::AssetRegistrationResult::Updated &&
         registration != nexus::assets::AssetRegistrationResult::Unchanged)
@@ -887,7 +896,7 @@ void AssetManager::refresh_asset_registry(const std::filesystem::path& asset_roo
 }
 
 void AssetManager::refresh_artifact_registry(
-    const std::filesystem::path& artifact_root) {
+    const std::filesystem::path& artifact_root, bool allow_cached_dependencies) {
     if (runtime_registry_read_only_) return;
     nexus::assets::AssetRegistryScanResult scan =
         nexus::assets::scan_artifact_registry(artifact_root);
@@ -923,8 +932,14 @@ void AssetManager::refresh_artifact_registry(
             persistent_error);
         persistent_error.clear();
     }
+    std::optional<std::filesystem::file_time_type> dependency_cache_cutoff;
+    if (persistent_loaded && allow_cached_dependencies) {
+        std::error_code time_error;
+        const auto written = std::filesystem::last_write_time(persistent_path, time_error);
+        if (!time_error) dependency_cache_cutoff = written;
+    }
     if (!persistent_artifact_registry_.repair_from_disk(
-            project_context_.assets_root, artifact_root, &persistent_error)) {
+            project_context_.assets_root, artifact_root, &persistent_error, dependency_cache_cutoff)) {
         NEXUS_WARN(
             "Persistent Artifact Registry repair failed: {}",
             persistent_error);
@@ -945,6 +960,8 @@ void AssetManager::refresh_artifact_registry(
         "Persistent Artifact Registry loaded '{}': {} entries",
         persistent_path.string(),
         persistent_artifact_registry_.entries().size());
+    NEXUS_TRACE("Artifact dependency repair: CacheAllowed={} Rebuilt={}",
+        allow_cached_dependencies, persistent_artifact_registry_.last_dependency_rebuild_count());
     std::set<std::string> missing_sources;
     size_t missing_artifacts = 0;
     size_t orphaned_artifacts = 0;

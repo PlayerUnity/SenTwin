@@ -155,6 +155,12 @@ int main() {
     require(service.launch(project, second_runtime).success,
         "A different explicit Editor installation did not launch");
 
+    const auto channel = root / L"启动 通道.json";
+    require(service.launch(project, second_runtime, true, channel, std::string(32, 'a')).success,
+        "Handshake-enabled launch failed");
+    require(received_arguments.size() == 6 && received_arguments[2] == "--startup-status" &&
+        std::filesystem::u8path(received_arguments[3]) == channel && received_arguments[4] == "--startup-token",
+        "Startup channel not passed as separate Unicode-safe arguments");
     std::filesystem::remove_all(root);
     std::cout << "EditorLaunchService tests passed\n";
     return 0;

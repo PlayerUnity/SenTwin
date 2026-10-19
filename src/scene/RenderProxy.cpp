@@ -1,4 +1,5 @@
 #include "RenderProxy.h"
+#include "../core/FrameDiagnostics.h"
 
 #include "GameObject.h"
 #include "ModelComponent.h"
@@ -162,6 +163,7 @@ bool update_model_render_proxy(
         if (node_index >= proxy.nodes.size()) continue;
         const ModelInstanceNode& source = instance->nodes()[node_index];
         RenderProxyNode& target = proxy.nodes[node_index];
+        nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ProxyNodeUpdate);
         const bool world_transform_changed =
             target.world_transform_generation !=
             source.world_transform_generation;
@@ -185,6 +187,7 @@ bool update_model_render_proxy(
             const auto& chunks = range.gpu_mesh->chunks();
             range.chunk_world_bounds.resize(chunks.size());
             for (size_t chunk = 0; chunk < chunks.size(); ++chunk) {
+                nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ProxyChunkBoundsRecompute);
                 range.chunk_world_bounds[chunk] =
                     chunks[chunk].bounds.transformed(
                         target.transform);

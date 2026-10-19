@@ -11,6 +11,16 @@ ImVec4 mix(const ImVec4& a, const ImVec4& b, float amount) {
     return {a.x + (b.x - a.x) * amount, a.y + (b.y - a.y) * amount,
             a.z + (b.z - a.z) * amount, a.w + (b.w - a.w) * amount};
 }
+
+// The existing Vulkan ImGui pass targets the sRGB swapchain. Theme hex values
+// are designer-facing sRGB; decode once, not per control or per frame.
+ImVec4 srgb(unsigned rgb, float alpha = 1.0f) {
+    const auto linear = [](unsigned byte) {
+        const float value = static_cast<float>(byte) / 255.0f;
+        return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+    };
+    return {linear((rgb >> 16) & 255), linear((rgb >> 8) & 255), linear(rgb & 255), alpha};
+}
 }
 
 float EditorTheme::sanitize_dpi_scale(float scale) {
@@ -19,16 +29,33 @@ float EditorTheme::sanitize_dpi_scale(float scale) {
 }
 
 EditorTheme::ProjectStyle EditorTheme::project_style() {
+    auto hover_tint = color(ColorToken::Hover);
+    hover_tint.w = 0.22f;
     return {px(200), px(14), px(64), px(10), px(18), px(2), px(2), px(3),
         size(12,8), size(2,3), size(0,2),
-        color(ColorToken::Surface), {0.165f,0.165f,0.165f,0.90f},
-        {0.165f,0.165f,0.165f,0.22f}, {0.922f,0.341f,0.341f,0.22f},
-        {0.922f,0.341f,0.341f,1}, {0.84f,0.84f,0.84f,1}, {0.62f,0.63f,0.66f,1}};
+        color(ColorToken::Surface), color(ColorToken::Hover),
+        hover_tint,
+        color(ColorToken::Selection), color(ColorToken::Accent),
+        color(ColorToken::Text), color(ColorToken::TextMuted)};
 }
 
-AssetGridLayout EditorTheme::project_grid_layout(float available_width, std::size_t item_count, float text_height) {
-    const auto style = project_style();
+EditorTheme::ProjectIconStyle EditorTheme::project_icon_style() {
+    return {{0.83f,0.55f,0.16f,1}, {1.0f,0.77f,0.30f,1},
+        {1.0f,0.90f,0.59f,1}, color(ColorToken::Raised)};
+}
+
+AssetGridLayout EditorTheme::project_grid_layout(float available_width, std::size_t item_count, float text_height,float thumbnail_size) {
+    auto style = project_style();
+    style.thumbnail_size=px(std::clamp(std::isfinite(thumbnail_size)?thumbnail_size:64.f,16.f,128.f));
     const double width = std::isfinite(available_width) ? std::max(0.f, available_width) : 0;
+    if(thumbnail_size<=24.f) {
+        auto list=AssetGridLayout::calculate({width,item_count,style.thumbnail_size,0,0,
+            std::max(0.0,width-style.thumbnail_size),px(4),px(2)});
+        list.cell_width=std::max(width,double(style.thumbnail_size));
+        list.column_stride=list.cell_width; list.columns=1; list.rows=item_count;
+        list.total_content_height=item_count?list.cell_height+double(item_count-1)*list.row_stride:0;
+        return list;
+    }
     const auto columns = std::max(1.0, std::floor(width / (style.thumbnail_size + style.cell_gap)));
     const double column_width = std::max<double>(style.thumbnail_size, width / columns);
     return AssetGridLayout::calculate({width, item_count, style.thumbnail_size, 0, 0,
@@ -37,27 +64,27 @@ AssetGridLayout EditorTheme::project_grid_layout(float available_width, std::siz
 }
 
 ImVec4 EditorTheme::color(ColorToken token) {
-    switch (token) {
-    case ColorToken::Accent: return {0.22f, 0.48f, 0.82f, 1.0f};
-    case ColorToken::Background: return {0.090f, 0.094f, 0.105f, 1.0f};
-    case ColorToken::Surface: return {0.120f, 0.125f, 0.138f, 1.0f};
-    case ColorToken::Raised: return {0.150f, 0.156f, 0.172f, 1.0f};
-    case ColorToken::Hover: return {0.185f, 0.194f, 0.215f, 1.0f};
-    case ColorToken::Text: return {0.84f, 0.86f, 0.89f, 1.0f};
-    case ColorToken::TextMuted: return {0.48f, 0.51f, 0.56f, 1.0f};
-    case ColorToken::Border: return {0.205f, 0.215f, 0.235f, 1.0f};
-    case ColorToken::Selection: return {0.20f, 0.42f, 0.68f, 0.72f};
-    case ColorToken::Warning: return {1.0f, 0.68f, 0.22f, 1.0f};
-    case ColorToken::WarningBackground: return {0.34f, 0.16f, 0.04f, 0.72f};
-    case ColorToken::Error: return {1.0f, 0.35f, 0.35f, 1.0f};
-    case ColorToken::Info: return {0.70f, 0.86f, 1.0f, 1.0f};
-    case ColorToken::Folder: return {0.88f, 0.70f, 0.30f, 1.0f};
-    case ColorToken::Scene: return {0.45f, 0.78f, 0.95f, 1.0f};
-    case ColorToken::Model: return {0.56f, 0.82f, 0.58f, 1.0f};
-    case ColorToken::Material: return {0.78f, 0.58f, 0.92f, 1.0f};
-    case ColorToken::Texture: return {0.94f, 0.56f, 0.42f, 1.0f};
-    }
-    return {1, 1, 1, 1};
+    static const std::array<ImVec4, static_cast<size_t>(ColorToken::Count)> palette{{
+        srgb(0x3a79bb), // Accent: focus, checkmarks, docking target.
+        srgb(0x202020), // Application base and dock separators.
+        srgb(0x383838), // Panel content, including nested child regions.
+        srgb(0x454545), // Section headers and raised surfaces.
+        srgb(0x505050), // Neutral hover, not a second selection color.
+        srgb(0xd2d2d2), srgb(0x999999),
+        srgb(0x242424), srgb(0x2d5b87),
+        srgb(0xf1b957), srgb(0x583817, 0.9f),
+        srgb(0xf07878), srgb(0xa8c9e8),
+        srgb(0xe0b34d), srgb(0x79bddf), srgb(0x8ac98f),
+        srgb(0xc397dc), srgb(0xe69c7b),
+        srgb(0x414141), // Toolbar/menu/status strip.
+        srgb(0x2b2b2b), // Tab strip: selected tab joins its panel surface.
+        srgb(0x2a2a2a), // Recessed editable fields and normal buttons.
+        srgb(0x5b5b5b), // Pressed neutral control.
+        srgb(0x424242), // Menus, tooltips, floating panels.
+        srgb(0x3c3c3c)  // Subtle alternating content row.
+    }};
+    const auto index = static_cast<size_t>(token);
+    return index < palette.size() ? palette[index] : ImVec4{1,1,1,1};
 }
 
 void EditorTheme::apply(float dpi_scale) {
@@ -89,12 +116,18 @@ void EditorTheme::apply(float dpi_scale) {
     style.IndentSpacing = 13 * scale;
     style.ScrollbarSize = 10 * scale;
     style.GrabMinSize = 8 * scale;
-    style.FrameRounding = 2 * scale;
+    style.FrameRounding = 1 * scale;
     style.PopupRounding = 2 * scale;
     style.ScrollbarRounding = 2 * scale;
     style.GrabRounding = 2 * scale;
     style.TabRounding = 0.0f;
     style.TabBorderSize = 0.0f;
+    style.TabBarBorderSize = 1.0f * scale;
+    style.TabBarOverlineSize = 1.0f * scale;
+    style.WindowRounding = 0.0f;
+    style.ChildRounding = 0.0f;
+    style.ChildBorderSize = 1.0f;
+    style.FrameBorderSize = 1.0f;
     style.DockingSeparatorSize = 1.0f * scale;
     style.WindowBorderSize = 1.0f;
     style.PopupBorderSize = 1.0f;
@@ -106,22 +139,25 @@ void EditorTheme::apply(float dpi_scale) {
     const ImVec4 hover = color(ColorToken::Hover);
     const ImVec4 text = color(ColorToken::Text);
     const ImVec4 border = color(ColorToken::Border);
+    const ImVec4 control = color(ColorToken::Control);
+    const ImVec4 toolbar = color(ColorToken::Toolbar);
+    const ImVec4 tab_bar = color(ColorToken::TabBar);
     const ImVec4 transparent{0, 0, 0, 0};
     ImVec4* colors = style.Colors;
     colors[ImGuiCol_Text] = text;
     colors[ImGuiCol_TextDisabled] = color(ColorToken::TextMuted);
-    colors[ImGuiCol_WindowBg] = background;
+    colors[ImGuiCol_WindowBg] = surface;
     colors[ImGuiCol_ChildBg] = surface;
-    colors[ImGuiCol_PopupBg] = {raised.x, raised.y, raised.z, 0.98f};
+    colors[ImGuiCol_PopupBg] = color(ColorToken::Popup);
     colors[ImGuiCol_Border] = border;
     colors[ImGuiCol_BorderShadow] = transparent;
-    colors[ImGuiCol_FrameBg] = surface;
+    colors[ImGuiCol_FrameBg] = control;
     colors[ImGuiCol_FrameBgHovered] = hover;
-    colors[ImGuiCol_FrameBgActive] = mix(surface, accent, 0.32f);
-    colors[ImGuiCol_TitleBg] = background;
-    colors[ImGuiCol_TitleBgActive] = raised;
-    colors[ImGuiCol_TitleBgCollapsed] = background;
-    colors[ImGuiCol_MenuBarBg] = background;
+    colors[ImGuiCol_FrameBgActive] = color(ColorToken::ControlActive);
+    colors[ImGuiCol_TitleBg] = tab_bar;
+    colors[ImGuiCol_TitleBgActive] = toolbar;
+    colors[ImGuiCol_TitleBgCollapsed] = tab_bar;
+    colors[ImGuiCol_MenuBarBg] = toolbar;
     colors[ImGuiCol_ScrollbarBg] = transparent;
     colors[ImGuiCol_ScrollbarGrab] = mix(surface, text, 0.14f);
     colors[ImGuiCol_ScrollbarGrabHovered] = mix(surface, text, 0.26f);
@@ -129,29 +165,44 @@ void EditorTheme::apply(float dpi_scale) {
     colors[ImGuiCol_CheckMark] = accent;
     colors[ImGuiCol_SliderGrab] = mix(surface, accent, 0.75f);
     colors[ImGuiCol_SliderGrabActive] = accent;
-    colors[ImGuiCol_Button] = surface;
+    colors[ImGuiCol_Button] = control;
     colors[ImGuiCol_ButtonHovered] = hover;
-    colors[ImGuiCol_ButtonActive] = mix(surface, accent, 0.45f);
+    colors[ImGuiCol_ButtonActive] = color(ColorToken::ControlActive);
     colors[ImGuiCol_Header] = color(ColorToken::Selection);
-    colors[ImGuiCol_HeaderHovered] = mix(hover, accent, 0.28f);
-    colors[ImGuiCol_HeaderActive] = mix(hover, accent, 0.42f);
+    colors[ImGuiCol_HeaderHovered] = hover;
+    colors[ImGuiCol_HeaderActive] = color(ColorToken::Selection);
     colors[ImGuiCol_Separator] = border;
     colors[ImGuiCol_SeparatorHovered] = accent;
     colors[ImGuiCol_SeparatorActive] = accent;
-    colors[ImGuiCol_Tab] = background;
+    colors[ImGuiCol_Tab] = tab_bar;
     colors[ImGuiCol_TabHovered] = hover;
-    colors[ImGuiCol_TabSelected] = raised;
+    colors[ImGuiCol_TabSelected] = surface;
     colors[ImGuiCol_TabSelectedOverline] = accent;
-    colors[ImGuiCol_TabDimmed] = background;
+    colors[ImGuiCol_TabDimmed] = tab_bar;
     colors[ImGuiCol_TabDimmedSelected] = surface;
+    colors[ImGuiCol_TabDimmedSelectedOverline] = border;
     colors[ImGuiCol_DockingPreview] = {accent.x, accent.y, accent.z, 0.25f};
     colors[ImGuiCol_DockingEmptyBg] = background;
     colors[ImGuiCol_NavHighlight] = accent;
+    colors[ImGuiCol_TextSelectedBg] = color(ColorToken::Selection);
+    colors[ImGuiCol_TableHeaderBg] = raised;
+    colors[ImGuiCol_TableBorderStrong] = border;
+    colors[ImGuiCol_TableBorderLight] = border;
+    colors[ImGuiCol_TableRowBg] = transparent;
+    colors[ImGuiCol_TableRowBgAlt] = color(ColorToken::RowAlternate);
     colors[ImGuiCol_DragDropTarget] = accent;
     colors[ImGuiCol_ModalWindowDimBg] = {0, 0, 0, 0.62f};
 }
 
 void EditorTheme::apply_infernux_style() { apply(1.0f); }
+bool EditorTheme::section_header(const char* label, ImGuiTreeNodeFlags flags) {
+    ImGui::PushStyleColor(ImGuiCol_Header, color(ColorToken::Raised));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color(ColorToken::Hover));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, color(ColorToken::ControlActive));
+    const bool expanded = ImGui::CollapsingHeader(label, flags);
+    ImGui::PopStyleColor(3);
+    return expanded;
+}
 const EditorTheme::Metrics& EditorTheme::metrics() { return current_metrics; }
 float EditorTheme::px(float logical_pixels) { return logical_pixels * current_metrics.dpi_scale; }
 

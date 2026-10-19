@@ -14,6 +14,7 @@
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -93,6 +94,8 @@ struct VisibleDrawList {
     bool model_loading = false;
     uint64_t content_signature = 0;
     uint64_t cache_key_hash = 0;
+    uint64_t draw_layout_signature = 0;
+    uint64_t model_transform_generation = 0;
     bool visibility_cache_hit = false;
 };
 
@@ -134,7 +137,7 @@ public:
     void update(const VulkanVisibilityFrameInput& input);
     void register_preload(std::shared_ptr<GpuMesh> mesh);
     void unregister_preload(const std::string& mesh_uuid);
-    VisibleDrawList build_visible_draw_list(
+    const VisibleDrawList& build_visible_draw_list(
         const SceneRenderData& scene,
         const VulkanVisibilityViewInput& input);
     void end_view(VisibilityViewKind view, bool depth_written);
@@ -215,6 +218,8 @@ private:
     std::shared_ptr<DemandCacheEntry> demand_cache_;
     uint64_t visibility_cache_hits_ = 0;
     uint64_t visibility_cache_misses_ = 0;
+    // Scene, camera, viewport, transform, residency, LOD, material, Hi-Z.
+    std::array<uint64_t, 8> visibility_miss_reasons_{};
     uint64_t chunk_demand_cache_hits_ = 0;
     uint64_t chunk_demand_cache_misses_ = 0;
     double visibility_build_ms_ = 0.0;

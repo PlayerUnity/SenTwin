@@ -37,6 +37,7 @@ void GlfwWindow::create(const WindowDesc& desc) {
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     }
     glfwWindowHint(GLFW_RESIZABLE, desc.resizable ? GLFW_TRUE : GLFW_FALSE);
+    glfwWindowHint(GLFW_VISIBLE, desc.initially_visible ? GLFW_TRUE : GLFW_FALSE);
     glfwWindowHint(GLFW_MAXIMIZED,
         desc.start_maximized ? GLFW_TRUE : GLFW_FALSE);
 

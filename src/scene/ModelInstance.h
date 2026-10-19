@@ -3,6 +3,7 @@
 #include "GameObjectId.h"
 #include "Transform.h"
 #include "ModelInitialCoverage.h"
+#include "ModelRuntimeResourceReferences.h"
 #include "../assets/material/CpuMaterialAsset.h"
 #include "../assets/model/ModelAsset.h"
 #include "../assets/texture/TextureAsset.h"
@@ -32,6 +33,7 @@ struct ModelInstanceMaterial {
     nexus::assets::AlphaMode alpha_mode = nexus::assets::AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;
     bool double_sided = false;
+    bool use_vertex_colors = false;
     AssetHandle base_color_texture_ref;
     ModelInstanceTextureUv base_color_uv;
     AssetHandle normal_texture_ref;
@@ -102,6 +104,12 @@ public:
         return last_updated_nodes_;
     }
     uint64_t update_generation() const { return update_generation_; }
+    uint64_t resource_binding_version() const { return resource_binding_version_; }
+    // Materials are immutable after creation; replacement/clone has a distinct
+    // binding version. Cache only the numeric signature, not resource ownership.
+    uint64_t visibility_material_signature() const;
+    // Call after changing mesh/texture membership, never for a Transform edit.
+    void mark_resource_bindings_changed() { resource_binding_version_ = next_model_resource_binding_version(); }
 
     const AssetHandle& model_ref() const { return model_ref_; }
     const std::string& name() const { return name_; }
@@ -167,6 +175,8 @@ public:
     void cancel_initial_load() { initial_coverage_.cancel(); }
 
 private:
+    mutable uint64_t visibility_material_version_ = 0;
+    mutable uint64_t visibility_material_signature_ = 0;
     AssetHandle model_ref_;
     std::string name_;
     bool active_ = true;
@@ -184,4 +194,5 @@ private:
     ModelInitialCoverage initial_coverage_;
     std::vector<uint32_t> last_updated_nodes_;
     uint64_t update_generation_ = 1;
+    uint64_t resource_binding_version_ = next_model_resource_binding_version();
 };

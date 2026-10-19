@@ -72,7 +72,7 @@ EditorLaunchResult default_launch(const std::filesystem::path& executable,
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
     if (CreateProcessW(executable.c_str(), mutable_command.data(), nullptr,
-            nullptr, FALSE, 0, nullptr, nullptr, &startup, &process) == FALSE) {
+            nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) == FALSE) {
         return fail(EditorLaunchError::LaunchFailed, executable, arguments,
             "Windows could not start Editor",
             std::to_string(GetLastError()));
@@ -163,9 +163,15 @@ EditorLaunchService::EditorLaunchService(NativeLauncher launcher,
 EditorLaunchResult EditorLaunchService::launch(
     const core::ProjectContext& project,
     const EditorInstallation& editor_installation,
-    bool allow_new_instance) {
-    const std::vector<std::string> arguments{
+    bool allow_new_instance,
+    const std::filesystem::path& startup_status,
+    const std::string& startup_token) {
+    std::vector<std::string> arguments{
         "--project", core::path_to_utf8(project.project_file)};
+    if (!startup_status.empty()) {
+        arguments.insert(arguments.end(), {"--startup-status", core::path_to_utf8(startup_status),
+            "--startup-token", startup_token});
+    }
     std::string context_error;
     if (!project.valid(&context_error) ||
         !project.project_file.is_absolute() ||

@@ -904,6 +904,20 @@ int main() {
         "Script selector exposed unavailable or missing script types");
     const auto* player_type = inspector_manifest.find(
         "script-player", "game.Player");
+    bool script_ambiguous = true;
+    passed &= require(inspector_manifest.unique_source_type("script-player", script_registry, &script_ambiguous) == player_type &&
+        !script_ambiguous && inspector_manifest.unique_source_type("other-project", script_registry) == nullptr,
+        "Script drop did not resolve the current project's stable source identity");
+    auto renamed_script_source = player_source;
+    renamed_script_source.relative_path = "Scripts/RenamedFile.cs";
+    passed &= require(script_registry.apply_moved(renamed_script_source) == nexus::assets::AssetRegistrationResult::Updated,
+        "Script source rename failed");
+    passed &= require(inspector_manifest.unique_source_type("script-player", script_registry) == player_type,
+        "Script file rename broke stable type identity");
+    script_registry.mark_missing("script-player");
+    passed &= require(inspector_manifest.unique_source_type("script-player", script_registry) == nullptr,
+        "Missing Script was offered as an attachable type");
+    script_registry.apply_moved(player_source);
     nexus::scene::ScriptSnapshot missing_script{
         "missing-script", "game.Missing", true,
         {{"orphan-id", std::string("preserve me")}}};
@@ -935,6 +949,21 @@ int main() {
         cleared_script.script_type_id.empty() &&
         cleared_script.serialized_properties.size() == 3,
         "Script binding, replacement, clear, or Missing data preservation failed");
+
+    {
+        nlohmann::json ambiguous_manifest;
+        std::ifstream input(manifest_path);
+        input >> ambiguous_manifest;
+        input.close();
+        ambiguous_manifest["types"][1]["sourceAssetUuids"] = nlohmann::json::array({"script-player"});
+        std::ofstream output(manifest_path);
+        output << ambiguous_manifest.dump();
+        output.close();
+        nexus::editor::ScriptInspectorManifest ambiguous_types;
+        passed &= require(ambiguous_types.load(manifest_path, &manifest_error) &&
+            ambiguous_types.unique_source_type("script-player", script_registry, &script_ambiguous) == nullptr && script_ambiguous,
+            "Multi-behaviour source was silently attached to an arbitrary type");
+    }
 
     GameObject& script_object = scene.create_game_object("Script Inspector");
     script_object.add_component<nexus::scene::ScriptComponent>(

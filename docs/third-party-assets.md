@@ -1,5 +1,16 @@
 # Third-party assets
 
+## User-supplied replacement Editor icons — 2026-10-19
+
+The user supplied 44 PNGs as their own Infernux-inspired artwork and explicitly
+requested integration. Source bytes, original filenames and SHA-256 inventory
+are preserved in [custom icons](../assets/editor/icons/custom/README.md).
+No file was copied from Infernux. This is user-authorized local integration;
+no independent third-party license/ownership audit or relicensing is asserted.
+External redistribution still requires appropriate rights confirmation.
+Connected locations and unused/unsupported artwork are listed separately there.
+Historical audits below remain historical, not a description of today's directory.
+
 ## Project page resource audit — 2026-09-18
 
 Re-read local Infernux LICENSE (MIT, Lizhe Chen 2024–2026),

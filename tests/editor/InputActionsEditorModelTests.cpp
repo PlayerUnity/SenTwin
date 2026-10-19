@@ -39,7 +39,12 @@ int main(){
     ok&=check(model.asset().maps[map].name=="Driving"&&!model.dirty(),"discard failed");
     model.rename_map(map,model.asset().maps.front().name);
     ok&=check(!model.validate().empty(),"duplicate map name warning missing");
-    model.discard();model.asset_deleted(path);
+    model.discard();
+    const auto moved_path = project.assets_root/"Moved.input";
+    model.asset_moved(path,moved_path);
+    ok&=check(model.path()==moved_path&&!model.dirty(),"asset move did not retarget the cached editor document");
+    model.asset_moved(moved_path,path);
+    model.asset_deleted(path);
     ok&=check(model.missing()&&!model.save(&error),"deleted asset remained saveable");
     model.project_closed();ok&=check(!model.open(),"project switch retained editor cache");
     const auto corrupt=project.assets_root/"Corrupt.ninput";{std::ofstream out(corrupt);out<<"{";}

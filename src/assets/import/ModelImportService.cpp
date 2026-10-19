@@ -401,6 +401,11 @@ FbxDependencyCopyResult copy_fbx_dependencies(
 
 namespace nexus::assets {
 
+bool model_source_is_in_assets(const std::filesystem::path& assets_root,
+    const std::filesystem::path& source_path) {
+    return !assets_root.empty() && path_is_inside_root(assets_root,source_path);
+}
+
 ModelImportService::ModelImportService() {
     register_importer(std::make_unique<AssimpMeshImporter>());
 }
@@ -459,16 +464,23 @@ ModelImportServiceResult ModelImportService::import_model(
     }
 
     const bool source_is_project_asset =
-        path_is_inside_root(request.asset_root, request.source_path);
+        model_source_is_in_assets(request.asset_root, request.source_path);
+    const auto target_directory = request.destination_directory.empty()
+        ? request.asset_root / "models" : request.destination_directory;
+    if (!source_is_project_asset && (!target_directory.is_absolute() ||
+            !path_is_inside_root(request.asset_root, target_directory))) {
+        return failed_result(request, format, "ModelImport.InvalidDestination",
+            "Model import destination must be inside the current project's Assets directory");
+    }
     const std::filesystem::path destination = source_is_project_asset
         ? request.source_path.lexically_normal()
-        : request.asset_root / "models" / request.source_path.filename();
+        : target_directory / request.source_path.filename();
     if (!source_is_project_asset) {
         std::filesystem::create_directories(destination.parent_path(), error);
         if (error) {
             return failed_result(request, format,
                 "ModelImport.CreateDirectoryFailed",
-                "Cannot create project models directory: " + error.message());
+                "Cannot create model import directory: " + error.message());
         }
     }
     ModelImportServiceResult result;

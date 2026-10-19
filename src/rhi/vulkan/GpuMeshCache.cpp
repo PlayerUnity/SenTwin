@@ -28,6 +28,7 @@ std::shared_ptr<GpuMesh> GpuMeshCache::acquire(
     active_.emplace(
         key, Entry{key, mesh, resident_bytes, 0, current_epoch});
     ++counters_.upload_count;
+    ++topology_generation_;
     return mesh;
 }
 
@@ -43,6 +44,7 @@ void GpuMeshCache::invalidate(
             retired_.push_back(std::move(retired));
             iterator = active_.erase(iterator);
             ++counters_.eviction_count;
+            ++topology_generation_;
         } else {
             ++iterator;
         }
@@ -60,6 +62,7 @@ void GpuMeshCache::retire_stale_locked(
             retired_.push_back(std::move(retired));
             iterator = active_.erase(iterator);
             ++counters_.eviction_count;
+            ++topology_generation_;
         } else {
             ++iterator;
         }
@@ -144,6 +147,7 @@ GpuMeshCleanupResult GpuMeshCache::collect_unused(
         retired_.push_back(std::move(retired));
         active_.erase(found);
         ++counters_.eviction_count;
+        ++topology_generation_;
     }
     return result;
 }
@@ -159,9 +163,15 @@ std::vector<std::shared_ptr<GpuMesh>> GpuMeshCache::snapshot() const {
     return result;
 }
 
+uint64_t GpuMeshCache::topology_generation() const {
+    std::scoped_lock lock(mutex_);
+    return topology_generation_;
+}
+
 void GpuMeshCache::clear() {
     std::scoped_lock lock(mutex_);
     active_.clear();
+    ++topology_generation_;
     retired_.clear();
     residency_evictions_.clear();
 }

@@ -39,6 +39,9 @@ public:
     void begin_project_close();
     void notify_asset_event(const ProjectAssetEvent& event);
     void request_compile();
+    void set_runtime_active(bool active) { runtime_active_ = active; }
+    void set_source_events_pending(bool pending) { source_events_pending_ = pending; }
+    bool waiting_for_stop() const { return deferred_result_.has_value(); }
     void update(const nexus::assets::AssetRegistry& source_registry);
     void request_cancel();
     bool wait_for_close(
@@ -81,6 +84,8 @@ private:
     bool closing_ = false;
     bool close_timed_out_ = false;
     bool pending_ = false;
+    bool runtime_active_ = false, source_events_pending_ = false;
+    std::optional<ScriptCompileResult> deferred_result_;
     bool active_obsolete_ = false;
     std::chrono::steady_clock::time_point ready_at_{};
     std::chrono::steady_clock::time_point started_at_{};

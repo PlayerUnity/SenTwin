@@ -17,6 +17,12 @@ void ChunkDemandSet::begin_frame(uint64_t warm_cache_entries) {
     statistics_.warm_cached_meshes = warm_cache_entries;
 }
 
+void ChunkDemandSet::reuse_frame(uint64_t warm_cache_entries) {
+    warm_cache_entries_ = warm_cache_entries;
+    statistics_.warm_cached_meshes = warm_cache_entries > statistics_.active_demand_meshes
+        ? warm_cache_entries - statistics_.active_demand_meshes : 0;
+}
+
 bool ChunkDemandSet::add(
     const ChunkDemandMeshKey& key,
     size_t chunk_count,

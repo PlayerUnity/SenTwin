@@ -78,6 +78,11 @@ int main() {
     passed &= require(
         selection.primary_id() == camera && !selection.model_node(),
         "Switching from a ModelNode to Camera kept stale sub-selection");
+    selection.select_model_node(model, 9);
+    selection.clear(); // Scene/Project lifecycle clears the shared selection.
+    passed &= require(selection.empty() && !selection.model_node() &&
+        !selection.primary_id().valid(), "Scene reset must discard source-node identity");
+    selection.select(camera);
     selection.select(light);
     passed &= require(
         selection.primary_id() == light && !selection.model_node(),

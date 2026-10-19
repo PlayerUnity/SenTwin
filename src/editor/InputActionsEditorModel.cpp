@@ -65,6 +65,12 @@ void InputActionsEditorModel::project_closed() noexcept {
 void InputActionsEditorModel::asset_deleted(const std::filesystem::path& path) noexcept {
     if (open_ && path.lexically_normal() == path_) missing_ = true;
 }
+void InputActionsEditorModel::asset_moved(const std::filesystem::path& source, const std::filesystem::path& destination) {
+    if (!open_) return;
+    const auto relative = path_.lexically_relative(source.lexically_normal());
+    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..") return;
+    path_ = (relative == "." ? destination : destination / relative).lexically_normal();
+}
 
 std::size_t InputActionsEditorModel::add_map(std::string name) {
     input::InputActionMapDefinition map; map.uuid = generate_asset_uuid(); map.name = std::move(name);

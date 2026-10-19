@@ -1,5 +1,160 @@
 # Nexus Engine 架构说明
 
+## Hub 与 Editor 启动交接
+
+Hub 通过当前用户目录下每次启动独立的原子状态文件监测 Editor，使用 token、项目 UUID
+和 PID 隔离旧结果。启动进程与首帧就绪分开：隐藏的 Editor 完成初始化和两次成功呈现后
+显示窗口并报告 Ready，Hub 才结束启动任务和过渡页。大型资源继续原有异步加载。
+状态读取在后台执行；失败、提前退出、超时明确处理，关闭 Hub 不强杀 Editor。
+不修改 Native/Managed ABI、Scene 格式或 Player 生命周期。
+协议、真实验证范围和已知切窗限制见 [Hub 启动交接](hub-editor-startup.md)。
+
+## Project 文件浏览交互
+
+ProjectDirectoryDisplayList 继续按目录内容版本和搜索条件复用结果；搜索只过滤当前目录名称。
+ProjectPanelState 持有稳定资源身份、固定选择锚点和缩略图逻辑尺寸；列表/网格共享完整排序结果
+与可见项裁剪，观察状态不进入 Scene 数据。批量删除先确认值快照、规范化选中子树根，
+再以项目 Generation 绑定的顺序队列调用既有 ProjectFileOperations 后台服务。
+失败停止剩余项，已完成项保留恢复目录，不承诺整组原子删除或 Scene Undo。
+规则、实机证据和未验收项见 [Project 文件区](project-browser.md)。
+
+## Hierarchy 表现层
+
+最终验收见[Hierarchy 验收记录](hierarchy-final-acceptance.md)。当前保留可见行裁剪但仍每帧构建
+展开行，不能声称已实现事件驱动列表缓存。HierarchyStats 只做低频 Trace 诊断。
+已有对象拖动使用独立的作用域载荷和 ID/TRS 批量快照，Project Model Artifact 拖动仍走创建实例路径；
+二者不与 Inspector 引用替换混用。批量移动前整体校验、失败回滚；最终 Debug 与 21 项相关 CTest 通过，
+独立小场景实际确认单对象换父、移根、同级插入和 Undo/Redo。多选长拖及 sx1 仍未实机验收，
+689 节点模型工具拖动未提交的疑点保留，详见验收记录，不能宣称全部通过。
+
+HierarchyInteraction 在既有 EditorSelection 上定义点击、右键目标、范围锚点及展开行导航；
+不持有对象指针。Scene Picking/命令通知按事件请求祖先展开和一次性定位，范围选择使用
+完整展开的对象行，而非裁剪后的屏幕行。键盘路由必须同时通过 Hierarchy 焦点、InputRouter、
+文本/弹窗/活跃控件检查。操作边界见[选择与基础操作](hierarchy-selection.md)。
+
+HierarchyPresentation 统一行几何、图标、状态和命中，不持有 Scene/Component 指针。
+EditorLayer 继续从 GameObject 层级与 ModelInstanceNode 构建裁剪行，EditorSelection 区分
+对象选择与导入源节点选择。源节点只读保护先于 Inspector 组件和 Prefab 操作，展开/滚动
+是 Editor Session 观察状态，不修改 Scene。详见[显示边界](hierarchy-presentation.md)。
+
+## Project 模型实例拖放
+
+Project 的模型拖动传递带项目/Scene Generation 的 Model Artifact UUID 值载荷；Scene 和
+Hierarchy 共同提交延迟创建请求，通过 PersistentArtifactRegistry 解析源文件与当前 Artifact UUID，最终
+只执行一条 CreateGameObjectCommand。悬停预览不创建对象或加载资源；Inspector
+保留替换模型引用语义。内存 GameObjectSnapshot 区分容器插入位置与可选同级位置，
+Scene 捕获/恢复保留 Hierarchy 顺序，不改变磁盘 Scene 格式。
+放置当前复用 Bounds Picking，不是三角面贴合，详见[规则与验收](model-project-drag-drop.md)。
+
+## 模型查看优化最终验收口径
+
+各轮引用、绑定、Demand、Residency、Visibility和局部Transform更新的边界及最终验收
+集中记录于[模型查看最终验收](model-viewing-final-acceptance.md)。性能结果必须区分
+Debug + Validation与Release无Validation；不同相机、视口和场景不能混为同组收益。
+InFlight每提交使用记录与Fence/Timeline退休不因静态缓存命中停止。
+尚未真实执行的Reimport、资源替换及生命周期组合不得凭单元测试标为验收通过。
+
+## 镜头变化与模型局部更新
+
+ModelInstance保留现有dirty子树更新与祖先Bounds汇总，RenderProxy沿用
+last_updated_nodes更新动态Transform/Chunk Bounds；静止仍扫描可变节点接口，
+但不重复计算World/Bounds。相机变化不使对象World/Bounds失效。
+Visibility候选内通过GpuMeshChunkLodState即时值快照一次校验当前Chunk，
+填充该候选的LOD状态时复用；不跨帧缓存Range有效性，不改变LOD/Hi-Z判定。
+范围、计数与真实验证限制见[第六步记录](model-motion-local-update.md)。
+
+## Visibility Key 材料与候选依赖
+
+ModelInstance的不可变材料表签名按独立绑定版本复用，不随镜头变化重新哈希整套
+纹理和UV。可见性Key使用Scene提取作用域及候选成员身份，不使用Scene总Generation；
+Transform/Bounds、相机、视口、LOD、逐Chunk Range/Residency和Hi-Z边界仍独立校验。
+新增作用域及GpuMesh替换身份为运行时数值，不序列化。已补做真实加载/删除/Undo，
+剩余专项验收见
+[Visibility Key记录](model-visibility-key-optimization.md)。
+
+## GPU Range 实时校验路径
+
+GpuMesh的Chunk Range通过VulkanBufferPagePool单次实时解析分配Handle并比较完整
+范围身份；GpuPageAllocator维护PageId到数值下标的索引，页面移除后修正位置。
+不缓存跨帧有效性结论，不改变上传状态推进、InFlight使用或延迟退休。
+本次最终Debug构建、实际加载/删除/Undo及一次GPU收尾已通过，
+完整专项验收边界见[第五步收尾](model-step-five-acceptance.md)。
+
+预算计划仍逐帧计算，排序只移动数字下标，保留原稳定比较规则、保护条件、滞回、
+预算和决策顺序。BudgetSort为DemandBudget独占子计时，总计按原始帧求和。
+
+## Demand 工作集与相机几何依赖
+
+Chunk Demand 的现有拓扑缓存原地复用候选、UUID offsets 和历史身份集合；候选只持
+GpuMesh 弱引用，不能阻止淘汰。成员、实例独立绑定版本、Active 或弱引用失效时重建，
+不使用会因相机/Transform 改变而递增的 Scene 总 Generation。
+
+几何值缓存属于这个工作集：按视口、相机矩阵/位置/速度、节点 World/Bounds 版本、
+实际 Chunk Bounds 和 LOD 元数据失效。它只保存数值，不保存 Scene/Component 指针。
+命中后复用 Frustum/投影结果，但每帧仍计算 Selection、近期可见性及加载年龄权重。
+相机变化不重建成员集合；当前几何失效仍按整个工作集重算，尚未做到单对象局部重算。
+
+排序使用候选索引，不搬移/复制 GPU 引用或字符串；排序输入数值完全未变才复用顺序。
+本轮 Residency 快照每帧继续校验 GPU Range Generation，再用于同一轮 Restore。
+只跳过已验证驻留且仍需要的无变化调用；卸载、Uploading、恢复预算及失败处理保留。
+Visibility/Hi-Z 原算法和每帧历史推进不变。诊断同时记录独占子阶段与按每帧相加的
+Demand/Visibility 总分位数，不能将父阶段细分后的下降冒充收益。
+实测与限制见[Demand/LOD 优化记录](model-demand-lod-optimization.md)。
+
+## IndexedFallback 收集与实际绑定
+
+ModelDrawPass 的 IndexedFallback 收集仅保留实例数据、Range、分组和 submission
+去重，不记录 Pipeline、Descriptor、Chunk Vertex/Index Buffer 或实例模式 PushConstant。
+Meshlet 和 DirectFallback 在接受 submission 后仍显式绑定完整图形状态；间接 Indexed
+提交显式恢复实例模式，不能依赖收集阶段或前一次直接绘制留下的 PushConstant。
+Instance Binding 1 继续由现有有效性检查和计算/图形 Pass 恢复路径提供。
+
+Pipeline/Descriptor 状态仍局限于本次 execute 的同一 Layout；Compute 返回 Graphics 时
+保留原有完整重新绑定。Indexed 页 Buffer 的值状态仅在最后的连续提交区间内使用，
+比较 Buffer、Offset 和 Index Type；进入该区间时为空，不跨 CommandBuffer、RenderPass
+或 Layout 复用，不持有资源。Draw 顺序、数量、去重、容量和退休路径不变。
+实际绑定/Draw 计数使用原有 5 秒 Trace，默认关闭，不进入 Console；验证记录见
+[命令记录诊断](model-command-record-diagnostics.md)。
+
+## 模型引用集合与每帧 GPU lease
+
+Renderer 用 ModelInstance 独立绑定版本缓存 UUID/ChunkIndex 集合；相机、名称及普通
+Transform 不使绑定缓存失效。PendingUpload 使用独立任务身份，Warm 使用已有缓存版本，
+Preview 保留事件式维护。InFlight 共享不可变身份集合，但每帧槽仍在 Fence 完成后释放
+lease；旧集合替换不释放其他未完成帧的引用。缓存不拥有运行时/GPU 对象。
+实测及验证边界见 [引用维护记录](model-reference-maintenance.md)，不代表 LOD 或完整帧优化完成。
+
+## 可关闭的模型完整帧诊断
+
+命令记录诊断使用同一独占计时栈，区分材质需求、Descriptor查询/创建、批次绑定、
+Guard/Cull、提交遍历和Indexed命令记录。Scene/Game残差与逐帧遍历计数也单独记录；
+子阶段从父阶段扣除，不能把拆分后的父计时下降称为算法优化。
+实测与后续边界见 [命令记录诊断](model-command-record-diagnostics.md)。
+
+`NEXUS_FRAME_DIAGNOSTICS=1` 启用宿主主线程的固定容量计时，默认关闭。
+Frame 从输入 Begin、事件处理覆盖至 Renderer 和输入 End；嵌套 Scope 使用
+独占时间，避免将 Command Record 与子阶段重复相加。统计按视口需求、相机
+矩阵变化和模型引用状态分组，5 秒限频写 Trace，不进入 Console。
+记录 P50/P95/Max、未归属时间及缓存/重建计数；不开启时不调用时钟或格式化。
+这是 CPU 墙钟诊断，Fence/Acquire 等待不等于 GPU 执行时间，也不改变调度、
+缓存或生命周期行为。计时口径、真实 sx1 数据与限制见
+[完整帧诊断](model-frame-diagnostics.md)。
+
+## 模型启动索引与 Warm 引用维护
+
+启动时 Artifact Registry 仍检查磁盘身份与文件状态，但允许复用持久依赖索引：
+仅在 Artifact 不晚于索引、UUID/类型/格式/路径一致且旧状态有效时跳过几何依赖
+解码。缺失或损坏索引、变化的 Artifact 和显式 Refresh 继续执行深度修复。
+此缓存不替代运行时 Artifact Payload、Range 和校验和验证；未初始化的 Registry
+仍由 Scene 加载路径初始化，已初始化时不重复全量刷新。
+
+GPU Mesh Cache 的 topology_generation 只随成员增加、移除或替换变化，不随命中
+或 Touch 变化。Renderer 据此缓存 Warm 引用身份，不额外持有几何 shared_ptr；
+引用集相同则不重建，Instance/PendingUpload 的保留操作只访问对应类别。
+删除 Scene 对象清除 Active Demand，但允许 Warm Cache 为 Undo 和复用保留资源。
+淘汰和 GPU 释放仍遵守原预算、In-Flight Frame 与延迟退休规则，不以删除时同步
+释放全部资源来掩盖每帧维护成本。
+
 ## Runtime UI 2D 旋转
 
 UIRect 保存有限的 `rotation_degrees`，绕 Pivot 旋转并组合父级变换。
@@ -1541,3 +1696,7 @@ Implemented: Keyboard/Mouse, Button/Axis1D/Axis2D, Action Maps, Actions, Binding
 queries. Not implemented: Gamepad, Touch/XR, local-player device pairing, runtime
 rebind UI, Tap/Hold/MultiTap, recording/replay, vibration or a complete Unity
 PlayerInput equivalent. See `csharp-input-api.md` for script-facing behavior.
+
+## C# 自动刷新补充（2026-10-16）
+
+ScriptSourceMonitor 在后台轮询并提供窗口焦点/Play 的异步补查；仅将脚本增量事件提交到现有 ProjectAssetEventQueue，不扫描重建 Registry。编译输出按 Generation 隔离，Manifest/源码/输出使用 SHA-256 验证；运行中成功结果等待 Stop 发布，当前会话不混用程序集。Play 门禁拒绝未完成、失败或过期的源码/DLL。身份、取消、反馈与真实验收边界见 [script-auto-refresh.md](script-auto-refresh.md)。

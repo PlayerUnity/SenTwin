@@ -218,9 +218,24 @@ public sealed class ScriptCompiler
         var output = Path.GetFullPath(request.OutputDirectory);
         var expectedOutput = Path.Combine(
             projectRoot, "Library", "ScriptAssemblies");
-        if (!PathComparer.Equals(output, expectedOutput))
+        // Editor generations are immutable: a compiler must never overwrite a
+        // DLL that is still loaded by an existing Play Session.
+        var generationRoot = Path.Combine(expectedOutput, "Generations");
+        var generationDirectory = Path.GetDirectoryName(output);
+        var generationName = Path.GetFileName(output);
+        if (!string.IsNullOrEmpty(request.PreviousManifestPath) &&
+            (!IsInside(expectedOutput, Path.GetFullPath(request.PreviousManifestPath)) ||
+             !string.Equals(Path.GetFileName(request.PreviousManifestPath), ManifestFileName, StringComparison.Ordinal)))
+            return (null, "PreviousManifestPath must be a project ScriptAssemblies manifest.");
+        var isolatedGeneration = PathComparer.Equals(generationDirectory, generationRoot) &&
+            generationName.StartsWith(request.RequestGeneration.ToString() + "-", StringComparison.Ordinal);
+        if (!PathComparer.Equals(output, expectedOutput) && !isolatedGeneration)
             return (null,
-                "OutputDirectory must be the project's Library/ScriptAssemblies directory.");
+                "OutputDirectory must be Library/ScriptAssemblies or its explicit isolated generation directory.");
+        for (var ancestor = Directory.GetParent(output); ancestor is not null &&
+             !PathComparer.Equals(ancestor.FullName, projectRoot); ancestor = ancestor.Parent)
+            if (ancestor.Exists && (ancestor.Attributes & FileAttributes.ReparsePoint) != 0)
+                return (null, "Script output cannot pass through a filesystem link.");
 
         var assetUuids = new HashSet<string>(StringComparer.Ordinal);
         var paths = new HashSet<string>(PathComparer);
@@ -370,7 +385,8 @@ public sealed class ScriptCompiler
         var sourceByTree = sources.ToDictionary(source => source.SyntaxTree,
             source => (source.Input.AssetUuid, source.Input.Path));
         var metadata = ScriptManifestBuilder.Build(request, compilation,
-            sourceByTree, Path.Combine(request.OutputDirectory, ManifestFileName));
+            sourceByTree, string.IsNullOrEmpty(request.PreviousManifestPath)
+                ? Path.Combine(request.OutputDirectory, ManifestFileName) : request.PreviousManifestPath);
         var manifest = new ScriptManifest(
             2,
             request.ProjectUuid,

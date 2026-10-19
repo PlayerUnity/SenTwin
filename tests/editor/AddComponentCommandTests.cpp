@@ -171,6 +171,20 @@ int main() {
             "Collider Add/Undo/Redo did not retain its component type");
     }
 
+    const auto script_owner = GameObjectId::from_string("script-owner");
+    resolver.objects.insert(script_owner);
+    nexus::scene::ScriptSnapshot selected_script{
+        "script-source-uuid", "script.stable-type-id", true, {{"speed", 3.0f}}};
+    const auto add_script = stack.execute(std::make_unique<AddComponentCommand>(
+        "project", "scene", 1, script_owner, ComponentType::Script,
+        nexus::scene::ComponentSnapshot{selected_script}), context);
+    passed &= require(add_script.success &&
+        std::get<nexus::scene::ScriptSnapshot>(resolver.components.at(script_owner)).script_type_id == selected_script.script_type_id &&
+        stack.undo(context).success && !resolver.components.contains(script_owner) &&
+        stack.redo(context).success &&
+        std::get<nexus::scene::ScriptSnapshot>(resolver.components.at(script_owner)).script_asset_uuid == selected_script.script_asset_uuid,
+        "Named Script attachment did not preserve binding in a single Undo/Redo command");
+
     const auto history_before_duplicate = stack.statistics().undo_count;
     auto duplicate = stack.execute(command(object), context);
     passed &= require(duplicate.status() == EditorCommandStatus::NoChange &&

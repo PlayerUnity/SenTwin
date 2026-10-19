@@ -1,11 +1,13 @@
 #include "HubApplication.h"
 #include "HubCreateProjectForm.h"
+#include "EditorStartupMonitor.h"
 
 #include "../core/Log.h"
 #include "../core/Utf8Path.h"
 
 #include <algorithm>
 #include <fstream>
+#include <random>
 #include <nlohmann/json.hpp>
 #ifdef _WIN32
 #define NOMINMAX
@@ -165,8 +167,12 @@ int HubApplication::run() {
             return fail("Cannot create Hub window: " + error, 2);
         window_created_ = true;
         HubUiInitialization ui_initialization;
-        ui_initialization.font_file =
-            runtime_context_.hub_resources_root / "fonts" / "Inter-Regular.otf";
+        auto hub_font_root = runtime_context_.hub_resources_root / "fonts";
+#ifdef NEXUS_DEVELOPMENT_ROOT
+        if (runtime_context_.development_compatibility)
+            hub_font_root = std::filesystem::path(NEXUS_DEVELOPMENT_ROOT) / "assets/hub/fonts";
+#endif
+        ui_initialization.font_file = hub_font_root / "SourceHanSansSC-Medium.otf";
         ui_initialization.dark_theme = settings_.dark_theme;
         if (!platform_.initialize_ui(ui_initialization, &error))
             return fail("Cannot initialize Hub UI: " + error, 3);
@@ -200,6 +206,7 @@ int HubApplication::run() {
         while (!platform_.should_close()) {
             platform_.process_events();
             process_project_operations();
+            poll_editor_startup();
             HubUiFrame frame;
             frame.projects = &project_controller_.visible_projects();
             frame.notices = &notices_;
@@ -218,6 +225,12 @@ int HubApplication::run() {
             frame.active_task_count = task_queue_.active_count();
             frame.tasks = &task_snapshot;
             frame.status_text = status_text_;
+            frame.editor_starting = startup_launch_.active;
+            frame.editor_startup_failed = startup_launch_.failed;
+            frame.editor_startup_project = startup_launch_.name;
+            frame.editor_startup_stage = startup_launch_.stage;
+            frame.editor_startup_detail = startup_launch_.detail;
+            frame.editor_startup_seconds = startup_launch_.elapsed;
             frame.create_project = create_project_;
             frame.project_templates = &project_templates_;
             frame.locate_mismatch = locate_mismatch_;
@@ -267,6 +280,7 @@ HubApplication::WindowSettings HubApplication::load_settings() const {
             throw std::runtime_error("unsupported Hub settings format version");
         settings.width = document.value("WindowWidth", settings.width);
         settings.height = document.value("WindowHeight", settings.height);
+        if (document.value("WindowLayoutVersion", 0) < 3) { settings.width = 1080; settings.height = 720; }
         settings.language = document.value("Language", settings.language);
         settings.dark_theme = document.value("DarkTheme", settings.dark_theme);
         settings.automatic_editor_scan = document.value(
@@ -290,6 +304,7 @@ bool HubApplication::save_settings(
     try {
         nlohmann::json document{
             {"FormatVersion", 1},
+            {"WindowLayoutVersion", 3},
             {"WindowWidth", settings.width},
             {"WindowHeight", settings.height},
             {"Language", settings.language},
@@ -587,6 +602,8 @@ void HubApplication::process_project_operations() {
 }
 
 void HubApplication::handle_ui_actions(const HubUiActions& actions) {
+    if (actions.dismiss_editor_startup && !startup_launch_.active)
+        startup_launch_.failed = false;
     if (actions.automatic_editor_scan) {
         settings_.automatic_editor_scan = *actions.automatic_editor_scan;
         std::string error;
@@ -1137,6 +1154,10 @@ bool HubApplication::launch_editor(const core::ProjectContext& project,
     std::string_view engine_version,
     bool allow_version_warning,
     bool allow_new_instance) {
+    if (startup_launch_.active) {
+        status_text_ = "An Editor is still starting; please wait";
+        return false;
+    }
     const auto launch_task = task_queue_.begin_external(
         HubTaskType::EditorLaunch, "Launch Editor: " + project.project_name);
     core::ProjectDescriptor descriptor;
@@ -1175,20 +1196,46 @@ bool HubApplication::launch_editor(const core::ProjectContext& project,
         pending_missing_editor_project_file_ = project.project_file;
         return false;
     }
+    // Unique request identity, never a shared fixed ready-file from an old run.
+    std::string token;
+    std::random_device random;
+    for (int i = 0; i < 32; ++i) token += "0123456789abcdef"[random() & 15];
+    const auto status_file = runtime_context_.user_data.root / "Startup" / token / "startup.json";
+    std::error_code channel_error;
+    std::filesystem::create_directories(status_file.parent_path(), channel_error);
+    if (channel_error || !core::startup::write(status_file, {token, project.project_uuid})) {
+        task_queue_.update_external(launch_task, HubTaskState::Failed, 0, "Cannot create startup status channel");
+        add_notice(HubNoticeSeverity::Error, "Editor launch failed", "Cannot create startup status channel: " + core::path_to_utf8(status_file));
+        return false;
+    }
     const auto result = editor_launch_service_.launch(project, *launch_editor,
-        allow_new_instance);
+        allow_new_instance, status_file, token);
     task_queue_.update_external(launch_task,
-        result.success ? HubTaskState::Completed : HubTaskState::Failed,
-        result.success ? 1.0f : 0.0f,
+        result.success ? HubTaskState::Running : HubTaskState::Failed,
+        0.0f,
         result.success ? std::string{} : result.message);
     if (result.success) {
-        status_text_ = "Editor started: " + project.project_name;
+        startup_launch_ = {};
+        startup_launch_.active = true;
+        startup_launch_.pid = result.process_id;
+        startup_launch_.task = launch_task;
+        startup_launch_.status_file = status_file;
+        startup_launch_.logs = project.logs_root;
+        startup_launch_.token = token;
+        startup_launch_.project = project.project_uuid;
+        startup_launch_.name = project.project_name;
+        startup_launch_.stage = "Starting Editor";
+        startup_launch_.started = std::chrono::steady_clock::now();
+        status_text_ = "Starting Editor: " + project.project_name;
         NEXUS_INFO("Hub.EditorProcess: launched pid={} executable='{}' project='{}'",
             result.process_id,
             core::path_to_utf8(result.editor_executable),
             core::path_to_utf8(project.project_file));
         return true;
     }
+    // No child owns this request on spawn failure / duplicate detection.
+    std::filesystem::remove(status_file, channel_error);
+    std::filesystem::remove(status_file.parent_path(), channel_error);
     if (result.error == EditorLaunchError::AlreadyRunning &&
         result.existing_process) {
         pending_duplicate_launch_ = PendingEditorLaunch{
@@ -1320,7 +1367,89 @@ void HubApplication::add_notice(
         next_notice_id_++, severity, std::move(title), std::move(message)});
 }
 
+void HubApplication::poll_editor_startup() {
+    if (!startup_launch_.active) return;
+    auto& launch = startup_launch_;
+    const auto now = std::chrono::steady_clock::now();
+    launch.elapsed = std::chrono::duration<double>(now - launch.started).count();
+    std::optional<core::startup::Status> status;
+    if (startup_read_.valid()) {
+        if (startup_read_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+            try { status = startup_read_.get(); } catch (...) {}
+    } else if (now < launch.next_poll) return;
+    const bool running = std::any_of(editor_launch_service_.processes().begin(),
+        editor_launch_service_.processes().end(), [&](const auto& p) {
+            return p.process_id == launch.pid && p.state == EditorProcessState::Running;
+        });
+    // Process exit can race an older async snapshot. Re-read once AFTER exit
+    // before removing the channel, so a final diagnostic is not discarded.
+    const bool has_failure = status && core::startup::matches(*status, launch.token, launch.project, launch.pid) &&
+        status->state == "failed";
+    if (!running && !has_failure) {
+        if (startup_read_.valid()) return;
+        if (!launch.exit_rechecked) {
+            launch.exit_rechecked = true;
+            const auto path = launch.status_file;
+            startup_read_ = std::async(std::launch::async, [path]() -> std::optional<core::startup::Status> {
+                core::startup::Status result;
+                if (core::startup::read(path, result)) return result;
+                return std::nullopt;
+            });
+            return;
+        }
+    }
+    if (status && core::startup::matches(*status, launch.token, launch.project, launch.pid)) {
+        if (launch.stage != status->stage) {
+            launch.stage = status->stage;
+            NEXUS_INFO("Hub.EditorStartup: pid={} project='{}' phase='{}' elapsed={:.2f}s",
+                launch.pid, launch.project, launch.stage, launch.elapsed);
+        }
+        launch.detail = status->detail;
+    }
+    const auto outcome = startup_outcome(status, launch.token, launch.project, launch.pid, running, launch.elapsed);
+    if (outcome != StartupOutcome::Waiting) {
+        launch.active = false;
+        launch.failed = outcome != StartupOutcome::Ready;
+        if (outcome == StartupOutcome::Exited)
+            launch.detail = "Editor exited before its first frame was ready. Check the Editor log and that Hub and Editor are updated together.";
+        if (outcome == StartupOutcome::TimedOut)
+            launch.detail = "Editor did not become ready within 180 seconds. Last phase: " + launch.stage +
+                ". The process has NOT been terminated and may still finish; do not launch another instance blindly.";
+        if (launch.failed) launch.detail += "\nEditor logs: " + core::path_to_utf8(launch.logs);
+        status_text_ = launch.failed ? "Editor startup failed: " + launch.name : "Editor ready: " + launch.name;
+        task_queue_.update_external(launch.task, launch.failed ? HubTaskState::Failed : HubTaskState::Completed,
+            launch.failed ? 0.f : 1.f, launch.detail);
+        if (launch.failed) {
+            add_notice(HubNoticeSeverity::Error, "Editor startup failed", launch.detail);
+            NEXUS_ERROR("Hub.EditorStartup: pid={} phase='{}' reason='{}' status='{}'",
+                launch.pid, launch.stage, launch.detail, core::path_to_utf8(launch.status_file));
+        } else NEXUS_INFO("Hub.EditorStartup: ready pid={} elapsed={:.2f}s", launch.pid, launch.elapsed);
+        if (Log::core()) Log::core()->flush();
+        // Only remove exact files owned by this request after no writer remains,
+        // or after its terminal ready/failure record has been consumed.
+        if (outcome != StartupOutcome::TimedOut) {
+            std::error_code ec;
+            std::filesystem::remove(launch.status_file, ec);
+            auto temporary = launch.status_file; temporary += ".tmp";
+            std::filesystem::remove(temporary, ec);
+            std::filesystem::remove(launch.status_file.parent_path(), ec);
+        }
+        return;
+    }
+    if (startup_read_.valid() || now < launch.next_poll) return;
+    launch.next_poll = now + std::chrono::milliseconds(200);
+    const auto path = launch.status_file;
+    startup_read_ = std::async(std::launch::async, [path]() -> std::optional<core::startup::Status> {
+        core::startup::Status result;
+        if (core::startup::read(path, result)) return result;
+        return std::nullopt;
+    });
+}
+
 void HubApplication::safe_shutdown() {
+    // Editor owns its startup and will show itself even when the Hub closes.
+    // Do not delete its live channel or terminate its process.
+    if (startup_read_.valid()) startup_read_.wait();
     task_queue_.shutdown();
     if (ui_initialized_) {
         platform_.shutdown_ui();

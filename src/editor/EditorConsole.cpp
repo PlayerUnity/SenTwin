@@ -77,30 +77,22 @@ bool flat_toggle_button(const char* id, const char* label, bool active) {
     const bool held = ImGui::IsItemActive();
     ImGui::PopID();
 
-    const ImU32 text = active
-        ? IM_COL32(255, 255, 255, 255)
-        : IM_COL32(190, 190, 190, 255);
+    const ImU32 text = ImGui::GetColorU32(active ? ImGuiCol_Text : ImGuiCol_TextDisabled);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 bottom_right{
         top_left.x + button_size.x, top_left.y + button_size.y};
 
-    // ImGui colors are 8-bit but this UI is rendered into an sRGB target.
-    // #3C and #50 fall between adjacent 8-bit linear values, so blend the two
-    // neighbors to avoid rounding to #3D/#4F.
-    const int base_linear = active ? 20 : 11;
-    const int upper_linear = base_linear + 1;
-    const int upper_alpha = active ? 116 : 133;
-    draw->AddRectFilled(top_left,
-        bottom_right, IM_COL32(base_linear, base_linear, base_linear, 255),
-        EditorTheme::px(2.0f));
+    const auto background = held ? EditorTheme::ColorToken::ControlActive :
+        active ? EditorTheme::ColorToken::Selection :
+        hovered ? EditorTheme::ColorToken::Hover : EditorTheme::ColorToken::Control;
     draw->AddRectFilled(top_left, bottom_right,
-        IM_COL32(upper_linear, upper_linear, upper_linear, upper_alpha),
-        EditorTheme::px(2.0f));
+        ImGui::GetColorU32(EditorTheme::color(background)),
+        ImGui::GetStyle().FrameRounding);
     if (hovered || held) {
         draw->AddRect(top_left,
             bottom_right,
-            held ? IM_COL32(150, 150, 150, 255) : IM_COL32(115, 115, 115, 255),
-            EditorTheme::px(2.0f), 0, 1.0f);
+            ImGui::GetColorU32(ImGuiCol_Border),
+            ImGui::GetStyle().FrameRounding, 0, 1.0f);
     }
     draw->AddText(
         {top_left.x + (button_size.x - text_size.x) * 0.5f,
@@ -159,7 +151,9 @@ const EditorConsoleEntry* EditorConsoleModel::find(uint64_t sequence) const {
 
 void EditorConsole::draw(
     const LocateAssetCallback& locate_asset,
-    const LocateObjectCallback& locate_object) {
+    const LocateObjectCallback& locate_object,
+    std::span<const nexus::editor::ScriptCompileDiagnostic> diagnostics,
+    const OpenScriptCallback& open_script) {
     bool received_messages = false;
     bool received_error = false;
     if (!paused_) {
@@ -173,6 +167,9 @@ void EditorConsole::draw(
     if (received_messages && follow_tail_)
         scroll_to_bottom_ = true;
 
+    const bool reveal_scripts = reveal_scripts_;
+    reveal_scripts_ = false;
+    if (reveal_scripts) ImGui::SetNextWindowFocus();
     ImGui::Begin(nexus::editor::i18n::window("Console"));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
         EditorTheme::size(6.0f, 3.0f));
@@ -277,6 +274,27 @@ void EditorConsole::draw(
     }
     ImGui::Separator();
 
+    if (!diagnostics.empty()) {
+        if (reveal_scripts) ImGui::SetNextItemOpen(true);
+        if (EditorTheme::section_header(nexus::editor::i18n::text("C# diagnostics"))) {
+            ImGui::BeginChild("ScriptDiagnostics", {0.0f, std::min(EditorTheme::px(150.0f),
+                ImGui::GetContentRegionAvail().y * 0.45f)}, ImGuiChildFlags_Borders);
+            for (std::size_t index = 0; index < diagnostics.size(); ++index) {
+                const auto& diagnostic = diagnostics[index];
+                ImGui::PushID(static_cast<int>(index));
+                if (open_script && (!diagnostic.path.empty() || !diagnostic.asset_uuid.empty())) {
+                    if (ImGui::SmallButton(nexus::editor::i18n::text("Open Source"))) open_script(diagnostic);
+                    ImGui::SameLine();
+                }
+                const auto path_utf8 = diagnostic.path.generic_u8string();
+                ImGui::TextWrapped("%s(%d,%d): %s %s: %s",
+                    reinterpret_cast<const char*>(path_utf8.c_str()), diagnostic.line, diagnostic.column,
+                    diagnostic.severity.c_str(), diagnostic.error_code.c_str(), diagnostic.message.c_str());
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+        }
+    }
     const auto visible = model_.filtered(
         show_info_, show_warning_, show_error_, search_);
     const EditorConsoleEntry* selected = model_.find(selected_sequence_);
@@ -303,9 +321,11 @@ void EditorConsole::draw(
         if (message.level == EditorLogLevel::Error) color = EditorTheme::color(EditorTheme::ColorToken::Error);
         else if (message.level == EditorLogLevel::Warning) color = EditorTheme::color(EditorTheme::ColorToken::Warning);
         ImGui::PushID(static_cast<int>(message.sequence));
-        ImGui::PushStyleColor(ImGuiCol_Header,
-            index % 2 ? EditorTheme::color(EditorTheme::ColorToken::Raised) :
-                        EditorTheme::color(EditorTheme::ColorToken::Surface));
+        const ImVec2 row_min = ImGui::GetCursorScreenPos();
+        if (index % 2) ImGui::GetWindowDrawList()->AddRectFilled(row_min,
+            {row_min.x + ImGui::GetContentRegionAvail().x, row_min.y + EditorTheme::px(22.0f)},
+            ImGui::ColorConvertFloat4ToU32(EditorTheme::color(EditorTheme::ColorToken::RowAlternate)));
+        ImGui::PushStyleColor(ImGuiCol_Header, EditorTheme::color(EditorTheme::ColorToken::Selection));
         ImGui::PushStyleColor(ImGuiCol_Text, color);
         std::string first_line = message.text.substr(0, message.text.find('\n'));
         std::string row = message.time + "  [" + message.category + "]  " + first_line;

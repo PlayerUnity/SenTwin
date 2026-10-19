@@ -121,7 +121,8 @@ ModelImportJobResult ModelImportJob::run(
         }
 
         nexus::assets::ModelReimportCheck reimport_check;
-        if (std::filesystem::exists(
+        if (nexus::assets::model_source_is_in_assets(request.asset_root,request.source_path) &&
+            std::filesystem::exists(
                 nexus::assets::model_meta_path(request.source_path)) &&
             !nexus::assets::evaluate_model_reimport(
                 request.source_path,

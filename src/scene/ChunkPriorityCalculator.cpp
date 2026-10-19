@@ -1,6 +1,9 @@
 #include "ChunkPriorityCalculator.h"
 
 #include "Frustum.h"
+#include "../core/FrameDiagnostics.h"
+
+namespace fd = nexus::core::diagnostics;
 
 #include <algorithm>
 #include <array>
@@ -11,16 +14,29 @@ ChunkPriorityCalculator::ChunkPriorityCalculator(
     ChunkPriorityWeights weights)
     : weights_(weights) {}
 
+PreparedChunkPriorityView ChunkPriorityCalculator::prepare_view(
+    const ChunkPriorityView& view) const {
+    PreparedChunkPriorityView result;
+    result.view = view;
+    if (view.enabled && view.viewport_width && view.viewport_height) {
+        fd::Scope profile(fd::Stage::PriorityFrustum);
+        fd::count(fd::Counter::PriorityFrustumBuild);
+        result.frustum = Frustum::from_view_projection(view.view_projection);
+    }
+    return result;
+}
+
 ChunkPriorityCalculator::ViewResult
 ChunkPriorityCalculator::evaluate_view(
     const ChunkPriorityCandidate& chunk,
-    const ChunkPriorityView& view) const {
+    const PreparedChunkPriorityView& prepared) const {
+    const ChunkPriorityView& view = prepared.view;
     ViewResult result;
     if (!view.enabled || view.viewport_width == 0 ||
         view.viewport_height == 0 || !chunk.world_bounds.valid())
         return result;
-    const Frustum frustum =
-        Frustum::from_view_projection(view.view_projection);
+    fd::Scope frustum_profile(fd::Stage::PriorityFrustum);
+    const Frustum& frustum = prepared.frustum;
     result.visible = frustum.intersects(chunk.world_bounds);
     const float speed = glm::length(view.camera_velocity);
     const float base_margin =
@@ -37,7 +53,10 @@ ChunkPriorityCalculator::evaluate_view(
     expanded.max += margin;
     result.margin_visible =
         !result.visible && frustum.intersects(expanded);
+    frustum_profile.finish();
     if (!result.visible && !result.margin_visible) return result;
+
+    fd::Scope projection_profile(fd::Stage::PriorityProjection);
 
     result.distance = std::max(
         glm::length(
@@ -109,7 +128,16 @@ ChunkPriorityResult ChunkPriorityCalculator::calculate(
     const ChunkPriorityCandidate& chunk,
     const ChunkPriorityView& scene_view,
     const ChunkPriorityView& game_view) const {
+    return apply_history(chunk, calculate_geometry(chunk,
+        prepare_view(scene_view), prepare_view(game_view)));
+}
+
+ChunkPriorityResult ChunkPriorityCalculator::calculate_geometry(
+    const ChunkPriorityCandidate& chunk,
+    const PreparedChunkPriorityView& scene_view,
+    const PreparedChunkPriorityView& game_view) const {
     ChunkPriorityResult result;
+    fd::count(fd::Counter::DemandPriorityEvaluate);
     if (!chunk.active || !chunk.world_bounds.valid()) return result;
     const ViewResult scene = evaluate_view(chunk, scene_view);
     const ViewResult game = evaluate_view(chunk, game_view);
@@ -137,10 +165,20 @@ ChunkPriorityResult ChunkPriorityCalculator::calculate(
             ? std::min(result.target_lod, game.target_lod)
             : game.target_lod;
 
-    const float visibility_weight =
-        scene.visible || game.visible
-            ? weights_.visible
-            : weights_.margin_visible;
+    const float lod_cost =
+        result.target_lod <
+                chunk.lod_geometric_errors.size()
+            ? chunk.lod_geometric_errors[result.target_lod]
+            : 0.0f;
+    result.geometric_lod_cost = lod_cost;
+    return result;
+}
+
+ChunkPriorityResult ChunkPriorityCalculator::apply_history(
+    const ChunkPriorityCandidate& chunk,
+    ChunkPriorityResult result) const {
+    fd::Scope history_profile(fd::Stage::PriorityHistory);
+    if (!chunk.active || !result.demanded) return {};
     const uint64_t frames_since_visible =
         chunk.current_frame >= chunk.last_visible_frame
             ? chunk.current_frame - chunk.last_visible_frame
@@ -154,18 +192,14 @@ ChunkPriorityResult ChunkPriorityCalculator::calculate(
         chunk.current_frame >= chunk.load_requested_frame
             ? chunk.current_frame - chunk.load_requested_frame
             : 0;
-    const float lod_cost =
-        result.target_lod <
-                chunk.lod_geometric_errors.size()
-            ? chunk.lod_geometric_errors[result.target_lod]
-            : 0.0f;
-    result.priority =
-        visibility_weight +
+    const float visibility_weight = result.scene_visible || result.game_visible
+        ? weights_.visible : weights_.margin_visible;
+    result.priority = visibility_weight +
         result.projected_area_pixels * weights_.screen_area +
         (chunk.selected ? weights_.selected : 0.0f) +
         recent_factor * weights_.recent +
         static_cast<float>(load_age) * weights_.loading_age -
         result.distance * weights_.distance -
-        lod_cost * weights_.lod_cost;
+        result.geometric_lod_cost * weights_.lod_cost;
     return result;
 }

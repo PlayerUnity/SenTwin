@@ -34,6 +34,16 @@ int main() {
         "PlatformShell accepted a missing Script path");
     passed &= require(!shell.open_file("relative.cs").success,
         "PlatformShell accepted a relative Script path");
+    passed &= require(shell.open_directory(root).success && opened == root,
+        "Directory shell open did not preserve target");
+    nexus::core::PlatformShell reveal_shell({}, [&](const auto& path) {
+        opened = path;
+        return nexus::core::PlatformShellResult{nexus::core::PlatformShellError::None, {}, path, {}, true};
+    });
+    passed &= require(reveal_shell.reveal(script).success && opened == script,
+        "Reveal must target the actual right-click file");
+    passed &= require(!reveal_shell.reveal(root/"missing").success &&
+        !reveal_shell.open_directory(script).success, "Invalid Explorer targets were accepted");
 
     std::error_code error;
     std::filesystem::remove_all(root, error);

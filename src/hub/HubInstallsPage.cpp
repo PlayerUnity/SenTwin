@@ -10,7 +10,7 @@ namespace {
 void clipped_text(const char* text, HubTextRole role, float width) {
     ImGui::PushFont(nullptr, HubTheme::px(HubTheme::text_style(role, HubTheme::dark()).size));
     const auto display = widgets::ProjectCardEllipsis(text, width);
-    widgets::Text(display.c_str(), role);
+    ImGui::TextUnformatted(display.c_str());
     ImGui::PopFont();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
 }
@@ -26,10 +26,14 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
     const float gap = HubTheme::px(m.create_chooser_gap);
     ImGui::PushFont(nullptr, HubTheme::px(HubTheme::text_style(HubTextRole::Body, HubTheme::dark()).size));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{gap, HubTheme::px(m.projects_title_gap)});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, HubTheme::px(ImVec2{18, 20}));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, HubTheme::palette().surface);
+    ImGui::BeginChild("##InstallsHeading", {0, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleColor(); ImGui::PopStyleVar();
     const auto origin = ImGui::GetCursorPos();
     const float available = ImGui::GetContentRegionAvail().x;
-    const float locate = widgets::ButtonSize(tr(HubTextId::LocateEditor), {HubTheme::px(m.install_locate_width), 0}).x;
-    const float install = widgets::ButtonSize(tr(HubTextId::InstallLocalZIP), {HubTheme::px(m.install_package_width), 0}).x;
+    const float locate = std::max(HubTheme::px(128), ImGui::CalcTextSize(tr(HubTextId::LocateEditor)).x + HubTheme::px(42));
+    const float install = std::max(HubTheme::px(128), ImGui::CalcTextSize(tr(HubTextId::InstallLocalZIP)).x + HubTheme::px(42));
     const float actions_width = locate + install + gap;
     const bool stacked = available < actions_width + HubTheme::px(m.projects_title_min_width + m.section_gap);
     ImGui::SetCursorPosX(origin.x + HubTheme::px(m.install_header_left));
@@ -40,14 +44,16 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
     ImGui::PopTextWrapPos(); ImGui::EndGroup();
     const float title_bottom = ImGui::GetItemRectMax().y - ImGui::GetWindowPos().y;
     ImGui::SetCursorPos({origin.x + std::max(0.0f, available - actions_width), stacked ? title_bottom + gap : origin.y});
-    if (widgets::DialogButton(tr(HubTextId::LocateEditor), HubButtonKind::Secondary, true, {locate, 0})) actions.locate_editor_requested = true;
-    stats.locate_min = ImGui::GetItemRectMin(); stats.locate_max = ImGui::GetItemRectMax();
-    widgets::ButtonContinuation(tr(HubTextId::InstallLocalZIP), {install, 0});
-    if (widgets::DialogButton(tr(HubTextId::InstallLocalZIP), HubButtonKind::Primary, true, {install, 0})) actions.install_editor_package_requested = true;
+    if (widgets::ProjectActionButton(tr(HubTextId::InstallLocalZIP), HubButtonKind::Primary, 4, true, {install, HubTheme::px(36)})) actions.install_editor_package_requested = true;
     stats.install_min = ImGui::GetItemRectMin(); stats.install_max = ImGui::GetItemRectMax();
-    const float buttons_bottom = stats.install_max.y - ImGui::GetWindowPos().y;
+    ImGui::SameLine(0, gap);
+    if (widgets::ProjectActionButton(tr(HubTextId::LocateEditor), HubButtonKind::Secondary, 4, true, {locate, HubTheme::px(36)})) actions.locate_editor_requested = true;
+    stats.locate_min = ImGui::GetItemRectMin(); stats.locate_max = ImGui::GetItemRectMax();
+    const float buttons_bottom = std::max(stats.install_max.y, stats.locate_max.y) - ImGui::GetWindowPos().y;
     ImGui::SetCursorPos({origin.x, std::max(title_bottom, buttons_bottom)});
-    ImGui::Dummy({0, HubTheme::px(m.install_header_bottom_gap + m.section_gap - m.projects_title_gap)});
+    ImGui::Dummy({0, 0});
+    ImGui::EndChild();
+    ImGui::Dummy({0, HubTheme::px(6)});
     ImGui::PopStyleVar();
     int task_rows = 0;
     if (frame.tasks) for (const auto& task : *frame.tasks) if (install_task(task)) {
@@ -57,13 +63,16 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
     const float environment_height = HubTheme::px(m.install_environment_height + std::min(2, task_rows) * m.install_task_height);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, HubTheme::px(m.install_environment_padding));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, HubTheme::palette().surface);
-    ImGui::BeginChild("##EditorEnvironment", {0, environment_height}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+    ImGui::BeginChild("##EditorEnvironment", {0, environment_height}, ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor(); ImGui::PopStyleVar();
     widgets::Text(zh ? "Editor 运行环境" : "Editor Runtime Environment", HubTextRole::CardName);
     size_t valid = 0;
     if (frame.editor_installations) for (const auto& value : *frame.editor_installations) valid += value.validation_state == EditorInstallationValidationState::Valid;
-    ImGui::Text(zh ? "可用 Editor 安装：%zu    安装/卸载任务：%d" : "Available Editors: %zu    Install/uninstall tasks: %d", valid, stats.active_install_tasks);
+    const auto editor_count = std::string(zh ? "可用 Editor 安装：" : "Available Editors: ") + std::to_string(valid);
+    const auto task_count = std::string(zh ? "安装/卸载任务：" : "Install/uninstall tasks: ") + std::to_string(stats.active_install_tasks);
+    widgets::StatusBadge(editor_count.c_str(), widgets::BadgeKind::Active);
+    ImGui::SameLine(); widgets::StatusBadge(task_count.c_str(), widgets::BadgeKind::Active);
     const auto root = core::path_to_utf8(frame.editors_root);
     const auto registry = core::path_to_utf8(frame.editor_registry_file);
     clipped_text(root.c_str(), HubTextRole::CardPath, ImGui::GetContentRegionAvail().x);
@@ -82,7 +91,15 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
         }
     }
     ImGui::EndChild();
-    ImGui::Dummy({0, HubTheme::px(m.section_gap)});
+    ImGui::Dummy({0, HubTheme::px(6)});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, HubTheme::px(ImVec2{18, 18}));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, HubTheme::palette().surface);
+    const float list_height = HubTheme::px(80 + m.install_card_height * std::max(size_t(1), frame.editor_installations ? frame.editor_installations->size() : size_t(0)));
+    ImGui::BeginChild("##InstalledVersionsSurface", {0, std::min(ImGui::GetContentRegionAvail().y, list_height)}, ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor(); ImGui::PopStyleVar();
+    const auto heading = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddRectFilled({heading.x, heading.y + HubTheme::px(3)}, {heading.x + HubTheme::px(3), heading.y + HubTheme::px(17)}, ImGui::ColorConvertFloat4ToU32(HubTheme::palette().accent));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + HubTheme::px(8));
     widgets::Text(tr(HubTextId::InstalledVersions), HubTextRole::SectionTitle);
     ImGui::BeginChild("##InstalledVersionList", {0, 0}, false);
     if (!frame.editor_installations || frame.editor_installations->empty()) {
@@ -96,9 +113,9 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
             const auto& editor = (*frame.editor_installations)[index];
             ImGui::PushID(editor.editor_id.c_str());
             const auto row = ImGui::GetCursorScreenPos();
-            const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - HubTheme::px(m.project_list_right_padding));
+            const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - HubTheme::px(5));
             const float height = HubTheme::px(m.install_card_height), column_gap = HubTheme::px(m.install_column_gap);
-            const auto menu = HubTheme::px(m.icon_button_size);
+            const auto menu = HubTheme::px(ImVec2{82, 30});
             const float menu_x = row.x + width - HubTheme::px(m.install_row_padding.x) - menu.x;
             ImGui::InvisibleButton("##VersionBody", {std::max(1.0f, menu_x - column_gap - row.x), height}, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
             const bool body_hover = ImGui::IsItemHovered();
@@ -107,31 +124,38 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
             const bool selected = editor.editor_id == frame.selected_editor_installation_id;
             const auto surface = HubTheme::card_style(widgets::SurfaceState(true, selected, body_hover, ImGui::IsMouseDown(0)), HubTheme::dark());
             auto* draw = ImGui::GetWindowDrawList();
-            draw->AddRectFilled(row, {row.x + width, row.y + height}, ImGui::ColorConvertFloat4ToU32(surface.background), HubTheme::px(m.surface_rounding));
-            draw->AddRect(row, {row.x + width, row.y + height}, ImGui::ColorConvertFloat4ToU32(surface.border), HubTheme::px(m.surface_rounding), 0, HubTheme::px(selected ? m.selection_border_width : m.border_width));
+            draw->AddRectFilled(row, {row.x + width, row.y + height}, ImGui::ColorConvertFloat4ToU32(!selected && !body_hover && HubTheme::dark() ? HubTheme::palette().input : surface.background), 0);
+            draw->AddLine({row.x, row.y + height}, {row.x + width, row.y + height}, ImGui::ColorConvertFloat4ToU32(HubTheme::palette().surface_hover));
             const float state_x = menu_x - column_gap - HubTheme::px(m.install_state_width);
             const float version_x = row.x + HubTheme::px(m.install_row_padding.x);
             const float info_x = version_x + HubTheme::px(m.install_version_width) + column_gap;
             const float info_width = std::max(1.0f, state_x - column_gap - info_x);
-            ImGui::SetCursorScreenPos({version_x, row.y + HubTheme::px(m.install_row_padding.y)});
+            const float text_y = row.y + (height - HubTheme::px(13)) * 0.5f;
+            ImGui::SetCursorScreenPos({version_x, text_y});
             clipped_text(editor.version.empty() ? tr(HubTextId::NotDeclared) : editor.version.c_str(), HubTextRole::CardName, HubTheme::px(m.install_version_width));
-            clipped_text(editor.development_candidate ? editor.build_type.c_str() : "Editor", HubTextRole::Caption, HubTheme::px(m.install_version_width));
-            const auto path = core::path_to_utf8(editor.installation_root);
-            ImGui::SetCursorScreenPos({info_x, row.y + HubTheme::px(m.install_row_padding.y)});
-            clipped_text(path.c_str(), HubTextRole::CardPath, info_width);
             const auto details = editor.platform + " / " + editor.architecture + " / " + std::to_string(editor.installed_bytes / (1024 * 1024)) + " MB";
-            clipped_text(details.c_str(), HubTextRole::Caption, info_width);
+            const float details_width = std::min(HubTheme::px(160), info_width * 0.42f);
+            ImGui::SetCursorScreenPos({info_x, text_y});
+            clipped_text(details.c_str(), HubTextRole::CardPath, details_width);
+            const auto path = core::path_to_utf8(editor.installation_root);
+            ImGui::SetCursorScreenPos({info_x + details_width + column_gap, text_y});
+            ImGui::PushStyleColor(ImGuiCol_Text, HubTheme::dark() ? ImVec4{0.70f,0.83f,1.0f,1} : HubTheme::palette().text_secondary);
+            clipped_text(path.c_str(), HubTextRole::CardPath, std::max(1.0f, info_width - details_width - column_gap));
+            ImGui::PopStyleColor();
             const auto state = installation_display_state(editor.validation_state);
             const char* state_text = state == HubInstallationDisplayState::Available ? tr(HubTextId::Valid) : state == HubInstallationDisplayState::Pending ? tr(HubTextId::PendingValidation) : state == HubInstallationDisplayState::Missing ? tr(HubTextId::Missing) : (zh ? "损坏" : "Damaged");
             const auto state_color = state == HubInstallationDisplayState::Available ? HubTheme::palette().success : state == HubInstallationDisplayState::Damaged ? HubTheme::palette().danger : state == HubInstallationDisplayState::Missing ? HubTheme::palette().warning : HubTheme::palette().text_muted;
             draw->AddCircleFilled({state_x - column_gap * 0.5f, row.y + height * 0.5f}, HubTheme::px(m.border_width * 2), ImGui::ColorConvertFloat4ToU32(state_color));
             ImGui::SetCursorScreenPos({state_x, row.y + (height - ImGui::GetTextLineHeight()) * 0.5f});
+            ImGui::PushStyleColor(ImGuiCol_Text, state_color);
             clipped_text(state_text, HubTextRole::Caption, HubTheme::px(m.install_state_width));
+            ImGui::PopStyleColor();
             if (ImGui::IsItemHovered() && !editor.error_message.empty()) ImGui::SetTooltip("%s", editor.error_message.c_str());
             ImGui::SetCursorScreenPos({menu_x, row.y + (height - menu.y) * 0.5f});
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{0, 0});
-            if (ImGui::Button("...", menu)) popup = true;
-            ImGui::PopStyleVar();
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, HubTheme::px(1));
+            if (widgets::ProjectActionButton(zh ? "管理" : "Manage", HubButtonKind::Secondary, 6, true, menu)) popup = true;
+            ImGui::PopStyleVar(2);
             if (popup) { actions.selected_editor_installation_id = editor.editor_id; ImGui::OpenPopup("VersionActions"); }
             if (ImGui::BeginPopup("VersionActions")) {
                 if (ImGui::MenuItem(tr(HubTextId::ShowInExplorer))) actions.show_editor_installation_id = editor.editor_id;
@@ -146,7 +170,7 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
         }
         ImGui::PopStyleVar();
     }
-    ImGui::EndChild(); ImGui::PopFont();
+    ImGui::EndChild(); ImGui::EndChild(); ImGui::PopFont();
     return stats;
 }
 } // namespace nexus::hub

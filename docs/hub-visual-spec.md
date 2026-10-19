@@ -1,6 +1,122 @@
 # Hub visual specification
 
+## Startup indicator 2026-10-19
+
+Startup uses a centered 270-degree rotating arc with rounded caps, inspired by
+the local Infernux splash geometry, drawn through ImGui rather than image assets
+or PySide6. HubTheme owns diameter (28), thickness (3), period (1.35 seconds) and
+the existing theme accent. The transition shows real stage text but no progress
+bar or elapsed-time label. Failure details and the readiness protocol are unchanged.
+
+Windows startup is a separate 420-logical-pixel borderless tool window, centered
+on the primary display work area independently of the Hub position. It is not
+an ImGui popup inside Hub. User-supplied `hub-brand.png` is used only in the
+startup window, maintaining alpha and aspect ratio. Hub sidebar retains its
+previous embedded logo. No Desktop lookup in deployed builds.
+
+## Current brand placement 2026-10-16
+
+The user-provided image is displayed in a square brand block above the Projects
+navigation, not in the upper-left window caption. Its right side has two lines:
+SenTwin森境 and 三维数字孪生平台, rendered as live font text rather than the
+uploaded wordmark image. Logo-to-text spacing is 20 logical pixels. Hub English
+and Chinese UI now use Adobe's Source Han Sans SC Medium (思源黑体); SenTwin森境
+uses Source Han Sans SC Bold. Brand sizes are 24px and 15px. The English line's
+top and Chinese line's bottom align with the logo's top and bottom respectively,
+using explicit text-line placement rather than a fixed inter-line gap.
+The interface Medium font enlarges Latin glyphs by 2px at the 15.5px base size
+(17.5/15.5 scale at other sizes and DPI), without changing CJK glyph sizing.
+The dedicated SenTwin森境 Bold font is not enlarged by this rule.
+Only Medium and Bold are bundled under Hub/Resources/fonts with their OFL license. Development
+uses assets/hub/fonts, independent of the Editor fonts; missing fonts fail with
+an explicit startup error rather than silently selecting Windows fonts.
+Sidebar width is 260 logical pixels; the
+brand begins 36 logical pixels below the sidebar top, with a 48px image and
+19.2px explicit separation before navigation (60% less than the former effective
+48px including implicit spacing). Dimensions and text sizes live in HubTheme.
+Windows caption controls and dragging remain unchanged; the custom caption no
+longer draws a duplicate Hub name or logo. The same image supplies the GLFW
+window icon. It is embedded for packaged startup, independent of desktop paths.
+This supersedes the historical brand placement below without renaming product
+executables or altering project and installation workflows.
+
+Projects, Settings and Installs now use the same blue selected-navigation style;
+the former dark-theme override for the latter two pages is removed. Project rows
+have a 1px logical gap and no separator line, including in the clipped list. The
+Launch action uses the user-supplied transparent white 31x31 icon embedded with
+the other UI textures, displayed at the same size as the Create icon rather than
+at its native 31px size. Button callbacks and project-launch behaviour are unchanged.
+
+Project-row Open buttons keep their existing 74x30px bounds, while their Open
+icon is scaled by 30/36 relative to the header Open Project button. The header
+icon remains unchanged; dark/light resources use the same proportional rule,
+with DPI applied once. Selection, double-click and launch callbacks are unchanged.
+
+## Current Windows title-bar policy — 2026-10-14
+
+The Windows Hub now has an integrated 36px logical client title bar with Hub
+branding, Settings and window controls. Standard caption text is removed; native
+resize borders and system dragging remain. Main content begins beneath this bar.
+This supersedes the historical standard-title-decoration-only policy below.
+No desktop visual acceptance was requested for this change.
+
+## Current project-page policy — 2026-10-14
+
+The latest user direction is image-based adaptation of the dark Projects page,
+using Infernux's default 1080×720 client window (verified in
+E:/Dev/Infernux/Infernux/packaging/launcher.py, LauncherWindow initialization).
+This supersedes the fixed 1920×1080 coordinate policy and 750rpx experiment.
+WindowLayoutVersion=3 migrates earlier saved sizes once; later user resizing
+remains persistent. Minimum client size is 960×640; native decorations are extra.
+
+The reference image is C:/Users/HongMilo/Downloads/深色项目.png. Its 1920×1080
+artboard guides visual hierarchy, colours, alignment and spacing, rather than
+absolute runtime coordinates. Projects uses a 200px logical sidebar, 44px
+navigation rows, one expandable panel, a 240×36 search field and 36px toolbar
+actions. Heading and toolbar stay inline when space permits; narrow layouts
+wrap without shrinking fonts. Project rows are 56px with fixed action/status
+space and an elastic, ellipsized path column. Only monitor DPI scales controls
+and typography. Selected rows use blue fill, overflow dots are blue, pending
+status is amber, and ready status has a green dot.
+
+The companion dark Settings, Installs, Create Project and filtered-empty pages
+now use the same windowed flow. Settings scrolls as a page; the centered creation
+modal retains its footer while the form can scroll on shorter windows. Geometry tests
+cover DPI and heading/toolbar separation; real Windows screenshots verify the
+1080×720 result. See hub-lanhu-review.md for evidence.
+
+## Historical Lanhu design adoption — 2026-10-14
+
+The current reference is the user-provided Hub project in Lanhu (project
+74cfc8a3-ff32-43b3-a187-de8c597c52bb), with five screens per light/dark theme:
+Projects, filtered empty state, Create Project, Installs, and Settings.
+This supersedes the historical visual direction documented below.
+
+The 1920×1080 reference uses a 255px sidebar, Projects / Settings / Installs
+navigation, a 70px top strip, 30px outer margins and content beginning at 100px.
+Projects uses one content surface, an inline search/action toolbar (wrapping at
+smaller window sizes), and 62px rows with separate name/path/version/status/actions.
+Installs has separate heading, environment and installed-version surfaces.
+Settings groups language/appearance, Editor environment, update and About controls.
+
+Dark background/sidebar/surface: #131313 / #191919 / #202020. Light:
+#F5F6FB / #FFFFFF / #FFFFFF. Primary/selection blue #0055FF;
+launch green #07952D. Selected rows use a filled blue tint rather than a ring.
+Downloaded Hub mark is in assets/hub/icons/hub-mark.png and embedded as RGBA
+in HubBrandImage.h so it is available in development and packaged binaries.
+The Lanhu HTML/CSS was inspected as a visual reference; runtime rendering remains
+Dear ImGui with existing project/Editor services and native window controls.
+Fonts now use the Source Han Sans SC configuration described above. Static artwork does not
+specify every resize/error/progress state; these retain functional responsive UI.
+
+
 ## Current override — 2026-10-09
+
+2026-10-12: Native Windows title decoration follows the Hub dark/light theme at
+initialization and theme changes. Windows 11 caption/text/border colours use the
+same HubTheme palette; older Windows falls back to supported native dark/light
+decoration. System buttons, drag, resize and maximize styles are retained. No
+custom frameless title bar or Linux window-decoration changes were introduced.
 
 The user-visible brand/window title is now simply **Hub**. Localised page copy,
 About and file-picker headings use neutral Hub/Editor wording. Executable names,

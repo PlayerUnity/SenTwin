@@ -1,4 +1,6 @@
 #include "EditorProjectPanel.h"
+#include "ModelAssetDropRegistry.h"
+#include "HierarchyObjectDrag.h"
 #include "../core/ProjectSettingsService.h"
 #include "EditorTheme.h"
 #include "EditorI18n.h"
@@ -9,6 +11,9 @@
 #include "preview/TexturePreviewProvider.h"
 #include "PrefabCreationProjectUpdater.h"
 #include "InputActionAssetCreationService.h"
+#include "ProjectFolderOperations.h"
+#include "ScriptCreationModel.h"
+#include "ScriptPlayGate.h"
 
 #include "../assets/AssetUuid.h"
 #include "../assets/AssetManager.h"
@@ -19,17 +24,21 @@
 #include "../assets/import/ModelTextureDependency.h"
 #include "../assets/artifact/PersistentArtifactRegistry.h"
 #include "../core/Log.h"
+#include "../core/Utf8Path.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <system_error>
 #include <utility>
 #include <vector>
+#include <set>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -160,6 +169,13 @@ void EditorProjectPanel::set_asset_preview_bridge(
 
 void EditorProjectPanel::set_project_context(
     const nexus::core::ProjectContext& context) {
+    ++model_drag_generation_;
+    if (file_operation_cancel_) file_operation_cancel_->store(true);
+    ++project_file_generation_;
+    create_script_requested_ = false; create_script_directory_.clear();
+    context_item_path_.clear(); folder_rename_path_.clear(); cut_asset_path_.clear(); context_popup_requested_ = false;
+    external_file_drops_.clear(); pending_external_imports_.clear();
+    create_folder_parent_.clear(); pending_folder_create_ = false;
     asset_event_queue_.clear();
     pending_prefab_creation_commits_.clear();
     completed_prefab_creations_.clear();
@@ -168,6 +184,7 @@ void EditorProjectPanel::set_project_context(
     closing_script_task_.reset();
     root_path_ = context.assets_root;
     state_.reset(context.project_uuid, root_path_);
+    search_buffer_.fill(0); batch_delete_candidates_.clear(); batch_delete_queue_.clear();
     missing_selected_asset_path_.clear();
     asset_interactions_.reset();
     texture_chain_trace_signatures_.clear();
@@ -191,6 +208,7 @@ void EditorProjectPanel::set_project_context(
         project_settings.import_defaults.import_materials;
     import_settings_.import_textures =
         project_settings.import_defaults.import_textures;
+    import_settings_.use_vertex_colors = project_settings.import_defaults.use_vertex_colors;
     import_settings_.generate_mesh_chunks =
         project_settings.import_defaults.generate_mesh_chunks;
     import_settings_.max_triangles_per_chunk =
@@ -246,8 +264,15 @@ void EditorProjectPanel::detach_script_compilation_service_after_close(
 }
 
 void EditorProjectPanel::begin_project_close() {
+    batch_delete_candidates_.clear(); batch_delete_queue_.clear();
+    script_source_monitor_.close(); script_play_check_started_ = false;
+    if (file_operation_cancel_) file_operation_cancel_->store(true);
+    ++project_file_generation_;
+    context_item_path_.clear(); folder_rename_path_.clear(); cut_asset_path_.clear(); context_popup_requested_ = false;
     if (project_closing_) return;
     project_closing_ = true;
+    external_file_drops_.clear(); pending_external_imports_.clear();
+    create_folder_parent_.clear(); pending_folder_create_ = false;
     for (auto& [path, result] : pending_prefab_creation_commits_) {
         result.status = nexus::assets::PrefabCreationStatus::PartialSuccess;
         result.user_error =
@@ -361,6 +386,7 @@ void EditorProjectPanel::restore_session_directory(
 bool EditorProjectPanel::draw() {
     ensure_assets_directory();
     bool refreshed = false;
+    refreshed |= poll_file_operation();
     directory_cache_.update();
 
     ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::project_style().background);
@@ -371,13 +397,22 @@ bool EditorProjectPanel::draw() {
 
     poll_model_import_job();
     poll_model_delete_job();
+    if (!project_closing_ && !file_operation_busy() && !model_import_job_.busy() && !model_delete_job_.busy() &&
+        !pending_external_imports_.empty()) {
+        auto task = std::move(pending_external_imports_.front());
+        pending_external_imports_.pop_front();
+        import_model_asset_from_path(task.first,task.second);
+    }
     if (process_asset_events()) refreshed = true;
     if (asset_manager_)
         script_compilation_service_->update(asset_manager_->asset_registry());
     const bool import_busy = model_import_job_.busy();
     const bool delete_busy = model_delete_job_.busy();
-    const bool project_busy = import_busy || delete_busy || project_closing_;
+    advance_batch_delete();
+    const bool project_busy = import_busy || delete_busy || project_closing_ || file_operation_busy() || !batch_delete_queue_.empty();
+    if (file_operation_busy()) ImGui::TextDisabled("Project file operation in progress...");
     if (!panel_visible) {
+        external_file_drops_.clear();
         rename_candidate_path_.clear(); rename_identity_.reset(); rename_focus_requested_ = false;
         ImGui::End(); return refreshed;
     }
@@ -385,7 +420,7 @@ bool EditorProjectPanel::draw() {
         state_.navigate(root_path_);
     const auto& project_style = EditorTheme::project_style();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, project_style.background);
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, EditorTheme::color(EditorTheme::ColorToken::Border));
     ImGui::PushStyleColor(ImGuiCol_Header, project_style.selection);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, project_style.hover);
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, project_style.selection);
@@ -393,19 +428,38 @@ bool EditorProjectPanel::draw() {
     const auto relative_directory = state_.current_directory.lexically_relative(root_path_);
     const auto path_label = std::string(nexus::editor::i18n::text("Path: ")) + nexus::core::path_to_utf8(
         relative_directory == "." ? root_path_.filename() : relative_directory);
-    ImGui::TextUnformatted(path_label.c_str());
+    const float search_width=std::min(EditorTheme::px(EditorTheme::metrics().search_width),
+        std::max(EditorTheme::px(80),ImGui::GetContentRegionAvail().x*.45f));
+    const float search_x=ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x-search_width;
+    const auto path_origin=ImGui::GetCursorScreenPos();
+    const float path_width=std::max(1.f,search_x-ImGui::GetCursorPosX()-EditorTheme::px(8));
+    auto* header_draw=ImGui::GetWindowDrawList();
+    header_draw->PushClipRect(path_origin,ImVec2(path_origin.x+path_width,path_origin.y+ImGui::GetFrameHeight()),true);
+    header_draw->AddText(ImVec2(path_origin.x,path_origin.y+ImGui::GetStyle().FramePadding.y),
+        ImGui::GetColorU32(ImGuiCol_Text),path_label.c_str());
+    header_draw->PopClipRect();
+    ImGui::Dummy(ImVec2(path_width,ImGui::GetFrameHeight()));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path_label.c_str());
-    state_.search_text.clear(); // The reference Project panel has no search control.
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(),search_x));
+    ImGui::SetNextItemWidth(search_width);
+    if(ImGui::InputTextWithHint("##ProjectSearch",nexus::editor::i18n::text("Search files..."),
+        search_buffer_.data(),search_buffer_.size())) {
+        state_.search_text=search_buffer_.data(); asset_interactions_.reset();
+    }
+    if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s",nexus::editor::i18n::text("Search names in the current folder"));
     draw_model_import_progress();
     draw_model_delete_progress();
     ImGui::Separator();
     const float available = ImGui::GetContentRegionAvail().x;
-    const float tree_width = std::min(project_style.tree_width,
+    const float tree_width = std::min(EditorTheme::px(directory_tree_width_),
         std::max(EditorTheme::px(48), available - EditorTheme::px(84)));
+    const float body_height=std::max(1.f,ImGui::GetContentRegionAvail().y-
+        EditorTheme::px(EditorTheme::metrics().project_footer_height)-ImGui::GetStyle().ItemSpacing.y);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, project_style.tree_frame_padding);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, project_style.tree_item_spacing);
     ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, project_style.tree_indent);
-    ImGui::BeginChild("ProjectFolders", ImVec2(tree_width, 0), false);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,EditorTheme::color(EditorTheme::ColorToken::Raised));
+    ImGui::BeginChild("ProjectFolders", ImVec2(tree_width, body_height), false);
     const auto root_name = nexus::core::path_to_utf8(root_path_.filename());
     ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
     const bool root_open = ImGui::TreeNodeEx(root_name.c_str(),
@@ -413,42 +467,88 @@ bool EditorProjectPanel::draw() {
         ImGuiTreeNodeFlags_FramePadding |
         (state_.current_directory == root_path_ ? ImGuiTreeNodeFlags_Selected : 0));
     if (ImGui::IsItemClicked()) state_.navigate(root_path_);
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup)) {
+        context_item_path_ = root_path_; state_.navigate(root_path_); context_popup_requested_ = true;
+    }
     if (!project_busy) accept_material_drop(root_path_);
     if (root_open) { draw_directory_tree(root_path_); ImGui::TreePop(); }
     const auto tree_blank = ImGui::GetContentRegionAvail();
     if (tree_blank.y > 0 && tree_blank.x > 0) {
         ImGui::InvisibleButton("##FolderTreeBlank", tree_blank);
         if (ImGui::IsItemClicked()) clear_selection();
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup)) {
+            context_item_path_.clear(); state_.navigate(root_path_); context_popup_requested_ = true;
+        }
         if (!project_busy) accept_material_drop(root_path_);
     }
+    draw_context_menu();
     ImGui::EndChild();
+    ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
-    ImGui::SameLine();
+    ImGui::SameLine(0,0);
+    ImGui::InvisibleButton("##ProjectSplitter",ImVec2(EditorTheme::px(EditorTheme::metrics().project_splitter_width),body_height));
+    ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),
+        ImGui::GetColorU32(EditorTheme::color(ImGui::IsItemHovered()||ImGui::IsItemActive()?
+            EditorTheme::ColorToken::Accent:EditorTheme::ColorToken::Border)));
+    if(ImGui::IsItemHovered()||ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    if(ImGui::IsItemActive()) directory_tree_width_=std::clamp(directory_tree_width_+
+        ImGui::GetIO().MouseDelta.x/EditorTheme::metrics().dpi_scale,80.f,
+        std::max(80.f,(available-EditorTheme::px(100))/EditorTheme::metrics().dpi_scale));
+    ImGui::SameLine(0,0);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, project_style.grid_padding);
-    ImGui::BeginChild("ProjectAssets", ImVec2(0, 0), true);
+    ImGui::BeginChild("ProjectAssets", ImVec2(0, body_height), false);
     if (state_.current_directory != root_path_) {
         if (ImGui::Selectable("[..]", false))
             state_.navigate(state_.current_directory.parent_path());
+        consume_external_file_drop({});
         reject_game_object_prefab_drop(
             "上一级导航项不是 Prefab 保存目录，请拖到文件夹或空白区域");
     }
     draw_asset_grid();
+    if(ImGui::IsWindowHovered() && ImGui::GetIO().KeyCtrl && !ImGui::GetIO().WantTextInput &&
+        !ImGui::IsAnyItemActive() && ImGui::GetIO().MouseWheel!=0 && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId)) {
+        ImGui::SetKeyOwner(ImGuiKey_MouseWheelY,ImGui::GetID("##ProjectThumbnailZoom"));
+        state_.thumbnail_size=project_thumbnail_zoom(state_.thumbnail_size,ImGui::GetIO().MouseWheel);
+    }
+    if(!project_busy && ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput &&
+        !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) &&
+        ImGui::IsKeyPressed(ImGuiKey_Delete,false)) request_selection_delete();
+    // Cover gaps between cells/unused columns too, without an input-stealing overlay.
+    if (!project_busy) consume_external_file_drop(state_.current_directory,true);
     const ImVec2 grid_blank = ImGui::GetContentRegionAvail();
     if (grid_blank.x > 0.0f && grid_blank.y > 0.0f) {
         ImGui::InvisibleButton("##ProjectAssetGridBlank", grid_blank);
         if (ImGui::IsItemClicked()) clear_selection();
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
-            ImGui::OpenPopup("ProjectContextMenu");
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup)) {
+            context_item_path_.clear(); context_popup_requested_ = true;
+        }
         if (!project_busy) accept_material_drop(state_.current_directory);
     }
     draw_context_menu();
     ImGui::EndChild();
     ImGui::PopStyleVar();
+    ImGui::Separator();
+    const float footer_width=ImGui::GetContentRegionAvail().x;
+    ImGui::TextDisabled("%zu / %zu",state_.selected_assets.size(),grid_total_asset_count_);
+    const float slider_width=std::min(EditorTheme::px(150),footer_width*.45f);
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(),ImGui::GetWindowContentRegionMax().x-slider_width));
+    ImGui::SetNextItemWidth(slider_width);
+    int thumbnail=static_cast<int>(state_.thumbnail_size);
+    if(ImGui::SliderInt("##ProjectThumbnailSize",&thumbnail,16,128,"")) state_.thumbnail_size=project_thumbnail_size(thumbnail);
+    if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s: %u px (Ctrl + Wheel)",
+        nexus::editor::i18n::text("Thumbnail size"),state_.thumbnail_size);
     ImGui::PopStyleColor(6);
     draw_delete_confirmation();
+    draw_batch_delete_confirmation();
     draw_rename_popup();
+    draw_create_script_popup();
+    draw_create_folder_popup();
+    if (!external_file_drops_.empty()) {
+        NEXUS_WARN("外部文件拖入被拒绝：请拖到 Project 中的文件夹或资产网格空白区域（项目不能正在关闭或执行资产任务）");
+        external_file_drops_.clear();
+    }
 
-    if (!project_busy && process_pending_file_operations()) {
+    if (!project_busy && batch_delete_queue_.empty() && process_pending_file_operations()) {
         refreshed = true;
     }
 
@@ -837,16 +937,137 @@ void EditorProjectPanel::ensure_assets_directory() {
     directory_cache_.set_root(root_path_);
 }
 
+bool EditorProjectPanel::start_file_operation(const std::filesystem::path& source,
+    const std::filesystem::path& destination, bool remove) {
+    if (project_closing_ || model_import_job_.busy() || model_delete_job_.busy() || file_operation_busy()) return false;
+    if (file_mutation_guard_ && !file_mutation_guard_(source)) return false;
+    nexus::editor::ProjectFileOperationRequest request;
+    request.project = project_context_; request.source = source; request.destination = destination;
+    request.operation = remove ? nexus::editor::ProjectFileOperation::Remove : nexus::editor::ProjectFileOperation::Move;
+    request.cancelled = file_operation_cancel_ = std::make_shared<std::atomic_bool>(false);
+    file_operation_generation_ = project_file_generation_;
+    try {
+        file_operation_ = std::async(std::launch::async, [request] { return nexus::editor::perform_project_file_operation(request); });
+    } catch (const std::exception& error) {
+        NEXUS_ERROR("Cannot queue Project file operation: {}", error.what());
+        return false;
+    }
+    return true;
+}
+
+bool EditorProjectPanel::poll_file_operation() {
+    if (!file_operation_.valid() || file_operation_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    nexus::editor::ProjectFileOperationResult result;
+    try { result = file_operation_.get(); }
+    catch (const std::exception& error) {
+        NEXUS_ERROR("Project file operation worker failed: {}", error.what());
+        batch_delete_queue_.clear();
+        return false;
+    }
+    if (!nexus::editor::project_file_result_current(file_operation_generation_, project_file_generation_, project_closing_)) return false;
+    if (!result.success) {
+        if(!batch_delete_queue_.empty()) {
+            NEXUS_WARN("Batch delete stopped; {} remaining items were not removed",batch_delete_queue_.size());
+            batch_delete_queue_.clear();
+        }
+        if (!result.cancelled) NEXUS_ERROR("Project file operation failed: {}", result.error);
+        return false;
+    }
+    const bool removed = result.operation == nexus::editor::ProjectFileOperation::Remove;
+    const auto remap = [&](const auto& path) {
+        return nexus::editor::project_file_remapped_path(result.source, result.destination, path, result.directory);
+    };
+    for (const auto& [source, deletion] : result.model_deletions) {
+        if (asset_manager_) asset_manager_->apply_model_delete_result(source, deletion);
+        deleted_model_uuids_.push_back(deletion.model_artifact_uuid);
+    }
+    for (const auto& file : result.files) {
+        submit_asset_event({removed ? ProjectAssetEventType::Deleted : ProjectAssetEventType::Moved,
+            file, removed ? std::filesystem::path{} : remap(file)});
+    }
+    if (removed) {
+        directory_cache_.remove(result.source);
+        remove_deleted_asset_selection(result.source);
+        if (state_.current_directory == result.source || nexus::editor::project_asset_descendant(result.source, state_.current_directory))
+            state_.current_directory = result.source.parent_path();
+        for (auto& directory : state_.navigation_history)
+            if (directory == result.source || nexus::editor::project_asset_descendant(result.source, directory))
+                directory = result.source.parent_path();
+        if (cut_asset_path_ == result.source || nexus::editor::project_asset_descendant(result.source, cut_asset_path_)) cut_asset_path_.clear();
+        NEXUS_WARN("Project asset removed; recoverable data retained at '{}' (not Scene Undo)",
+            nexus::core::path_to_utf8(result.recovery_path));
+    } else {
+        if (result.directory) submit_asset_event({ProjectAssetEventType::Moved, result.source, result.destination});
+        directory_cache_.move(result.source, result.destination);
+        if (state_.current_directory == result.source || nexus::editor::project_asset_descendant(result.source, state_.current_directory))
+            state_.current_directory = remap(state_.current_directory);
+        if (result.directory)
+            for (auto& directory : state_.navigation_history)
+                if (directory == result.source || nexus::editor::project_asset_descendant(result.source, directory)) directory = remap(directory);
+        cut_asset_path_.clear();
+        NEXUS_INFO("Project asset moved: '{}' -> '{}'", nexus::core::path_to_utf8(result.source), nexus::core::path_to_utf8(result.destination));
+    }
+    context_item_path_.clear();
+    return true;
+}
+
+void EditorProjectPanel::open_project_entry(const std::filesystem::path& path, bool directory) {
+    if (directory) { state_.navigate(path); return; }
+    const auto type = nexus::assets::asset_type_from_extension(path.extension().string());
+    if (type == nexus::assets::AssetType::Scene) pending_scene_open_ = path;
+    else if (type == nexus::assets::AssetType::InputAction) pending_input_actions_open_ = path;
+    else if (type == nexus::assets::AssetType::Material) select_material(path);
+    else {
+        const auto result = platform_shell_.open_file(path.lexically_normal());
+        if (!result.success) NEXUS_ERROR("Cannot open Project file: {}", result.message);
+    }
+}
+
+void EditorProjectPanel::request_folder_rename(const std::filesystem::path& path) {
+    folder_rename_path_ = path;
+    std::snprintf(folder_rename_name_.data(), folder_rename_name_.size(), "%s", nexus::core::path_to_utf8(path.filename()).c_str());
+}
+
+void EditorProjectPanel::draw_common_file_actions(const std::filesystem::path& path, bool directory, bool mutate,bool delete_action) {
+    const bool busy = project_closing_ || file_operation_busy() || model_import_job_.busy() || model_delete_job_.busy() || !batch_delete_queue_.empty();
+    if (ImGui::MenuItem(nexus::editor::i18n::text("Open"))) open_project_entry(path, directory);
+    if (ImGui::MenuItem(nexus::editor::i18n::text("Show in Explorer"))) {
+        const auto result = platform_shell_.reveal(path.lexically_normal());
+        if (!result.success) NEXUS_ERROR("Cannot reveal Project path: {}", result.message);
+    }
+    if (ImGui::MenuItem(nexus::editor::i18n::text("Copy Path")))
+        ImGui::SetClipboardText(nexus::core::path_to_utf8(path.lexically_relative(project_context_.project_root)).c_str());
+    if (ImGui::MenuItem(nexus::editor::i18n::text("Copy Absolute Path")))
+        ImGui::SetClipboardText(nexus::core::path_to_utf8(path).c_str());
+    ImGui::Separator();
+    const bool writable_target = mutate && !busy && path != root_path_;
+    if (ImGui::MenuItem(nexus::editor::i18n::text("Cut"), nullptr, false, writable_target)) cut_asset_path_ = path;
+    if (directory && ImGui::MenuItem(nexus::editor::i18n::text("Paste"), nullptr, false, !busy && !cut_asset_path_.empty())) {
+        pending_move_source_ = cut_asset_path_; pending_move_directory_ = path;
+    }
+    if (directory && ImGui::MenuItem(nexus::editor::i18n::text("Rename"), "F2", false, writable_target)) request_folder_rename(path);
+    if (directory && delete_action && ImGui::MenuItem(nexus::editor::i18n::text("Delete"), "Delete", false, writable_target)) delete_candidate_path_ = path;
+}
+
 void EditorProjectPanel::draw_context_menu() {
+    // Tree rows push their own IDs. Open only after TreePop, in the same ID
+    // scope as BeginPopup; otherwise expanded folders silently lose the menu.
+    if (context_popup_requested_) { ImGui::OpenPopup("ProjectContextMenu"); context_popup_requested_ = false; }
+    if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !ImGui::IsAnyItemHovered()) context_item_path_.clear();
     if (!ImGui::BeginPopupContextWindow(
             "ProjectContextMenu",
             ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
         return;
     }
 
-    const bool project_busy = model_import_job_.busy() || model_delete_job_.busy();
+    const bool project_busy = model_import_job_.busy() || model_delete_job_.busy() || file_operation_busy() || project_closing_ || !batch_delete_queue_.empty();
+    const auto target = context_item_path_.empty() ? state_.current_directory : context_item_path_;
+    draw_common_file_actions(target, true, !context_item_path_.empty());
+    ImGui::Separator();
     ImGui::BeginDisabled(project_busy);
     if (ImGui::BeginMenu(nexus::editor::i18n::text("Create"))) {
+        if (ImGui::MenuItem(nexus::editor::i18n::text("Folder")))
+            request_create_folder(state_.current_directory);
         if (ImGui::MenuItem(nexus::editor::i18n::text("Scene"))) {
             pending_scene_create_ = true;
         }
@@ -865,6 +1086,23 @@ void EditorProjectPanel::draw_context_menu() {
     if (ImGui::MenuItem(nexus::editor::i18n::text("Import Model..."))) {
         import_model_asset();
     }
+    if (ImGui::BeginMenu(nexus::editor::i18n::text("Model Import Options"))) {
+        bool use_colors = import_settings_.use_vertex_colors;
+        if (ImGui::Checkbox(nexus::editor::i18n::text("Use Vertex Colors"), &use_colors)) {
+            auto loaded = nexus::core::ProjectSettingsService::load(project_context_);
+            loaded.settings.import_defaults.use_vertex_colors = use_colors;
+            std::string error;
+            if (loaded.status == nexus::core::ProjectSettingsLoadStatus::DamagedUsingDefaults) {
+                NEXUS_ERROR("Cannot change model import settings: {}", loaded.warning);
+            } else if (nexus::core::ProjectSettingsService::save(project_context_, loaded.settings, &error)) {
+                import_settings_.use_vertex_colors = use_colors;
+            } else {
+                NEXUS_ERROR("Cannot save model import settings: {}", error);
+            }
+        }
+        ImGui::TextDisabled("%s", nexus::editor::i18n::text("Applies on import/reimport; source colors are retained."));
+        ImGui::EndMenu();
+    }
     if (ImGui::MenuItem(nexus::editor::i18n::text("Clean Unused Artifacts"))) {
         clean_unused_artifacts();
     }
@@ -882,6 +1120,127 @@ void EditorProjectPanel::draw_context_menu() {
     ImGui::EndPopup();
 }
 
+void EditorProjectPanel::queue_external_file_drop(
+    std::vector<std::filesystem::path> paths, float x, float y) {
+    if (project_closing_ || paths.empty() || external_file_drops_.size() >= 8) return;
+    if (paths.size()>64) paths.resize(64);
+    external_file_drops_.push_back({std::move(paths),x,y});
+}
+
+void EditorProjectPanel::consume_external_file_drop(const std::filesystem::path& directory, bool window_background) {
+    if (external_file_drops_.empty() || (!window_background && !ImGui::IsItemVisible())) return;
+    const auto window=ImGui::GetWindowPos(), size=ImGui::GetWindowSize();
+    const auto a=window_background ? window : ImGui::GetItemRectMin();
+    const auto b=window_background ? ImVec2(window.x+size.x,window.y+size.y) : ImGui::GetItemRectMax();
+    const auto viewport=ImGui::GetMainViewport()->Pos;
+    for (auto it=external_file_drops_.begin(); it!=external_file_drops_.end();) {
+        const ImVec2 point(it->x+viewport.x,it->y+viewport.y);
+        if (point.x<a.x || point.y<a.y || point.x>=b.x || point.y>=b.y ||
+            point.x<window.x || point.y<window.y || point.x>=window.x+size.x || point.y>=window.y+size.y) {
+            ++it; continue;
+        }
+        if (directory.empty()) {
+            NEXUS_WARN("外部模型不能拖到普通文件或导航项上，请选择文件夹或网格空白");
+            it=external_file_drops_.erase(it); continue;
+        }
+        for (const auto& path : it->paths) {
+            if (!is_model_source(path)) {
+                NEXUS_WARN("外部拖入当前仅支持模型文件，不支持文件夹或其他文件：{}",
+                    nexus::core::path_to_utf8(path));
+                continue;
+            }
+            if (pending_external_imports_.size()>=64) {
+                NEXUS_WARN("模型导入队列已满，剩余文件未添加"); break;
+            }
+            pending_external_imports_.emplace_back(path,directory);
+        }
+        it=external_file_drops_.erase(it);
+    }
+}
+
+void EditorProjectPanel::request_create_folder(const std::filesystem::path& parent) {
+    create_folder_parent_=parent;
+    std::snprintf(create_folder_name_.data(),create_folder_name_.size(),"%s","New Folder");
+    create_folder_error_.clear(); create_folder_focus_=true;
+}
+
+void EditorProjectPanel::draw_create_folder_popup() {
+    if (create_folder_parent_.empty()) return;
+    const auto title=std::string(nexus::editor::i18n::text("New Folder"))+"###CreateProjectFolder";
+    ImGui::OpenPopup(title.c_str());
+    if (!ImGui::BeginPopupModal(title.c_str(),nullptr,ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::TextWrapped("%s",nexus::core::path_to_utf8(create_folder_parent_).c_str());
+    if (create_folder_focus_) { ImGui::SetKeyboardFocusHere(); create_folder_focus_=false; }
+    const bool enter=ImGui::InputText("##FolderName",create_folder_name_.data(),create_folder_name_.size(),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+    if (!create_folder_error_.empty()) ImGui::TextWrapped("%s",create_folder_error_.c_str());
+    if (ImGui::Button(nexus::editor::i18n::text("Create")) || enter) {
+        if (nexus::editor::valid_project_folder_name(create_folder_name_.data())) {
+            pending_folder_create_=true; ImGui::CloseCurrentPopup();
+        } else create_folder_error_="文件夹名称无效，不能包含路径分隔符、保留名称或尾部空格/句点";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(nexus::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        create_folder_parent_.clear(); ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+void EditorProjectPanel::request_selection_delete() {
+    if(project_closing_||file_operation_busy()||model_import_job_.busy()||model_delete_job_.busy()||
+        !batch_delete_queue_.empty()||state_.selected_assets.empty()) return;
+    std::vector<std::filesystem::path> paths;
+    std::set<std::pair<ProjectAssetIdentity::Kind,std::string>> wanted;
+    for(const auto& id:state_.selected_assets) wanted.emplace(id.kind,id.value);
+    for(const auto& [path,id]:selected_asset_identities_by_path_) {
+        if(wanted.contains({id.kind,id.value})) paths.emplace_back(path);
+    }
+    if(paths.size()!=wanted.size()) {
+        NEXUS_WARN("Selection changed; refresh and select the assets again before deleting"); return;
+    }
+    const auto roots=project_delete_roots(root_path_,std::move(paths));
+    if(!roots) { NEXUS_WARN("Delete rejected: selection contains invalid paths or protected Assets root"); return; }
+    batch_delete_candidates_=*roots;
+    batch_delete_generation_=project_file_generation_;
+}
+
+void EditorProjectPanel::advance_batch_delete() {
+    if(batch_delete_generation_!=project_file_generation_||project_closing_) {batch_delete_queue_.clear();return;}
+    if(batch_delete_queue_.empty()||file_operation_busy()||model_import_job_.busy()||model_delete_job_.busy()) return;
+    const auto path=batch_delete_queue_.front();
+    if(!start_file_operation(path,{},true)) {
+        NEXUS_WARN("Batch delete stopped before '{}'; {} items unchanged",nexus::core::path_to_utf8(path),batch_delete_queue_.size());
+        batch_delete_queue_.clear(); return;
+    }
+    batch_delete_queue_.pop_front();
+}
+
+void EditorProjectPanel::draw_batch_delete_confirmation() {
+    if(batch_delete_candidates_.empty()) return;
+    if(batch_delete_generation_!=project_file_generation_||project_closing_) {batch_delete_candidates_.clear();return;}
+    const auto title=std::string(nexus::editor::i18n::text("Delete selected assets?"))+"###ProjectBatchDelete";
+    ImGui::OpenPopup(title.c_str());
+    ImGui::SetNextWindowSize(ImVec2(EditorTheme::px(460),0),ImGuiCond_Appearing);
+    if(ImGui::BeginPopupModal(title.c_str(),nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("%zu %s",batch_delete_candidates_.size(),nexus::editor::i18n::text("selected items"));
+        ImGui::BeginChild("DeleteTargets",ImVec2(0,std::min(EditorTheme::px(180),ImGui::GetTextLineHeightWithSpacing()*batch_delete_candidates_.size()+8)),true);
+        for(const auto& path:batch_delete_candidates_) ImGui::TextUnformatted(nexus::core::path_to_utf8(path.lexically_relative(root_path_)).c_str());
+        ImGui::EndChild();
+        ImGui::TextWrapped("%s",nexus::editor::i18n::text("Files move to Library/DeletedAssets for recovery. This is not Scene Undo. References may become Missing."));
+        ImGui::TextWrapped("%s",nexus::editor::i18n::text("Processed in order. On failure, completed removals stay recoverable and remaining items are untouched."));
+        if(ImGui::Button(nexus::editor::i18n::text("Delete"))) {
+            batch_delete_queue_.clear();
+            batch_delete_queue_.insert(batch_delete_queue_.end(),batch_delete_candidates_.begin(),batch_delete_candidates_.end());
+            batch_delete_candidates_.clear(); ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(nexus::editor::i18n::text("Cancel"))||ImGui::IsKeyPressed(ImGuiKey_Escape,false)) {
+            batch_delete_candidates_.clear(); ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 void EditorProjectPanel::draw_delete_confirmation() {
     if (delete_candidate_path_.empty()) {
         delete_preview_ready_ = false;
@@ -890,10 +1249,14 @@ void EditorProjectPanel::draw_delete_confirmation() {
         delete_preview_error_.clear();
         return;
     }
-    ImGui::OpenPopup("Delete Project Asset?");
+    const auto delete_title = std::string(nexus::editor::i18n::text("Delete Project Asset?")) + "###DeleteProjectAsset";
+    ImGui::OpenPopup(delete_title.c_str());
+    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize()*30.0f, 0),
+        ImVec2(ImGui::GetFontSize()*44.0f, std::numeric_limits<float>::max()));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f,0.5f));
     if (ImGui::BeginPopupModal(
-            "Delete Project Asset?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Delete '%s'?", delete_candidate_path_.filename().string().c_str());
+            delete_title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Delete '%s'?", nexus::core::path_to_utf8(delete_candidate_path_.filename()).c_str());
         if (is_model_source(delete_candidate_path_)) {
             ImGui::TextDisabled(
                 "The source, .meta, and non-shared generated Artifacts "
@@ -928,8 +1291,7 @@ void EditorProjectPanel::draw_delete_confirmation() {
                     delete_preview_error_.c_str());
             }
         } else {
-            ImGui::TextDisabled(
-                "This removes the file from disk and cannot be undone here.");
+            ImGui::TextWrapped("%s", nexus::editor::i18n::text("Files move to Library/DeletedAssets for recovery. This is not Scene Undo. References may become Missing."));
         }
         const bool can_delete =
             !is_model_source(delete_candidate_path_) || delete_preview_success_;
@@ -969,6 +1331,30 @@ void EditorProjectPanel::draw_delete_confirmation() {
 }
 
 void EditorProjectPanel::draw_rename_popup() {
+    if (!folder_rename_path_.empty()) {
+        const auto title = std::string(nexus::editor::i18n::text("Rename Folder")) + "###RenameProjectFolder";
+        ImGui::OpenPopup(title.c_str());
+        ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize()*30.0f, 0),
+            ImVec2(ImGui::GetFontSize()*44.0f, std::numeric_limits<float>::max()));
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f,0.5f));
+        if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextWrapped("%s", nexus::core::path_to_utf8(folder_rename_path_).c_str());
+            ImGui::InputText("##FolderRenameName", folder_rename_name_.data(), folder_rename_name_.size());
+            const bool valid = nexus::editor::valid_project_folder_name(folder_rename_name_.data());
+            if (!valid) ImGui::TextDisabled("Invalid folder name.");
+            ImGui::BeginDisabled(!valid);
+            if (ImGui::Button(nexus::editor::i18n::text("Rename"))) {
+                pending_rename_source_ = folder_rename_path_;
+                pending_rename_destination_ = folder_rename_path_.parent_path() / nexus::core::path_from_utf8(folder_rename_name_.data());
+                folder_rename_path_.clear(); ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled(); ImGui::SameLine();
+            if (ImGui::Button(nexus::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                folder_rename_path_.clear(); ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+    }
     // Lifecycle reconciliation only; the actual editor is inline in the name area.
     if (rename_candidate_path_.empty() || project_closing_ ||
         (rename_begin_frame_ < ImGui::GetFrameCount() &&
@@ -979,8 +1365,20 @@ void EditorProjectPanel::draw_rename_popup() {
     }
 }
 
+std::optional<std::filesystem::path> EditorProjectPanel::resolve_model_drag(
+    const void* data, size_t size) const {
+    if(!asset_manager_ || project_closing_) return {};
+    auto drag=nexus::editor::read_model_asset_drag(data,size,
+        project_context_.project_uuid,model_drag_generation_,model_drag_scene_generation_);
+    if(!drag) return {};
+    const auto path=nexus::editor::resolve_model_drop_source(drag->source.data(),
+        asset_manager_->persistent_artifact_registry().entries(),project_context_.assets_root);
+    return path && is_model_source(*path)?path:std::nullopt;
+}
+
 void EditorProjectPanel::accept_material_drop(
     const std::filesystem::path& destination_directory) {
+    consume_external_file_drop(destination_directory);
     if (!ImGui::BeginDragDropTarget()) {
         return;
     }
@@ -994,9 +1392,8 @@ void EditorProjectPanel::accept_material_drop(
     }
     if (const ImGuiPayload* payload =
             ImGui::AcceptDragDropPayload(kModelDragPayload)) {
-        const char* source_text = static_cast<const char*>(payload->Data);
-        if (source_text && payload->DataSize > 1) {
-            pending_move_source_ = std::filesystem::path(source_text);
+        if (const auto source = resolve_model_drag(payload->Data, payload->DataSize)) {
+            pending_move_source_ = *source;
             pending_move_directory_ = destination_directory;
         }
     }
@@ -1009,7 +1406,8 @@ void EditorProjectPanel::accept_material_drop(
         }
     }
     if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
-            "NEXUS_GAME_OBJECT", ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+            nexus::editor::kHierarchyObjectDragPayload, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+        const auto drag=nexus::editor::decode_hierarchy_drag(payload->Data,payload->DataSize,hierarchy_drag_scope_);
         std::error_code error;
         const bool is_directory =
             std::filesystem::is_directory(destination_directory, error) && !error;
@@ -1023,6 +1421,7 @@ void EditorProjectPanel::accept_material_drop(
                 std::filesystem::perms::none;
         auto validation = nexus::editor::validate_project_prefab_drop_target(
             root_path_, destination_directory, is_directory, writable);
+        if(!drag || drag->roots.size()!=1)validation={false,"Prefab 保存只接受当前 Scene 的一个有效对象根"};
         if (validation.allowed &&
             !path_is_inside_root(root_path_, destination_directory))
             validation = {false, "Prefab 只能保存到当前项目 Assets 目录"};
@@ -1039,9 +1438,8 @@ void EditorProjectPanel::accept_material_drop(
                 payload->IsDelivery(), validation.allowed,
                 ImGui::GetFrameCount(), game_object_prefab_drop_frame_)) {
             game_object_prefab_drop_frame_ = ImGui::GetFrameCount();
-            const char* id = static_cast<const char*>(payload->Data);
             const auto result = game_object_prefab_drop_handler_(
-                GameObjectId::from_string(id ? id : ""), destination_directory);
+                drag->roots.front(), destination_directory);
             if (!result.success && !result.message.empty())
                 NEXUS_ERROR("Create Prefab from Project drop failed: {}",
                     result.message);
@@ -1053,7 +1451,7 @@ void EditorProjectPanel::accept_material_drop(
 void EditorProjectPanel::reject_game_object_prefab_drop(const char* reason) {
     if (!ImGui::BeginDragDropTarget()) return;
     if (ImGui::AcceptDragDropPayload(
-            "NEXUS_GAME_OBJECT", ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+            nexus::editor::kHierarchyObjectDragPayload, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
         ImGui::SetTooltip("%s", reason);
     }
@@ -1062,6 +1460,37 @@ void EditorProjectPanel::reject_game_object_prefab_drop(const char* reason) {
 
 bool EditorProjectPanel::process_pending_file_operations() {
     bool changed = false;
+    if (file_operation_busy()) return false;
+    if (!pending_rename_source_.empty() && !is_model_source(pending_rename_source_)) {
+        auto source = std::exchange(pending_rename_source_, {});
+        auto destination = std::exchange(pending_rename_destination_, {});
+        if (source != destination) start_file_operation(source, destination, false);
+        return false;
+    }
+    if (!pending_move_source_.empty() && !is_model_source(pending_move_source_)) {
+        auto source = std::exchange(pending_move_source_, {});
+        auto parent = std::exchange(pending_move_directory_, {});
+        if (source != parent / source.filename()) start_file_operation(source, parent / source.filename(), false);
+        return false;
+    }
+    if (!pending_delete_path_.empty() && !is_model_source(pending_delete_path_)) {
+        const auto source = std::exchange(pending_delete_path_, {});
+        start_file_operation(source, {}, true);
+        return false;
+    }
+    if (pending_folder_create_) {
+        pending_folder_create_ = false;
+        const auto created = nexus::editor::create_project_folder(root_path_,
+            create_folder_parent_,create_folder_name_.data(),create_folder_error_);
+        if (!created.empty()) {
+            directory_cache_.insert(created);
+            // Directories are cache entries, not assets: don't invent a Registry UUID.
+            directory_cache_.notify_content_changed(created.parent_path());
+            directory_cache_.mark_dirty(created.parent_path());
+            state_.navigate(created);
+            create_folder_parent_.clear(); changed = true;
+        }
+    }
     if (!pending_rename_destination_.empty() &&
         !rename_candidate_path_.empty()) {
         // Kept for defensive compatibility; the modal clears its candidate.
@@ -1255,7 +1684,7 @@ bool EditorProjectPanel::process_pending_file_operations() {
 }
 
 void EditorProjectPanel::create_material_asset() {
-    const std::filesystem::path materials_path = root_path_ / "materials";
+    const std::filesystem::path materials_path = state_.current_directory.empty() ? root_path_ : state_.current_directory;
     std::error_code directory_error;
     std::filesystem::create_directories(materials_path, directory_error);
     if (directory_error) {
@@ -1291,39 +1720,75 @@ void EditorProjectPanel::create_material_asset() {
 }
 
 void EditorProjectPanel::create_csharp_script_asset() {
-    std::filesystem::path directory = state_.current_directory;
-    if (directory.empty() || !path_is_inside_root(root_path_, directory) ||
-        directory.lexically_normal() == root_path_.lexically_normal())
-        directory = root_path_ / "Scripts";
+    create_script_directory_ = state_.current_directory;
+    if (create_script_directory_.empty() || !path_is_inside_root(root_path_, create_script_directory_))
+        create_script_directory_ = root_path_;
+    create_script_name_.fill('\0');
+    std::snprintf(create_script_name_.data(), create_script_name_.size(), "%s", "NewScript");
+    create_script_error_.clear();
+    create_script_requested_ = true;
+}
+
+void EditorProjectPanel::draw_create_script_popup() {
+    if (create_script_requested_) {
+        ImGui::OpenPopup(nexus::editor::i18n::text("Create C# Script###CreateScript"));
+        create_script_requested_ = false;
+    }
+    if (!ImGui::BeginPopupModal(nexus::editor::i18n::text("Create C# Script###CreateScript"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (project_closing_ || create_script_directory_.empty() ||
+        !path_is_inside_root(root_path_, create_script_directory_)) {
+        ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
+    }
+    ImGui::TextUnformatted(nexus::editor::i18n::text("Script name (without .cs)"));
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 28.0f);
+    const bool enter = ImGui::InputText("##ScriptName", create_script_name_.data(),
+        create_script_name_.size(), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+    const std::string name = create_script_name_.data();
+    auto validation = nexus::editor::script_creation_name_error(name);
+    std::error_code check_error;
+    const auto target = create_script_directory_ / (name + ".cs");
+    if (validation.empty() && !nexus::editor::project_asset_descendant(root_path_, target))
+        validation = "Script destination must be inside Assets.";
+    if (validation.empty() && (std::filesystem::exists(target, check_error) ||
+        std::filesystem::exists(std::filesystem::path(target.wstring() + L".meta"), check_error)))
+        validation = "A script or its metadata already exists with this name.";
+    if (check_error) validation = check_error.message();
+    if (!validation.empty()) ImGui::TextWrapped("%s", nexus::editor::i18n::text(validation.c_str()));
+    if (!create_script_error_.empty()) ImGui::TextWrapped("%s", create_script_error_.c_str());
+    ImGui::BeginDisabled(!validation.empty());
+    const bool create = ImGui::Button(nexus::editor::i18n::text("Create")) || (enter && validation.empty());
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool cancel = ImGui::Button(nexus::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+    if (cancel) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
+    if (!create) { ImGui::EndPopup(); return; }
+    // Capture the directory when opening: navigation/selection cannot retarget creation.
+    const auto create_file = [&]() {
+    create_script_error_.clear();
+    const std::filesystem::path directory = create_script_directory_;
 
     std::error_code filesystem_error;
     std::filesystem::create_directories(directory, filesystem_error);
     if (filesystem_error) {
+        create_script_error_ = filesystem_error.message();
         NEXUS_ERROR("Failed to create Script directory '{}': {}",
             directory.string(), filesystem_error.message());
         return;
     }
 
-    std::string class_name = "NewScript";
+    const std::string class_name = name;
     std::filesystem::path asset_path = directory / (class_name + ".cs");
-    for (int suffix = 1; std::filesystem::exists(asset_path); ++suffix) {
-        class_name = "NewScript" + std::to_string(suffix);
-        asset_path = directory / (class_name + ".cs");
-    }
 
     const std::string type_id = "script." + generate_asset_uuid();
-    const std::filesystem::path temporary = asset_path.string() + ".tmp";
+    const std::filesystem::path temporary = directory / (class_name + "." + generate_asset_uuid() + ".tmp");
     {
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        output << "using Nexus.ScriptCore;\n\n"
-            << "[ScriptTypeId(\"" << type_id << "\")]\n"
-            << "public sealed class " << class_name
-            << " : NexusBehaviour\n{\n"
-            << "    public override void Start()\n    {\n"
-            << "        Debug.Log(\"" << class_name
-            << " started.\");\n    }\n}\n";
+        output << nexus::editor::script_creation_source(class_name, type_id);
         output.flush();
+        output.close();
         if (!output) {
+            create_script_error_ = "Failed to write C# Script. Check directory permissions.";
             std::filesystem::remove(temporary, filesystem_error);
             NEXUS_ERROR("Failed to write C# Script '{}'.", asset_path.string());
             return;
@@ -1331,7 +1796,9 @@ void EditorProjectPanel::create_csharp_script_asset() {
     }
     std::filesystem::rename(temporary, asset_path, filesystem_error);
     if (filesystem_error) {
-        std::filesystem::remove(temporary);
+        create_script_error_ = filesystem_error.message();
+        std::error_code cleanup_error;
+        std::filesystem::remove(temporary, cleanup_error);
         NEXUS_ERROR("Failed to publish C# Script '{}': {}",
             asset_path.string(), filesystem_error.message());
         return;
@@ -1343,6 +1810,10 @@ void EditorProjectPanel::create_csharp_script_asset() {
     directory_cache_.insert(asset_path);
     submit_asset_event({ProjectAssetEventType::Created, asset_path});
     select_asset(asset_path);
+    ImGui::CloseCurrentPopup();
+    };
+    create_file();
+    ImGui::EndPopup();
 }
 
 void EditorProjectPanel::create_input_action_asset() {
@@ -1397,23 +1868,24 @@ void EditorProjectPanel::notify_refreshed_csharp_changes() {
     if (changed) script_compilation_service_->request_compile();
 }
 
-void EditorProjectPanel::import_model_asset() {
+void EditorProjectPanel::import_model_asset(const std::filesystem::path& directory) {
+    const auto target = directory.empty() ? state_.current_directory : directory;
     const std::optional<std::filesystem::path> source =
         choose_model_source_file();
     if (!source) {
         return;
     }
-    import_model_asset_from_path(*source);
+    import_model_asset_from_path(*source,target);
 }
 
 void EditorProjectPanel::import_model_asset_from_path(
-    const std::filesystem::path& source) {
+    const std::filesystem::path& source, const std::filesystem::path& directory) {
     if (project_closing_) return;
     if (!is_model_source(source)) {
         NEXUS_ERROR("Unsupported model format: '{}'", source.string());
         return;
     }
-    if (model_import_job_.busy()) {
+    if (model_import_job_.busy() || file_operation_busy()) {
         NEXUS_WARN(
             "Model import already active: '{}'",
             active_import_source_.string());
@@ -1423,6 +1895,7 @@ void EditorProjectPanel::import_model_asset_from_path(
     request.source_path = source;
     request.settings = import_settings_;
     request.asset_root = root_path_;
+    request.destination_directory = directory.empty() ? state_.current_directory : directory;
     request.artifact_root = project_context_.artifact_root();
     request.artifact_registry_path =
         project_context_.artifact_registry_path();
@@ -1481,11 +1954,13 @@ void EditorProjectPanel::draw_model_import_progress() {
     if (state != ModelImportJobState::Committing &&
         state != ModelImportJobState::CancelRequested) {
         ImGui::SameLine();
-        if (ImGui::SmallButton("Cancel"))
+        if (ImGui::SmallButton("Cancel")) {
+            pending_external_imports_.clear();
             model_import_job_.request_cancel();
+        }
     }
     ImGui::TextDisabled(
-        "%s", active_import_source_.filename().string().c_str());
+        "%s", nexus::core::path_to_utf8(active_import_source_.filename()).c_str());
 }
 
 void EditorProjectPanel::draw_model_delete_progress() {
@@ -1563,6 +2038,9 @@ EditorProjectPanel::background_tasks() const {
     using namespace nexus::editor;
     const auto now = std::chrono::steady_clock::now();
     std::vector<EditorTaskViewModel> tasks;
+    if (script_source_monitor_.checking() && !project_closing_)
+        tasks.push_back({"project:script-source-check", EditorTaskType::ScriptCompilation, {},
+            "Detecting C# changes / validating sources", EditorTaskState::Running, 0, 0, {}, false, false});
     if (auto script_task = script_compilation_service_->task_view())
         tasks.push_back(std::move(*script_task));
     else if (closing_script_task_)
@@ -1581,7 +2059,7 @@ EditorProjectPanel::background_tasks() const {
             active_import_reimport_ ? EditorTaskType::ModelReimport
                                     : EditorTaskType::ModelImport,
             {},
-            active_import_source_.filename().string(),
+            nexus::core::path_to_utf8(active_import_source_.filename()),
             view_state,
             progress,
             import_started_at_ == std::chrono::steady_clock::time_point{}
@@ -1638,6 +2116,66 @@ EditorProjectPanel::script_compile_state() const {
     return script_compilation_service_->state();
 }
 
+void EditorProjectPanel::configure_script_refresh(const std::filesystem::path& script_core) {
+    script_source_monitor_.configure(project_context_, script_core);
+    script_play_check_started_ = false; script_refresh_focused_ = false; script_refresh_playing_ = false;
+}
+
+void EditorProjectPanel::update_script_refresh(bool window_focused, bool playing) {
+    if (project_closing_) return;
+    if ((window_focused && !script_refresh_focused_) || (!playing && script_refresh_playing_)) {
+        script_source_monitor_.request_check(); script_play_check_started_ = false;
+    }
+    script_refresh_focused_ = window_focused; script_refresh_playing_ = playing;
+    script_compilation_service_->set_runtime_active(playing);
+    auto events = script_source_monitor_.update(script_compilation_snapshot());
+    if (!events.empty()) {
+        // Invalidate immediately, before the queue's grace/debounce expires.
+        script_compilation_service_->request_compile();
+        script_play_check_started_ = false;
+        for (auto& event : events) submit_asset_event(std::move(event));
+    }
+    script_compilation_service_->set_source_events_pending(asset_event_queue_.pending_count() != 0);
+}
+
+bool EditorProjectPanel::scripts_ready_for_play(std::string& diagnostic) {
+    const auto snapshot = script_compilation_snapshot();
+    const auto state = script_compile_state();
+    const auto readiness = nexus::editor::script_play_readiness(state, snapshot.latest_failed,
+        asset_event_queue_.pending_count() != 0, script_source_monitor_.current(snapshot));
+    if (readiness == nexus::editor::ScriptPlayReadiness::Failed) {
+        diagnostic = "C# 编译失败，不能使用旧 DLL 进入 Play。请修复脚本并等待编译完成。"; return false;
+    }
+    if (readiness == nexus::editor::ScriptPlayReadiness::Compiling) {
+        diagnostic = "脚本检测、编译或发布尚未完成，请稍后再次点击 Play。"; return false;
+    }
+    if (!script_play_check_started_) {
+        script_source_monitor_.request_check(); script_play_check_started_ = true;
+        diagnostic = "正在后台核对脚本源码与 DLL，请检查完成后再次点击 Play。"; return false;
+    }
+    if (readiness != nexus::editor::ScriptPlayReadiness::Ready) {
+        diagnostic = "脚本一致性检查尚未通过，请等待自动编译完成后重试。 " + script_source_monitor_.error(); return false;
+    }
+    script_play_check_started_ = false;
+    return true;
+}
+
+nexus::editor::ScriptCompilationFeedback EditorProjectPanel::script_feedback() const {
+    const auto snapshot = script_compilation_snapshot();
+    std::size_t errors = 0, warnings = 0;
+    for (const auto& diagnostic : script_compile_diagnostics())
+        diagnostic.severity == "Warning" ? ++warnings : ++errors;
+    auto result = nexus::editor::script_compilation_feedback(script_compile_state(),
+        script_compilation_service_->waiting_for_stop(), script_source_monitor_.checking(),
+        script_play_check_started_, script_source_monitor_.current(snapshot), snapshot.latest_failed, errors, warnings);
+    const auto task = script_compilation_service_->task_view();
+    result.elapsed_seconds = result.busy && task
+        ? task->elapsed_seconds
+        : script_compilation_service_->metrics().compile_ms / 1000.0;
+    result.detail = snapshot.latest_failed ? snapshot.latest_diagnostic : script_source_monitor_.error();
+    return result;
+}
+
 const std::vector<nexus::editor::ScriptCompileDiagnostic>&
 EditorProjectPanel::script_compile_diagnostics() const {
     return script_compilation_service_->diagnostics();
@@ -1664,8 +2202,10 @@ nexus::core::PlatformShellResult EditorProjectPanel::open_script_source(
 
 void EditorProjectPanel::cancel_background_task(
     const std::string& task_id) {
-    if (task_id == "project:model-import" && model_import_job_.busy())
+    if (task_id == "project:model-import" && model_import_job_.busy()) {
+        pending_external_imports_.clear();
         model_import_job_.request_cancel();
+    }
     if (task_id == "project:script-compilation")
         script_compilation_service_->request_cancel();
 }
@@ -1690,6 +2230,12 @@ void EditorProjectPanel::finish_model_import(
     ModelImportJobResult background_result) {
     nexus::assets::ModelImportServiceResult& result =
         background_result.import;
+    if (!result.project_source_path.empty() &&
+        !path_is_inside_root(root_path_,result.project_source_path)) {
+        NEXUS_WARN("Discarding Model import result from another Project: {}",
+            nexus::core::path_to_utf8(result.project_source_path));
+        return;
+    }
     if (background_result.skipped_unchanged) {
         last_import_status_ = "Up to date";
         selected_asset_path_ = result.project_source_path;
@@ -1724,7 +2270,7 @@ void EditorProjectPanel::finish_model_import(
         directory_cache_.request_full_rebuild();
         NEXUS_ERROR(
             "Model import failed: '{}': {}",
-            active_import_source_.string(),
+            nexus::core::path_to_utf8(active_import_source_),
             background_result.error.empty()
                 ? "Unknown import error"
                 : background_result.error);
@@ -1948,7 +2494,7 @@ bool EditorProjectPanel::process_asset_events() {
                     selected_asset_identities_by_path_[path] = std::move(id);
                 }
             }
-            if (asset_manager_ &&
+            if (asset_manager_ && !std::filesystem::is_directory(event.destination) &&
                 !asset_manager_->apply_project_asset_moved(
                     event.path, event.destination, &error)) {
                 NEXUS_WARN(
@@ -2296,7 +2842,16 @@ void EditorProjectPanel::draw_directory_tree(const std::filesystem::path& path) 
         const bool open = ImGui::TreeNodeEx(entry.path.string().c_str(), flags,
             "%s", nexus::core::path_to_utf8(entry.path.filename()).c_str());
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) state_.navigate(entry.path);
-        if (!model_import_job_.busy() && !model_delete_job_.busy()) accept_material_drop(entry.path);
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup)) {
+            context_item_path_ = entry.path;
+            state_.navigate(entry.path); context_popup_requested_ = true;
+        }
+        if (entry.path == state_.current_directory && ImGui::IsWindowFocused() &&
+            !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() && !file_operation_busy()) {
+            if (ImGui::IsKeyPressed(ImGuiKey_F2)) request_folder_rename(entry.path);
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) delete_candidate_path_ = entry.path;
+        }
+        if (!file_operation_busy() && !model_import_job_.busy() && !model_delete_job_.busy()) accept_material_drop(entry.path);
         if (open && !(flags & ImGuiTreeNodeFlags_NoTreePushOnOpen)) { draw_directory_tree(entry.path); ImGui::TreePop(); }
     }
 }
@@ -2314,9 +2869,17 @@ void EditorProjectPanel::draw_asset_grid() {
             }
             return std::string{};
         });
+    if(ImGui::IsWindowFocused() && ImGui::GetIO().KeyCtrl && !ImGui::GetIO().WantTextInput &&
+        !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId) &&
+        ImGui::IsKeyPressed(ImGuiKey_A,false)) {
+        state_.clear_selection();
+        for(const auto& entry:items) state_.select(entry.identity,true);
+        if(!items.empty()) {state_.primary_asset=items.front().identity;state_.selection_anchor=items.front().identity;}
+        synchronize_asset_selection(items);
+    }
     // Prepare layout independently of the current list presentation and preview queries.
     asset_grid_layout_ = EditorTheme::project_grid_layout(
-        ImGui::GetContentRegionAvail().x, items.size(), ImGui::GetTextLineHeight());
+        ImGui::GetContentRegionAvail().x, items.size(), ImGui::GetTextLineHeight(),float(state_.thumbnail_size));
     const auto build_start = std::chrono::steady_clock::now();
     grid_total_asset_count_ = items.size(); grid_visible_cell_count_ = 0;
     const auto origin = ImGui::GetCursorPos();
@@ -2342,7 +2905,7 @@ void EditorProjectPanel::draw_asset_grid() {
     ImGui::Dummy(ImVec2(static_cast<float>(asset_grid_layout_.cell_width),
         static_cast<float>(asset_grid_layout_.total_content_height)));
     grid_build_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-build_start).count();
-    if (items.empty()) ImGui::TextDisabled("Empty folder");
+    if (items.empty()) ImGui::TextDisabled("%s",nexus::editor::i18n::text(state_.search_text.empty()?"Empty folder":"No matching files"));
     if (!hovered_cell && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
         !ImGui::IsAnyItemActive()) clear_selection();
 }
@@ -2396,17 +2959,22 @@ void EditorProjectPanel::draw_entry(
     const bool selected = std::find(state_.selected_assets.begin(), state_.selected_assets.end(),
         entry.identity) != state_.selected_assets.end();
     AssetCellInput cell;
+    cell.list_view=state_.thumbnail_size<=24;
     cell.name = name;
     cell.display_name = entry.directory ? name : nexus::core::path_to_utf8(entry.path.stem());
     cell.relative_path = nexus::core::path_to_utf8(path.lexically_relative(project_context_.project_root));
     cell.selected = selected;
     cell.renaming = !rename_candidate_path_.empty() && rename_identity_ == entry.identity;
     using nexus::core::EditorAssetIcon;
-    cell.placeholder = nexus::core::editor_asset_icon(entry.directory ? EditorAssetIcon::Folder :
-        is_material ? EditorAssetIcon::Material : is_model ? EditorAssetIcon::Model :
-        is_scene ? EditorAssetIcon::Scene :
-        is_prefab ? EditorAssetIcon::Prefab :
-        is_script ? EditorAssetIcon::Script : EditorAssetIcon::File).placeholder;
+    cell.icon = entry.directory ? EditorAssetIcon::Folder :
+        nexus::core::editor_asset_icon_for_extension(nexus::core::path_to_utf8(path.extension()));
+    cell.placeholder = nexus::core::editor_asset_icon(cell.icon).placeholder;
+    if (cell.icon == EditorAssetIcon::Shader) {
+        const auto ext = nexus::core::path_to_utf8(path.extension());
+        if (ext == ".vert") cell.icon_image = "shader_vert";
+        else if (ext == ".hlsl") cell.icon_image = "shader_hlsl";
+        else if (ext == ".frag") cell.icon_image = "shader_frag";
+    }
     if (!entry.directory && nexus::assets::asset_type_from_extension(path.extension().string()) == nexus::assets::AssetType::Texture)
         cell.placeholder = nexus::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
     cell.state = entry.directory ? "Directory" :
@@ -2461,6 +3029,7 @@ void EditorProjectPanel::draw_entry(
     ImGui::PushID(entry.identity.value.c_str());
     const auto cell_origin = ImGui::GetCursorPos();
     draw_asset_cell(cell,layout);
+    if (!entry.directory) consume_external_file_drop({});
     const bool hovered = ImGui::IsItemHovered();
     const bool clicked = ProjectAssetInteractionController::accepts_release(hovered,
         ImGui::IsMouseReleased(ImGuiMouseButton_Left), ImGui::GetDragDropPayload() != nullptr,
@@ -2493,11 +3062,12 @@ void EditorProjectPanel::draw_entry(
         pending_input_actions_open_ = path;
 
     using Operation = ProjectAssetInteractionController::Operation;
-    const bool project_busy = project_closing_ || model_import_job_.busy() || model_delete_job_.busy();
+    const bool project_busy = project_closing_ || model_import_job_.busy() || model_delete_job_.busy() || file_operation_busy() || !batch_delete_queue_.empty();
     const auto permission = [&](Operation op, bool supported) {
         return asset_interactions_.can_operate(state_,entry.identity,op,supported,project_busy);
     };
     const auto begin_rename = [&] {
+        if (entry.directory) { request_folder_rename(path); return; }
         rename_identity_ = entry.identity; rename_candidate_path_ = path;
         rename_focus_requested_ = true; rename_begin_frame_ = ImGui::GetFrameCount();
         std::snprintf(rename_buffer_.data(), rename_buffer_.size(), "%s",
@@ -2505,41 +3075,40 @@ void EditorProjectPanel::draw_entry(
     };
     if (state_.primary_asset == entry.identity && rename_candidate_path_.empty() &&
         ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
-        ImGui::IsKeyPressed(ImGuiKey_F2) && permission(Operation::Rename,is_model || is_scene || is_script).allowed)
+        !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2) && permission(Operation::Rename,true).allowed)
         begin_rename();
     if (ImGui::BeginPopupContextItem("AssetContextMenu")) {
         // Also covers keyboard/context-popup activation without a mouse press.
         const auto old_primary = state_.primary_asset;
         asset_interactions_.context_target(state_,entries,entry.identity);
         if (old_primary != state_.primary_asset) synchronize_asset_selection(entries);
+        draw_common_file_actions(path, entry.directory, state_.selected_assets.size() == 1,false);
         const auto reimport = permission(Operation::Reimport,is_model);
-        const auto rename = permission(Operation::Rename,is_model || is_scene || is_script);
-        const auto remove = permission(Operation::Delete,is_model || is_script);
+        const auto rename = permission(Operation::Rename,true);
+        const bool can_delete=!project_busy && !state_.selected_assets.empty();
         if (is_model && ImGui::MenuItem(nexus::editor::i18n::text("Reimport"),nullptr,false,reimport.allowed)) {
             import_model_asset_from_path(path);
         }
-        if ((is_model || is_scene || is_script) && ImGui::MenuItem(nexus::editor::i18n::text("Rename"),nullptr,false,rename.allowed)) begin_rename();
-        if ((is_model || is_script) && ImGui::MenuItem(nexus::editor::i18n::text("Delete"),nullptr,false,remove.allowed)) {
-            delete_candidate_path_ = path;
+        if (!entry.directory && ImGui::MenuItem(nexus::editor::i18n::text("Rename"),"F2",false,rename.allowed)) begin_rename();
+        if (ImGui::MenuItem(nexus::editor::i18n::text("Delete"),"Delete",false,can_delete)) {
+            request_selection_delete();
         }
-        if (state_.selected_assets.size() > 1) ImGui::TextDisabled("Batch asset operations are not supported.");
+        if (state_.selected_assets.size() > 1) ImGui::TextDisabled("%s",nexus::editor::i18n::text("Rename and drag require a single item."));
         else if (project_busy) ImGui::TextDisabled("Project is busy or closing.");
-        else if (entry.directory) ImGui::TextDisabled("Folder operations are not supported.");
-        else if (!is_model && !is_script) ImGui::TextDisabled("Deletion is not supported for this type.");
+        else if (entry.directory) {
+            if (ImGui::MenuItem(nexus::editor::i18n::text("New Folder"))) request_create_folder(path);
+            if (ImGui::MenuItem(nexus::editor::i18n::text("Import Model..."))) import_model_asset(path);
+        }
         ImGui::EndPopup();
     }
 
     if (entry.directory) {
         if (!project_busy) accept_material_drop(path);
-        ImGui::PopID(); ImGui::PopID();
-        return;
-    }
-    reject_game_object_prefab_drop(
+    } else reject_game_object_prefab_drop(
         "请将 GameObject 拖到 Project 文件夹或资产网格空白区域");
     // One complete cell is the only drag source. Preserve legacy payload names
     // and path byte encoding: existing Scene/Inspector/drop targets consume them.
-    const bool drag_supported = is_material || is_model || is_scene ||
-        is_prefab || is_texture;
+    const bool drag_supported = true;
     if (!ImGui::IsPopupOpen("AssetContextMenu") && rename_candidate_path_.empty() &&
         drag_supported && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         const auto old_primary = state_.primary_asset;
@@ -2548,13 +3117,22 @@ void EditorProjectPanel::draw_entry(
     }
     const auto drag = permission(Operation::Drag,drag_supported);
     if (!ImGui::IsPopupOpen("AssetContextMenu") && rename_candidate_path_.empty() && drag.allowed && ImGui::BeginDragDropSource()) {
-        const std::string path_text = path.string();
-        ImGui::SetDragDropPayload(
-            is_material ? kMaterialDragPayload : is_model ? kModelDragPayload : kProjectAssetDragPayload,
-            path_text.c_str(),
-            path_text.size() + 1);
-        ImGui::Text("%s: %s", is_material ? "Material" : is_model ? "Model" :
-            is_prefab ? "Prefab" : is_texture ? "Texture" : "Scene",
+        if (is_model && asset_manager_) {
+            const auto uuid=asset_manager_->model_artifact_uuid_for_source(path);
+            auto model_drag=uuid ? nexus::editor::make_model_asset_drag(
+                project_context_.project_uuid,model_drag_generation_,*uuid) : std::nullopt;
+            if(model_drag) model_drag->scene_generation=model_drag_scene_generation_;
+            // Keep the drag-start identity. A later frame/project/Scene must
+            // not stamp an old drag with the new scope and make it valid again.
+            if(model_drag) ImGui::SetDragDropPayload(kModelDragPayload,&*model_drag,sizeof(*model_drag),ImGuiCond_Once);
+            else ImGui::TextDisabled("Model import is not ready; no Model Artifact UUID");
+        } else {
+            const std::string path_text = nexus::core::path_to_utf8(path);
+            ImGui::SetDragDropPayload(is_material ? kMaterialDragPayload : kProjectAssetDragPayload,
+                path_text.c_str(),path_text.size()+1);
+        }
+        ImGui::Text("%s: %s", entry.directory ? "Folder" : is_material ? "Material" : is_model ? "Model" :
+            is_prefab ? "Prefab" : is_texture ? "Texture" : is_script ? "C# Script" : "Asset",
             name.c_str());
         ImGui::EndDragDropSource();
     } else if (drag_supported && !drag.allowed && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
@@ -2564,13 +3142,16 @@ void EditorProjectPanel::draw_entry(
         rename_candidate_path_ = path; // UUID-stable refresh may change the resolved path.
         rename_last_draw_frame_ = ImGui::GetFrameCount();
         const auto after_cell = ImGui::GetCursorPos();
-        ImGui::SetCursorPos(ImVec2(cell_origin.x,cell_origin.y + float(layout.thumbnail_size)));
-        ImGui::SetNextItemWidth(float(layout.thumbnail_size));
+        ImGui::SetCursorPos(ImVec2(cell_origin.x+(cell.list_view?float(layout.thumbnail_size)+8:0),
+            cell_origin.y+(cell.list_view?0:float(layout.thumbnail_size))));
+        ImGui::SetNextItemWidth(cell.list_view?std::max(20.f,float(layout.cell_width-layout.thumbnail_size)-8):float(layout.thumbnail_size));
         if (rename_focus_requested_ && !ImGui::IsPopupOpen("AssetContextMenu")) {
             ImGui::SetKeyboardFocusHere(); rename_focus_requested_ = false;
         }
         const bool enter = ImGui::InputText("##InlineAssetRename",rename_buffer_.data(),rename_buffer_.size(),
             ImGuiInputTextFlags_EnterReturnsTrue);
+        if (is_script && ImGui::IsItemActive())
+            ImGui::SetTooltip("%s", nexus::editor::i18n::text("Renaming the file keeps its C# class name and stable identity. Rename the class with your IDE."));
         const bool escape = (ImGui::IsItemActive() || ImGui::IsItemDeactivated()) && ImGui::IsKeyPressed(ImGuiKey_Escape);
         const bool finish = enter || (ImGui::IsItemDeactivated() && !rename_focus_requested_ &&
             ImGui::GetFrameCount() > rename_begin_frame_ + 1);

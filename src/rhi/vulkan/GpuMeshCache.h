@@ -67,6 +67,7 @@ public:
         uint64_t maximum_resources = 16,
         uint64_t maximum_bytes = 64ull * 1024ull * 1024ull);
     std::vector<std::shared_ptr<GpuMesh>> snapshot() const;
+    uint64_t topology_generation() const;
     void clear();
     GpuMeshCacheStatistics statistics() const;
 
@@ -83,6 +84,7 @@ private:
         uint64_t retire_after_epoch);
 
     mutable std::mutex mutex_;
+    uint64_t topology_generation_ = 1;
     std::map<GpuMeshCacheKey, Entry> active_;
     std::vector<Entry> retired_;
     GpuMeshCacheStatistics counters_;

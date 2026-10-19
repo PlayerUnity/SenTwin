@@ -97,6 +97,21 @@ int main() {
         pool.validate_range(chunk_b.vertex_range),
         "Multiple Chunks did not share one Page with distinct Ranges");
     GpuBufferRange out_of_bounds = chunk_a.vertex_range;
+    for (int iteration = 0; iteration < 100; ++iteration)
+        passed &= require(pool.validate_allocation(vertex_a->handle, vertex_a->range),
+            "Repeated fresh validation rejected an unchanged allocation");
+    auto changed_range = vertex_a->range;
+    ++changed_range.generation;
+    passed &= require(!pool.validate_allocation(vertex_a->handle, changed_range),
+        "Combined validation accepted stale Range generation");
+    changed_range = vertex_a->range;
+    changed_range.buffer = index->range.buffer;
+    passed &= require(!pool.validate_allocation(vertex_a->handle, changed_range),
+        "Combined validation accepted mismatched buffer");
+    changed_range = vertex_a->range;
+    changed_range.page_id = index->range.page_id;
+    passed &= require(!pool.validate_allocation(vertex_a->handle, changed_range),
+        "Combined validation accepted mismatched page identity");
     out_of_bounds.offset = 1000;
     out_of_bounds.size = 100;
     passed &= require(
@@ -108,6 +123,7 @@ int main() {
         "Could not release first Vertex Page allocation");
     passed &= require(
         !pool.validate_range(chunk_a.vertex_range) &&
+        !pool.validate_allocation(vertex_a->handle, vertex_a->range) &&
         !pool.resolve(vertex_a->handle),
         "Released Chunk Range remained accessible");
     const auto fragmented =
@@ -125,11 +141,16 @@ int main() {
         pool.add_pending_upload(vertex_page) &&
         pool.trim_empty_pages() == 0,
         "Page with Pending Upload was released");
+    passed &= require(!pool.validate_allocation(vertex_b->handle, vertex_b->range),
+        "Pending page ownership revived a released allocation");
     passed &= require(
         pool.complete_pending_upload(vertex_page) &&
         pool.retain_gpu_use(vertex_page) &&
         pool.trim_empty_pages() == 0,
         "Page with active GPU use was released");
+    passed &= require(!pool.validate_allocation(vertex_b->handle, vertex_b->range) &&
+        pool.validate_allocation(index->handle, index->range),
+        "InFlight page ownership changed allocation identity validation");
     passed &= require(
         pool.release_gpu_use(vertex_page) &&
         pool.trim_empty_pages() == 1 &&
@@ -149,14 +170,23 @@ int main() {
     passed &= require(
         !pool.shutdown(),
         "Pool shutdown released Pages with active allocations");
+    const auto previous_index = *index;
     passed &= require(
         pool.release(index->handle) &&
         pool.release(index_second->handle),
         "Could not release Index allocations before shutdown");
+    const auto replacement = pool.allocate(VulkanBufferPageType::Index, 400, 128);
+    passed &= require(replacement && pool.validate_allocation(replacement->handle, replacement->range) &&
+        !pool.validate_allocation(previous_index.handle, previous_index.range),
+        "Offset reuse revived a retired allocation generation");
+    passed &= require(replacement && pool.release(replacement->handle),
+        "Could not retire replacement allocation");
     passed &= require(
         pool.shutdown() && !pool.initialized() &&
         create_count == destroy_count,
         "Vulkan Buffer Page initialization/shutdown leaked resources");
+    passed &= require(!pool.validate_allocation(previous_index.handle, previous_index.range),
+        "Shutdown retained allocation validation state");
 
     VulkanBufferPagePool default_pool;
     const auto defaults = VulkanBufferPagePool::default_config();

@@ -1,4 +1,5 @@
 #include "ModelInstance.h"
+#include "../core/FrameDiagnostics.h"
 #include "../core/Log.h"
 
 #include <algorithm>
@@ -102,7 +103,8 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
                 material->roughness,
                 material->alpha_mode,
                 material->alpha_cutoff,
-                material->double_sided
+                material->double_sided,
+                material->use_vertex_colors
             };
             if (const auto* binding = material->texture(
                     nexus::assets::MaterialTextureSemantic::BaseColor)) {
@@ -258,6 +260,7 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
 
 std::unique_ptr<ModelInstance> ModelInstance::clone(std::string name) const {
     auto instance = std::unique_ptr<ModelInstance>(new ModelInstance(*this));
+    instance->mark_resource_bindings_changed();
     instance->name_ = std::move(name);
     instance->game_object_id_ = {};
     instance->requested_parent_id_ = {};
@@ -267,6 +270,7 @@ std::unique_ptr<ModelInstance> ModelInstance::clone(std::string name) const {
 }
 
 bool ModelInstance::update_world_transforms() {
+    nexus::core::diagnostics::Scope profile(nexus::core::diagnostics::Stage::TransformBounds);
     last_updated_nodes_.clear();
     if (root_node_ >= nodes_.size()) return false;
     const glm::mat4 instance_matrix = transform_.matrix();
@@ -280,6 +284,7 @@ bool ModelInstance::update_world_transforms() {
             bool parent_changed) -> bool {
             if (node_index >= nodes_.size()) return false;
             ModelInstanceNode& node = nodes_[node_index];
+            nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelTransformVisit);
             const bool local_changed = !matrix_equal(
                 node.local_transform, node.cached_local_transform);
             if (local_changed) {
@@ -294,6 +299,7 @@ bool ModelInstance::update_world_transforms() {
                 local_changed ||
                 !matrix_equal(node.world_transform, world);
             if (world_changed) {
+                nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelWorldRecompute);
                 node.world_transform = world;
                 ++node.world_transform_generation;
                 node.bounds_dirty = true;
@@ -311,9 +317,11 @@ bool ModelInstance::update_world_transforms() {
             const Aabb previous_world = node.world_bounds;
             const Aabb previous_hierarchy =
                 node.hierarchy_world_bounds;
-            if (node.bounds_dirty || world_changed)
+            if (node.bounds_dirty || world_changed) {
+                nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelBoundsRecompute);
                 node.world_bounds = node.local_bounds.transformed(
                     node.world_transform);
+            }
             if (node.bounds_dirty || world_changed ||
                 child_bounds_changed) {
                 node.hierarchy_world_bounds = node.world_bounds;
@@ -345,6 +353,7 @@ bool ModelInstance::update_world_transforms() {
              node_index < nodes_.size();
              ++node_index) {
             ModelInstanceNode& node = nodes_[node_index];
+            nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelTransformVisit);
             const bool dirty = node.transform_dirty ||
                 node.world_transform_dirty || node.bounds_dirty ||
                 !matrix_equal(
@@ -413,4 +422,100 @@ const ModelInstanceMaterial& ModelInstance::material(
     static const ModelInstanceMaterial default_material{};
     const auto found = materials_.find(material_ref.uuid);
     return found == materials_.end() ? default_material : found->second;
+}
+
+uint64_t ModelInstance::visibility_material_signature() const {
+    namespace fd = nexus::core::diagnostics;
+    if (visibility_material_version_ == resource_binding_version_) {
+        fd::count(fd::Counter::VisibilityMaterialReuse);
+        return visibility_material_signature_;
+    }
+    fd::count(fd::Counter::VisibilityMaterialRebuild);
+    uint64_t signature = 1469598103934665603ull;
+    const auto hash_combine = [](uint64_t& value, uint64_t part) {
+        value ^= part + 0x9e3779b97f4a7c15ull + (value << 6) + (value >> 2);
+    };
+    std::vector<std::string> names;
+    names.reserve(materials_.size());
+    for (const auto& [name, material] : materials_) names.push_back(name);
+    std::sort(names.begin(), names.end());
+    for (const auto& name : names) {
+        fd::count(fd::Counter::VisibilityMaterialVisit);
+        hash_combine(signature, std::hash<std::string>{}(name));
+        const auto& material = materials_.at(name);
+        for (glm::length_t component = 0;
+             component < material.base_color.length();
+             ++component) {
+            hash_combine(
+                signature,
+                std::hash<float>{}(
+                    material.base_color[component]));
+        }
+        hash_combine(
+            signature,
+            std::hash<float>{}(material.metallic));
+        hash_combine(
+            signature,
+            std::hash<float>{}(material.roughness));
+        hash_combine(
+            signature,
+            std::hash<float>{}(
+                material.alpha_cutoff));
+        hash_combine(
+            signature,
+            static_cast<uint64_t>(
+                material.alpha_mode));
+        hash_combine(
+            signature,
+            material.double_sided ? 1 : 0);
+        hash_combine(signature, material.use_vertex_colors ? 1 : 0);
+        hash_combine(
+            signature,
+            material.packed_metallic_roughness
+                ? 1 : 0);
+        const std::array<AssetHandle, 6> textures{
+            material.base_color_texture_ref,
+            material.normal_texture_ref,
+            material.metallic_texture_ref,
+            material.roughness_texture_ref,
+            material.occlusion_texture_ref,
+            material.emissive_texture_ref,
+        };
+        for (const AssetHandle& texture : textures)
+            hash_combine(
+                signature,
+                std::hash<std::string>{}(
+                    texture.uuid));
+        const std::array<ModelInstanceTextureUv, 6>
+            texture_uvs{
+                material.base_color_uv,
+                material.normal_uv,
+                material.metallic_uv,
+                material.roughness_uv,
+                material.occlusion_uv,
+                material.emissive_uv,
+            };
+        for (const ModelInstanceTextureUv& uv :
+             texture_uvs) {
+            hash_combine(
+                signature,
+                uv.texcoord_set);
+            for (glm::length_t column = 0;
+                 column < uv.transform.length();
+                 ++column) {
+                for (glm::length_t row = 0;
+                     row <
+                         uv.transform[column].length();
+                     ++row) {
+                    hash_combine(
+                        signature,
+                        std::hash<float>{}(
+                            uv.transform[column][row]));
+                }
+            }
+        }
+    }
+    visibility_material_signature_ = signature;
+    visibility_material_version_ = resource_binding_version_;
+    return signature;
 }

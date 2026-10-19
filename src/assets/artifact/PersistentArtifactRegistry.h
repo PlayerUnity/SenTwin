@@ -68,7 +68,9 @@ public:
     bool repair_from_disk(
         const std::filesystem::path& asset_root,
         const std::filesystem::path& artifact_root,
-        std::string* error = nullptr);
+        std::string* error = nullptr,
+        std::optional<std::filesystem::file_time_type> dependency_cache_cutoff = std::nullopt);
+    size_t last_dependency_rebuild_count() const { return last_dependency_rebuild_count_; }
     size_t clean_unused(
         const std::filesystem::path& artifact_root,
         std::vector<std::filesystem::path>* removed_paths = nullptr);
@@ -84,6 +86,7 @@ public:
 
 private:
     void rebuild_reverse_dependencies();
+    size_t last_dependency_rebuild_count_ = 0;
     std::map<std::string, PersistentArtifactEntry> entries_;
     std::map<std::string, std::set<std::string>> dependents_by_uuid_;
     std::map<std::string, ArtifactLifecycleState> source_states_;

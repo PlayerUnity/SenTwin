@@ -33,6 +33,7 @@ struct ProjectImportDefaults {
     bool generate_missing_tangents = true;
     bool import_materials = true;
     bool import_textures = true;
+    bool use_vertex_colors = false;
     bool generate_mesh_chunks = true;
     uint32_t max_triangles_per_chunk = 16384;
     bool generate_lods = true;

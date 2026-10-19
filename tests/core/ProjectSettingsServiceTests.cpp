@@ -42,6 +42,7 @@ int main() {
     settings.rendering.msaa_samples = 4;
     settings.color_space = ProjectColorSpace::Gamma;
     settings.import_defaults.lod_count = 3;
+    settings.import_defaults.use_vertex_colors = true;
     settings.project_unit = ProjectUnit::Millimeters;
     std::string error;
     passed &= require(
@@ -55,6 +56,7 @@ int main() {
         loaded.settings.rendering.msaa_samples == 4 &&
         loaded.settings.color_space == ProjectColorSpace::Gamma &&
         loaded.settings.import_defaults.lod_count == 3 &&
+        loaded.settings.import_defaults.use_vertex_colors &&
         loaded.settings.project_unit == ProjectUnit::Millimeters,
         "saved project settings must round-trip");
     passed &= require(
@@ -62,6 +64,20 @@ int main() {
             ProjectSettingsService::settings_path(context).string() +
             ".tmp"),
         "atomic settings save must not leave a temporary file");
+    {
+        std::ifstream input(ProjectSettingsService::settings_path(context));
+        std::string text((std::istreambuf_iterator<char>(input)), {});
+        input.close();
+        const auto field = text.find("use_vertex_colors");
+        passed &= require(field != std::string::npos, "Missing persisted vertex color option");
+        if (field != std::string::npos) {
+            text.replace(field, 17, "legacy_unused_key");
+            { std::ofstream output(ProjectSettingsService::settings_path(context)); output << text; }
+            loaded = ProjectSettingsService::load(context);
+            passed &= require(loaded.loaded() && !loaded.settings.import_defaults.use_vertex_colors,
+                "Old project settings must default to un-tinted model materials");
+        }
+    }
 
     {
         std::ofstream damaged(

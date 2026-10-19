@@ -1,4 +1,5 @@
 #include "VulkanBufferPagePool.h"
+#include "../../core/FrameDiagnostics.h"
 
 #include <algorithm>
 #include <limits>
@@ -278,14 +279,38 @@ bool VulkanBufferPagePool::release(
 
 std::optional<GpuBufferRange> VulkanBufferPagePool::resolve(
     const GpuAllocationHandle& handle) const {
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope lock_profile(fd::Stage::ResidencyPoolLock, fd::residency_details);
     std::scoped_lock lock(mutex_);
+    lock_profile.finish();
     return initialized_ ? allocator_.resolve(handle) : std::nullopt;
 }
 
 bool VulkanBufferPagePool::validate_range(
     const GpuBufferRange& range) const {
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope lock_profile(fd::Stage::ResidencyPoolLock, fd::residency_details);
     std::scoped_lock lock(mutex_);
+    lock_profile.finish();
     return initialized_ && allocator_.validate_range(range);
+}
+
+bool VulkanBufferPagePool::validate_allocation(
+    const GpuAllocationHandle& handle, const GpuBufferRange& range) const {
+    namespace fd = nexus::core::diagnostics;
+    fd::Scope lock_profile(fd::Stage::ResidencyPoolLock, fd::residency_details);
+    std::scoped_lock lock(mutex_);
+    lock_profile.finish();
+    if (!initialized_ || !range.valid()) return false;
+    const auto resolved = allocator_.resolve(handle);
+    // resolve checks current allocation state, bounds and generation; no cached
+    // validity survives release, page removal or offset reuse.
+    const bool valid = resolved && resolved->page_id == range.page_id &&
+        resolved->buffer == range.buffer && resolved->offset == range.offset &&
+        resolved->size == range.size && resolved->generation == range.generation;
+    if (resolved && !valid && fd::residency_details)
+        fd::count(fd::Counter::ResidencyRangeMismatch);
+    return valid;
 }
 
 bool VulkanBufferPagePool::add_pending_upload(GpuPageId id) {

@@ -317,6 +317,9 @@ bool PersistentArtifactRegistry::mark_source_missing(
 bool PersistentArtifactRegistry::apply_delete_result(
     const ModelAssetDeletionResult& result) {
     if (result.source_uuid.empty()) return false;
+    std::vector<PersistentArtifactEntry> preserved;
+    for (const auto& uuid : result.preserved_shared_artifact_uuids)
+        if (const auto* entry = find(uuid)) preserved.push_back(*entry);
     mark_source_deleting(result.source_uuid);
     std::set<std::string> removed(
         result.deleted_artifact_uuids.begin(),
@@ -324,7 +327,11 @@ bool PersistentArtifactRegistry::apply_delete_result(
     if (!result.model_artifact_uuid.empty())
         removed.insert(result.model_artifact_uuid);
     remove_artifacts(removed);
-    return mark_source_deleted(result.source_uuid);
+    const bool deleted = mark_source_deleted(result.source_uuid);
+    // Preserve per-artifact usability without clearing the source tombstone.
+    for (auto& entry : preserved) entries_[entry.uuid] = std::move(entry);
+    rebuild_reverse_dependencies();
+    return deleted;
 }
 
 std::optional<ArtifactLifecycleState>
@@ -387,7 +394,9 @@ bool PersistentArtifactRegistry::reconcile(
 bool PersistentArtifactRegistry::repair_from_disk(
     const std::filesystem::path& asset_root,
     const std::filesystem::path& artifact_root,
-    std::string* error) {
+    std::string* error,
+    std::optional<std::filesystem::file_time_type> dependency_cache_cutoff) {
+    last_dependency_rebuild_count_ = 0;
     std::unordered_map<std::string, std::pair<std::string,
         std::filesystem::path>> ownership;
     std::error_code filesystem_error;
@@ -423,8 +432,20 @@ bool PersistentArtifactRegistry::repair_from_disk(
                 continue;
             discovered.insert(identity.uuid);
             PersistentArtifactEntry entry;
-            if (const PersistentArtifactEntry* previous = find(identity.uuid))
+            bool reuse_dependencies = false;
+            if (const PersistentArtifactEntry* previous = find(identity.uuid)) {
                 entry = *previous;
+                std::error_code time_error;
+                const auto modified = std::filesystem::last_write_time(item.path(), time_error);
+                reuse_dependencies = dependency_cache_cutoff && !time_error &&
+                    modified <= *dependency_cache_cutoff &&
+                    previous->type == identity.header.asset_type &&
+                    previous->format_version == identity.header.format_version &&
+                    previous->relative_path == std::filesystem::relative(item.path(), artifact_root) &&
+                    (previous->state == ArtifactLifecycleState::Valid ||
+                     previous->state == ArtifactLifecycleState::SourceMissing ||
+                     previous->state == ArtifactLifecycleState::Orphaned);
+            }
             entry.uuid = identity.uuid;
             entry.type = identity.header.asset_type;
             entry.relative_path =
@@ -440,6 +461,13 @@ bool PersistentArtifactRegistry::repair_from_disk(
                 entry.source_uuid = "orphan";
                 entry.state = ArtifactLifecycleState::Orphaned;
             }
+            if (reuse_dependencies) {
+                // Registry dependencies are an index cache, not payload validation.
+                // Actual background readers still validate payload/range checksums.
+                entries_[entry.uuid] = std::move(entry);
+                continue;
+            }
+            ++last_dependency_rebuild_count_;
             entry.dependencies.clear();
             std::string read_error;
             if (entry.type == AssetType::Model) {

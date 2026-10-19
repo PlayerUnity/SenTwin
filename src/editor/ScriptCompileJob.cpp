@@ -1,6 +1,7 @@
 #include "ScriptCompileJob.h"
 
 #include "../core/Utf8Path.h"
+#include "ScriptSourceState.h"
 
 #include <chrono>
 #include <fstream>
@@ -258,6 +259,7 @@ ScriptCompileResult ScriptCompileJob::run_process(
         {"sources", std::move(sources)},
         {"scriptCoreAssemblyPath", nexus::core::path_to_utf8(request.script_core_assembly)},
         {"outputDirectory", nexus::core::path_to_utf8(request.output_directory)},
+        {"previousManifestPath", nexus::core::path_to_utf8(request.previous_manifest)},
         {"requestGeneration", request.compile_generation},
         {"buildConfiguration", request.build_configuration}};
     {
@@ -351,6 +353,24 @@ ScriptCompileResult ScriptCompileJob::run_process(
                 item.value("errorCode", std::string{}),
                 item.value("message", std::string{}),
                 item.value("severity", std::string{})});
+        }
+        if (result.success) {
+            const auto expected = request.output_directory.lexically_normal();
+            if (result.assembly_path.lexically_normal() != expected / "ProjectScripts.dll" ||
+                result.pdb_path.lexically_normal() != expected / "ProjectScripts.pdb" ||
+                result.manifest_path.lexically_normal() != expected / "ScriptManifest.json")
+                throw std::runtime_error("Compiler returned paths outside its output generation.");
+            const auto sources = collect_script_sources(request.project_root / "Assets");
+            std::ifstream manifest_stream(result.manifest_path);
+            const auto manifest = nlohmann::json::parse(manifest_stream);
+            if (manifest.at("projectUuid").get<std::string>() != request.project_uuid ||
+                manifest.at("generation").get<std::uint64_t>() != request.compile_generation)
+                throw std::runtime_error("Compiler returned an expired Project/Generation.");
+            if (!script_manifest_current(request.project_root, result.manifest_path,
+                    request.script_core_assembly, sources, result.error)) {
+                result.success = false;
+                result.sources_changed = result.error.find("source") != std::string::npos;
+            }
         }
     } catch (const std::exception& exception) {
         result.success = false;

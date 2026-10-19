@@ -74,6 +74,14 @@ int main() {
     require(argc_result.success() && argc_result.project_specified,
             "argc/argv parser did not skip the executable name");
 
+    const auto channel_path = (std::filesystem::temp_directory_path() / L"启动 通道.json").u8string();
+    const std::vector<std::string> startup_args{"--startup-status",
+        std::string(channel_path.begin(), channel_path.end()), "--startup-token", std::string(32, 'a')};
+    require(EditorCommandLine::parse_arguments(startup_args).success(), "Unicode startup path rejected");
+    require(!EditorCommandLine::parse_arguments(std::vector<std::string>{"--startup-status", "relative.json"}).success(), "Incomplete channel accepted");
+    auto duplicate_startup = startup_args;
+    duplicate_startup.insert(duplicate_startup.end(), {"--startup-token", std::string(32, 'b')});
+    require(!EditorCommandLine::parse_arguments(duplicate_startup).success(), "Duplicate token accepted");
     std::cout << "EditorCommandLine tests passed\n";
     return 0;
 }

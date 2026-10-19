@@ -18,6 +18,9 @@ enum class ExistingModelPolicy : uint8_t {
 struct ModelImportRequest {
     std::filesystem::path source_path;
     std::filesystem::path asset_root;
+    // External sources are copied here; empty keeps the legacy Assets/models default.
+    // Sources already in Assets are reimported in place, regardless of this field.
+    std::filesystem::path destination_directory;
     std::filesystem::path artifact_root;
     std::filesystem::path artifact_registry_path;
     MeshImportSettings settings;
@@ -32,6 +35,9 @@ struct ModelImportServiceResult {
 
     bool success() const { return import_result.success; }
 };
+
+bool model_source_is_in_assets(const std::filesystem::path& assets_root,
+    const std::filesystem::path& source_path);
 
 class ModelImportService {
 public:

@@ -1,5 +1,6 @@
 #include "../../src/editor/EditorConsole.h"
 #include "../../src/editor/EditorTheme.h"
+#include "../../src/editor/ScriptCompilationFeedback.h"
 
 #include <iostream>
 #include <thread>
@@ -20,6 +21,19 @@ EditorLogMessage message(EditorLogLevel level, std::string text) {
 
 int main() {
     bool passed = true;
+    using namespace nexus::editor;
+    auto feedback = script_compilation_feedback(ScriptCompileJobState::Compiling, false, false, true, false, false, 0, 0);
+    passed &= require(feedback.busy && !feedback.retry_play && std::string(feedback.label) == "C# compiling", "Compile status precedence failed");
+    feedback = script_compilation_feedback(ScriptCompileJobState::Publishing, true, false, false, false, false, 0, 0);
+    passed &= require(std::string(feedback.label) == "C# ready after Stop", "Deferred publication status missing");
+    feedback = script_compilation_feedback(ScriptCompileJobState::Failed, false, false, true, false, true, 0, 2);
+    passed &= require(feedback.failed && feedback.errors == 1 && feedback.warnings == 2 && !feedback.retry_play, "Failure status must override Play check");
+    feedback = script_compilation_feedback(ScriptCompileJobState::Completed, false, false, true, true, false, 0, 0);
+    passed &= require(feedback.retry_play && !feedback.busy, "Successful Play check must request manual retry");
+    feedback = script_compilation_feedback(ScriptCompileJobState::Idle, false, true, true, false, false, 0, 0);
+    passed &= require(feedback.busy && !feedback.retry_play && std::string(feedback.label) == "C# checking for Play", "Pending check must explain blocked Play");
+    feedback = script_compilation_feedback(ScriptCompileJobState::Completed, false, false, false, true, false, 0, 0);
+    passed &= require(!feedback.busy && !feedback.failed && !feedback.retry_play, "Completed status must not queue Play");
     EditorConsoleModel model(3);
     model.append(message(EditorLogLevel::Warning, "Missing Asset uuid='a'"), true);
     model.append(message(EditorLogLevel::Warning, "Missing Asset uuid='a'"), true);

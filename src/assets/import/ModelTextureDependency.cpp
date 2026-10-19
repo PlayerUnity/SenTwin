@@ -73,9 +73,9 @@ std::filesystem::path project_model_texture_dependency_path(
 
 std::filesystem::path project_model_texture_dependency_root(
     const std::filesystem::path& project_model_path) {
-    return (project_model_path.parent_path() /
-        (project_model_path.stem().string() + ".fbm")).
-            lexically_normal();
+    auto directory_name = project_model_path.stem();
+    directory_name += ".fbm";
+    return (project_model_path.parent_path() / directory_name).lexically_normal();
 }
 
 std::vector<std::filesystem::path> model_texture_dependency_candidates(

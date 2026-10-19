@@ -32,6 +32,67 @@ int main() {
     using namespace nexus::scene;
     bool passed = true;
 
+    // Model drop ordering must survive the real Scene snapshot path, not just
+    // a command resolver that stores snapshots without applying hierarchy.
+    Scene placement_scene;
+    auto p=placement_scene.make_game_object_snapshot(GameObjectSnapshotKind::Empty);
+    passed &= require(placement_scene.restore_game_object_snapshot(p),"Cannot create drop parent");
+    auto first=placement_scene.make_game_object_snapshot(GameObjectSnapshotKind::Empty,p.id);
+    auto second=placement_scene.make_game_object_snapshot(GameObjectSnapshotKind::Empty,p.id);
+    passed &= require(placement_scene.restore_game_object_snapshot(first) && placement_scene.restore_game_object_snapshot(second),"Cannot create drop siblings");
+    auto dropped=placement_scene.make_game_object_snapshot(GameObjectSnapshotKind::Model,p.id);
+    dropped.name="地形 1009";
+    dropped.model=ModelComponentSnapshot{AssetHandle{}};
+    dropped.sibling_index=1;
+    passed &= require(placement_scene.restore_game_object_snapshot(dropped),"Cannot create dropped model");
+    passed &= require(placement_scene.game_object(p.id)->children()==std::vector<GameObjectId>{first.id,dropped.id,second.id},"Drop insertion used global container index instead of sibling index");
+    auto saved_drop=placement_scene.capture_game_object_subtree(dropped.id);
+    passed &= require(saved_drop && saved_drop->sibling_index==1 && placement_scene.remove_game_object_for_command(dropped.id) &&
+        placement_scene.restore_game_object_snapshot(*saved_drop),"Drop snapshot removal/restore failed");
+    passed &= require(placement_scene.game_object(p.id)->children()==std::vector<GameObjectId>{first.id,dropped.id,second.id},"Drop sibling order changed after snapshot restore");
+    auto root_drop=placement_scene.make_game_object_snapshot(GameObjectSnapshotKind::Empty);
+    root_drop.sibling_index=0;
+    passed &= require(placement_scene.restore_game_object_snapshot(root_drop) &&
+        placement_scene.query_hierarchy_location(root_drop.id)->sibling_index==0,"Root insertion ordering failed");
+    // Reparented hierarchy order must survive the actual disk format as well.
+    passed &= require(placement_scene.reparent_game_object({first.id,{},0,true}).has_value() &&
+        placement_scene.reparent_game_object({second.id,p.id,0,true}).has_value(),"Cannot prepare reordered Scene persistence fixture");
+    const auto hierarchy_file=std::filesystem::temp_directory_path()/
+        ("hierarchy-drag-"+p.id.value())/"Order.scene";
+    passed &= require(placement_scene.save_to_file(hierarchy_file),"Cannot save reordered hierarchy");
+    Scene reopened_hierarchy;
+    passed &= require(reopened_hierarchy.load_from_file(hierarchy_file) && reopened_hierarchy.game_object(p.id) &&
+        reopened_hierarchy.game_object(p.id)->children()==placement_scene.game_object(p.id)->children() &&
+        reopened_hierarchy.query_hierarchy_location(first.id)==placement_scene.query_hierarchy_location(first.id) &&
+        reopened_hierarchy.query_hierarchy_location(root_drop.id)==placement_scene.query_hierarchy_location(root_drop.id),
+        "Scene save/reopen changed reparented hierarchy sibling order");
+    std::filesystem::remove(hierarchy_file);
+    std::filesystem::remove(hierarchy_file.parent_path());
+
+    Scene idle_scene;
+    idle_scene.create_empty_scene();
+    (void)idle_scene.extract_render_data();
+    const std::uint64_t idle_generation =
+        idle_scene.content_generation();
+    for (int frame = 0; frame < 8; ++frame) {
+        idle_scene.update(1.0f / 60.0f);
+        (void)idle_scene.extract_render_data();
+    }
+    passed &= require(
+        idle_scene.content_generation() == idle_generation,
+        "An unchanged Scene advanced its render generation every frame");
+    auto* idle_camera = idle_scene.game_object_for_camera();
+    passed &= require(idle_camera != nullptr,
+        "Empty Scene has no camera for render generation regression");
+    if (idle_camera != nullptr) {
+        idle_camera->component<TransformComponent>()->local_position().x +=
+            1.0f;
+        idle_scene.update(1.0f / 60.0f);
+        passed &= require(
+            idle_scene.content_generation() > idle_generation,
+            "A real camera move did not advance the Scene generation");
+    }
+
     Scene scene;
     GameObject& authored = scene.create_game_object("Authored");
     authored.add_component<TransformComponent>(

@@ -6,11 +6,16 @@
 #include "../../src/assets/import/ModelSourceMeta.h"
 #include "../../src/assets/model/MeshOptimizer.h"
 #include "../../src/assets/import/ModelImportTransaction.h"
+#include "../../src/assets/import/AssimpMeshImporter.h"
+#include "../../src/assets/import/ModelImportService.h"
 #include "../../src/assets/import/ModelAssetDeletionService.h"
 #include "../../src/editor/ModelImportJob.h"
+#include "../../src/editor/ProjectFileOperations.h"
 #include "../../src/editor/preview/ModelPreviewSource.h"
+#include "../../src/core/Utf8Path.h"
 
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -23,14 +28,130 @@ bool require(bool value, const std::string& message) {
     return value;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--inspect-material") == 0) {
+        MaterialAsset material;
+        std::string error;
+        if (!ModelArtifactReader::read(std::filesystem::u8path(argv[2]), material, &error)) {
+            std::cerr << error << '\n';
+            return 1;
+        }
+        std::cout << "Material UUID=" << material.handle.uuid
+                  << " useVertexColors=" << material.use_vertex_colors
+                  << " textures=" << material.textures.size() << '\n';
+        return 0;
+    }
+    if (argc == 5 && std::strcmp(argv[1], "--registry-startup") == 0) {
+        PersistentArtifactRegistry indexed;
+        std::string error;
+        const auto registry_path = std::filesystem::u8path(argv[4]);
+        if (!indexed.load(registry_path, &error)) { std::cerr << error; return 1; }
+        const auto cutoff = std::filesystem::last_write_time(registry_path);
+        const auto start = std::chrono::steady_clock::now();
+        if (!indexed.repair_from_disk(std::filesystem::u8path(argv[2]),
+                std::filesystem::u8path(argv[3]), &error, cutoff)) {
+            std::cerr << error; return 1;
+        }
+        std::cout << "Read-only Registry startup: Entries=" << indexed.entries().size()
+            << " DependencyRebuild=" << indexed.last_dependency_rebuild_count()
+            << " Ms=" << std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count() << '\n';
+        return 0; // No Registry save or Project mutation in this diagnostic mode.
+    }
+    if (argc == 3 && std::strcmp(argv[1], "--import-service") == 0) {
+        const auto root = std::filesystem::temp_directory_path() /
+            ("nexus-import-service-verification-" + std::to_string(
+                 std::chrono::steady_clock::now().time_since_epoch().count()));
+        ModelImportRequest request;
+        request.source_path = std::filesystem::u8path(argv[2]);
+        request.asset_root = root / "Assets";
+        request.artifact_root = root / "Library/Artifacts";
+        request.artifact_registry_path = root / "Library/ArtifactRegistry.nregistry";
+        ModelImportService service;
+        auto result = service.import_model(request);
+        ModelImportCommitResult commit_result;
+        std::string error;
+        ModelImportTransaction transaction;
+        const bool committed = result.success() && transaction.commit(
+            result.project_source_path, request.settings,
+            result.import_result, commit_result, &error,
+            request.artifact_root, request.artifact_registry_path);
+        ModelSourceMeta meta;
+        const bool valid = committed &&
+            load_model_source_meta(
+                model_meta_path(result.project_source_path), meta, &error) &&
+            !meta.model_artifact_uuid.empty() &&
+            std::filesystem::exists(request.artifact_registry_path);
+        if (!valid) {
+            std::cerr << "Import/commit error: " << error << '\n';
+            for (const auto& message : result.import_result.messages) {
+                if (message.severity == ImportSeverity::Error)
+                    std::cerr << message.code << ": " << message.message << '\n';
+            }
+        }
+        std::cout << "Model Import Service: success=" << valid
+                  << " artifacts=" << commit_result.artifact_count
+                  << " source=" << result.project_source_path.string()
+                  << '\n';
+        std::error_code cleanup_error;
+        std::filesystem::remove_all(root, cleanup_error);
+        return valid ? 0 : 1;
+    }
+    if (argc == 3 && std::strcmp(argv[1], "--source") == 0) {
+        AssimpMeshImporter importer;
+        const auto imported = importer.import(
+            std::filesystem::u8path(argv[2]), MeshImportSettings{});
+        if (!imported.success || !imported.model) {
+            for (const auto& message : imported.messages) {
+                if (message.severity == ImportSeverity::Error)
+                    std::cerr << message.code << ": " << message.message << '\n';
+            }
+            return 1;
+        }
+        ModelContainerPackage package;
+        std::string error;
+        if (!pack_model_container(
+                *imported.model, imported.meshes, package, &error)) {
+            std::cerr << "Cannot pack Model Container: " << error << '\n';
+            return 1;
+        }
+        const auto path = std::filesystem::temp_directory_path() /
+            ("nexus-container-verification-" + std::to_string(
+                 std::chrono::steady_clock::now().time_since_epoch().count()) +
+             ".model");
+        const bool written = ModelContainerIndexWriter::write(
+            package, path, &error);
+        ArtifactIdentity identity;
+        ModelContainerIndex index;
+        const bool valid = written &&
+            read_artifact_identity(path, identity, &error) &&
+            ModelContainerIndexReader::read(path, index, &error);
+        if (valid) {
+            std::cout << "Model Container: metadata="
+                      << identity.header.metadata_size
+                      << " meshes=" << index.meshes.size()
+                      << " nodes=" << index.nodes.size()
+                      << " chunks=" << index.chunks.size() << '\n';
+        } else {
+            std::cerr << "Model Container verification failed: " << error << '\n';
+        }
+        std::error_code cleanup_error;
+        std::filesystem::remove(path, cleanup_error);
+        return valid ? 0 : 1;
+    }
     const auto root = std::filesystem::temp_directory_path() / "nexus_artifact_roundtrip";
     std::error_code ec; std::filesystem::remove_all(root, ec);
     std::string error; bool passed = true;
+    MeshImportSettings default_color_settings;
+    auto tinted_color_settings = default_color_settings;
+    tinted_color_settings.use_vertex_colors = true;
+    passed &= require(calculate_model_settings_hash(tinted_color_settings) !=
+        calculate_model_settings_hash(default_color_settings),
+        "Changing material vertex tint must invalidate the reimport settings hash");
 
     MaterialAsset material; material.handle.uuid="mat"; material.name="Red";
     material.base_color={1,0,0,0.5f}; material.metallic=0.7f;
     material.alpha_mode=AlphaMode::Blend; material.double_sided=true;
+    material.use_vertex_colors = true;
 
     TextureAsset texture; texture.handle.uuid="tex"; texture.name="Pixel";
     texture.source_path = std::filesystem::path(
@@ -101,6 +222,36 @@ int main() {
         container_roundtrip.meshes.size() == 1 &&
         container_roundtrip.chunks.size() == mesh.chunks.size(),
         "Model Container index Roundtrip failed");
+    {
+        ModelContainerIndex large_index = container_index;
+        ModelContainerNodeEntry extra_node = large_index.nodes.front();
+        extra_node.parent_index = 0;
+        extra_node.mesh_indices.clear();
+        extra_node.name.assign(1024, 'N');
+        extra_node.source_node_path.assign(1024, 'P');
+        large_index.nodes.insert(
+            large_index.nodes.end(), 9000, extra_node);
+        large_index.header.node_count =
+            static_cast<uint32_t>(large_index.nodes.size());
+        const auto large_path = root / "LargeMetadata.model";
+        error.clear();
+        passed &= require(ModelContainerIndexWriter::write(
+            large_index, large_path, &error), error);
+        ArtifactIdentity identity;
+        error.clear();
+        passed &= require(read_artifact_identity(
+            large_path, identity, &error), error);
+        passed &= require(
+            identity.header.metadata_size > 16u * 1024u * 1024u,
+            "Large Model Container test did not exceed the old metadata cap");
+        ModelContainerIndex large_roundtrip;
+        error.clear();
+        passed &= require(ModelContainerIndexReader::read(
+            large_path, large_roundtrip, &error), error);
+        passed &= require(
+            large_roundtrip.nodes.size() == large_index.nodes.size(),
+            "Large Model Container metadata did not round-trip");
+    }
     ModelContainerPackage container_package;
     passed &= require(pack_model_container(
         model, container_meshes, container_package, &error), error);
@@ -414,6 +565,31 @@ int main() {
             root/"Mesh.mesh",mesh2,&error,&mesh_load_statistics),
         error);
     passed &= require(ModelArtifactReader::read(root/"Material.material",material2,&error),error);
+    passed &= require(material2.use_vertex_colors, "Material lost explicit vertex-color opt-in");
+    {
+        std::ifstream input(root/"Material.material", std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(input)), {});
+        const auto key = bytes.find("useVertexColors");
+        passed &= require(key != std::string::npos, "Missing vertex-color field");
+        if (key != std::string::npos) {
+            // Same byte length keeps the V1 header offsets intact while
+            // emulating a pre-field artifact. No user files are modified.
+            bytes.replace(key, 15, "unusedPropertyX");
+            { std::ofstream output(root/"LegacyMaterial.material", std::ios::binary);
+              output.write(bytes.data(), bytes.size()); }
+            MaterialAsset legacy;
+            passed &= require(ModelArtifactReader::read(root/"LegacyMaterial.material", legacy, &error) &&
+                !legacy.use_vertex_colors && legacy.handle == material.handle &&
+                legacy.textures.size() == material.textures.size(),
+                "Old material must safely ignore vertex colors without changing identity/bindings");
+        }
+        auto plain = material;
+        plain.use_vertex_colors = false;
+        MaterialAsset restored;
+        passed &= require(ModelArtifactWriter::write(plain, root/"PlainMaterial.material", &error) &&
+            ModelArtifactReader::read(root/"PlainMaterial.material", restored, &error) &&
+            !restored.use_vertex_colors, "Explicit vertex-color disable failed roundtrip");
+    }
     passed &= require(ModelArtifactReader::read(root/"Texture.texture",texture2,&error),error);
     passed &= require(model2.mesh_refs==model.mesh_refs && model2.nodes.size()==1,"Model references changed");
     passed &= require(mesh2.geometry.indices==mesh.geometry.indices,"Mesh indices changed");
@@ -763,6 +939,34 @@ int main() {
         loaded_registry.transitive_dependencies(model.handle.uuid).size() == 3,
         "Artifact dependency graph query failed");
 
+    {
+        // This suite also creates duplicate-UUID/corrupt artifacts elsewhere.
+        // Isolate valid startup data so each cached UUID has one physical file.
+        const auto startup_root = root / "startup-identity-cache";
+        passed &= require(ModelArtifactWriter::write(model,startup_root/"Model.model",&error),error);
+        passed &= require(ModelArtifactWriter::write(mesh,startup_root/"Mesh.mesh",&error),error);
+        passed &= require(ModelArtifactWriter::write(material,startup_root/"Material.material",&error),error);
+        passed &= require(ModelArtifactWriter::write(texture,startup_root/"Texture.texture",&error),error);
+        PersistentArtifactRegistry repaired;
+        passed &= require(repaired.repair_from_disk(root, startup_root, &error), error);
+        const auto saved_dependencies = repaired.dependencies(model.handle.uuid);
+        const auto cutoff = std::filesystem::file_time_type::clock::now();
+        passed &= require(repaired.repair_from_disk(root, startup_root, &error, cutoff) &&
+            repaired.last_dependency_rebuild_count()==0 &&
+            repaired.dependencies(model.handle.uuid)==saved_dependencies,
+            "Startup reparsed geometry or lost cached dependencies");
+        const auto known = repaired.find(mesh.handle.uuid);
+        passed &= require(known != nullptr, "Repair lost Mesh identity");
+        if (known) {
+            const auto mesh_path = startup_root / known->relative_path;
+            const auto before = std::filesystem::last_write_time(mesh_path);
+            std::filesystem::last_write_time(mesh_path,cutoff+std::chrono::seconds(2));
+            passed &= require(repaired.repair_from_disk(root,startup_root,&error,cutoff) &&
+                repaired.last_dependency_rebuild_count()==1,
+                "Modified Artifact reused stale dependencies");
+            std::filesystem::last_write_time(mesh_path,before);
+        }
+    }
     PersistentArtifactRegistry lifecycle_registry = loaded_registry;
     ModelAssetDeletionResult lifecycle_delete;
     lifecycle_delete.source_uuid = meta.source_uuid;
@@ -791,15 +995,19 @@ int main() {
         reloaded_lifecycle.entries_for_source(meta.source_uuid).empty(),
         "Deleted Source tombstone did not survive Registry reload");
 
-    const auto transaction_root = root / "transaction";
+    const auto transaction_root = root / std::filesystem::path(u8"中文 项目/transaction");
     std::filesystem::create_directories(transaction_root / "assets/models");
-    const auto source_path = transaction_root / "assets/models/Source.obj";
+    const auto source_path = transaction_root / "assets/models" /
+        std::filesystem::path(u8"地形1029.obj");
     std::ofstream(source_path) << "model source";
     ModelImportResult transaction_import;
     transaction_import.success = true;
     transaction_import.source_format = ModelSourceFormat::Obj;
     transaction_import.source_path = source_path;
     transaction_import.model = std::make_shared<ModelAsset>(model);
+    transaction_import.model->source_path = source_path;
+    transaction_import.model->name = nexus::core::path_to_utf8(source_path.stem());
+    transaction_import.model->nodes.front().name = "中文节点";
     transaction_import.meshes = {std::make_shared<MeshAsset>(mesh)};
     transaction_import.materials = {std::make_shared<MaterialAsset>(material)};
     transaction_import.textures = {std::make_shared<TextureAsset>(texture)};
@@ -833,6 +1041,18 @@ int main() {
         std::filesystem::exists(
             transaction_root/"Library/ArtifactRegistry.nregistry"),
         "Model import transaction did not publish all control files");
+    ModelContainerPackage unicode_package;
+    std::shared_ptr<ModelAsset> unicode_model;
+    passed &= require(ModelContainerIndexReader::read(
+        transaction_root / "Library/Artifacts/models" /
+            (transaction_result.source_meta.model_artifact_uuid + ".model"),
+        unicode_package, &error) &&
+        unpack_model_container_model(unicode_package, unicode_model, &error) &&
+        unicode_model->source_path == source_path &&
+        unicode_model->name == transaction_import.model->name &&
+        unicode_model->nodes.front().name == "中文节点" &&
+        unicode_model->handle == transaction_import.model->handle,
+        "Chinese Model Container path/name/UUID did not round-trip: " + error);
     const std::string obsolete_texture_uuid =
         transaction_import.textures.front()->handle.uuid;
     const auto obsolete_texture_path =
@@ -860,8 +1080,8 @@ int main() {
         !std::filesystem::exists(obsolete_texture_path),
         "Reimport did not remove an obsolete unreferenced Artifact");
 
-    const auto temporarily_missing_source =
-        source_path.string() + ".external-delete";
+    auto temporarily_missing_source = source_path;
+    temporarily_missing_source += ".external-delete";
     std::filesystem::rename(source_path, temporarily_missing_source);
     PersistentArtifactRegistry reconciled;
     error.clear();
@@ -1037,6 +1257,140 @@ int main() {
             dependency_result->import.import_result.textures.size(),
         "Material dependency change rebuilt Model or Mesh Artifacts");
 
+    {
+        using namespace nexus::editor;
+        auto context = nexus::core::ProjectContext::legacy_development(async_root / "Project");
+        context.assets_root = async_asset_root;
+        // Start from the legacy Registry filename too; the move must preserve UUIDs
+        // and publish a canonical incremental Registry without a full disk scan.
+        const auto read_text = [](const auto& path) {
+            std::ifstream input(path, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(input)), {});
+        };
+        std::ofstream(async_source.parent_path()/"Saved.scene") << "{scene test}";
+        std::ofstream(async_source.parent_path()/"Saved.scene.meta") << "stable-scene-uuid";
+        ProjectFileOperationRequest operation;
+        operation.project = context;
+        operation.source = async_source.parent_path();
+        operation.destination = async_asset_root/std::filesystem::path(u8"中文 模型.v2");
+        auto moved_folder = perform_project_file_operation(operation);
+        passed &= require(moved_folder.success && moved_folder.directory &&
+            !std::filesystem::exists(operation.source) &&
+            read_text(operation.destination/"Saved.scene.meta") == "stable-scene-uuid",
+            "Folder move did not preserve nested files/sidecar identity: " + moved_folder.error);
+        ModelSourceMeta moved_meta;
+        passed &= require(load_model_source_meta(model_meta_path(operation.destination/async_source.filename()), moved_meta, &error) &&
+            moved_meta.source_path == operation.destination/async_source.filename() &&
+            moved_meta.source_uuid == dependency_result->commit.source_meta.source_uuid,
+            "Folder move did not update model metadata while preserving UUID");
+        PersistentArtifactRegistry moved_registry;
+        passed &= require(moved_registry.load(context.artifact_registry_path(), &error) &&
+            moved_registry.find(moved_meta.model_artifact_uuid) &&
+            moved_registry.find(moved_meta.model_artifact_uuid)->source_path == moved_meta.source_path,
+            "Folder move left a dangling model Registry path");
+        passed &= require(project_file_result_current(3, 3, false) &&
+            !project_file_result_current(3, 4, false) && !project_file_result_current(3, 3, true),
+            "Expired/closing project accepted a file operation result");
+        passed &= require(project_file_remapped_path(moved_folder.source, moved_folder.destination,
+            moved_folder.source, true) == moved_folder.destination,
+            "Folder navigation remap retained a trailing dot and lost tree selection");
+        const auto registry_bytes = read_text(context.artifact_registry_path());
+        { std::ofstream broken(context.artifact_registry_path()); broken << "broken registry"; }
+        operation.source = moved_folder.destination;
+        operation.destination = async_asset_root/"RegistryFailure";
+        passed &= require(!perform_project_file_operation(operation).success && std::filesystem::exists(operation.source),
+            "Registry failure partially moved the folder");
+        { std::ofstream restored(context.artifact_registry_path()); restored << registry_bytes; }
+        // Keep another model's dependency usable when deleting this source folder.
+        auto external_model = *moved_registry.find(moved_meta.model_artifact_uuid);
+        external_model.uuid = "external-model"; external_model.source_uuid = "external-source";
+        external_model.source_path = async_asset_root/"External.fbx";
+        moved_registry.upsert(std::move(external_model));
+        passed &= require(moved_registry.save(context.artifact_registry_path(), &error), error);
+        operation.source = moved_folder.destination;
+        operation.destination = operation.source/"child";
+        const auto self_move = perform_project_file_operation(operation);
+        if (self_move.success || !std::filesystem::exists(operation.source))
+            std::cerr << "Self move source=" << nexus::core::path_to_utf8(operation.source) << " result=" << self_move.error << '\n';
+        passed &= require(!self_move.success && std::filesystem::exists(operation.source),
+            "Folder was moved into itself");
+        operation.destination = async_asset_root/"occupied";
+        std::filesystem::create_directory(operation.destination);
+        passed &= require(!perform_project_file_operation(operation).success && std::filesystem::exists(operation.source),
+            "Folder move overwrote an existing destination");
+        operation.destination = async_asset_root/"Cancelled";
+        operation.cancelled = std::make_shared<std::atomic_bool>(true);
+        passed &= require(perform_project_file_operation(operation).cancelled && std::filesystem::exists(operation.source) &&
+            !std::filesystem::exists(operation.destination), "Cancelled folder operation changed disk state");
+        operation.cancelled.reset();
+        operation.source = async_asset_root;
+        passed &= require(!perform_project_file_operation(operation).success, "Assets root could be moved/deleted");
+        operation.source = async_asset_root.parent_path()/"assets-escape";
+        std::filesystem::create_directory(operation.source);
+        passed &= require(!perform_project_file_operation(operation).success, "Prefix-sibling escaped Assets boundary");
+        operation.source = moved_folder.destination/"Saved.scene";
+        operation.destination = moved_folder.destination/std::filesystem::path(u8"新场景.scene");
+        auto occupied_meta = operation.destination; occupied_meta += ".meta";
+        { std::ofstream output(occupied_meta); output << "other user metadata"; }
+        passed &= require(!perform_project_file_operation(operation).success &&
+            read_text(occupied_meta) == "other user metadata" && std::filesystem::exists(operation.source),
+            "File rename overwrote another asset's metadata");
+        std::filesystem::remove(occupied_meta);
+        std::filesystem::permissions(operation.source, std::filesystem::perms::owner_read,
+            std::filesystem::perm_options::replace);
+        passed &= require(!perform_project_file_operation(operation).success && std::filesystem::exists(operation.source),
+            "Read-only asset was moved");
+        std::filesystem::permissions(operation.source, std::filesystem::perms::owner_all,
+            std::filesystem::perm_options::replace);
+        passed &= require(perform_project_file_operation(operation).success &&
+            read_text(std::filesystem::path(operation.destination).concat(".meta")) == "stable-scene-uuid" &&
+            !std::filesystem::exists(std::filesystem::path(operation.source).concat(".meta")),
+            "Single file rename did not move its sidecar");
+        operation.source = moved_folder.destination;
+        operation.operation = ProjectFileOperation::Remove;
+        const auto removed_folder = perform_project_file_operation(operation);
+        passed &= require(removed_folder.success && !std::filesystem::exists(operation.source) &&
+            std::filesystem::exists(removed_folder.recovery_path/async_source.filename()) &&
+            std::filesystem::exists(model_meta_path(removed_folder.recovery_path/async_source.filename())),
+            "Nonempty folder deletion lost recoverable data: " + removed_folder.error);
+        PersistentArtifactRegistry removed_registry;
+        passed &= require(removed_registry.load(context.artifact_registry_path(), &error) &&
+            removed_registry.source_state(moved_meta.source_uuid) == ArtifactLifecycleState::Deleted &&
+            !removed_registry.find(moved_meta.model_artifact_uuid),
+            "Folder deletion did not tombstone the removed model");
+        passed &= require(!std::filesystem::exists(context.artifact_root()/"models"/(moved_meta.model_artifact_uuid+".model")) &&
+            std::filesystem::exists(removed_folder.recovery_path.parent_path()/"artifacts/models"/(moved_meta.model_artifact_uuid+".model")),
+            "Deleted model container could be rediscovered on the next startup");
+        // Container-format meshes live inside .model, not as invented Registry entries.
+        for (const auto& uuid : moved_meta.material_artifact_uuids) {
+            passed &= require(removed_registry.find(uuid) &&
+                removed_registry.find(uuid)->state == ArtifactLifecycleState::Valid &&
+                std::filesystem::exists(context.artifact_root()/removed_registry.find(uuid)->relative_path),
+                "Source folder removal invalidated a preserved/shared dependency");
+        }
+        operation.source = async_asset_root/"Empty";
+        std::filesystem::create_directory(operation.source);
+        passed &= require(perform_project_file_operation(operation).success,
+            "Empty folder deletion failed");
+        const auto first_batch_file=async_asset_root/std::filesystem::path(u8"批量 空格 A.txt");
+        const auto second_batch_file=async_asset_root/"Batch-B.txt";
+        std::ofstream(first_batch_file)<<"first";
+        std::ofstream(first_batch_file.string()+".meta")<<"sidecar";
+        std::ofstream(second_batch_file)<<"second";
+        operation.source=first_batch_file;
+        const auto first_removed=perform_project_file_operation(operation);
+        passed &= require(first_removed.success&&!std::filesystem::exists(first_batch_file)&&
+            std::filesystem::exists(first_removed.recovery_path)&&
+            std::filesystem::exists(first_removed.recovery_path.string()+".meta"),
+            "Batch ordinary file removal did not preserve Unicode data and metadata for recovery");
+        operation.source=async_asset_root/"Missing-Batch-Target.txt";
+        passed &= require(!perform_project_file_operation(operation).success&&std::filesystem::exists(second_batch_file),
+            "Failed batch item changed an unrelated remaining source");
+        operation.source=second_batch_file;
+        const auto second_removed=perform_project_file_operation(operation);
+        passed &= require(second_removed.success&&second_removed.recovery_path!=first_removed.recovery_path&&
+            std::filesystem::exists(first_removed.recovery_path),"Batch item recovery paths collided");
+    }
     std::filesystem::remove_all(root,ec);
     return passed ? 0 : 1;
 }

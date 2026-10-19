@@ -33,6 +33,12 @@ struct EditorSessionState {
     bool ui_editor_open = false;
     struct CanvasPlacement { std::string object_id; float x = 0, y = 0; };
     std::vector<CanvasPlacement> ui_canvas_positions;
+    struct HierarchyObservation {
+        struct SourceNode { std::string object_id, source_path; };
+        std::vector<std::string> expanded_objects;
+        std::vector<SourceNode> expanded_nodes;
+        float scroll_y = 0;
+    } hierarchy;
     EditorSceneCameraSession scene_camera;
     std::string selected_game_object_uuid;
     std::filesystem::path project_directory;

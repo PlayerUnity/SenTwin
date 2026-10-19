@@ -159,7 +159,11 @@ void main() {
         ? texture(occlusion_texture, occlusion_uv).r : 1.0;
     vec3 emissive = has_emissive_texture
         ? texture(emissive_texture, emissive_uv).rgb : vec3(0.0);
-    vec3 base_color = v_color * v_base_color.rgb * texture_color.rgb;
+    // Bit 11 explicitly disables vertex tint for imported materials. Unflagged
+    // legacy/procedural draws keep their existing vertex-color behavior.
+    bool ignore_vertex_colors = (packed_flags & 2048) != 0;
+    vec3 base_color = (ignore_vertex_colors ? vec3(1.0) : v_color) *
+        v_base_color.rgb * texture_color.rgb;
     vec3 light_dir = normalize(-ubo.light_direction.xyz);
     float n_dot_l = max(dot(normal, light_dir), 0.0);
     float shadow = directional_shadow(v_world_position, normal, n_dot_l);
