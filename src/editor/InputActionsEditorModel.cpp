@@ -7,7 +7,7 @@
 #include <cmath>
 #include <unordered_map>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 template<class T> bool move_item(std::vector<T>& values, std::size_t from, std::size_t to) {
     if (from >= values.size() || to >= values.size() || from == to) return false;
@@ -100,4 +100,4 @@ const std::vector<InputActionsEditorWarning>& InputActionsEditorModel::validate(
     validation_dirty_ = false;
     return validation_cache_;
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

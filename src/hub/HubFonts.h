@@ -2,7 +2,7 @@
 #include "HubTheme.h"
 #include <imgui.h>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 // One mixed-language font: retain CJK sizing while enlarging Latin glyphs.
 // Exclusion ranges also apply to ImGui's dynamic glyph loading (not only its legacy atlas).
 inline ImFont* load_hub_interface_font(ImFontAtlas& atlas, const char* path,
@@ -20,4 +20,4 @@ inline ImFont* load_hub_interface_font(ImFontAtlas& atlas, const char* path,
                                        HubTheme::metrics().interface_base_font_size;
     return atlas.AddFontFromFileTTF(path, size, &english, latin);
 }
-} // namespace nexus::hub
+} // namespace sentwin::hub

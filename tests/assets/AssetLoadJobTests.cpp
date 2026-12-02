@@ -1,6 +1,8 @@
 #include "../../src/assets/AssetLoadJob.h"
 #include "../../src/assets/artifact/ModelArtifact.h"
 #include "../../src/assets/artifact/ModelContainerArtifact.h"
+#include "../../src/assets/MaterialAssetSerializer.h"
+#include "../../src/core/ResourceCommitBudget.h"
 
 #include <chrono>
 #include <filesystem>
@@ -8,7 +10,7 @@
 #include <iostream>
 #include <thread>
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 namespace {
 
@@ -37,7 +39,7 @@ std::optional<MeshChunkLoadResult> wait_result(
 
 int main() {
     const auto root =
-        std::filesystem::temp_directory_path() / "nexus_asset_load_job";
+        std::filesystem::temp_directory_path() / "sentwin_asset_load_job";
     std::error_code filesystem_error;
     std::filesystem::remove_all(root, filesystem_error);
     std::filesystem::create_directories(root, filesystem_error);
@@ -87,6 +89,55 @@ int main() {
         "Could not write Model Container test Artifact");
 
     CpuAssetCache cache;
+    // A real sufficiently large decode gives the control thread time to
+    // invalidate after key lookup. statistics() must remain responsive while IO
+    // and deserialization are in flight, rather than waiting on the global lock.
+    {
+        MeshAsset slow = mesh;
+        slow.handle.uuid = "lifecycle-mesh";
+        slow.geometry.vertices.positions.resize(2000000, glm::vec3(0));
+        const auto slow_path = root / "Lifecycle.mesh";
+        passed &= require(ModelArtifactWriter::write(slow, slow_path, &error), error.c_str());
+        for (int operation=0; operation<4; ++operation) {
+            bool published_before_invalidation=false;
+            CpuAssetCache lifecycle_cache;
+            auto load = std::async(std::launch::async, [&] {
+                std::string diagnostic;
+                return lifecycle_cache.load_mesh(slow_path, nullptr, nullptr, &diagnostic);
+            });
+            while (load.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready &&
+                lifecycle_cache.statistics().cache_misses == 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const bool loading = load.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
+            passed &= require(loading, "Cache lock blocked the control thread until decode completed");
+            if (operation==0) lifecycle_cache.invalidate(slow.handle.uuid);
+            else if (operation==1) lifecycle_cache.clear();
+            else if (operation==2) {
+                // A legitimate schedule may complete before the writer starts.
+                // Make that branch deterministic: invalidation must evict the
+                // cache, not revoke already-owned immutable shared CPU data.
+                load.wait();
+                slow.name = "Reimported Lifecycle";
+                passed &= require(ModelArtifactWriter::write(slow, slow_path, &error), error.c_str());
+                published_before_invalidation=lifecycle_cache.statistics().mesh_entries!=0;
+                lifecycle_cache.invalidate(slow.handle.uuid);
+            }
+            else {
+                std::filesystem::remove(slow_path, filesystem_error);
+                lifecycle_cache.invalidate(slow.handle.uuid);
+            }
+            const auto completed=load.get();
+            passed &= require((published_before_invalidation || !completed) && lifecycle_cache.statistics().mesh_entries == 0,
+                "Invalidate/clear/reimport/delete published an obsolete in-flight CPU asset");
+            if(published_before_invalidation)passed &= require(completed&&completed->handle==slow.handle&&completed->name!=slow.name,
+                "Reimport revoked or mutated a completed shared CPU asset");
+            if (operation==2) {
+                auto replacement = lifecycle_cache.load_mesh(slow_path, nullptr, nullptr, &error);
+                passed &= require(replacement && replacement->name == slow.name,
+                    "Reimport failed to load the replacement asset after invalidation");
+            }
+        }
+    }
     ModelAssetLoadRequest request;
     request.model_uuid = model.handle.uuid;
     request.model_artifact_path = model_path;
@@ -99,6 +150,45 @@ int main() {
             mesh_path, AssetType::Mesh, mesh_key, &error),
         "Could not create Mesh Chunk Artifact identity");
 
+    {
+        using namespace sentwin::core;
+        ResourceWorkLimits limits;limits.total=limits.cpu=limits.io=1;limits.outstanding[0]=1;
+        auto gate=std::make_shared<ResourceWorkAdmission>(limits);
+        ResourceWorkSpec occupied;occupied.kind=ResourceWorkKind::TextureDecode;
+        auto blocker=gate->request(occupied);auto permit=blocker->try_start();
+        AssetLoadJob controlled(gate);auto old=controlled.start_model(cache,request,&error);
+        passed&=require(old&&old->state()==AssetLoadState::Queued&&gate->statistics().queued==1,
+            "Model preparation started without shared admission");
+        AssetLoadJob backpressured(gate);auto preserved=request;ResourceAdmissionError rejection;
+        passed&=require(!backpressured.start_model_when_admitted(cache,preserved,&rejection,&error)&&
+            rejection==ResourceAdmissionError::QueueCapacity&&preserved.model_uuid==request.model_uuid&&
+            preserved.artifact_paths==request.artifact_paths&&!backpressured.result_ready()&&
+            backpressured.ticket()->state()==AssetLoadState::Queued,"capacity wait consumed descriptor or created failed/running task");
+        old->cancel();
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(!controlled.result_ready()&&std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+        auto cancelled=controlled.take_result();
+        passed&=require(cancelled&&old->state()==AssetLoadState::Cancelled&&gate->statistics().category_outstanding[0]==0,
+            "Queued Model cancellation did not wake/remove admission");
+        auto fresh=controlled.start_model(cache,request,&error);old->cancel();
+        passed&=require(fresh&&fresh!=old&&fresh->state()==AssetLoadState::Queued,"old ticket cancelled a new request");
+        permit.finish();blocker.reset();deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(!controlled.result_ready()&&std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+        ResourceCommitBudget commit_budget;
+        {CommitFrameBinding frame(commit_budget,1);commit_budget.finish(CommitLane::Preview,CommitReason::PreviewAccept,0,3);
+            CommitStep commit(CommitLane::Model,CommitReason::ModelHandoff);
+            passed&=require(!commit&&controlled.result_ready()&&fresh->state()==AssetLoadState::ReadyToCommit&&
+                fresh->retained_payload_bytes()>0&&fresh->ready_nanoseconds()>0&&gate->statistics().reserved_working_bytes>0,
+                "Budget-deferred model must retain AwaitingCommit and its immutable result lease");}
+        {CommitFrameBinding frame(commit_budget,2);CommitStep commit(CommitLane::Model,CommitReason::ModelHandoff);
+            passed&=require(bool(commit),"Old large model result starved by budget");}
+        auto ready=controlled.take_result();
+        passed&=require(ready&&ready->retained_payload_bytes==fresh->retained_payload_bytes(),"Worker result byte scalar was not preserved");
+        passed&=require(ready&&ready->model&&fresh->state()==AssetLoadState::ReadyToCommit&&
+            gate->statistics().running==0&&gate->statistics().reserved_working_bytes>0,"Model ready output lost reservation");
+        controlled.mark_completed();
+        passed&=require(gate->statistics().outstanding==0,"Model handoff retained admission after cache/publication ownership");
+    }
     ModelAssetLoadRequest legacy_request = request;
     legacy_request.model_artifact_path = legacy_model_path;
     AssetLoadJob legacy_job;
@@ -111,6 +201,7 @@ int main() {
         "Legacy Model Artifact did not explicitly require Reimport");
 
     AssetLoadJob successful_job;
+    invalidate_artifact_file_cache(model_path);
     auto successful_ticket =
         successful_job.start_model(cache, request, &error);
     auto successful_result = wait_result(successful_job);
@@ -120,6 +211,18 @@ int main() {
         successful_result->model &&
         successful_result->meshes.size() == 1,
         "Asynchronous Asset load did not reach ReadyToCommit");
+    passed &= require(successful_result && successful_result->queue_wait_milliseconds >= 0 &&
+        successful_result->ready_at != std::chrono::steady_clock::time_point{} &&
+        successful_result->statistics.model_deserialize_milliseconds >= 0 &&
+        successful_result->statistics.mesh_deserialize_milliseconds >= 0 &&
+        successful_result->statistics.file_open_count == 1 &&
+        successful_result->statistics.read_call_count == 1 &&
+        successful_result->statistics.read_bytes == std::filesystem::file_size(model_path) &&
+        successful_result->statistics.copy_bytes > 0 &&
+        successful_result->mesh_lookup.size() == successful_result->meshes.size() &&
+        successful_result->vertex_count == mesh.geometry.vertices.positions.size() &&
+        successful_result->statistics.cpu_load_total_milliseconds >= successful_result->statistics.deserialize_milliseconds(),
+        "Queue/decode/read timing containment or ready timestamp is invalid");
     CpuAssetCacheKey current_key;
     passed &= require(
         cache.artifact_key(
@@ -489,6 +592,103 @@ int main() {
             completed_identity, another_play).success(),
         "PlaySessionGeneration did not isolate Runtime async work");
 
+    {
+        sentwin::assets::MaterialAsset source;
+        source.handle.uuid = "source-material-slot"; source.name = "Source red";
+        source.base_color = {1, 0, 0, 1};
+        const auto material_path = root / "Source.material";
+        auto policy_model = model;
+        policy_model.material_refs = {source.handle};
+        policy_model.use_imported_materials = false;
+        const auto policy_path = root / "Policy.model";
+        const auto write_policy = [&] {
+            auto mesh_copy = std::make_shared<MeshAsset>(mesh);
+            ModelContainerPackage package;
+            return pack_model_container(policy_model, std::span(&mesh_copy, 1), package, &error) &&
+                ModelContainerIndexWriter::write(package, policy_path, &error);
+        };
+        passed &= require(ModelArtifactWriter::write(source, material_path, &error) &&
+            write_policy(), error.c_str());
+        ModelAssetLoadRequest policy_request;
+        policy_request.model_uuid = policy_model.handle.uuid;
+        policy_request.model_artifact_path = policy_path;
+        policy_request.artifact_paths = {{mesh.handle.uuid, mesh_path}, {source.handle.uuid, material_path}};
+        CpuAssetCache policy_cache;
+        AssetLoadJob default_job;
+        passed &= require(default_job.start_model(policy_cache, policy_request, &error) != nullptr, error.c_str());
+        auto neutral = wait_result(default_job);
+        if (neutral && !neutral->error.empty()) std::cerr << "Default policy load: " << neutral->error << '\n';
+        passed &= require(neutral && neutral->error.empty() && neutral->materials.size() == 1 &&
+            neutral->materials.front()->base_color.g == 1 && neutral->materials.front()->handle == source.handle,
+            "Default display failed or replaced source slot identity");
+        sentwin::assets::MaterialAsset disk_source;
+        passed &= require(ModelArtifactReader::read(material_path, disk_source, &error) && disk_source.base_color.g == 0,
+            "Default display modified the source material Artifact");
+        policy_model.material_remaps[source.handle.uuid] = "custom-material-uuid";
+        passed &= require(write_policy(), error.c_str());
+        policy_cache.clear();
+        sentwin::assets::MaterialAsset custom;
+        custom.handle.uuid = "custom-material-uuid"; custom.name = "User blue";
+        custom.base_color = {0, 0, 1, 1};
+        ::MaterialAsset user;
+        user.handle = custom.handle; user.name = custom.name;
+        user.material.base_color = glm::vec3(custom.base_color);
+        user.opacity=.45f;user.alpha_mode=AlphaMode::Mask;user.alpha_cutoff=.2f;user.double_sided=true;
+        TextureAsset authored_texture;authored_texture.handle.uuid="authored-texture";authored_texture.name="Authored Texture";
+        authored_texture.width=authored_texture.height=1;authored_texture.format=PixelFormat::Rgba8Srgb;
+        authored_texture.color_space=ColorSpace::Srgb;authored_texture.mip_levels={{1,1,1,0,0,0,4}};
+        authored_texture.data.assign(4,std::byte{255});
+        const auto authored_texture_path=root/"Authored.texture";
+        passed &= require(ModelArtifactWriter::write(authored_texture,authored_texture_path,&error),error.c_str());
+        policy_request.artifact_paths[authored_texture.handle.uuid]=authored_texture_path;
+        MaterialTextureBinding authored_binding;authored_binding.texture_ref=authored_texture.handle;
+        authored_binding.texcoord_set=1;authored_binding.uv_transform[2][0]=.3f;user.textures.push_back(authored_binding);
+        const auto user_path = root / "User.mat";
+        passed &= require(MaterialAssetSerializer::save(user, user_path, &error), error.c_str());
+        policy_request.user_material_paths.emplace(custom.handle.uuid, user_path);
+        AssetLoadJob mapped_job;
+        passed &= require(mapped_job.start_model(policy_cache, policy_request, &error) != nullptr, error.c_str());
+        auto mapped = wait_result(mapped_job);
+        passed &= require(mapped && mapped->source_materials.contains(source.handle.uuid) &&
+            mapped->source_materials.at(source.handle.uuid).base_color==source.base_color,
+            "Async material remap discarded read-only original source/slot guard");
+        if (mapped && !mapped->error.empty()) std::cerr << "Mapped policy load: " << mapped->error << '\n';
+        passed &= require(mapped && mapped->error.empty() && mapped->materials.size() == 1 &&
+            mapped->materials.front()->base_color.b == 1 && mapped->materials.front()->base_color.r == 0 &&
+            mapped->materials.front()->handle == source.handle,
+            "UUID override did not take priority over default display or changed picking/draw slot identity");
+        passed &= require(mapped && mapped->materials.size()==1 && mapped->textures.size()==1 &&
+            mapped->materials.front()->base_color.a==.45f && mapped->materials.front()->alpha_mode==AlphaMode::Mask &&
+            mapped->materials.front()->alpha_cutoff==.2f && mapped->materials.front()->double_sided &&
+            !mapped->materials.front()->use_vertex_colors && mapped->materials.front()->textures==user.textures,
+            "Authored v2 override lost texture/UV/alpha or its asynchronous dependency");
+        policy_request.user_materials.clear();
+        policy_request.user_material_paths.clear();
+        policy_request.artifact_paths[custom.handle.uuid] = root / "MissingOverride.material";
+        AssetLoadJob missing_override;
+        passed &= require(missing_override.start_model(policy_cache, policy_request, &error) != nullptr, error.c_str());
+        auto fallback = wait_result(missing_override);
+        passed &= require(fallback && fallback->error.empty() && !fallback->warnings.empty() &&
+            fallback->materials.front()->base_color==glm::vec4(1,0,1,1) &&
+            fallback->model->material_remaps.at(source.handle.uuid) == custom.handle.uuid,
+            "Missing override silently lost its UUID mapping");
+        ModelContainerPackage policy_package;
+        auto mesh_copy = std::make_shared<MeshAsset>(mesh);
+        passed &= require(pack_model_container(policy_model, std::span(&mesh_copy, 1), policy_package, &error), error.c_str());
+        auto legacy_package = policy_package;
+        legacy_package.index.header.index_version = 1;
+        legacy_package.index.use_imported_materials = true;
+        legacy_package.index.material_remaps.clear();
+        passed &= require(legacy_package.validate(&error), "Legacy index version was rejected");
+        const auto container_policy_path = root / "PolicyContainer.model";
+        ModelContainerPackage reopened;
+        std::shared_ptr<ModelAsset> reopened_model;
+        passed &= require(ModelContainerIndexWriter::write(policy_package, container_policy_path, &error) &&
+            ModelContainerIndexReader::read(container_policy_path, reopened, &error) &&
+            unpack_model_container_model(reopened, reopened_model, &error) && !reopened_model->use_imported_materials &&
+            reopened_model->material_remaps == policy_model.material_remaps,
+            "Container import display policy/UUID overrides did not survive reopen");
+    }
     std::filesystem::remove_all(root, filesystem_error);
     return passed ? 0 : 1;
 }

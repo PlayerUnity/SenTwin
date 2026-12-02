@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <string>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class ProjectColorSpace : uint8_t {
     Linear,
@@ -33,6 +33,8 @@ struct ProjectImportDefaults {
     bool generate_missing_tangents = true;
     bool import_materials = true;
     bool import_textures = true;
+    bool import_embedded_textures = true;
+    bool import_external_textures = true;
     bool use_vertex_colors = false;
     bool generate_mesh_chunks = true;
     uint32_t max_triangles_per_chunk = 16384;
@@ -41,7 +43,7 @@ struct ProjectImportDefaults {
 };
 
 struct ProjectSettings {
-    static constexpr uint32_t kFormatVersion = 1;
+    static constexpr uint32_t kFormatVersion = 2;
 
     uint32_t format_version = kFormatVersion;
     std::filesystem::path default_scene;
@@ -89,4 +91,4 @@ public:
 const char* project_color_space_name(ProjectColorSpace value);
 const char* project_unit_name(ProjectUnit value);
 
-} // namespace nexus::core
+} // namespace sentwin::core

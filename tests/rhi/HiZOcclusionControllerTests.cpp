@@ -3,7 +3,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 
-using namespace nexus::rhi::vulkan;
+using namespace sentwin::rhi::vulkan;
 
 namespace {
 

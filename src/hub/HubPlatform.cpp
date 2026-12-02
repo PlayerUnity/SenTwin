@@ -2,6 +2,7 @@
 #include "HubPlatform.h"
 
 #include "../core/Utf8Path.h"
+#include "../platform/LinuxDesktop.h"
 #include "../platform/window/GlfwWindow.h"
 #include "HubTheme.h"
 #include "HubFonts.h"
@@ -44,7 +45,7 @@
 #include <GLFW/glfw3native.h>
 #endif
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 namespace {
 
@@ -279,7 +280,7 @@ void draw_hub_installs_legacy(const HubUiFrame& frame) {
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
     ImGui::TextUnformatted(hub_text(HubTextId::Installs));
-    ImGui::TextDisabled("%s", hub_text(HubTextId::ManageNexusEditorVersionsAvailableToThis));
+    ImGui::TextDisabled("%s", hub_text(HubTextId::ManageSenTwinEditorVersionsAvailableToThis));
     ImGui::SameLine();
     const float button_width = HubTheme::px(126.0f);
     const float buttons_width = button_width * 2.0f +
@@ -347,8 +348,14 @@ void draw_hub_installs_legacy(const HubUiFrame& frame) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", editor_path.c_str());
     if (editor_available && !file_error) {
+#ifdef __linux__
+        const char* architecture = current_editor_architecture() == EditorArchitecture::Arm64 ? "arm64" : "x64";
+        ImGui::TextDisabled("Linux %s  |  %.1f MB", architecture,
+            static_cast<double>(editor_size) / (1024.0 * 1024.0));
+#else
         ImGui::TextDisabled(hub_text(HubTextId::WindowsX64ValueMBCurrent),
             static_cast<double>(editor_size) / (1024.0 * 1024.0));
+#endif
     } else {
         ImGui::TextDisabled("%s", hub_text(HubTextId::CheckTheEditorPathInHubRuntimeContext));
     }
@@ -364,7 +371,7 @@ void draw_hub_installs_legacy(const HubUiFrame& frame) {
         ImGuiChildFlags_Borders,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::TextUnformatted(hub_text(HubTextId::VersionManagement));
-    ImGui::TextDisabled("%s", hub_text(HubTextId::NexusHubCurrentlyUsesTheBundledLocal));
+    ImGui::TextDisabled("%s", hub_text(HubTextId::SenTwinHubCurrentlyUsesTheBundledLocal));
     ImGui::TextDisabled("%s", hub_text(HubTextId::EngineVersionCompatibilityIsStillCheckedBeforeLaunchIncompatible));
     ImGui::EndChild();
     ImGui::PopStyleColor();
@@ -619,10 +626,12 @@ HubUiActions GlfwHubPlatform::render_ui(const HubUiFrame& frame) {
 
     const bool zh = g_hub_language == HubLanguage::ZhCN;
     const bool native_startup = impl_->startup_window.update(frame.editor_starting, frame.editor_startup_failed,
-        frame.editor_startup_project, frame.editor_startup_stage, frame.editor_startup_detail, zh, frame.dark_theme);
+        frame.editor_startup_project, frame.editor_startup_stage, frame.editor_startup_detail, zh, frame.dark_theme,
+        frame.editor_startup_watch);
     if (impl_->startup_window.take_dismiss()) actions.dismiss_editor_startup = true;
-    if (!native_startup) {
     const char* startup_popup = zh ? "启动编辑器###EditorStartup" : "Starting Editor###EditorStartup";
+    // Also drain an already-open fallback when native startup ends or recovers.
+    if (!native_startup || ImGui::IsPopupOpen(startup_popup)) {
     if ((frame.editor_starting || frame.editor_startup_failed) && !ImGui::IsPopupOpen(startup_popup))
         ImGui::OpenPopup(startup_popup);
     ImGui::SetNextWindowPos({viewport->WorkPos.x + viewport->WorkSize.x * .5f,
@@ -1235,6 +1244,14 @@ void GlfwHubPlatform::show_error(
 
 HubShellResult GlfwHubPlatform::show_in_file_manager(
     const std::filesystem::path& path) {
+#ifdef __linux__
+    if (path.is_absolute() && path == path.lexically_normal() && std::filesystem::is_directory(path)) {
+        std::string error;
+        if (platform::linux_desktop::open(path, &error))
+            return {HubShellError::None, {}, path, {}, true};
+        return {HubShellError::OpenFailed, "Cannot open directory", path, error, false};
+    }
+#endif
     if (path.extension() == ".project")
         return platform_shell_.reveal_project_file(path);
     return platform_shell_.reveal_file(path);
@@ -1263,7 +1280,7 @@ GlfwHubPlatform::choose_project_file(std::string* error) {
     dialog.nMaxFile = static_cast<DWORD>(buffer.size());
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
         OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
-    dialog.lpstrDefExt = L"nproject";
+    dialog.lpstrDefExt = L"project";
     if (GetOpenFileNameW(&dialog) != FALSE)
         return std::filesystem::path(buffer.data()).lexically_normal();
     const DWORD code = CommDlgExtendedError();
@@ -1271,6 +1288,8 @@ GlfwHubPlatform::choose_project_file(std::string* error) {
         *error = "Project file dialog failed with code " +
             std::to_string(code);
     return std::nullopt;
+#elif defined(__linux__)
+    return platform::linux_desktop::choose_file("Open Project", false, false, {}, "Project | *.project", error);
 #else
     if (error) *error = "Project file dialog is not implemented on this platform";
     return std::nullopt;
@@ -1294,6 +1313,8 @@ GlfwHubPlatform::choose_directory(std::string* error) {
         return std::filesystem::path(buffer.data()).lexically_normal();
     if (error) *error = "The selected directory could not be resolved";
     return std::nullopt;
+#elif defined(__linux__)
+    return platform::linux_desktop::choose_file("Project Directory", true, false, {}, {}, error);
 #else
     if (error) *error = "Directory selection is not implemented on this platform";
     return std::nullopt;
@@ -1317,6 +1338,8 @@ GlfwHubPlatform::choose_editor_directory(std::string* error) {
         return std::filesystem::path(buffer.data()).lexically_normal();
     if (error) *error = "The selected Editor directory could not be resolved";
     return std::nullopt;
+#elif defined(__linux__)
+    return platform::linux_desktop::choose_file("Editor Directory", true, false, {}, {}, error);
 #else
     if (error)
         *error = "Editor directory selection is not implemented on this platform";
@@ -1343,10 +1366,12 @@ GlfwHubPlatform::choose_editor_package(std::string* error) {
     if (code != 0 && error)
         *error = "Editor Package dialog failed with code " + std::to_string(code);
     return std::nullopt;
+#elif defined(__linux__)
+    return platform::linux_desktop::choose_file("Editor Package", false, false, {}, "Editor Package | *.zip", error);
 #else
     if (error) *error = "Editor Package selection is not implemented";
     return std::nullopt;
 #endif
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

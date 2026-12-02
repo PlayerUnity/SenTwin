@@ -3,7 +3,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <limits>
-using namespace nexus::hub;
+using namespace sentwin::hub;
 static void check(bool value) { if (!value) { std::fputs("Hub navigation/layout contract failed\n", stderr); std::exit(1); } }
 int main() {
     HubNavigationState state;

@@ -30,7 +30,7 @@ void write_descriptor(const std::filesystem::path& directory,
 
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
-        "NexusProjectTemplateCatalogTests";
+        "SenTwinProjectTemplateCatalogTests";
     std::filesystem::remove_all(root);
 
     write_descriptor(root / "Empty", "Empty");
@@ -47,40 +47,40 @@ int main() {
         "0.1.0", "0.2.0");
 
     const auto templates =
-        nexus::hub::ProjectTemplateCatalog::scan(root);
+        sentwin::hub::ProjectTemplateCatalog::scan(root);
     require(templates.size() == 6, "Catalog did not retain invalid templates");
-    const auto* empty = nexus::hub::ProjectTemplateCatalog::find(
+    const auto* empty = sentwin::hub::ProjectTemplateCatalog::find(
         templates, "Empty");
     require(empty && empty->available && empty->display_name == "Empty Project",
         "Valid Empty template was not loaded");
-    const auto* future = nexus::hub::ProjectTemplateCatalog::find(
+    const auto* future = sentwin::hub::ProjectTemplateCatalog::find(
         templates, "Future");
     require(future && !future->available &&
             future->error_message.find("FormatVersion") != std::string::npos,
         "Incompatible template version was not rejected");
-    const auto* unsafe = nexus::hub::ProjectTemplateCatalog::find(
+    const auto* unsafe = sentwin::hub::ProjectTemplateCatalog::find(
         templates, "Unsafe");
     require(unsafe && !unsafe->available,
         "Generated template directory was not rejected");
-    const auto* fixed = nexus::hub::ProjectTemplateCatalog::find(
+    const auto* fixed = sentwin::hub::ProjectTemplateCatalog::find(
         templates, "FixedUuid");
     require(fixed && !fixed->available,
         "Fixed ProjectUuid was not rejected");
-    const auto* damaged = nexus::hub::ProjectTemplateCatalog::find(
+    const auto* damaged = sentwin::hub::ProjectTemplateCatalog::find(
         templates, "Damaged");
     require(damaged && !damaged->available &&
             damaged->error_message.find("invalid") != std::string::npos,
         "Damaged descriptor was not retained as an unavailable template");
-    const auto* range = nexus::hub::ProjectTemplateCatalog::find(
+    const auto* range = sentwin::hub::ProjectTemplateCatalog::find(
         templates, "CompatibleRange");
     require(range != nullptr, "Versioned template was not loaded");
-    require(nexus::hub::ProjectTemplateCatalog::check_compatibility(
+    require(sentwin::hub::ProjectTemplateCatalog::check_compatibility(
         *range, "0.1.0").compatibility ==
-        nexus::core::EngineVersionCompatibility::Compatible,
+        sentwin::core::EngineVersionCompatibility::Compatible,
         "Compatible Editor was rejected");
-    require(nexus::hub::ProjectTemplateCatalog::check_compatibility(
+    require(sentwin::hub::ProjectTemplateCatalog::check_compatibility(
         *range, "0.3.0").compatibility ==
-        nexus::core::EngineVersionCompatibility::Incompatible,
+        sentwin::core::EngineVersionCompatibility::Incompatible,
         "Incompatible Editor was accepted");
 
     std::filesystem::remove_all(root);

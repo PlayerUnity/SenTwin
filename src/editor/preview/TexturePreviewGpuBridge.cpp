@@ -1,6 +1,6 @@
 #include "TexturePreviewGpuBridge.h"
 #include <algorithm>
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 void TexturePreviewGpuBridge::enqueue(AssetPreviewCpuResult result, uint64_t token) {
     // Never upload or publish failed/cancelled/stale CPU results, even if a caller
     // accidentally forwards them instead of consuming the service's GPU queue.
@@ -29,7 +29,10 @@ void TexturePreviewGpuBridge::pump(AssetPreviewService* service,uint64_t token,u
     // A different session must not inherit bindings, even when its project UUID is identical.
     for(auto it=pending_.begin();it!=pending_.end();) {
         const bool failed=!it->upload.resource || !it->upload.complete || !it->upload.failed || it->upload.failed();
-        if(it->upload.resource && it->upload.complete && !it->upload.complete()) {++it;continue;}
+        if(it->upload.resource && it->upload.complete && !it->upload.complete()) {
+            if(service && it->token==token)service->wait_gpu_request(it->key,it->generation,false);
+            ++it;continue;
+        }
         const bool valid=service && it->token==token && service->gpu_request_current(it->key,it->generation);
         bool published=false;
         if(valid && !failed) {
@@ -52,6 +55,7 @@ void TexturePreviewGpuBridge::pump(AssetPreviewService* service,uint64_t token,u
             it->upload.timeline_value?it->upload.timeline_value():0,
             !valid?"Expired":published?"Published":"Failed",it->error);
         // Submitted stale uploads retain ownership until their shared ticket completes.
+        if(service && it->token==token)service->finish_gpu_request(it->key,it->generation);
         it=pending_.erase(it);
     }
     if(service) for(auto handle:service->take_retired_gpu_handles(false)) {

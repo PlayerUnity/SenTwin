@@ -1,6 +1,6 @@
 #include "EditorTransformEditTransaction.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 void EditorTransformEditTransaction::begin(
     const GameObjectId& game_object_id,
@@ -30,4 +30,4 @@ void EditorTransformEditTransaction::cancel() {
     game_object_id_ = {};
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

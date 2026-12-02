@@ -3,7 +3,7 @@
 #include <functional>
 #include <utility>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 namespace {
 
 class DefaultAssetPreviewProvider final : public IAssetPreviewProvider {
@@ -45,6 +45,7 @@ std::size_t AssetPreviewKeyHash::operator()(
     hash_combine(result, key.height);
     hash_combine(result, key.preview_settings_generation);
     hash_combine(result, key.dependency_generation);
+    hash_combine(result, key.content_generation);
     return result;
 }
 
@@ -77,8 +78,29 @@ const char* asset_preview_state_name(AssetPreviewState state) noexcept {
     case AssetPreviewState::Failed: return "Failed";
     case AssetPreviewState::Cancelled: return "Cancelled";
     case AssetPreviewState::Stale: return "Stale";
+    case AssetPreviewState::Waiting: return "Waiting";
     }
     return "NotRequested";
+}
+
+AssetPreviewError classify_preview_error(AssetPreviewError error) {
+    if(error.recovery!=AssetPreviewRecovery::None)return error;
+    switch(error.type) {
+    case AssetPreviewErrorType::None: break;
+    case AssetPreviewErrorType::AssetMissing:case AssetPreviewErrorType::ArtifactMissing:
+    case AssetPreviewErrorType::GenerationExpired:error.recovery=AssetPreviewRecovery::ResourceChangeOrRetry;break;
+    case AssetPreviewErrorType::BudgetExceeded:error.recovery=AssetPreviewRecovery::BudgetConfigurationOrRetry;break;
+    case AssetPreviewErrorType::CapacityUnavailable:error.recovery=AssetPreviewRecovery::CapacityThenRetry;break;
+    case AssetPreviewErrorType::AdmissionSuppressed:error.recovery=AssetPreviewRecovery::CooldownOrRetry;break;
+    case AssetPreviewErrorType::Cancelled:error.recovery=AssetPreviewRecovery::Lifecycle;break;
+    default:error.recovery=AssetPreviewRecovery::ExplicitRetry;break;
+    }
+    return error;
+}
+bool preview_request_retryable(const AssetPreviewQueryResult& query) noexcept {
+    if(query.error.type==AssetPreviewErrorType::GenerationExpired || query.error.recovery==AssetPreviewRecovery::ExistingGpuRequest)return false;
+    return query.state==AssetPreviewState::Failed || query.state==AssetPreviewState::Waiting ||
+        query.state==AssetPreviewState::Cancelled || query.state==AssetPreviewState::Stale;
 }
 
 AssetPreviewRegistry::AssetPreviewRegistry(
@@ -107,4 +129,4 @@ std::shared_ptr<IAssetPreviewProvider> AssetPreviewRegistry::provider_for(
     return found == providers_.end() ? default_provider_ : found->second;
 }
 
-} // namespace nexus::editor::preview
+} // namespace sentwin::editor::preview

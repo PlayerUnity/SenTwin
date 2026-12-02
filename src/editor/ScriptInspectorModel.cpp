@@ -7,8 +7,8 @@
 
 namespace {
 
-using PropertyType = nexus::editor::ScriptInspectorPropertyType;
-using PropertyValue = nexus::scene::BehaviorPropertyValue;
+using PropertyType = sentwin::editor::ScriptInspectorPropertyType;
+using PropertyValue = sentwin::scene::BehaviorPropertyValue;
 
 bool parse_type(std::string_view text, PropertyType& result) {
     if (text == "bool") result = PropertyType::Bool;
@@ -55,7 +55,7 @@ PropertyValue default_value(PropertyType type, const nlohmann::json& value) {
         return GameObjectId::from_string(value.is_object()
             ? value.value("value", std::string{}) : std::string{});
     case PropertyType::AssetUuid:
-        return nexus::scene::BehaviorAssetUuid{value.is_object()
+        return sentwin::scene::BehaviorAssetUuid{value.is_object()
             ? value.value("value", std::string{}) : std::string{}};
     }
     return false;
@@ -63,7 +63,7 @@ PropertyValue default_value(PropertyType type, const nlohmann::json& value) {
 
 } // namespace
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 bool ScriptInspectorManifest::load(
     const std::filesystem::path& path, std::string* error) {
@@ -123,14 +123,14 @@ const ScriptInspectorType* ScriptInspectorManifest::find(
 
 std::vector<const ScriptInspectorType*>
 ScriptInspectorManifest::available_types(
-    const nexus::assets::AssetRegistry& registry) const {
+    const sentwin::assets::AssetRegistry& registry) const {
     std::vector<const ScriptInspectorType*> result;
     for (const auto& type : types_) {
         const bool available = std::any_of(type.source_asset_uuids.begin(),
             type.source_asset_uuids.end(), [&](const std::string& uuid) {
                 const auto* entry = registry.find_by_uuid(uuid);
                 return entry && !entry->missing &&
-                    entry->type == nexus::assets::AssetType::CSharpScript;
+                    entry->type == sentwin::assets::AssetType::CSharpScript;
             });
         if (available) result.push_back(&type);
     }
@@ -138,10 +138,10 @@ ScriptInspectorManifest::available_types(
 }
 
 const ScriptInspectorType* ScriptInspectorManifest::unique_source_type(
-    std::string_view asset_uuid, const nexus::assets::AssetRegistry& registry, bool* ambiguous) const {
+    std::string_view asset_uuid, const sentwin::assets::AssetRegistry& registry, bool* ambiguous) const {
     if (ambiguous) *ambiguous = false;
     const auto* entry = registry.find_by_uuid(std::string(asset_uuid));
-    if (!entry || entry->missing || entry->type != nexus::assets::AssetType::CSharpScript) return nullptr;
+    if (!entry || entry->missing || entry->type != sentwin::assets::AssetType::CSharpScript) return nullptr;
     const ScriptInspectorType* result = nullptr;
     for (const auto& type : types_) {
         if (std::find(type.source_asset_uuids.begin(), type.source_asset_uuids.end(), asset_uuid) == type.source_asset_uuids.end()) continue;
@@ -151,8 +151,8 @@ const ScriptInspectorType* ScriptInspectorManifest::unique_source_type(
     return result;
 }
 
-nexus::scene::ScriptSnapshot bind_script_type(
-    const nexus::scene::ScriptSnapshot& current,
+sentwin::scene::ScriptSnapshot bind_script_type(
+    const sentwin::scene::ScriptSnapshot& current,
     const ScriptInspectorType& type,
     std::string asset_uuid) {
     auto result = current;
@@ -173,12 +173,12 @@ nexus::scene::ScriptSnapshot bind_script_type(
     return result;
 }
 
-nexus::scene::ScriptSnapshot clear_script_binding(
-    const nexus::scene::ScriptSnapshot& current) {
+sentwin::scene::ScriptSnapshot clear_script_binding(
+    const sentwin::scene::ScriptSnapshot& current) {
     auto result = current;
     result.script_asset_uuid.clear();
     result.script_type_id.clear();
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

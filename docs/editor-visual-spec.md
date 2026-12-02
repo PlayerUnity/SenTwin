@@ -4,7 +4,7 @@
 
 Visible native window title: `SenTwin`. Windows title-bar/taskbar/Explorer icon
 uses user-provided artwork embedded as `application.ico` with seven resolutions.
-Executable/namespace/API names remain NexusEditor / Nexus; no Scene or project
+Executable/namespace/API names remain SenTwinEditor / SenTwin; no Scene or project
 format changes. Hub sidebar keeps its original logo; independent startup splash
 branding is separate.
 
@@ -37,11 +37,11 @@ the HUD reports the configured base speed, not Shift boost. No scene serializati
 or Undo changes are involved. Real RMB+wheel interaction requires manual review;
 headless tests only cover speed mapping, limits and captured layout proportions.
 
-Debug build passed, as did `NexusEditorThemeTests`,
-`NexusEditorSceneManagementTests` and `NexusViewRenderPolicyTests` (3/3).
+Debug build passed, as did `SenTwinEditorThemeTests`,
+`SenTwinEditorSceneManagementTests` and `SenTwinViewRenderPolicyTests` (3/3).
 A fresh-session real Editor launch using the independent `DropReview.project`
 showed the new dock topology and sky/ground colors at 1920x1009. The startup /
-render log `build/model-drop-review-20261018/Logs/NexusEditor-20261019-112547.log`
+render log `build/model-drop-review-20261018/Logs/SenTwinEditor-20261019-112547.log`
 enabled Vulkan Validation and contained no error/VUID at the time of inspection.
 Automatic UI actions stopped after user activity was detected. Reset-menu click,
 RMB+wheel HUD, horizon/grid at varied camera pitches, other DPI and shutdown are
@@ -90,7 +90,7 @@ Runtime UI, Player, input routing, Undo and project asset data are unaffected.
 
 ## Verification
 
-`NexusEditorThemeTests` checks surface mapping, linear/sRGB transfer, shared
+`SenTwinEditorThemeTests` checks surface mapping, linear/sRGB transfer, shared
 selection, control states, repeated DPI application and headless ImGui geometry
 at 100/125/150/200%. Asset-grid and Console tests remain separate regressions.
 Headless tests do **not** prove real Vulkan appearance or pixel parity.

@@ -6,11 +6,11 @@
 #include <string>
 #include <vector>
 
-namespace nexus::core {
+namespace sentwin::core {
 struct ProjectContext;
 }
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct EditorSceneSessionLoadResult {
     std::optional<std::filesystem::path> scene_path;
@@ -77,20 +77,20 @@ public:
         const std::filesystem::path& state_file,
         std::string& error);
     static EditorSessionLoadResult load(
-        const nexus::core::ProjectContext& project_context);
+        const sentwin::core::ProjectContext& project_context);
     static bool save(
-        const nexus::core::ProjectContext& project_context,
+        const sentwin::core::ProjectContext& project_context,
         const EditorSessionState& state,
         std::string& error);
     static bool update_current_scene(
-        const nexus::core::ProjectContext& project_context,
+        const sentwin::core::ProjectContext& project_context,
         const std::filesystem::path& scene_path,
         std::string& error);
     static EditorInitialSceneResult resolve_initial_scene(
-        const nexus::core::ProjectContext& project_context);
+        const sentwin::core::ProjectContext& project_context);
     static bool is_scene_path_in_assets(
         const std::filesystem::path& scene_path,
         const std::filesystem::path& assets_root);
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -53,34 +53,34 @@ void add(zipFile archive, const char* name, std::string_view bytes) {
 
 std::filesystem::path make_package(const std::filesystem::path& root,
     bool corrupt_hash = false, bool zip_slip = false) {
-    const auto package = root / "NexusEditor-0.1.0-windows-x64.zip";
+    const auto package = root / "SenTwinEditor-0.1.0-windows-x64.zip";
     const auto utf8 = package.u8string();
     zipFile archive = zipOpen64(reinterpret_cast<const char*>(utf8.c_str()), 0);
     assert(archive);
     const std::string editor_manifest = R"({
 "FormatVersion":1,"EditorId":"editor-0.1.0","EditorVersion":"0.1.0",
-"Platform":"windows","Architecture":"x64","Executable":"NexusEditor.exe",
+"Platform":"windows","Architecture":"x64","Executable":"SenTwinEditor.exe",
 "BuildType":"Release","BuildCommit":"test","MinimumHubVersion":"0.1.0",
 "DotNetRuntimeVersion":"10.0.9","ScriptApiVersion":"1.0.0",
 "RequiredDirectories":["assets/editor","shaders","Templates"],
-"IntegrityMarker":".nexus-editor-complete"})";
+"IntegrityMarker":".sentwin-editor-complete"})";
     // The package validator requires exact hashes. Keep most fixture files empty.
     const std::string package_manifest = std::string(R"({
 "FormatVersion":1,"EditorVersion":"0.1.0","Platform":"windows","Architecture":"x64","Files":[
-{"Path":"NexusEditor.exe","Size":0,"Sha256":")") +
+{"Path":"SenTwinEditor.exe","Size":0,"Sha256":")") +
         std::string(corrupt_hash ? std::string(64, '0') : kEmptySha256) + R"("},
 {"Path":"assets/editor/.keep","Size":0,"Sha256":")" + std::string(kEmptySha256) + R"("},
 {"Path":"shaders/.keep","Size":0,"Sha256":")" + std::string(kEmptySha256) + R"("},
 {"Path":"Templates/.keep","Size":0,"Sha256":")" + std::string(kEmptySha256) + R"("},
-{"Path":".nexus-editor-complete","Size":0,"Sha256":")" + std::string(kEmptySha256) + R"("},
+{"Path":".sentwin-editor-complete","Size":0,"Sha256":")" + std::string(kEmptySha256) + R"("},
 {"Path":"EditorManifest.json","Size":)" + std::to_string(editor_manifest.size()) +
         R"(,"Sha256":")" + sha256(editor_manifest) + R"("}]})";
     add(archive, "PackageManifest.json", package_manifest);
-    add(archive, "NexusEditor.exe", "");
+    add(archive, "SenTwinEditor.exe", "");
     add(archive, "assets/editor/.keep", "");
     add(archive, "shaders/.keep", "");
     add(archive, "Templates/.keep", "");
-    add(archive, ".nexus-editor-complete", "");
+    add(archive, ".sentwin-editor-complete", "");
     add(archive, "EditorManifest.json", editor_manifest);
     if (zip_slip) add(archive, "../escaped.txt", "");
     assert(zipClose(archive, nullptr) == ZIP_OK);
@@ -89,9 +89,9 @@ std::filesystem::path make_package(const std::filesystem::path& root,
 }
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     const auto root = std::filesystem::temp_directory_path() /
-        "NexusEditorDistributionPackageTests";
+        "SenTwinEditorDistributionPackageTests";
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
 
@@ -136,7 +136,7 @@ int main() {
 
     const auto broken_dir = root / "broken";
     std::filesystem::create_directories(broken_dir);
-    const auto broken = broken_dir / "NexusEditor-0.1.0-windows-x64.zip";
+    const auto broken = broken_dir / "SenTwinEditor-0.1.0-windows-x64.zip";
     std::ofstream(broken, std::ios::binary) << "not a zip";
     assert(EditorDistributionPackageService::validate(broken).error ==
         EditorPackageError::ZipOpenFailed);

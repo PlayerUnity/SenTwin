@@ -13,7 +13,7 @@ bool require(bool condition, const char* message) {
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
 
     static_assert(!std::is_same_v<
         AuthoringScopeGeneration, PlaySessionGeneration>);

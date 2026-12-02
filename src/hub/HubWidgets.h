@@ -2,7 +2,7 @@
 #include "HubTheme.h"
 #include <cstddef>
 
-namespace nexus::hub::widgets {
+namespace sentwin::hub::widgets {
 // Requested sizes are already-scaled pixel minima, matching ImGui call sites.
 // Text grows the width where necessary; all standard controls share a 38px height.
 ImVec2 ButtonSize(const char* label, ImVec2 pixel_min = {});
@@ -47,4 +47,4 @@ public:
 private:
     bool disabled_ = false;
 };
-} // namespace nexus::hub::widgets
+} // namespace sentwin::hub::widgets

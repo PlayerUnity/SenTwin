@@ -10,7 +10,7 @@ bool require(bool condition, const char* message) {
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     EditorTransformEditTransaction transaction;
     Transform before;

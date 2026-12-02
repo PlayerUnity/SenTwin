@@ -1,25 +1,31 @@
 #include "TextureMipGenerator.h"
+#include "../../math/ColorSpace.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <glm/geometric.hpp>
 #include <glm/vec3.hpp>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 namespace {
 
-float srgb_to_linear(float value) {
-    return value <= 0.04045f
-        ? value / 12.92f
-        : std::pow((value + 0.055f) / 1.055f, 2.4f);
+// RGBA8 input has only 256 possible values. Preserve the exact conversion
+// and accumulation order, but evaluate the expensive transfer function once.
+const std::array<float, 256>& srgb_decode_table() {
+    static const auto table = [] {
+        std::array<float, 256> values{};
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = sentwin::math::srgb_to_linear(static_cast<float>(i) / 255.0f);
+        return values;
+    }();
+    return table;
 }
 
 float linear_to_srgb(float value) {
     value = std::clamp(value, 0.0f, 1.0f);
-    return value <= 0.0031308f
-        ? value * 12.92f
-        : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
+    return sentwin::math::linear_to_srgb(value);
 }
 
 void set_error(std::string* error, const char* message) {
@@ -55,6 +61,7 @@ bool generate_texture_mips(TextureAsset& texture, std::string* error) {
     uint64_t offset = 0;
     const bool srgb = texture.format == PixelFormat::Rgba8Srgb;
     const bool normal_map = texture.usage == TextureUsage::Normal;
+    const auto* srgb_decode = srgb ? &srgb_decode_table() : nullptr;
     levels.push_back({width, height, 1, 0, 0, 0,
         static_cast<uint64_t>(width) * height * 4});
 
@@ -82,7 +89,8 @@ bool generate_texture_mips(TextureAsset& texture, std::string* error) {
                             (static_cast<size_t>(sy) * width + sx) * 4;
                         for (uint32_t channel = 0; channel < 4; ++channel) {
                             float value = source[pixel + channel] / 255.0f;
-                            if (srgb && channel < 3) value = srgb_to_linear(value);
+                            if (srgb && channel < 3)
+                                value = (*srgb_decode)[source[pixel + channel]];
                             sum[channel] += value;
                         }
                         if (normal_map) {
@@ -135,4 +143,4 @@ bool generate_texture_mips(TextureAsset& texture, std::string* error) {
     return true;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

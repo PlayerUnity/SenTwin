@@ -15,7 +15,7 @@
 #include <windows.h>
 #endif
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 namespace {
 
@@ -39,20 +39,20 @@ bool path_within(
 }
 
 std::filesystem::path from_assets_relative(
-    const nexus::core::ProjectContext& context,
+    const sentwin::core::ProjectContext& context,
     const std::string& value) {
     if (value.empty()) return {};
     const auto candidate = normalized_absolute(
-        context.assets_root / nexus::core::path_from_utf8(value));
+        context.assets_root / sentwin::core::path_from_utf8(value));
     return path_within(context.assets_root, candidate) ? candidate
                                                        : std::filesystem::path{};
 }
 
 std::string to_assets_relative(
-    const nexus::core::ProjectContext& context,
+    const sentwin::core::ProjectContext& context,
     const std::filesystem::path& value) {
     if (!path_within(context.assets_root, value)) return {};
-    return nexus::core::path_to_utf8(
+    return sentwin::core::path_to_utf8(
         normalized_absolute(value).lexically_relative(
             normalized_absolute(context.assets_root)));
 }
@@ -104,7 +104,7 @@ EditorSceneSessionLoadResult EditorSceneSession::load_from(
             result.error = "last_scene is empty";
             return result;
         }
-        result.scene_path = nexus::core::path_from_utf8(scene);
+        result.scene_path = sentwin::core::path_from_utf8(scene);
     } catch (const std::exception& exception) {
         result.error = exception.what();
     }
@@ -137,7 +137,7 @@ bool EditorSceneSession::save_to(
         }
         const nlohmann::json document{
             {"schema_version", 1},
-            {"last_scene", nexus::core::path_to_utf8(scene_path)},
+            {"last_scene", sentwin::core::path_to_utf8(scene_path)},
         };
         stream << document.dump(2);
         if (!stream) {
@@ -168,7 +168,7 @@ bool EditorSceneSession::clear_from(
 }
 
 EditorSessionLoadResult EditorSceneSession::load(
-    const nexus::core::ProjectContext& context) {
+    const sentwin::core::ProjectContext& context) {
     EditorSessionLoadResult result;
     result.state.project_uuid = context.project_uuid;
     const auto path = context.editor_session_path();
@@ -180,7 +180,7 @@ EditorSessionLoadResult EditorSceneSession::load(
         const nlohmann::json document = nlohmann::json::parse(stream);
         const uint32_t schema = document.value("schema_version", 1u);
         if (schema == 1) {
-            const auto legacy = nexus::core::path_from_utf8(
+            const auto legacy = sentwin::core::path_from_utf8(
                 document.value("last_scene", std::string{}));
             if (is_scene_path_in_assets(legacy, context.assets_root))
                 result.state.current_scene = normalized_absolute(legacy);
@@ -281,7 +281,7 @@ EditorSessionLoadResult EditorSceneSession::load(
 }
 
 bool EditorSceneSession::save(
-    const nexus::core::ProjectContext& context,
+    const sentwin::core::ProjectContext& context,
     const EditorSessionState& input,
     std::string& error) {
     EditorSessionState state = input;
@@ -359,7 +359,7 @@ bool EditorSceneSession::save(
 }
 
 bool EditorSceneSession::update_current_scene(
-    const nexus::core::ProjectContext& context,
+    const sentwin::core::ProjectContext& context,
     const std::filesystem::path& scene_path,
     std::string& error) {
     EditorSessionState state = load(context).state;
@@ -388,7 +388,7 @@ bool EditorSceneSession::is_scene_path_in_assets(
 }
 
 EditorInitialSceneResult EditorSceneSession::resolve_initial_scene(
-    const nexus::core::ProjectContext& project_context) {
+    const sentwin::core::ProjectContext& project_context) {
     EditorInitialSceneResult result;
     const auto full_session = load(project_context);
     const auto& session_scene = full_session.state.current_scene;
@@ -409,7 +409,7 @@ EditorInitialSceneResult EditorSceneSession::resolve_initial_scene(
     }
 
     const auto settings =
-        nexus::core::ProjectSettingsService::load(project_context);
+        sentwin::core::ProjectSettingsService::load(project_context);
     if (!settings.settings.default_scene.empty()) {
         const auto configured = normalized_absolute(
             project_context.assets_root /
@@ -457,4 +457,4 @@ EditorInitialSceneResult EditorSceneSession::resolve_initial_scene(
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

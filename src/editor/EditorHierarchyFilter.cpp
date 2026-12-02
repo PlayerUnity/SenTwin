@@ -6,7 +6,7 @@
 #include <cctype>
 #include <string>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 namespace {
 
@@ -36,7 +36,7 @@ std::unordered_set<uint32_t> hierarchy_model_node_paths(
     for (uint32_t index = 0; index < nodes.size(); ++index) {
         if (!hierarchy_name_matches(nodes[index].name, query)) continue;
         uint32_t current = index;
-        while (current != nexus::assets::kInvalidModelNodeIndex &&
+        while (current != sentwin::assets::kInvalidModelNodeIndex &&
                current < nodes.size() && result.insert(current).second) {
             current = nodes[current].parent_index;
         }
@@ -53,4 +53,4 @@ bool hierarchy_should_virtualize(
         !any_sibling_expanded && !filter_active;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

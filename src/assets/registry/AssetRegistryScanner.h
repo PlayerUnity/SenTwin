@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 struct AssetRegistryScanIssue {
     std::filesystem::path path;
@@ -29,6 +29,11 @@ struct AssetRegistryScanResult {
 AssetRegistryScanResult scan_asset_registry(
     const std::filesystem::path& asset_root,
     std::string_view expected_project_uuid = {});
+bool source_asset_candidate(const std::filesystem::path& path);
+bool source_asset_needs_sidecar(const std::filesystem::path& path);
+bool read_source_asset_entry(const std::filesystem::path& path, const std::filesystem::path& root,
+    std::string_view project_uuid, AssetRegistryEntry& entry, std::string* error = nullptr,
+    bool allow_metadata_creation = true, std::string_view recovered_uuid = {});
 // Source UUID is persisted in a small .meta sidecar; image bytes are never read here.
 bool read_texture_source_entry(const std::filesystem::path& source,
     const std::filesystem::path& asset_root, AssetRegistryEntry& entry,
@@ -47,4 +52,4 @@ bool read_scene_source_entry(const std::filesystem::path& source,
     const std::filesystem::path& asset_root, AssetRegistryEntry& entry,
     std::string* error = nullptr);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

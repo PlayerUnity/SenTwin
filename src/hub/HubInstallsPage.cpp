@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <limits>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 void clipped_text(const char* text, HubTextRole role, float width) {
     ImGui::PushFont(nullptr, HubTheme::px(HubTheme::text_style(role, HubTheme::dark()).size));
@@ -103,7 +103,7 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
     widgets::Text(tr(HubTextId::InstalledVersions), HubTextRole::SectionTitle);
     ImGui::BeginChild("##InstalledVersionList", {0, 0}, false);
     if (!frame.editor_installations || frame.editor_installations->empty()) {
-        widgets::EmptyState(tr(HubTextId::NoEditorInstallationsFound), tr(HubTextId::InstallOrLocateNexusEditorBeforeOpening));
+        widgets::EmptyState(tr(HubTextId::NoEditorInstallationsFound), tr(HubTextId::InstallOrLocateSenTwinEditorBeforeOpening));
     } else {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{0, HubTheme::px(m.install_row_gap)});
         ImGuiListClipper clipper;
@@ -173,4 +173,4 @@ HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions
     ImGui::EndChild(); ImGui::EndChild(); ImGui::PopFont();
     return stats;
 }
-} // namespace nexus::hub
+} // namespace sentwin::hub

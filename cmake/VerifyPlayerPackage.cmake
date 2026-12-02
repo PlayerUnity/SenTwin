@@ -11,19 +11,19 @@ if(_json_error OR NOT _format EQUAL 2)
     message(FATAL_ERROR "Invalid PlayerManifest FormatVersion")
 endif()
 foreach(_file IN ITEMS
-    NexusPlayer.exe glfw3.dll vulkan-1.dll nethost.dll
+    SenTwinPlayer.exe glfw3.dll vulkan-1.dll nethost.dll
     Data/Fonts/Inter-Regular.otf
     Data/Licenses/Inter-OFL.txt Data/Licenses/dotnet-LICENSE.txt
     Data/Licenses/dotnet-ThirdPartyNotices.txt Data/Licenses/glfw3.txt
     Data/Licenses/spdlog.txt Data/Licenses/fmt.txt
     Data/Licenses/vulkan-loader.txt Data/Licenses/Jolt-MIT.txt
-    Data/Managed/Nexus.ScriptCore.dll Data/Managed/Nexus.ScriptHost.dll
-    Data/Managed/Nexus.ScriptHost.runtimeconfig.json
+    Data/Managed/SenTwin.ScriptCore.dll Data/Managed/SenTwin.ScriptHost.dll
+    Data/Managed/SenTwin.ScriptHost.runtimeconfig.json
     Data/Shaders/mesh.vert.spv Data/Shaders/mesh.frag.spv
     Data/Shaders/runtime_ui_rect.vert.spv Data/Shaders/runtime_ui_rect.frag.spv
     Data/Shaders/runtime_ui_text.vert.spv Data/Shaders/runtime_ui_text.frag.spv
     Data/Shaders/runtime_ui_texture.vert.spv Data/Shaders/runtime_ui_texture.frag.spv
-    Data/Shaders/player_present.vert.spv Data/Shaders/player_present.frag.spv)
+    Data/Shaders/player_present.vert.spv Data/Shaders/player_present.frag.spv Data/Shaders/view_display.frag.spv)
     if(NOT EXISTS "${_root}/${_file}" OR IS_DIRECTORY "${_root}/${_file}")
         message(FATAL_ERROR "Required Player file missing: ${_file}")
     endif()
@@ -40,7 +40,7 @@ file(GLOB _hostpolicy "${_root}/Data/DotNet/shared/Microsoft.NETCore.App/*/hostp
 if(NOT _hostfxr OR NOT _coreclr OR NOT _hostpolicy)
     message(FATAL_ERROR "Private .NET runtime is incomplete")
 endif()
-foreach(_forbidden IN ITEMS NexusEditor.exe NexusHub.exe Tools sdk packs src tests Library Logs Temp
+foreach(_forbidden IN ITEMS SenTwinEditor.exe SenTwinHub.exe Tools sdk packs src tests Library Logs Temp
     ProjectSettings)
     if(EXISTS "${_root}/${_forbidden}" OR EXISTS "${_root}/Data/${_forbidden}")
         message(FATAL_ERROR "Forbidden Player package item: ${_forbidden}")

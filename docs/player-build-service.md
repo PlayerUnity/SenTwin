@@ -20,9 +20,9 @@ PreparingInputs 验证当前 Artifact 和成功 ScriptAssemblies；不自动 Rei
 
 本阶段不支持 Replace。**已有目录（包括空目录）均拒绝**，不删除、不覆盖、不改名旧输出。输出父目录必须已存在，不能与项目保护目录或 Editor/Hub 安装目录重叠。
 
-服务在所选父目录下独占创建 `.nexus-build-<uuid>.staging`，其中 `Package` 保存待发布结果。失败/取消只清理本次创建、绝对路径及 canonical 身份仍匹配的临时目录。最终发布不使用 replace 标志；若用户/其他任务抢先创建目标，保留其文件并报错。发布时还检查父目录 canonical 身份未改变。已成功的旧构建始终不受影响。
+服务在所选父目录下独占创建 `.sentwin-build-<uuid>.staging`，其中 `Package` 保存待发布结果。失败/取消只清理本次创建、绝对路径及 canonical 身份仍匹配的临时目录。最终发布不使用 replace 标志；若用户/其他任务抢先创建目标，保留其文件并报错。发布时还检查父目录 canonical 身份未改变。已成功的旧构建始终不受影响。
 
-原生输入必须明确来自受信的 Editor 或已安装 Player 资源根且落在包顶层；不递归复制整个 Editor，不把原项目目录打包。当前要求 NexusPlayer.exe、nethost.dll 及 Player 启动路径要求的 GLFW/Vulkan/spdlog/fmt 依赖。ScriptCore/ScriptHost、私有 .NET hostfxr/shared runtime 与必要许可从明确安装根读取，即使项目暂时无 C# 脚本也保留统一包布局；目录展开和复制仅在工作线程进行，不自动下载安装 .NET。项目 ScriptAssemblies 只在存在有效已编译源码时写入。ScriptHost 要求的 10.0.0 可由同主/次版本的较新安全补丁运行时满足，Manifest 记录实际打包版本。
+原生输入必须明确来自受信的 Editor 或已安装 Player 资源根且落在包顶层；不递归复制整个 Editor，不把原项目目录打包。当前要求 SenTwinPlayer.exe、nethost.dll 及 Player 启动路径要求的 GLFW/Vulkan/spdlog/fmt 依赖。ScriptCore/ScriptHost、私有 .NET hostfxr/shared runtime 与必要许可从明确安装根读取，即使项目暂时无 C# 脚本也保留统一包布局；目录展开和复制仅在工作线程进行，不自动下载安装 .NET。项目 ScriptAssemblies 只在存在有效已编译源码时写入。ScriptHost 要求的 10.0.0 可由同主/次版本的较新安全补丁运行时满足，Manifest 记录实际打包版本。
 
 ## 测试边界
 
@@ -30,4 +30,4 @@ PreparingInputs 验证当前 Artifact 和成功 ScriptAssemblies；不自动 Rei
 
 Build Settings 的控制器测试覆盖 Build & Run 成功门控、失败、取消、项目/Generation 过期和重复点击。服务测试还覆盖受信 Player 根与工作线程展开 Runtime 目录。真实按钮与输出运行仍需用户在 Editor 手动验收。
 
-2026-10-07 验证：NexusEditor Debug 构建通过；13 项相关 CTest 全部通过，其中服务测试有 21 项内部检查。真实开发版 Player 文件生成的示例输出位于 `build/PlayerBuildService-smoke-20261007`，含测试 Scene（不是用户项目）、真实 exe/DLL、编译 Shader 和 v2 Manifest；未执行该输出的 GPU/CLR 运行验收。
+2026-10-07 验证：SenTwinEditor Debug 构建通过；13 项相关 CTest 全部通过，其中服务测试有 21 项内部检查。真实开发版 Player 文件生成的示例输出位于 `build/PlayerBuildService-smoke-20261007`，含测试 Scene（不是用户项目）、真实 exe/DLL、编译 Shader 和 v2 Manifest；未执行该输出的 GPU/CLR 运行验收。

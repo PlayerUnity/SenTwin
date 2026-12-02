@@ -8,7 +8,7 @@
 #include <initializer_list>
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     if (apply_hub_window_chrome(nullptr, true)) return 1;
     const auto window = CreateWindowExW(0, L"STATIC", L"Hub title theme test",
         WS_OVERLAPPEDWINDOW, 0, 0, 320, 200, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);

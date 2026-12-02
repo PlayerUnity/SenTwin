@@ -1,5 +1,13 @@
 # 模型资源引用按变化维护（2026-10-14）
 
+2026-10-31 接续：[删除后维护与工程启动基线](model-resource-maintenance-baseline.md)。
+当前引用集合复用不代表缓存统计/预算/纹理维护已增量化；已确认空场景历史缓存扫描及 Pending 指标误读，尚未实施性能修复。
+
+2026-10-29接续：[ModelInstance/GPU边界迁移](model-gpu-boundary.md)。
+实例现在只拥有CPU metadata；UUID/Chunk引用身份集合仍不拥有GPU，
+新增Renderer解析后的RenderProxy缓存才持有GPU leases，资源权威仍是原GpuMeshCache。
+下文历史测量与Instance/Pending/InFlight引用集合规则保持原时点记录，不将身份集合误认为GPU对象所有权。
+
 本步仅修改资源引用维护；没有修改导入器、Chunk/LOD、可见性、绘制或上传决策。
 
 ## 失效和所有权
@@ -24,7 +32,7 @@
 
 ## 诊断口径
 
-沿用 `NEXUS_FRAME_DIAGNOSTICS=1`。新增 ReferenceRebuild/ReferenceReuse 计数
+沿用 `SENTWIN_FRAME_DIAGNOSTICS=1`。新增 ReferenceRebuild/ReferenceReuse 计数
 （Instance、Pending、提交集合），并独立报告 InFlightReferences（Fence 后 lease
 释放及提交 lease）。`FRAME_REFERENCES` 对每个原始帧先相加 References 与
 InFlightReferences 再计算分位数，不能直接相加两个 P95。完整帧阶段保持独占、不重复计时。
@@ -40,7 +48,7 @@ FrameDiagnostics、ModelDeleteLifecycle、ChunkResidencyManager、GpuMeshResiden
 
 真实 sx1 加载 Demo（13625 Node、7161 Mesh、7193 Chunk），RTX 3060 Laptop，
 VK_LAYER_KHRONOS_validation 开启。日志：
-`D:/pro/Demo/Logs/NexusEditor-20261014-110228.log`。
+`D:/pro/Demo/Logs/SenTwinEditor-20261014-110228.log`。
 稳定取样之前停止编译负载，1920×1032 窗口；双视口 Scene 572×600、Game 645×506。
 静止期间 Batch/Visibility/Demand 命中，ModelReadyFrames 等于全部帧。
 

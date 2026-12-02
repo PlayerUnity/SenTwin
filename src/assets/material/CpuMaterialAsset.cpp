@@ -34,7 +34,7 @@ bool finite(const glm::mat3& value) {
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool MaterialTextureBinding::validate(std::string* error) const {
     if (!texture_ref.valid()) {
@@ -114,4 +114,4 @@ bool MaterialAsset::validate(std::string* error) const {
     return true;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

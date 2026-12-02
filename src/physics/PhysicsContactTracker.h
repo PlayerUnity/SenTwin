@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 // Main-thread-only pair state. A lookup resolves stable body identities after
 // Jolt's worker callbacks have finished, never from a contact callback.
@@ -38,4 +38,4 @@ private:
     PhysicsGeneration generation_;
 };
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

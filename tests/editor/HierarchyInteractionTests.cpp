@@ -1,7 +1,7 @@
 #include "editor/HierarchyInteraction.h"
 #include <cstdlib>
 #include <cstdio>
-using namespace nexus::editor;
+using namespace sentwin::editor;
 static void check(bool ok,const char* what) {if(!ok){std::fprintf(stderr,"%s\n",what);std::exit(1);}}
 int main() {
     std::vector<GameObjectId> order;

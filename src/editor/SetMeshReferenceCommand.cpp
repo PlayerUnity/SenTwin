@@ -2,14 +2,14 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 SetMeshReferenceCommand::SetMeshReferenceCommand(
     std::string project_uuid, std::string scene_id,
     std::uint64_t scene_generation, GameObjectId game_object_id,
-    nexus::scene::AssetReferenceSlot mesh_slot,
-    nexus::scene::AssetReferenceValue before,
-    nexus::scene::AssetReferenceValue after)
+    sentwin::scene::AssetReferenceSlot mesh_slot,
+    sentwin::scene::AssetReferenceValue before,
+    sentwin::scene::AssetReferenceValue after)
     : project_uuid_(std::move(project_uuid)),
       scene_generation_(scene_generation),
       game_object_id_(std::move(game_object_id)), mesh_slot_(mesh_slot),
@@ -46,7 +46,7 @@ EditorCommandResult SetMeshReferenceCommand::validate_scope(
         return EditorCommandResult::failed(
             "Mesh reference target GameObjectId is invalid",
             EditorCommandError::TargetMissing);
-    if (mesh_slot_.asset_type != nexus::scene::AssetReferenceType::Mesh)
+    if (mesh_slot_.asset_type != sentwin::scene::AssetReferenceType::Mesh)
         return EditorCommandResult::failed(
             "Mesh command received a non-Mesh reference slot",
             EditorCommandError::InvalidProperty);
@@ -55,7 +55,7 @@ EditorCommandResult SetMeshReferenceCommand::validate_scope(
 
 EditorCommandResult SetMeshReferenceCommand::apply(
     EditorCommandContext& context,
-    const nexus::scene::AssetReferenceValue& value) const {
+    const sentwin::scene::AssetReferenceValue& value) const {
     if (auto scope = validate_scope(context); !scope.success) return scope;
     auto* target = dynamic_cast<ISetMeshReferenceCommandTargetResolver*>(
         context.target_resolver);
@@ -68,4 +68,4 @@ EditorCommandResult SetMeshReferenceCommand::apply(
     return target->write_mesh_reference(game_object_id_, mesh_slot_, value);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

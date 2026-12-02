@@ -2,7 +2,7 @@
 #include "HubLocalization.h"
 #include <imgui.h>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 struct HubDiscussionGeometry {
     ImVec2 hero_min{}, hero_max{};
     bool stacked = false;

@@ -1,4 +1,4 @@
-# Nexus Engine 当前路线图
+# SenTwin 当前路线图
 
 ## 2026-10-13 大模型导入性能
 
@@ -15,7 +15,7 @@ sx1 完整导入事务历史基线为 185.15 秒，不能标记为已优化到 U
 工具步骤，等待用户验收后再决定；不得添加仅编辑器可见的假旋转。
 不扩展 World Space Canvas、动画或复杂布局。详见 runtime-ui-rotation.md。
 
-后续资产类型遵循[资产命名规范](asset-naming.md)：不将 `Nexus` 或 `n` 前缀用作资产身份、扩展名或默认名称。
+后续资产类型遵循[资产命名规范](asset-naming.md)：不将 `SenTwin` 或 `n` 前缀用作资产身份、扩展名或默认名称。
 
 ## 2026-10-08 Player MVP 验收与后续
 
@@ -82,7 +82,7 @@ Vulkan Validation。下一验收优先补真实 100/1000 对象 UI 帧率、Proj
 后续独立阶段才考虑 CapsuleCollider、MeshCollider、Compound Collider、
 PhysicsMaterial Asset、Joint、CharacterController、Vehicle、Cloth、Ragdoll、
 ShapeCast/Overlap、RaycastAll、完整 Collision Matrix 编辑器和网络确定性。
-Nexus 当前不等价于完整 Unity Physics。
+SenTwin 当前不等价于完整 Unity Physics。
 
 ## 2026-09-17 Model Project 闭环验收
 
@@ -336,7 +336,7 @@ MVP，不含嵌套、Variant、Apply、组件增删和结构覆盖；完整多�
 - Play/Stop 通过 Authoring Snapshot 隔离运行态修改，不写回 Prefab 或 Edit Scene。
 
 未实现：嵌套 Prefab、Variant、Apply To Prefab、组件增删覆盖和节点结构覆盖。
-当前验收：NexusEditor Debug 构建及全量 CTest `119/119` 通过；原生保存窗口、真实双向拖放、
+当前验收：SenTwinEditor Debug 构建及全量 CTest `119/119` 通过；原生保存窗口、真实双向拖放、
 Revert/Unpack 点击、项目切换和带 GPU 工作的 Shutdown 仍需人工验证，不能由自动测试替代。
 
 ## 已完成：Play Mode 核心与生命周期
@@ -364,8 +364,8 @@ Revert/Unpack 点击、项目切换和带 GPU 工作的 Shutdown 仍需人工验
 
 - 语言与执行环境固定为 C#、`.NET 10 LTS`、CoreCLR JIT；Editor 和开发期 Player 都使用
   C++ `nethost`/`hostfxr` Hosting API。禁止 C++/CLI，第一版不使用 Native AOT。
-- 每个 Nexus 项目统一编译为一个 `ProjectScripts.dll`，不为每个 `.cs` 生成独立 DLL。
-  第一版引用集合由 Nexus 控制，不支持任意 NuGet 包恢复或加载。
+- 每个 SenTwin 项目统一编译为一个 `ProjectScripts.dll`，不为每个 `.cs` 生成独立 DLL。
+  第一版引用集合由 SenTwin 控制，不支持任意 NuGet 包恢复或加载。
 - 第一版只在 Stop Play 后应用新程序集：先由 `RuntimeBehaviorWorld` 完成 Disable/Destroy 并
   释放脚本实例，再切换程序集代际；不承诺运行中无缝热重载或托管对象状态迁移。
 - Scene 只持久化 Script Asset UUID、稳定 Script TypeId、Enabled 和类型化序列化属性。
@@ -375,7 +375,7 @@ Revert/Unpack 点击、项目切换和带 GPU 工作的 Shutdown 仍需人工验
 - `EditorRuntimeContext` 只提供安装侧 .NET Host/Runtime/SDK 依赖；脚本源码、编译产物、诊断
   与缓存受当前 `ProjectContext` 隔离。项目关闭由 `EditorProjectLifecycle` 负责拒绝新工作、
   使旧结果过期，并在释放 ProjectContext 前收敛脚本任务与托管引用。
-- C# 只能使用 Nexus 提供的高层、句柄化托管 API；不得直接访问 Vulkan、Renderer、GpuMesh、
+- C# 只能使用 SenTwin 提供的高层、句柄化托管 API；不得直接访问 Vulkan、Renderer、GpuMesh、
   Chunk Cache 或任何原生裸指针。
 
 `DotNetHost`、`NativeManagedBridge ABI v1`、Roslyn `ScriptCompiler`、CSharpScriptRuntime、
@@ -389,7 +389,7 @@ Mutation、结构化诊断和 Stop 边界换代均已落地。项目统一生成
 
 自动测试覆盖 DotNetHost、ABI 版本、编译成功/失败、Asset UUID、Script Manifest、类型发现、
 属性序列化、生命周期顺序、Pause/Step/Stop、Runtime Mutation、Missing Script、Managed 异常、
-Generation 过期、AssemblyLoadContext 卸载、Scene/Project 隔离、Shutdown 和安装布局。NexusEditor
+Generation 过期、AssemblyLoadContext 卸载、Scene/Project 隔离、Shutdown 和安装布局。SenTwinEditor
 Debug/Release 构建成功；Debug 完整 CTest `128/128` 通过；Release 正式 ZIP 布局校验通过。
 
 尚未实现：运行中无缝热重载、C# 调试器、任意 NuGet、Native AOT Player、Python 后端、脚本沙箱。

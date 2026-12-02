@@ -9,13 +9,13 @@
 
 namespace {
 bool check(bool value, const char* text) { if(!value) std::cerr<<"FAILED: "<<text<<'\n'; return value; }
-nexus::core::ProjectContext project_at(const std::filesystem::path& root,std::string uuid){auto p=nexus::core::ProjectContext::legacy_development(root,"Input Editor",std::move(uuid));std::filesystem::create_directories(p.assets_root);return p;}
+sentwin::core::ProjectContext project_at(const std::filesystem::path& root,std::string uuid){auto p=sentwin::core::ProjectContext::legacy_development(root,"Input Editor",std::move(uuid));std::filesystem::create_directories(p.assets_root);return p;}
 }
 
 int main(){
     namespace fs=std::filesystem;
-    using namespace nexus;
-    const auto root=fs::temp_directory_path()/std::format("nexus-input-editor-{}",std::chrono::steady_clock::now().time_since_epoch().count());
+    using namespace sentwin;
+    const auto root=fs::temp_directory_path()/std::format("sentwin-input-editor-{}",std::chrono::steady_clock::now().time_since_epoch().count());
     const auto project=project_at(root,"project-input-editor");
     const auto path=project.assets_root/"Gameplay.ninput";
     auto seed=assets::make_default_input_action_asset(generate_asset_uuid());

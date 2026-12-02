@@ -4,10 +4,15 @@
 #include <array>
 #include <cstddef>
 #include <fstream>
+#include <bit>
+#include <chrono>
+#include <cstdlib>
+#include <string_view>
+#include "../../core/Log.h"
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
-struct Constants { glm::mat4 mvp; glm::vec4 color; glm::vec4 factors; };
+struct Constants { glm::mat4 model; glm::vec4 color; glm::vec4 factors; };
 static_assert(sizeof(Constants) == 96);
 VkShaderModule shader(VkDevice device, const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -25,6 +30,8 @@ VkShaderModule shader(VkDevice device, const std::filesystem::path& path) {
 }
 VulkanMaterialTextureDemand demand(const ModelInstanceMaterial& material) {
     VulkanMaterialTextureDemand result;
+    result.emissive_factor={material.emissive,1};
+    result.normal_scale=material.normal_scale;result.occlusion_strength=material.occlusion_strength;
     // Identical key to the normal pass: reuse its descriptor, not a parallel cache.
     result.texture_refs = {material.base_color_texture_ref,material.normal_texture_ref,
         material.metallic_texture_ref,material.roughness_texture_ref,
@@ -38,11 +45,18 @@ VulkanMaterialTextureDemand demand(const ModelInstanceMaterial& material) {
 }
 }
 
-void VulkanSelectionOutline::initialize(VulkanContext* context, VulkanOffscreenRenderTarget& scene,
+void VulkanSelectionOutline::initialize(VulkanContext* context, const VulkanOffscreenRenderTarget& scene,
     VkDescriptorSetLayout camera, VkDescriptorSetLayout material, const std::filesystem::path& shaders) {
     context_ = context;
+    const char* view = std::getenv("SENTWIN_SELECTION_VIEW");
+    diagnostic_view_ = view && std::string_view(view) == "mask" ? 1u :
+        view && std::string_view(view) == "outline" ? 2u :
+        view && std::string_view(view) == "depth" ? 3u : 0u;
+    const char* trace = std::getenv("SENTWIN_SELECTION_TRACE");
+    diagnostic_trace_ = trace && std::string_view(trace) == "1";
     const auto device = context_->device();
     mask_.init(context, scene.extent().width, scene.extent().height);
+    ++target_generation_;
     std::array<VkDescriptorSetLayoutBinding,2> bindings{};
     for (uint32_t i=0;i<bindings.size();++i)
         bindings[i] = {i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
@@ -128,7 +142,7 @@ void VulkanSelectionOutline::initialize(VulkanContext* context, VulkanOffscreenR
     for (auto module:modules) vkDestroyShaderModule(device,module,nullptr);
 }
 
-void VulkanSelectionOutline::update_images(VulkanOffscreenRenderTarget& scene) {
+void VulkanSelectionOutline::update_images(const VulkanOffscreenRenderTarget& scene) {
     // texelFetch only: the depth sampler must not request linear depth filtering.
     std::array<VkDescriptorImageInfo,2> infos{{
         {sampler_,mask_.color_image_view(),VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -140,11 +154,6 @@ void VulkanSelectionOutline::update_images(VulkanOffscreenRenderTarget& scene) {
         writes[i].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo=&infos[i];
     }
     vkUpdateDescriptorSets(context_->device(),uint32_t(writes.size()),writes.data(),0,nullptr);
-}
-void VulkanSelectionOutline::resize_after_gpu_completion(VulkanOffscreenRenderTarget& scene) {
-    if(!context_) return;
-    mask_.recreate_after_gpu_completion(scene.extent().width,scene.extent().height);
-    update_images(scene);
 }
 void VulkanSelectionOutline::cleanup() {
     if(!context_) return;
@@ -159,10 +168,24 @@ void VulkanSelectionOutline::cleanup() {
     layout_=VK_NULL_HANDLE; pool_=VK_NULL_HANDLE; image_layout_=VK_NULL_HANDLE; images_=VK_NULL_HANDLE; sampler_=VK_NULL_HANDLE;
 }
 
-uint32_t VulkanSelectionOutline::record(VkCommandBuffer command, VulkanOffscreenRenderTarget& scene,
-    const VisibleDrawList& draws, const nexus::editor::OutlineSelection& selection,
-    const glm::mat4& view_projection, VulkanTextureSystem& textures) {
+uint32_t VulkanSelectionOutline::record(VkCommandBuffer command, const VulkanOffscreenRenderTarget& scene,
+    const VisibleDrawList& draws, const sentwin::editor::OutlineSelection& selection,
+    const glm::mat4& view_projection, VkDescriptorSet camera, VulkanTextureSystem& textures,
+    const std::function<void(sentwin::core::diagnostics::GpuPass, bool)>& marker) {
     if(!context_ || !selection.object.valid()) return 0;
+    const bool trace = diagnostic_trace_ && diagnostic_reports_ < 64;
+    uint64_t set_signature = 1469598103934665603ull;
+    uint64_t resource_signature = set_signature, camera_signature = set_signature;
+    auto mix = [](uint64_t& hash, uint64_t value) { hash = (hash ^ value) * 1099511628211ull; };
+    auto matrix = [&](uint64_t& hash, const glm::mat4& value) {
+        for (int c=0;c<4;++c) for (int r=0;r<4;++r)
+            mix(hash, std::bit_cast<uint32_t>(value[c][r]));
+    };
+    if (trace) {
+        for (unsigned char c : selection.object.value()) mix(set_signature, c);
+        mix(set_signature, selection.node);
+        matrix(camera_signature, view_projection);
+    }
     auto matches=[&](const auto& draw) {
         if(draw.game_object_id!=selection.object) return false;
         if(selection.node==UINT32_MAX) return true;
@@ -185,11 +208,15 @@ uint32_t VulkanSelectionOutline::record(VkCommandBuffer command, VulkanOffscreen
     VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     begin.renderPass=mask_.render_pass(); begin.framebuffer=mask_.framebuffer(); begin.renderArea.extent=extent;
     begin.clearValueCount=uint32_t(clear.size()); begin.pClearValues=clear.data();
+    if (marker) marker(sentwin::core::diagnostics::GpuPass::SelectionMask, false);
     vkCmdBeginRenderPass(command,&begin,VK_SUBPASS_CONTENTS_INLINE);
     VkViewport viewport{0,0,float(extent.width),float(extent.height),0,1};
     VkRect2D scissor{{0,0},extent};
     vkCmdSetViewport(command,0,1,&viewport); vkCmdSetScissor(command,0,1,&scissor);
     vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,mask_pipeline_);
+    // Borrow the exact current View's camera descriptor, not a CPU-recombined MVP.
+    // This binding is explicit per pass/command buffer and retains no descriptor ownership.
+    vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout_,0,1,&camera,0,nullptr);
     vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout_,2,1,&images_,0,nullptr);
     auto bound_material=textures.fallback_handle().bindable_descriptor();
     textures.touch_descriptor(bound_material);
@@ -198,7 +225,7 @@ uint32_t VulkanSelectionOutline::record(VkCommandBuffer command, VulkanOffscreen
     auto push=[&](const glm::mat4& transform, const ModelInstanceMaterial& material) {
         // Opaque silhouettes need no material/texture lookup at all. Alpha-tested
         // surfaces use exactly the runtime material descriptor and UV transform.
-        const bool alpha=material.alpha_mode!=nexus::assets::AlphaMode::Opaque;
+        const bool alpha=material.alpha_mode!=sentwin::assets::AlphaMode::Opaque;
         if(alpha) {
             auto texture=textures.request_material(demand(material));
             auto descriptor=(texture.valid()?texture:textures.fallback_handle()).bindable_descriptor();
@@ -208,9 +235,10 @@ uint32_t VulkanSelectionOutline::record(VkCommandBuffer command, VulkanOffscreen
                 bound_material=descriptor;
             }
         }
-        Constants constants{view_projection*transform,alpha?material.base_color:glm::vec4(1),
+        Constants constants{transform,alpha?material.base_color:glm::vec4(1),
             alpha?glm::vec4(0,0,material.alpha_cutoff,model_material_flags(material,true)):glm::vec4(0)};
-        if(!previous || previous->mvp!=constants.mvp || previous->color!=constants.color || previous->factors!=constants.factors) {
+        constants.factors.y = float(diagnostic_view_);
+        if(!previous || previous->model!=constants.model || previous->color!=constants.color || previous->factors!=constants.factors) {
             vkCmdPushConstants(command,layout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(constants),&constants);
             previous=constants;
         }
@@ -218,10 +246,13 @@ uint32_t VulkanSelectionOutline::record(VkCommandBuffer command, VulkanOffscreen
     VkBuffer bound_vertex=VK_NULL_HANDLE,bound_index=VK_NULL_HANDLE;
     VkDeviceSize bound_vertex_offset=0,bound_index_offset=0;
     uint32_t count=0;
+    uint32_t primitive_count=0, chunk_count=0, legacy_count=0;
     for(const auto& draw:draws.mesh_renderers) {
         if(draw.game_object_id!=selection.object || !draw.active || !draw.component || !draw.component->mesh().asset) continue;
         auto* mesh=draw.component->mesh().asset->vulkan_mesh();
         if(!mesh || !mesh->binding_ready()) continue;
+        if (trace) { mix(set_signature, 1); matrix(resource_signature, draw.world_transform); }
+        ++primitive_count;
         ModelInstanceMaterial material; // Primitive material has no alpha-texture binding.
         push(draw.world_transform,material); mesh->bind(command);
         bound_vertex=bound_index=VK_NULL_HANDLE;
@@ -230,7 +261,22 @@ uint32_t VulkanSelectionOutline::record(VkCommandBuffer command, VulkanOffscreen
     for(const auto& draw:draws.chunk_models) {
         if(!matches(draw) || !draw.instance || !draw.gpu_mesh || !draw.gpu_mesh->validate_chunk_ranges(draw.chunk)) continue;
         const auto& chunk=draw.gpu_mesh->chunks()[draw.chunk];
-        push(draw.transform,draw.instance->material(chunk.material_ref));
+        if (trace) {
+            mix(set_signature, 2); mix(set_signature, draw.gpu_mesh->resource_identity());
+            mix(set_signature, draw.node_index); mix(set_signature, draw.chunk); mix(set_signature, draw.lod);
+            matrix(resource_signature, draw.transform);
+            for (const auto* range : {&chunk.vertex_range, &chunk.index_range}) {
+                mix(resource_signature, range->page_id.value); mix(resource_signature, range->generation);
+                mix(resource_signature, range->offset); mix(resource_signature, range->size);
+            }
+            if (diagnostic_reports_ == 0 && chunk_count < 16)
+                SENTWIN_TRACE("SelectionDiagnostic.Chunk object='{}' mesh='{}' identity={} node={} chunk={} lod={} vertexPage={} vertexGeneration={} indexPage={} indexGeneration={}",
+                    selection.object.value(), draw.gpu_mesh->source_handle().uuid, draw.gpu_mesh->resource_identity(),
+                    draw.node_index, draw.chunk, draw.lod, chunk.vertex_range.page_id.value, chunk.vertex_range.generation,
+                    chunk.index_range.page_id.value, chunk.index_range.generation);
+        }
+        ++chunk_count;
+        push(draw.transform,draw.instance->material(draw.node_index,draw.gpu_mesh->source_handle().uuid,chunk.submesh_index,chunk.material_ref));
         // Same resident ranges and selected LOD as the normal pass; no demand/upload or ownership changes.
         VkDeviceSize offset=chunk.vertex_range.offset;
         if(bound_vertex!=chunk.vertex_range.buffer || bound_vertex_offset!=offset) {
@@ -247,22 +293,53 @@ uint32_t VulkanSelectionOutline::record(VkCommandBuffer command, VulkanOffscreen
     }
     for(const auto& draw:draws.legacy_models) {
         if(!matches(draw) || !draw.instance || !draw.gpu_mesh || !draw.gpu_mesh->valid()) continue;
+        if (trace) {
+            mix(set_signature, 3); mix(set_signature, draw.gpu_mesh->resource_identity());
+            mix(set_signature, draw.node_index); matrix(resource_signature, draw.transform);
+        }
+        ++legacy_count;
         draw.gpu_mesh->bind(command);
-        for(const auto& submesh:draw.gpu_mesh->submeshes()) {
-            push(draw.transform,draw.instance->material(submesh.material_ref));
+        for(uint32_t sub=0;sub<draw.gpu_mesh->submeshes().size();++sub) {
+            const auto& submesh=draw.gpu_mesh->submeshes()[sub];
+            push(draw.transform,draw.instance->material(draw.node_index,draw.gpu_mesh->source_handle().uuid,sub,submesh.material_ref));
             vkCmdDrawIndexed(command,submesh.index_count,1,submesh.first_index,submesh.base_vertex,0); ++count;
         }
     }
     vkCmdEndRenderPass(command);
+    if (trace) {
+        if (diagnostic_frames_) {
+            diagnostic_set_changes_ += diagnostic_set_ != set_signature;
+            diagnostic_resource_changes_ += diagnostic_resources_ != resource_signature;
+            diagnostic_camera_changes_ += diagnostic_camera_ != camera_signature;
+        }
+        diagnostic_set_ = set_signature; diagnostic_resources_ = resource_signature; diagnostic_camera_ = camera_signature;
+        ++diagnostic_frames_;
+        const auto now = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (!diagnostic_reports_ || now - diagnostic_last_report_ms_ >= 1000) {
+            SENTWIN_TRACE("SelectionDiagnostic.Frame object='{}' node={} frame={} view={} extent={}x{} targetGeneration={} draws={} primitives={} chunks={} legacyNodes={} setSignature={} resourceTransformSignature={} cameraSignature={} setChanges={} resourceTransformChanges={} cameraChanges={} visibleSignature={} loading={} reportsRemaining={}",
+                selection.object.value(), selection.node, diagnostic_frames_, diagnostic_view_, extent.width, extent.height,
+                target_generation_, count, primitive_count, chunk_count, legacy_count, set_signature, resource_signature,
+                camera_signature, diagnostic_set_changes_, diagnostic_resource_changes_, diagnostic_camera_changes_,
+                draws.content_signature, draws.model_loading, 63 - diagnostic_reports_);
+            ++diagnostic_reports_; diagnostic_last_report_ms_ = now;
+        }
+    }
+    if (marker) marker(sentwin::core::diagnostics::GpuPass::SelectionMask, true);
     if(!count) return 0;
+    if (marker) marker(sentwin::core::diagnostics::GpuPass::SelectionComposite, false);
     begin.renderPass=scene.load_render_pass(); begin.framebuffer=scene.framebuffer();
     begin.clearValueCount=0; begin.pClearValues=nullptr;
     vkCmdBeginRenderPass(command,&begin,VK_SUBPASS_CONTENTS_INLINE);
     vkCmdSetViewport(command,0,1,&viewport); vkCmdSetScissor(command,0,1,&scissor);
     vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,composite_pipeline_);
     vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout_,2,1,&images_,0,nullptr);
+    const Constants diagnostic_constants{glm::mat4(1), glm::vec4(0), glm::vec4(float(diagnostic_view_),0,0,0)};
+    vkCmdPushConstants(command,layout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,
+        0,sizeof(diagnostic_constants),&diagnostic_constants);
     vkCmdDraw(command,3,1,0,0);
     vkCmdEndRenderPass(command);
+    if (marker) marker(sentwin::core::diagnostics::GpuPass::SelectionComposite, true);
     return count+1;
 }
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

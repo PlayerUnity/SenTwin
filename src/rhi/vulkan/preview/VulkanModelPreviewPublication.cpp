@@ -1,7 +1,7 @@
 #include "VulkanAssetPreviewRenderer.h"
 #include "../../../editor/preview/AssetPreviewService.h"
 
-namespace nexus::rhi::vulkan::preview {
+namespace sentwin::rhi::vulkan::preview {
 PreviewRenderResult VulkanAssetPreviewRenderer::publish_completed_output(
     editor::preview::AssetPreviewService& service,const editor::preview::AssetPreviewKey& key,
     uint64_t generation,editor::preview::AssetPreviewHandle handle,uint64_t completed) {
@@ -14,7 +14,7 @@ PreviewRenderResult VulkanAssetPreviewRenderer::publish_completed_output(
         return {PreviewRenderStatus::ResourceNotResident,"Expired preview service session; output not published."};
     }
     if(service.ready_handle_current(key,generation,handle))return {PreviewRenderStatus::NoChange,"Already published."};
-    if(key.preview_type!=editor::preview::AssetPreviewType::Model ||
+    if((key.preview_type!=editor::preview::AssetPreviewType::Model && key.preview_type!=editor::preview::AssetPreviewType::Material) ||
         !service.gpu_request_current(key,generation)) {
         retire(handle,completed);
         return {PreviewRenderStatus::ResourceNotResident,"Expired Project/Asset/Request Generation; output not published."};

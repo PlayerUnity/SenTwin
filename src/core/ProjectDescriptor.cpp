@@ -6,7 +6,7 @@
 #include <string_view>
 #include <nlohmann/json.hpp>
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 bool valid_uuid_impl(std::string_view value) {
@@ -191,4 +191,4 @@ bool ProjectDescriptorSerializer::load(
     return result.success();
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

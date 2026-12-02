@@ -11,7 +11,7 @@
 
 namespace {
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 using Clock = std::chrono::steady_clock;
 
 double milliseconds(Clock::time_point begin, Clock::time_point end) {
@@ -137,7 +137,7 @@ void restore_file(
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool ModelImportTransaction::commit(
     const std::filesystem::path& project_source_path,
@@ -362,4 +362,4 @@ stage_failed:
     return false;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

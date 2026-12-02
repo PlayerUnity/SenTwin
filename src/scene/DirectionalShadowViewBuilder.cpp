@@ -8,7 +8,7 @@
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 
 bool finite(const glm::vec3& value) {
@@ -180,7 +180,7 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
         snapped_center.x - extent.x, snapped_center.x + extent.x,
         snapped_center.y - extent.y, snapped_center.y + extent.y,
         near_plane, depth_far);
-    projection[1][1] *= -1.0f; // Nexus Vulkan projection convention.
+    projection[1][1] *= -1.0f; // SenTwin Vulkan projection convention.
     const glm::mat4 view_projection = projection * view;
     glm::mat4 texture_bias(1.0f);
     texture_bias[0][0] = 0.5f;
@@ -202,4 +202,4 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
     return result;
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

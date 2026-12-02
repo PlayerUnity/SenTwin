@@ -1,9 +1,11 @@
 #include "ModelSourceMeta.h"
+#include "../RegistryDiagnostics.h"
 #include "../../core/Utf8Path.h"
 
 #include "../AssetUuid.h"
 #include "../artifact/ArtifactHeader.h"
 #include "../artifact/ModelContainerArtifact.h"
+#include "../artifact/ModelArtifact.h"
 
 #include <algorithm>
 #include <array>
@@ -18,7 +20,7 @@
 
 namespace {
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 void fail(std::string* error, const std::string& message) {
     if (error) *error = message;
@@ -51,34 +53,59 @@ std::string file_hash_impl(const std::filesystem::path& path, std::string* error
             hash *= 1099511628211ull;
         }
     }
+    if (file.bad() || !file.eof()) {
+        fail(error, "Cannot finish reading model content hash");
+        return {};
+    }
     std::ostringstream stream;
     stream << std::hex << std::setfill('0') << std::setw(16) << hash;
     return stream.str();
 }
 
+#define MODEL_SETTING_FIELDS(X) \
+    X(preserve_node_hierarchy) X(triangulate) X(join_identical_vertices) \
+    X(generate_missing_normals) X(generate_missing_tangents) X(import_vertex_colors) \
+    X(use_vertex_colors) X(import_materials) X(import_textures) \
+    X(import_embedded_textures) X(import_external_textures) X(import_skeleton) X(import_animations) \
+    X(calculate_bounds) X(improve_vertex_cache_locality) X(optimize_overdraw) X(optimize_vertex_fetch) \
+    X(generate_mesh_chunks) X(max_triangles_per_chunk) X(generate_lods) X(lod_count) \
+    X(lod_reduction_ratio) X(lod_target_error) X(validate_data_structure) X(split_large_meshes) \
+    X(max_vertices_per_mesh) X(max_indices_per_mesh) X(max_bone_influences) X(source_unit_scale) \
+    X(material_remaps) X(texture_relocations)
+
+nlohmann::json settings_json(const MeshImportSettings& settings) {
+    nlohmann::json value;
+#define WRITE_SETTING(field) value[#field] = settings.field;
+    MODEL_SETTING_FIELDS(WRITE_SETTING)
+#undef WRITE_SETTING
+    const auto& c = settings.target_coordinate_system;
+    value["coordinates"] = {static_cast<uint8_t>(c.handedness), static_cast<uint8_t>(c.up_axis),
+        static_cast<uint8_t>(c.forward_axis), static_cast<uint8_t>(c.front_face), c.meters_per_unit};
+    return value;
+}
+
+MeshImportSettings read_settings(const nlohmann::json& value) {
+    MeshImportSettings settings;
+#define READ_SETTING(field) settings.field = value.value(#field, settings.field);
+    MODEL_SETTING_FIELDS(READ_SETTING)
+#undef READ_SETTING
+    if (value.contains("coordinates")) {
+        auto& c = settings.target_coordinate_system;
+        const auto& a = value.at("coordinates");
+        c.handedness = static_cast<decltype(c.handedness)>(a.at(0).get<uint8_t>());
+        c.up_axis = static_cast<decltype(c.up_axis)>(a.at(1).get<uint8_t>());
+        c.forward_axis = static_cast<decltype(c.forward_axis)>(a.at(2).get<uint8_t>());
+        c.front_face = static_cast<decltype(c.front_face)>(a.at(3).get<uint8_t>());
+        c.meters_per_unit = a.at(4).get<float>();
+    }
+    std::string error;
+    if (!settings.validate(&error)) throw std::runtime_error(error);
+    return settings;
+}
+#undef MODEL_SETTING_FIELDS
+
 std::string settings_hash_impl(const MeshImportSettings& settings) {
-    const nlohmann::json value{
-        settings.preserve_node_hierarchy, settings.triangulate,
-        settings.join_identical_vertices, settings.generate_missing_normals,
-        settings.generate_missing_tangents, settings.import_vertex_colors,
-        settings.use_vertex_colors,
-        settings.import_materials, settings.import_textures,
-        settings.import_skeleton, settings.import_animations,
-        settings.calculate_bounds, settings.improve_vertex_cache_locality,
-        settings.optimize_overdraw, settings.optimize_vertex_fetch,
-        settings.generate_mesh_chunks, settings.max_triangles_per_chunk,
-        settings.generate_lods, settings.lod_count,
-        settings.lod_reduction_ratio, settings.lod_target_error,
-        settings.validate_data_structure, settings.split_large_meshes,
-        settings.max_vertices_per_mesh, settings.max_indices_per_mesh,
-        settings.max_bone_influences, settings.source_unit_scale,
-        static_cast<uint8_t>(settings.target_coordinate_system.handedness),
-        static_cast<uint8_t>(settings.target_coordinate_system.up_axis),
-        static_cast<uint8_t>(settings.target_coordinate_system.forward_axis),
-        static_cast<uint8_t>(settings.target_coordinate_system.front_face),
-        settings.target_coordinate_system.meters_per_unit
-    };
-    const std::string serialized = value.dump();
+    const std::string serialized = settings_json(settings).dump();
     return hash_bytes(serialized.data(), serialized.size());
 }
 
@@ -106,9 +133,8 @@ void add_dependency(
     const std::filesystem::path normalized =
         std::filesystem::absolute(
             dependency_path, error).lexically_normal();
-    if (error ||
-        !std::filesystem::is_regular_file(normalized, error))
-        return;
+    if (error) return;
+    const bool present = std::filesystem::is_regular_file(normalized, error);
     const std::filesystem::path source_directory =
         std::filesystem::absolute(
             source_path.parent_path(), error).lexically_normal();
@@ -122,8 +148,7 @@ void add_dependency(
         });
     if (found != dependencies.end()) return;
     std::string hash_error;
-    const std::string hash = file_hash_impl(normalized, &hash_error);
-    if (hash.empty()) return;
+    const std::string hash = present ? file_hash_impl(normalized, &hash_error) : std::string{};
     dependencies.push_back({stored_path, hash, kind});
 }
 
@@ -199,8 +224,14 @@ void collect_import_dependencies(
     dependencies.clear();
     collect_gltf_dependencies(source_path, dependencies);
     collect_obj_dependencies(source_path, dependencies);
+    for (const auto& path : result.material_override_sources)
+        add_dependency(source_path, path, ModelDependencyKind::Material, dependencies);
+    for (const auto& texture : result.texture_sources)
+        if (!texture.embedded && !texture.resolved_path.empty())
+            add_dependency(source_path, texture.resolved_path, ModelDependencyKind::Texture, dependencies);
     for (const auto& texture : result.textures) {
         if (!texture || texture->source_path.empty()) continue;
+        if (sentwin::core::path_to_utf8(texture->source_path).starts_with("*")) continue;
         std::filesystem::path path = texture->source_path;
         if (path.is_relative() &&
             !std::filesystem::exists(path)) {
@@ -214,12 +245,26 @@ void collect_import_dependencies(
 
 bool artifact_identity_matches(
     const std::filesystem::path& path,
+    const std::string& uuid,
     AssetType type,
     uint32_t format_version) {
+    // An explicit reimport check is an integrity boundary. Do not trust a
+    // cached file snapshot solely because size/mtime stayed the same.
+    invalidate_artifact_file_cache(path);
     ArtifactIdentity identity;
-    return read_artifact_identity(path, identity, nullptr) &&
+    if (!(read_artifact_identity(path, identity, nullptr) &&
+        identity.uuid == uuid &&
         identity.header.asset_type == type &&
-        identity.header.format_version == format_version;
+        identity.header.format_version == format_version)) return false;
+    if (type == AssetType::Model && format_version == kModelContainerArtifactFormatVersion) {
+        ModelContainerPackage package;
+        std::shared_ptr<ModelAsset> model;
+        std::vector<std::shared_ptr<MeshAsset>> meshes;
+        return ModelContainerIndexReader::read(path, package, nullptr, nullptr) &&
+            unpack_model_container_model(package, model, nullptr) &&
+            unpack_model_container_meshes(package, meshes, nullptr);
+    }
+    return ModelArtifactVerifier::verify(path, type, nullptr);
 }
 
 void ensure_ids(std::vector<std::string>& ids, size_t count) {
@@ -231,10 +276,10 @@ void ensure_ids(std::vector<std::string>& ids, size_t count) {
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool ModelSourceMeta::validate(std::string* error) const {
-    if ((version != 1 && version != kModelSourceMetaVersion) ||
+    if ((version < 1 || version > kModelSourceMetaVersion) ||
         source_uuid.empty() ||
         importer != "AssimpMeshImporter" || importer_version == 0 ||
         source_hash.empty() || settings_hash.empty() ||
@@ -257,6 +302,8 @@ bool load_model_source_meta(
     ModelSourceMeta& meta,
     std::string* error) {
     try {
+        diagnostics::count(diagnostics::Work::SourceMetaReads);
+        diagnostics::count(diagnostics::Work::FileOpenAttempts);
         std::ifstream file(path);
         if (!file) {
             fail(error, "Cannot open Model .meta file");
@@ -266,12 +313,20 @@ bool load_model_source_meta(
         file >> root;
         meta.version = root.value("version", 0u);
         meta.source_uuid = root.value("source_uuid", "");
-        meta.source_path = nexus::core::path_from_utf8(
+        meta.source_path = sentwin::core::path_from_utf8(
             root.value("source_path", ""));
         meta.importer = root.value("importer", "");
         meta.importer_version = root.value("importer_version", 0u);
         meta.source_hash = root.value("source_hash", "");
         meta.settings_hash = root.value("settings_hash", "");
+        meta.target_platform = root.value("target_platform", "");
+        meta.import_settings.reset();
+        if (root.contains("import_settings")) meta.import_settings = read_settings(root.at("import_settings"));
+        meta.texture_sources.clear();
+        for (const auto& t : root.value("texture_sources", nlohmann::json::array()))
+            meta.texture_sources.push_back({t.at("reference"),
+                sentwin::core::path_from_utf8(t.value("resolved_path", "")),
+                t.value("embedded", false), t.value("missing", false), t.value("enabled", true)});
         meta.model_artifact_version =
             root.value("model_artifact_version", 1u);
         meta.mesh_artifact_version =
@@ -285,7 +340,7 @@ bool load_model_source_meta(
             root["dependencies"].is_array()) {
             for (const auto& value : root["dependencies"]) {
                 meta.dependencies.push_back({
-                    nexus::core::path_from_utf8(
+                    sentwin::core::path_from_utf8(
                         value.value("path", "")),
                     value.value("hash", ""),
                     dependency_kind_from_name(
@@ -300,6 +355,7 @@ bool load_model_source_meta(
             root.value("material_artifact_uuids", std::vector<std::string>{});
         meta.texture_artifact_uuids =
             root.value("texture_artifact_uuids", std::vector<std::string>{});
+        meta.texture_identity_map = root.value("texture_identity_map", std::map<std::string, std::string>{});
         return meta.validate(error);
     } catch (const std::exception& exception) {
         fail(error, std::string("Invalid Model .meta: ") + exception.what());
@@ -316,7 +372,7 @@ bool save_model_source_meta(
         nlohmann::json dependencies = nlohmann::json::array();
         for (const ModelDependencyHash& dependency : meta.dependencies) {
             dependencies.push_back({
-                {"path", nexus::core::path_to_utf8(dependency.path)},
+                {"path", sentwin::core::path_to_utf8(dependency.path)},
                 {"hash", dependency.hash},
                 {"kind", dependency_kind_name(dependency.kind)}
             });
@@ -324,11 +380,12 @@ bool save_model_source_meta(
         nlohmann::json root{
             {"version", meta.version},
             {"source_uuid", meta.source_uuid},
-            {"source_path", nexus::core::path_to_utf8(meta.source_path)},
+            {"source_path", sentwin::core::path_to_utf8(meta.source_path)},
             {"importer", meta.importer},
             {"importer_version", meta.importer_version},
             {"source_hash", meta.source_hash},
             {"settings_hash", meta.settings_hash},
+            {"target_platform", meta.target_platform},
             {"model_artifact_version", meta.model_artifact_version},
             {"mesh_artifact_version", meta.mesh_artifact_version},
             {"material_artifact_version", meta.material_artifact_version},
@@ -339,6 +396,13 @@ bool save_model_source_meta(
             {"material_artifact_uuids", meta.material_artifact_uuids},
             {"texture_artifact_uuids", meta.texture_artifact_uuids}
         };
+        root["texture_identity_map"] = meta.texture_identity_map;
+        if (meta.import_settings) root["import_settings"] = settings_json(*meta.import_settings);
+        root["texture_sources"] = nlohmann::json::array();
+        for (const auto& t : meta.texture_sources)
+            root["texture_sources"].push_back({{"reference", t.reference},
+                {"resolved_path", sentwin::core::path_to_utf8(t.resolved_path)},
+                {"embedded", t.embedded}, {"missing", t.missing}, {"enabled", t.enabled}});
         std::filesystem::path temporary = path;
         temporary += L".tmp";
         std::ofstream file(temporary, std::ios::trunc);
@@ -393,11 +457,20 @@ bool prepare_model_source_meta(
     meta.source_hash = file_hash_impl(source_path, error);
     if (meta.source_hash.empty()) return false;
     meta.settings_hash = settings_hash_impl(settings);
+    meta.target_platform = model_import_target_platform();
+    meta.import_settings = settings;
+    meta.texture_sources = result.texture_sources;
     meta.source_path = source_path.lexically_normal();
     collect_import_dependencies(source_path, result, meta.dependencies);
     ensure_ids(meta.mesh_artifact_uuids, result.meshes.size());
     ensure_ids(meta.material_artifact_uuids, result.materials.size());
     ensure_ids(meta.texture_artifact_uuids, result.textures.size());
+    for (size_t i = 0; i < result.textures.size(); ++i) {
+        const auto original = result.textures[i]->handle.uuid;
+        if (const auto found = meta.texture_identity_map.find(original); found != meta.texture_identity_map.end())
+            meta.texture_artifact_uuids[i] = found->second;
+        meta.texture_identity_map[original] = meta.texture_artifact_uuids[i];
+    }
 
     std::unordered_map<std::string, AssetHandle> meshes;
     std::unordered_map<std::string, AssetHandle> materials;
@@ -417,6 +490,8 @@ bool prepare_model_source_meta(
         result.textures[i]->handle.uuid = meta.texture_artifact_uuids[i];
     }
     result.model->handle.uuid = meta.model_artifact_uuid;
+    result.model->use_imported_materials = settings.import_materials;
+    result.model->material_remaps = settings.material_remaps;
     for (AssetHandle& ref : result.model->mesh_refs) if (meshes.contains(ref.uuid)) ref = meshes.at(ref.uuid);
     for (AssetHandle& ref : result.model->material_refs) if (materials.contains(ref.uuid)) ref = materials.at(ref.uuid);
     for (ModelNode& node : result.model->nodes)
@@ -443,6 +518,23 @@ std::string calculate_model_settings_hash(
     return settings_hash_impl(settings);
 }
 
+std::string model_import_target_platform() {
+#if defined(_WIN32)
+    const std::string os = "windows";
+#elif defined(__APPLE__)
+    const std::string os = "macos";
+#else
+    const std::string os = "linux";
+#endif
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return os + "-arm64-raw-v1";
+#elif defined(_M_X64) || defined(__x86_64__)
+    return os + "-x64-raw-v1";
+#else
+    return os + "-other-" + std::to_string(sizeof(void*) * 8) + "-raw-v1";
+#endif
+}
+
 bool evaluate_model_reimport(
     const std::filesystem::path& source_path,
     const MeshImportSettings& settings,
@@ -457,6 +549,7 @@ bool evaluate_model_reimport(
         return true;
     }
     if (meta.version != kModelSourceMetaVersion ||
+        meta.target_platform != model_import_target_platform() ||
         meta.importer != "AssimpMeshImporter" ||
         meta.importer_version != kAssimpMeshImporterVersion ||
         (meta.model_artifact_version != kJsonArtifactFormatVersion &&
@@ -467,7 +560,7 @@ bool evaluate_model_reimport(
             kModelContainerArtifactFormatVersion) ||
         meta.material_artifact_version != kJsonArtifactFormatVersion ||
         meta.texture_artifact_version != kTextureArtifactFormatVersion) {
-        check.reason = "Importer or Artifact schema version changed";
+        check.reason = "Importer, target platform or Artifact schema version changed";
         return true;
     }
 
@@ -490,7 +583,7 @@ bool evaluate_model_reimport(
                                      uint32_t version) {
         return !uuid.empty() && artifact_identity_matches(
             artifact_root / directory / (uuid + extension),
-            type, version);
+            uuid, type, version);
     };
     if (!artifact_exists(
             meta.model_artifact_uuid, "models", ".model",
@@ -533,8 +626,11 @@ bool evaluate_model_reimport(
         const std::string current_hash = file_hash_impl(path, nullptr);
         if (current_hash != dependency.hash) {
             dependency_changed = true;
+            // A material library may change material membership and therefore
+            // Assimp mesh partitioning/references, not only scalar parameters.
+            // Only pixel-content dependencies are proven geometry-independent.
             geometry_dependency_changed |=
-                dependency.kind == ModelDependencyKind::Geometry;
+                dependency.kind != ModelDependencyKind::Texture;
         }
     }
     if (!dependency_changed) {
@@ -542,11 +638,11 @@ bool evaluate_model_reimport(
         check.reason = "Source, settings, dependencies, and Artifacts are unchanged";
     } else if (!geometry_dependency_changed) {
         check.decision = ModelReimportDecision::DependenciesOnly;
-        check.reason = "Only Material or Texture dependencies changed";
+        check.reason = "Only Texture content dependencies changed";
     } else {
-        check.reason = "Geometry dependency changed";
+        check.reason = "Geometry or Material-library dependency changed";
     }
     return true;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

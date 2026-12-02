@@ -4,7 +4,7 @@
 #include <iostream>
 
 int main() {
-    using namespace nexus::core;
+    using namespace sentwin::core;
     assert(current_hub_version() == current_editor_version());
     assert(current_editor_version() == current_engine_version());
     assert(is_valid_semantic_version(current_hub_version()));

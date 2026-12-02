@@ -13,5 +13,7 @@ ModelComponent::ModelComponent(
 std::unique_ptr<Component> ModelComponent::clone() const {
     // Runtime instances are owned by Scene and must be explicitly recreated
     // by the Scene adapter instead of being aliased by a generic clone.
-    return std::make_unique<ModelComponent>(model_ref_, nullptr);
+    auto result=std::make_unique<ModelComponent>(model_ref_, nullptr);
+    result->material_overrides_=material_overrides_;
+    return result;
 }

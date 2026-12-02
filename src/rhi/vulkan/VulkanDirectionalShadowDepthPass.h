@@ -6,10 +6,11 @@
 #include <filesystem>
 #include <span>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
+struct SpotShadowDrawItem;
 
 struct ShadowGpuDrawItem {
-    nexus::scene::ShadowCasterKey caster_key;
+    sentwin::scene::ShadowCasterKey caster_key;
     VkBuffer vertex_buffer = VK_NULL_HANDLE;
     VkDeviceSize vertex_offset = 0;
     VkBuffer index_buffer = VK_NULL_HANDLE;
@@ -43,6 +44,7 @@ struct ShadowDepthPassStatistics {
     std::uint64_t triangle_estimate = 0;
     std::uint32_t rejected_items = 0;
     std::uint32_t duplicate_items = 0;
+    std::uint32_t masked_draw_calls = 0;
 };
 
 struct ShadowDepthPassResult {
@@ -54,9 +56,11 @@ struct ShadowDepthPassResult {
 struct ShadowDepthPassInput {
     VkCommandBuffer command_buffer = VK_NULL_HANDLE;
     std::uint32_t frame_slot = 0;
-    const nexus::scene::DirectionalShadowView* shadow_view = nullptr;
-    const nexus::scene::ShadowCasterList* casters = nullptr;
+    const sentwin::scene::DirectionalShadowView* shadow_view = nullptr;
+    const sentwin::scene::ShadowCasterList* casters = nullptr;
     std::span<const ShadowGpuDrawItem> gpu_draw_items{};
+    std::span<const SpotShadowDrawItem> masked_draw_items{};
+    bool alpha_incomplete = false;
 };
 
 class VulkanDirectionalShadowDepthPass {
@@ -64,14 +68,16 @@ public:
     ShadowDepthPassResult initialize(
         VkPhysicalDevice physical_device, VkDevice device,
         std::uint32_t frames_in_flight, VkRenderPass render_pass,
-        const std::filesystem::path& shader_root);
+        const std::filesystem::path& shader_root,
+        VkDescriptorSetLayout material_layout = VK_NULL_HANDLE);
     void cleanup();
+    bool mask_supported() const noexcept { return mask_pipeline_ != VK_NULL_HANDLE; }
     ShadowDepthPassResult execute(
         const ShadowDepthPassInput& input,
         const ShadowMapResources& target);
 
     static std::vector<ShadowDepthDrawBatch> build_batches(
-        const nexus::scene::ShadowCasterList& casters,
+        const sentwin::scene::ShadowCasterList& casters,
         std::span<const ShadowGpuDrawItem> items,
         ShadowDepthPassStatistics& statistics);
 
@@ -80,9 +86,11 @@ private:
     VkDevice device_ = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
+    VkPipelineLayout mask_layout_ = VK_NULL_HANDLE;
+    VkPipeline mask_pipeline_ = VK_NULL_HANDLE;
     std::vector<VkBuffer> instance_buffers_;
     std::vector<VkDeviceMemory> instance_memories_;
     std::vector<void*> instance_mapped_;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

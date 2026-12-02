@@ -26,7 +26,7 @@ class Log {
 public:
     static void init(
         const std::filesystem::path& logs_root,
-        std::string_view application_name = "NexusEditor", bool editor_messages = true);
+        std::string_view application_name = "SenTwinEditor", bool editor_messages = true);
     static void shutdown();
     static std::shared_ptr<spdlog::logger>& core();
     static std::vector<EditorLogMessage> consume_editor_messages(
@@ -41,7 +41,7 @@ private:
     static std::filesystem::path trace_log_path_;
 };
 
-#define NEXUS_TRACE(...) ::Log::core()->trace(__VA_ARGS__)
-#define NEXUS_INFO(...) ::Log::core()->info(__VA_ARGS__)
-#define NEXUS_WARN(...) ::Log::core()->warn(__VA_ARGS__)
-#define NEXUS_ERROR(...) ::Log::core()->error(__VA_ARGS__)
+#define SENTWIN_TRACE(...) ::Log::core()->trace(__VA_ARGS__)
+#define SENTWIN_INFO(...) ::Log::core()->info(__VA_ARGS__)
+#define SENTWIN_WARN(...) ::Log::core()->warn(__VA_ARGS__)
+#define SENTWIN_ERROR(...) ::Log::core()->error(__VA_ARGS__)

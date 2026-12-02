@@ -6,7 +6,7 @@ table below records the previous four-page milestone, not current navigation.
 
 ## Automated results
 
-NexusHub Debug and Release builds succeeded. 28 related Debug CTests were rebuilt
+SenTwinHub Debug and Release builds succeeded. 28 related Debug CTests were rebuilt
 and passed (6.61 seconds): UI/theme/navigation/localization, settings persistence,
 project creation/open/validation/Locate, version resolution/launch intents,
 installation registry/scanner, ZIP installation, uninstall safety, isolation,
@@ -22,11 +22,11 @@ was removed during this regression.
 ## Release resources
 
 Hub-only CPack Release ZIP:
-`build/hub-regression-package-20261008/NexusHub-0.1.0-windows-x64.zip`.
+`build/hub-regression-package-20261008/SenTwinHub-0.1.0-windows-x64.zip`.
 
 SHA-256: `2DCAD736EA489106A40DDA9B291484B40439EBEE58B4C765A711B13AF6440FDA`.
 
-Actual entries contain NexusHub, release/runtime DLLs, existing Nexus icon, Inter
+Actual entries contain SenTwinHub, release/runtime DLLs, existing SenTwin icon, Inter
 Regular/Medium, OFL notice and README. VerifyHubPackage now requires Medium and
 the notice as well as Regular. The ZIP has no Editor, project .NET host/runtime,
 Tools, sources, tests, logs or temporary/project directories. The asset-preview
@@ -35,7 +35,7 @@ README is existing documentation, not a copied icon set.
 No image/font asset or default asset name was introduced in this regression.
 No Infernux branding, image, font or copy was copied. Existing resources and notices
 are recorded in third-party-assets.md. Runtime source inspection found no Infernux
-path dependency: HubRuntimeContext resolves packaged Resources, with a Nexus-only
+path dependency: HubRuntimeContext resolves packaged Resources, with a SenTwin-only
 development fallback. Formal-layout tests cover installation-relative resources.
 Actual offline/other-machine ZIP startup remains pending.
 
@@ -43,7 +43,7 @@ Actual offline/other-machine ZIP startup remains pending.
 
 | Page | Implemented alignment | Retained difference |
 | --- | --- | --- |
-| Shell | Sidebar/current page, Projects default, Home hidden | Nexus text branding and stable hit regions |
+| Shell | Sidebar/current page, Projects default, Home hidden | SenTwin text branding and stable hit regions |
 | Projects | Header actions, name search, compact clipped cards | Real version/validation, Locate and launch semantics |
 | Installs | Header, environment card, clipped version rows | Editor Registry and local ZIP/import/uninstall, not Python runtime |
 | Settings | Header, responsive grouped cards | Real paths/scan, theme combo, no online-update service |
@@ -61,8 +61,8 @@ Use disposable projects and installations. Record versions, monitor scale,
 theme/language, client size and screenshots. Do not uninstall production data.
 
 1. Extract the Release ZIP into a Chinese/space-containing path; run
-   `Hub/NexusHub.exe` from an unrelated working directory. Check all pages and
-   resources without requiring Infernux or the Nexus source tree.
+   `Hub/SenTwinHub.exe` from an unrelated working directory. Check all pages and
+   resources without requiring Infernux or the SenTwin source tree.
 2. Import a valid disposable Editor. Verify version/platform/architecture/path
    and validation state. Cancel the picker once; no duplicate record or error.
 3. Install a valid local Editor ZIP; check progress and completion. Retry the

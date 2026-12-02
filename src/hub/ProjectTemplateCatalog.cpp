@@ -7,7 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <unordered_set>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 std::string lowercase_ascii(std::string value) {
@@ -119,7 +119,7 @@ ProjectTemplateInfo load_template(const std::filesystem::path& directory) {
             return info;
         }
         if (info.template_id != "Empty") {
-            info.error_message = "This template is not supported by the current Nexus Editor version";
+            info.error_message = "This template is not supported by the current SenTwin Editor version";
             return info;
         }
         if (!validate_contents(info.template_root, info.error_message))
@@ -169,4 +169,4 @@ const ProjectTemplateInfo* ProjectTemplateCatalog::find(
     return found == templates.end() ? nullptr : &*found;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

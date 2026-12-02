@@ -6,9 +6,9 @@
 #include <optional>
 
 class Scene;
-namespace nexus::core { struct ProjectContext; }
+namespace sentwin::core { struct ProjectContext; }
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class PrefabCreationStatus : std::uint8_t {
     Success,
@@ -33,8 +33,8 @@ struct PrefabCreationResult {
     PrefabCreationStatus status = PrefabCreationStatus::InvalidTarget;
     AssetHandle prefab_asset_uuid;
     std::filesystem::path final_path;
-    std::optional<nexus::scene::PrefabData> prefab_data;
-    std::unordered_map<GameObjectId, nexus::scene::PrefabNodeId>
+    std::optional<sentwin::scene::PrefabData> prefab_data;
+    std::unordered_map<GameObjectId, sentwin::scene::PrefabNodeId>
         game_object_to_prefab_node;
     std::string user_error;
     std::string diagnostic;
@@ -54,11 +54,11 @@ struct PrefabCreationResult {
 class PrefabCreationService {
 public:
     static PrefabCreationResult create(
-        const nexus::core::ProjectContext& project,
+        const sentwin::core::ProjectContext& project,
         const Scene& scene,
         const GameObjectId& root_id,
         const std::filesystem::path& target_path,
         std::optional<AssetHandle> prefab_asset_uuid = std::nullopt);
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

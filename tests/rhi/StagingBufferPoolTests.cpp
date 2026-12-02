@@ -3,7 +3,7 @@
 
 #include <iostream>
 
-using namespace nexus::rhi::vulkan;
+using namespace sentwin::rhi::vulkan;
 
 namespace {
 

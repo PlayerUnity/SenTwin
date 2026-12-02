@@ -7,7 +7,7 @@
 #include <chrono>
 #include <unordered_map>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 std::filesystem::path normalized_absolute(const std::filesystem::path& path) {
@@ -45,7 +45,7 @@ EditorInstallationCandidate inspect(const std::filesystem::path& root,
     const auto& manifest = loaded.manifest;
     auto& installation = candidate.installation;
         installation.editor_id.value = manifest.editor_id.empty()
-            ? "nexus-editor-" + manifest.editor_version
+            ? "sentwin-editor-" + manifest.editor_version
             : manifest.editor_id;
         installation.editor_version = manifest.editor_version;
         installation.installation_root = candidate.discovered_root;
@@ -156,4 +156,4 @@ EditorInstallationReconcileResult reconcile_editor_installations(
     return result;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

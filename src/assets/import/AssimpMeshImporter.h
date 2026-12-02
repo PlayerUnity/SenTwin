@@ -2,7 +2,7 @@
 
 #include "IMeshImporter.h"
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 class AssimpMeshImporter final : public IMeshImporter {
 public:
@@ -15,4 +15,4 @@ public:
         const MeshImportSettings& settings) override;
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

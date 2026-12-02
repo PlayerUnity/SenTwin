@@ -7,7 +7,7 @@
 #include <memory>
 #include <optional>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class HubProjectCreationState : uint8_t {
     Idle,
@@ -56,4 +56,4 @@ private:
 const char* hub_project_creation_state_name(HubProjectCreationState state);
 const char* hub_project_creation_stage_name(core::ProjectCreationStage stage);
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

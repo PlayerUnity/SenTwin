@@ -7,7 +7,7 @@
 #include <glm/glm.hpp>
 #include <optional>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 struct DirectionalShadowViewBuildInput {
     SceneDirectionalLightRenderData light;
@@ -37,4 +37,4 @@ public:
         const DirectionalShadowViewBuildInput& input) noexcept;
 };
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

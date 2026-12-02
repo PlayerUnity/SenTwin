@@ -13,7 +13,7 @@
 #endif
 
 namespace {
-using namespace nexus;
+using namespace sentwin;
 bool check(bool value, const char* message) {
     if (!value) std::cerr << "FAILED: " << message << '\n';
     return value;
@@ -40,10 +40,10 @@ void add(assets::AssetRegistry& registry, const core::ProjectContext& project,
 }
 }
 int main() {
-    using namespace nexus;
+    using namespace sentwin;
     bool passed = true;
     const auto root = std::filesystem::temp_directory_path() /
-        core::path_from_utf8("Nexus 构建窗口 " + generate_asset_uuid());
+        core::path_from_utf8("SenTwin 构建窗口 " + generate_asset_uuid());
     try {
         const auto project = core::ProjectContext::legacy_development(root / "A", "产品甲", "project-a");
         const auto second_project = core::ProjectContext::legacy_development(root / "B", "产品乙", "project-b");

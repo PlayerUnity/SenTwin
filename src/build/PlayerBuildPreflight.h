@@ -10,7 +10,7 @@
 #include <optional>
 #include <stop_token>
 
-namespace nexus::build {
+namespace sentwin::build {
 enum class PreflightSeverity { Error, Warning };
 enum class PreflightCode {
     InvalidProject, InvalidBuildSettings, StartupSceneMissing, SceneMissing,
@@ -80,4 +80,4 @@ public:
 private:
     std::shared_ptr<Control> control_;
 };
-} // namespace nexus::build
+} // namespace sentwin::build

@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool read_input_action_asset_identity(
     const std::filesystem::path& path,
@@ -12,4 +12,4 @@ bool read_input_action_asset_identity(
     std::string& asset_uuid,
     std::string* error = nullptr);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

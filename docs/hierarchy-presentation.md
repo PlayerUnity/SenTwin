@@ -2,6 +2,11 @@
 
 全阶段构建、实机和性能验收状态见[最终验收记录](hierarchy-final-acceptance.md)，未验证不视为通过。
 
+2026-10-21：完整绘制、过滤/逻辑行生成、展开/滚动/重命名输入/拖放预览和 Session 观察值
+现由独立 HierarchyPanel 持有。面板操作经 HierarchyController；Panel 不拥有 Scene、Selection 或 Undo。
+窗口/控件 ID 与 Session schema 保留；仅改变职责位置，仍每帧构建行，不新增缓存算法。
+本轮 headless Panel 测试与 Debug 构建不替代真实视觉/鼠标验收，详见职责文档第 13 节。
+
 ## 数据边界
 
 Scene 的 GameObject 父子关系及容器同级顺序是对象层级的唯一来源。
@@ -39,7 +44,7 @@ Session 输入数量和路径长度有限制，滚动值需有限且非负。
 
 ## 验证记录
 
-- NexusEditor Debug 首次构建成功；9 项相关 CTest 在末次测试补丁后重新运行全部通过。
+- SenTwinEditor Debug 首次构建成功；9 项相关 CTest 在末次测试补丁后重新运行全部通过。
   只读说明换行和对象右键选择修正已随选择操作阶段完成 Debug 构建。
 - 新增无 GPU ImGui 测试：100/125/150/200% DPI 行高/缩进、箭头/名称点击隔离、
   万行可见裁剪、空列表、紧凑状态及类型权限；Session 测试覆盖展开/滚动往返、旧格式兼容。

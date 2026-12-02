@@ -4,7 +4,7 @@
 #include <map>
 #include <atomic>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 struct ScriptSourceFile {
     std::string hash, uuid;
     std::uint64_t file_id = 0, volume = 0;

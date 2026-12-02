@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 enum class VulkanBufferPageType : uint8_t {
     Vertex,
@@ -93,6 +93,7 @@ public:
     // Fresh allocation resolution and exact range identity under one pool lock.
     bool validate_allocation(const GpuAllocationHandle& handle,
                              const GpuBufferRange& range) const;
+    size_t validate_allocations(std::span<const GpuAllocationValidation> queries) const;
 
     bool add_pending_upload(GpuPageId page);
     bool complete_pending_upload(GpuPageId page);
@@ -153,4 +154,4 @@ private:
 
 const char* vulkan_buffer_page_type_name(VulkanBufferPageType type);
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

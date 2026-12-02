@@ -71,7 +71,7 @@ bool copy_buffer_immediate(
 
 } // namespace
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 GpuBuffer::~GpuBuffer() {
     destroy();
@@ -176,7 +176,7 @@ bool GpuBuffer::upload_device_local(
 
     vkDestroyBuffer(device, staging_buffer, nullptr);
     vkFreeMemory(device, staging_memory, nullptr);
-    NEXUS_INFO("GPU buffer uploaded: {} ({} bytes)",
+    SENTWIN_INFO("GPU buffer uploaded: {} ({} bytes)",
         debug_name ? debug_name : "Unnamed", static_cast<uint64_t>(size));
     return true;
 }
@@ -192,4 +192,4 @@ void GpuBuffer::destroy() {
     size_ = 0;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

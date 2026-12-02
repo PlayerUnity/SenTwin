@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexus::input {
+namespace sentwin::input {
 
 enum class InputActionRuntimeState : std::uint8_t {
     Disabled, Waiting, Started, Performed, Canceled
@@ -73,8 +73,8 @@ private:
     struct CompiledBinding {
         InputBindingUuid uuid;
         ResolvedControlKind control = ResolvedControlKind::Key;
-        NexusKey key = NexusKey::Unknown;
-        NexusMouseButton mouse_button = NexusMouseButton::Left;
+        SenTwinKey key = SenTwinKey::Unknown;
+        SenTwinMouseButton mouse_button = SenTwinMouseButton::Left;
         InputCompositeType composite_type = InputCompositeType::None;
         InputCompositePart composite_part = InputCompositePart::None;
         float scale = 1.0f;
@@ -109,4 +109,4 @@ private:
     bool enabled_ = false;
 };
 
-} // namespace nexus::input
+} // namespace sentwin::input

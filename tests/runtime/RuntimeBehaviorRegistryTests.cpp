@@ -10,16 +10,16 @@ bool require(bool value, const char* message) {
     return value;
 }
 
-class BuiltinBehavior final : public nexus::runtime::IRuntimeBehavior {};
+class BuiltinBehavior final : public sentwin::runtime::IRuntimeBehavior {};
 
-nexus::runtime::RuntimeBehaviorDescriptor spinner_descriptor() {
-    using namespace nexus::runtime;
-    using namespace nexus::scene;
+sentwin::runtime::RuntimeBehaviorDescriptor spinner_descriptor() {
+    using namespace sentwin::runtime;
+    using namespace sentwin::scene;
     RuntimeBehaviorDescriptor descriptor;
-    descriptor.stable_behavior_type_id = {"nexus.builtin.spinner"};
+    descriptor.stable_behavior_type_id = {"sentwin.builtin.spinner"};
     descriptor.display_name = "Spinner";
     descriptor.category = "Built-in";
-    descriptor.factory = [](const nexus::scene::BehaviorComponent&) {
+    descriptor.factory = [](const sentwin::scene::BehaviorComponent&) {
         return std::make_unique<BuiltinBehavior>();
     };
     descriptor.execution_order = -10;
@@ -41,8 +41,8 @@ nexus::runtime::RuntimeBehaviorDescriptor spinner_descriptor() {
 } // namespace
 
 int main() {
-    using namespace nexus::runtime;
-    using namespace nexus::scene;
+    using namespace sentwin::runtime;
+    using namespace sentwin::scene;
     bool passed = true;
 
     RuntimeBehaviorRegistry registry;
@@ -53,14 +53,14 @@ int main() {
             RuntimeBehaviorRegistryStatus::DuplicateTypeId,
         "Duplicate Behavior TypeId was accepted");
     const RuntimeBehaviorDescriptor* descriptor = registry.find(
-        BehaviorTypeId{"nexus.builtin.spinner"});
+        BehaviorTypeId{"sentwin.builtin.spinner"});
     passed &= require(descriptor && descriptor->display_name == "Spinner" &&
             descriptor->execution_order == -10 && !descriptor->allow_multiple &&
             descriptor->play_mode_only,
         "Registered Behavior descriptor metadata changed");
 
     BehaviorComponent valid(
-        {"nexus.builtin.spinner"}, true,
+        {"sentwin.builtin.spinner"}, true,
         {{"speed", 5.0f}, {"axis", glm::vec3(1.0f, 0.0f, 0.0f)},
          {"material", BehaviorAssetUuid{"material-uuid"}}});
     passed &= require(registry.validate_component(valid).success(),
@@ -89,7 +89,7 @@ int main() {
         "Missing Behavior validation destroyed saved data");
 
     auto instance = registry.create_instance(
-        {"nexus.builtin.spinner"}, valid);
+        {"sentwin.builtin.spinner"}, valid);
     passed &= require(instance.success() && instance.instance != nullptr,
         "Behavior factory did not create a Play Session instance");
     passed &= require(registry.create_instance(
@@ -98,25 +98,25 @@ int main() {
         "Missing Behavior factory lookup did not fail safely");
 
     RuntimeBehaviorDescriptor null_factory = spinner_descriptor();
-    null_factory.stable_behavior_type_id = {"nexus.builtin.null"};
-    null_factory.factory = [](const nexus::scene::BehaviorComponent&) {
+    null_factory.stable_behavior_type_id = {"sentwin.builtin.null"};
+    null_factory.factory = [](const sentwin::scene::BehaviorComponent&) {
         return std::unique_ptr<IRuntimeBehavior>{};
     };
     registry.register_behavior(std::move(null_factory));
     passed &= require(registry.create_instance(
-            {"nexus.builtin.null"}, valid).status ==
+            {"sentwin.builtin.null"}, valid).status ==
             RuntimeBehaviorRegistryStatus::FactoryFailed,
         "Null Behavior factory result was accepted");
     RuntimeBehaviorDescriptor throwing_factory = spinner_descriptor();
-    throwing_factory.stable_behavior_type_id = {"nexus.builtin.throwing"};
-    throwing_factory.factory = [](const nexus::scene::BehaviorComponent&)
+    throwing_factory.stable_behavior_type_id = {"sentwin.builtin.throwing"};
+    throwing_factory.factory = [](const sentwin::scene::BehaviorComponent&)
         -> std::unique_ptr<IRuntimeBehavior> {
         throw std::runtime_error("factory error");
     };
     registry.register_behavior(std::move(throwing_factory));
     passed &= require(
         registry.create_instance(
-            {"nexus.builtin.throwing"}, valid).status ==
+            {"sentwin.builtin.throwing"}, valid).status ==
             RuntimeBehaviorRegistryStatus::FactoryFailed,
         "Throwing Behavior factory escaped the Registry");
 

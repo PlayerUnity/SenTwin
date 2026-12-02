@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 // One user gesture with several independent Scene roots. Child commands own
 // only stable IDs/snapshots; the group never retains a Scene or resolver.
@@ -98,4 +98,4 @@ private:
     std::vector<std::unique_ptr<IEditorCommand>> commands_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

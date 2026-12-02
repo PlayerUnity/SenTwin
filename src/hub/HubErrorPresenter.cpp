@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 std::string path_detail(const std::filesystem::path& path) {
     return path.empty() ? std::string{} : "\nPath: " + core::path_to_utf8(path);
@@ -102,4 +102,4 @@ bool HubErrorPresenter::dismiss(uint64_t error_id) {
     return previous != errors_.size();
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

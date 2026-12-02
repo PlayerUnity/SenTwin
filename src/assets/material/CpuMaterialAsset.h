@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class MaterialWorkflow : uint8_t {
     MetallicRoughness,
@@ -31,6 +31,13 @@ enum class MaterialTextureSemantic : uint8_t {
     Height,
 };
 
+// Authored factors/vertex colors are already linear. Only color texture RGB
+// is decoded by its sRGB GPU format; texture alpha remains linear coverage.
+inline constexpr bool material_texture_is_color(MaterialTextureSemantic semantic) {
+    return semantic == MaterialTextureSemantic::BaseColor ||
+        semantic == MaterialTextureSemantic::Emissive;
+}
+
 enum class TextureComponent : uint8_t {
     Zero,
     One,
@@ -45,6 +52,7 @@ struct TextureChannelMapping {
     TextureComponent green = TextureComponent::Green;
     TextureComponent blue = TextureComponent::Blue;
     TextureComponent alpha = TextureComponent::Alpha;
+    bool operator==(const TextureChannelMapping&) const = default;
 };
 
 struct MaterialTextureBinding {
@@ -56,6 +64,7 @@ struct MaterialTextureBinding {
     float strength = 1.0f;
 
     bool validate(std::string* error = nullptr) const;
+    bool operator==(const MaterialTextureBinding&) const = default;
 };
 
 struct MaterialAsset {
@@ -79,4 +88,4 @@ struct MaterialAsset {
     bool validate(std::string* error = nullptr) const;
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

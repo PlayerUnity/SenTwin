@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <thread>
 
-using namespace nexus;
+using namespace sentwin;
 
 namespace {
 void require(bool condition, const char* message) {

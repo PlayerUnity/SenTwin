@@ -1,4 +1,8 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "display_transform.glsl"
+#include "pbr_lighting.glsl"
+#include "environment_lighting.glsl"
 
 layout(location = 0) in vec2 v_ndc;
 layout(location = 0) out vec4 out_color;
@@ -30,6 +34,10 @@ vec3 world_view_direction(vec2 ndc) {
 
 void main() {
     vec3 direction = world_view_direction(v_ndc);
+    if(environment_data.state.w>1.5){out_color=vec4(0,0,0,1);return;}
+    if(environment_data.state.w>.5 && environment_data.state.x>.5) {
+        out_color=vec4(sentwin_safe_radiance(texture(environment_radiance,sentwin_environment_direction(direction)).rgb*environment_data.state.y),1);return;
+    }
     if (object.base_color.x > 0.5) {
         // Neutral editor environment, independent of scene lights. Narrow
         // horizon haze, not a blurred full-height gray atmospheric veil.
@@ -37,7 +45,7 @@ void main() {
         vec3 upper = linear_color(vec3(0.43, 0.56, 0.74));
         vec3 ground = linear_color(vec3(0.39, 0.37, 0.35));
         vec3 sky = mix(horizon, upper, pow(smoothstep(0.0, 0.55, max(direction.y, 0.0)), 0.65));
-        out_color = vec4(mix(ground, sky, smoothstep(-0.022, 0.014, direction.y)), 1.0);
+        out_color = vec4(sentwin_safe_radiance(mix(ground, sky, smoothstep(-0.022, 0.014, direction.y))), 1.0);
         return;
     }
     float altitude = clamp(direction.y, 0.0, 1.0);
@@ -63,5 +71,5 @@ void main() {
     // looks slightly downward; scene geometry and grid still render on top.
     float below_horizon = smoothstep(-0.35, 0.0, direction.y);
     sky = mix(vec3(0.34, 0.36, 0.38), sky, below_horizon);
-    out_color = vec4(sky, 1.0);
+    out_color = vec4(sentwin_safe_radiance(sky), 1.0);
 }

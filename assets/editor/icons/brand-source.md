@@ -6,5 +6,5 @@
 16/24/32/48/64/128/256-pixel variants. Original artwork is not altered.
 The executable embeds it as GLFW_ICON and resource 101 for the window caption,
 taskbar and Explorer. No Desktop path is read at runtime.
-The visible Editor window name is SenTwin; NexusEditor.exe and internal APIs
+The visible Editor window name is SenTwin; SenTwinEditor.exe and internal APIs
 retain their existing names. Hub sidebar branding is independent and unchanged.

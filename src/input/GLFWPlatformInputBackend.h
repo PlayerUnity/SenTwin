@@ -2,14 +2,28 @@
 
 #include "GlfwInputKeyMap.h"
 #include "PlatformInputBackend.h"
+#include "PlatformTextInputState.h"
+#include <memory>
 
 #include <GLFW/glfw3.h>
 
-namespace nexus::input {
+namespace sentwin::input {
+class WindowsTextInput;
 
-class GLFWPlatformInputBackend final : public IPlatformInputBackend {
+class GLFWPlatformInputBackend final : public IPlatformInputBackend, public ITextEditingPlatform {
 public:
     explicit GLFWPlatformInputBackend(GLFWwindow* window);
+    ITextEditingPlatform* text_editing_platform() noexcept override { return this; }
+    TextShortcutModifier shortcut_modifier() const noexcept override;
+    std::optional<std::string> read_clipboard_utf8() override;
+    bool write_clipboard_utf8(std::string_view value) override;
+    bool supports_composition() const noexcept override;
+    void set_text_input_session(std::uint64_t) override;
+    void cancel_composition() override;
+    std::vector<PlatformTextEvent> take_text_events() override { return text_state_.take(); }
+    bool ime_owns_edit_keys() const noexcept override { return text_state_.composing || text_state_.frame_owned; }
+    void set_text_input_viewport(TextInputViewport view) override { text_view_=view; }
+    void set_text_input_caret(TextInputRect) override;
     ~GLFWPlatformInputBackend() override;
     GLFWPlatformInputBackend(const GLFWPlatformInputBackend&) = delete;
     GLFWPlatformInputBackend& operator=(const GLFWPlatformInputBackend&) = delete;
@@ -51,6 +65,9 @@ private:
 
     GLFWwindow* window_ = nullptr;
     InputDeviceState state_;
+    PlatformTextInputState text_state_;
+    TextInputViewport text_view_;
+    std::unique_ptr<WindowsTextInput> native_text_;
     GLFWkeyfun previous_key_ = nullptr;
     GLFWmousebuttonfun previous_mouse_button_ = nullptr;
     GLFWcursorposfun previous_cursor_position_ = nullptr;
@@ -64,4 +81,4 @@ private:
     double last_poll_milliseconds_ = 0.0;
 };
 
-} // namespace nexus::input
+} // namespace sentwin::input

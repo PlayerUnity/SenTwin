@@ -13,16 +13,16 @@ std::string utf8_string(std::u8string_view value) {
 }
 
 int main() {
-    using nexus::core::EditorCommandLine;
-    using nexus::core::EditorCommandLineError;
+    using sentwin::core::EditorCommandLine;
+    using sentwin::core::EditorCommandLineError;
 
     const std::vector<std::string> separated_args{
-        "--project", "D:\\Nexus Projects\\Factory\\Factory.project"};
+        "--project", "D:\\SenTwin Projects\\Factory\\Factory.project"};
     const auto separated = EditorCommandLine::parse_arguments(separated_args);
     require(separated.success() && separated.project_specified,
             "Separated --project argument was not parsed");
     require(separated.project_file == std::filesystem::path(
-                "D:\\Nexus Projects\\Factory\\Factory.project"),
+                "D:\\SenTwin Projects\\Factory\\Factory.project"),
             "Project path containing spaces was changed");
 
     const std::vector<std::string> equals_args{
@@ -34,7 +34,7 @@ int main() {
             "--project=<path> or relative path was not preserved");
 
     const std::string unicode_path = utf8_string(
-        u8"D:\\Nexus项目\\数字孪生\\数字孪生.project");
+        u8"D:\\SenTwin项目\\数字孪生\\数字孪生.project");
     const std::vector<std::string> unicode_args{"--project", unicode_path};
     const auto unicode = EditorCommandLine::parse_arguments(unicode_args);
     require(unicode.success() &&
@@ -69,7 +69,7 @@ int main() {
                 EditorCommandLineError::DuplicateProjectArgument,
             "Duplicate Project argument classification is invalid");
 
-    const char* argv[]{"NexusEditor.exe", "--project", "Relative.project"};
+    const char* argv[]{"SenTwinEditor.exe", "--project", "Relative.project"};
     const auto argc_result = EditorCommandLine::parse(3, argv);
     require(argc_result.success() && argc_result.project_specified,
             "argc/argv parser did not skip the executable name");

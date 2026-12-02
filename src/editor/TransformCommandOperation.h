@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class TransformCommandOperation : std::uint8_t {
     Position,
@@ -11,4 +11,4 @@ enum class TransformCommandOperation : std::uint8_t {
     Reset,
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -4,13 +4,13 @@
 #include <utility>
 
 namespace {
-nexus::editor::EditorCommandResult validate_create_snapshot(
+sentwin::editor::EditorCommandResult validate_create_snapshot(
     const GameObjectSnapshot& snapshot,
     const GameObjectId& expected_parent,
-    const nexus::editor::ICreateGameObjectCommandTargetResolver& target,
+    const sentwin::editor::ICreateGameObjectCommandTargetResolver& target,
     std::unordered_set<GameObjectId>& ids) {
-    using nexus::editor::EditorCommandError;
-    using nexus::editor::EditorCommandResult;
+    using sentwin::editor::EditorCommandError;
+    using sentwin::editor::EditorCommandResult;
     if (!snapshot.id.valid() || snapshot.name.empty() ||
         snapshot.parent_id != expected_parent || !ids.insert(snapshot.id).second)
         return EditorCommandResult::failed(
@@ -28,7 +28,7 @@ nexus::editor::EditorCommandResult validate_create_snapshot(
 }
 }
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 CreateGameObjectCommand::CreateGameObjectCommand(
     std::string scene_id,
@@ -93,4 +93,4 @@ CreateGameObjectCommand::resolver(EditorCommandContext& context) const {
         context.target_resolver);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

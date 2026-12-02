@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class SceneLoadRequestState {
 public:
@@ -20,4 +20,4 @@ private:
     uint64_t generation_ = 0;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

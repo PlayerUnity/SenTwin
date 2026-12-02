@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 // Values only: no component, asset, Scene or GPU pointers survive a UI frame.
 struct PickerItem {
@@ -64,4 +64,4 @@ std::optional<std::string> draw_editor_picker(const char* popup, const char* tit
     EditorPickerState& state, const std::string& scope);
 void update_editor_popup_focus();
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

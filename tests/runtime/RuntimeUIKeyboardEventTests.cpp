@@ -4,8 +4,8 @@
 #include <array>
 #include <iostream>
 
-using namespace nexus::input;
-using namespace nexus::runtime::ui;
+using namespace sentwin::input;
+using namespace sentwin::runtime::ui;
 
 namespace {
 
@@ -79,7 +79,7 @@ int main() {
             {}, {}, {}, candidates[0].button_id) ==
             UiButtonVisualState::Hovered,
         "mouse hover did not take visual priority over keyboard selection");
-    device.begin_frame(); device.set_key(NexusKey::Down, true);
+    device.begin_frame(); device.set_key(SenTwinKey::Down, true);
     result = sample();
     passed &= check(result.selected == candidates[1].button_id && !result.clicked.valid(),
         "Navigate did not select the next Button");
@@ -87,15 +87,15 @@ int main() {
     result = sample();
     passed &= check(result.selected == candidates[1].button_id,
         "held Navigate repeated every frame");
-    device.begin_frame(); device.set_key(NexusKey::Down, false);
+    device.begin_frame(); device.set_key(SenTwinKey::Down, false);
     (void)sample();
-    device.begin_frame(); device.set_key(NexusKey::Down, true);
+    device.begin_frame(); device.set_key(SenTwinKey::Down, true);
     result = sample();
     passed &= check(result.selected == candidates[2].button_id,
         "second Navigate press did not advance");
-    device.begin_frame(); device.set_key(NexusKey::Down, false);
+    device.begin_frame(); device.set_key(SenTwinKey::Down, false);
     (void)sample();
-    device.begin_frame(); device.set_key(NexusKey::Space, true);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, true);
     result = sample();
     passed &= check(result.clicked == candidates[2].button_id &&
         result.consume_submit && result.click_pixel.x == 30.0f,
@@ -104,14 +104,14 @@ int main() {
     result = sample();
     passed &= check(!result.clicked.valid() && result.consume_submit,
         "held Submit generated another Click");
-    device.begin_frame(); device.set_key(NexusKey::Space, false);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, false);
     (void)sample();
-    device.begin_frame(); device.set_key(NexusKey::Space, true);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, true);
     result = sample();
     passed &= check(result.clicked == candidates[2].button_id,
         "rapid second Submit press was lost");
 
-    device.begin_frame(); device.set_key(NexusKey::Space, false);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, false);
     (void)sample();
     device.begin_frame(); actions.evaluate(device);
     auto snapshot = build_input_action_snapshot("project-a", 2, 3,
@@ -120,11 +120,11 @@ int main() {
     passed &= check(result.selected == candidates[0].button_id &&
         !result.clicked.valid(), "deleted or disabled selection was not cleared");
 
-    device.begin_frame(); device.set_key(NexusKey::Space, true);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, true);
     result = sample(false);
     passed &= check(!result.clicked.valid() && !result.selected.valid(),
         "unfocused Game View accepted UI Submit");
-    device.begin_frame(); device.set_key(NexusKey::Space, false);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, false);
     (void)sample();
     passed &= check(actions.set_map_enabled_by_name("UI", false),
         "UI Action Map could not be disabled");
@@ -132,7 +132,7 @@ int main() {
     result = sample();
     passed &= check(!result.selected.valid() && !result.clicked.valid(),
         "disabled Action Map retained keyboard selection");
-    device.begin_frame(); device.set_key(NexusKey::Space, true);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, true);
     (void)sample();
     passed &= check(actions.set_map_enabled_by_name("UI", true),
         "UI Action Map could not be re-enabled");
@@ -140,9 +140,9 @@ int main() {
     result = sample();
     passed &= check(!result.clicked.valid(),
         "re-enabled Action Map fired an old held Submit");
-    device.begin_frame(); device.set_key(NexusKey::Space, false);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, false);
     (void)sample();
-    device.begin_frame(); device.set_key(NexusKey::Space, true);
+    device.begin_frame(); device.set_key(SenTwinKey::Space, true);
     result = sample();
     passed &= check(result.clicked.valid(),
         "fresh Submit after Action Map switch did not click");
@@ -175,12 +175,12 @@ int main() {
     device.begin_frame();
     const auto& routed = router.route_frame(device, route_context);
     passed &= check(!routed.ui_pointer_allowed &&
-        routed.runtime.key_phase(NexusKey::Space) == InputButtonPhase::Up,
+        routed.runtime.key_phase(SenTwinKey::Space) == InputButtonPhase::Up,
         "Inspector text input was not isolated from Runtime UI");
     route_context.imgui_text_input_active = false;
-    device.begin_frame(); device.set_key(NexusKey::LeftControl, true);
+    device.begin_frame(); device.set_key(SenTwinKey::LeftControl, true);
     const auto& chord = router.route_frame(device, route_context);
-    passed &= check(chord.runtime.key_phase(NexusKey::Space) == InputButtonPhase::Up,
+    passed &= check(chord.runtime.key_phase(SenTwinKey::Space) == InputButtonPhase::Up,
         "Editor shortcut chord leaked to Runtime UI");
     route_context.game_view_focused = false;
     route_context.scene_view_visible = true;

@@ -14,7 +14,7 @@ void set_error(std::string* error, const std::string& message) {
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool TextureSamplerDesc::validate(std::string* error) const {
     if (!std::isfinite(max_anisotropy) || max_anisotropy < 1.0f) {
@@ -162,4 +162,4 @@ bool texture_usage_requires_linear(TextureUsage usage) {
     }
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 PhysicsWorld::PhysicsWorld(PhysicsWorldScope scope,
     std::unique_ptr<IPhysicsBackend> backend)
@@ -126,7 +126,7 @@ PhysicsResult PhysicsWorld::set_awake(PhysicsBodyHandle handle, bool awake) {
 }
 PhysicsResult PhysicsWorld::raycast(const float origin[3], const float direction[3],
     float max_distance, LayerMask layer_mask,
-    QueryTriggerInteraction trigger_interaction, PhysicsRaycastHit& hit) const {
+    QueryTriggerInteraction trigger_interaction, PhysicsRaycastHit& hit, bool record_diagnostic) const {
     hit = {};
     if (status_ != PhysicsWorldStatus::Ready)
         return {PhysicsError::NotInitialized, "PhysicsWorld is not ready"};
@@ -155,7 +155,7 @@ PhysicsResult PhysicsWorld::raycast(const float origin[3], const float direction
             origin[axis] + direction[axis] * (max_distance / length);
     }
     debug_ray.hit = hit;
-    last_debug_raycast_ = debug_ray;
+    if(record_diagnostic)last_debug_raycast_ = debug_ray;
     return result;
 }
 
@@ -269,4 +269,4 @@ void PhysicsWorld::clear_indices() noexcept {
     by_collider_.clear();
 }
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

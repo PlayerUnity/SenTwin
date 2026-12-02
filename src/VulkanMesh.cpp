@@ -4,12 +4,15 @@
 #include "core/Log.h"
 
 #include <cstring>
+#include <atomic>
 
 void VulkanMesh::create(
     VkPhysicalDevice physical_device,
     VkDevice device,
     const std::vector<Vertex>& vertices,
     const std::vector<uint16_t>& indices) {
+    static std::atomic<uint64_t> next_identity{0};
+    resource_identity_=++next_identity;
     physical_device_ = physical_device;
     device_ = device;
     vertices_ = vertices;
@@ -88,7 +91,7 @@ void VulkanMesh::create_vertex_buffer() {
     std::memcpy(data, vertices_.data(), static_cast<size_t>(buffer_size));
     vkUnmapMemory(device_, vertex_buffer_memory_);
 
-    NEXUS_INFO("Vertex buffer created successfully");
+    SENTWIN_INFO("Vertex buffer created successfully");
 }
 
 void VulkanMesh::create_index_buffer() {
@@ -110,5 +113,5 @@ void VulkanMesh::create_index_buffer() {
     std::memcpy(data, indices_.data(), static_cast<size_t>(buffer_size));
     vkUnmapMemory(device_, index_buffer_memory_);
 
-    NEXUS_INFO("Index buffer created successfully");
+    SENTWIN_INFO("Index buffer created successfully");
 }

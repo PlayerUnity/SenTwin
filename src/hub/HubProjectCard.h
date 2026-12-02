@@ -5,7 +5,7 @@
 #include <limits>
 #include <algorithm>
 
-namespace nexus::hub::widgets {
+namespace sentwin::hub::widgets {
 struct ProjectCardData {
     std::string_view name, path, version, status;
     BadgeKind severity = BadgeKind::Neutral;
@@ -33,4 +33,4 @@ template<class Draw> int VisibleProjectRows(size_t count, Draw&& draw) {
     ImGui::PopStyleVar();
     return submitted;
 }
-} // namespace nexus::hub::widgets
+} // namespace sentwin::hub::widgets

@@ -1,6 +1,6 @@
 #pragma once
 
-namespace nexus::hub {
+namespace sentwin::hub {
 // Applies native Windows decoration colours without replacing window chrome.
 // The handle is borrowed for this call only. Unsupported platforms return false.
 bool apply_hub_window_chrome(void* native_window, bool dark);

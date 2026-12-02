@@ -12,16 +12,16 @@
 #include <string>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class ScriptCompilationService;
 class IEditorProjectScriptServices;
 }
-namespace nexus::runtime {
+namespace sentwin::runtime {
 class DotNetHost;
 class IScriptRuntime;
 }
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class EditorProjectState : uint8_t {
     Unloaded,
@@ -75,7 +75,7 @@ public:
     virtual EditorProjectScriptCloseResult close(
         std::chrono::milliseconds timeout) noexcept = 0;
     virtual ScriptCompilationService* compilation_service() noexcept = 0;
-    virtual nexus::runtime::IScriptRuntime* script_runtime() noexcept = 0;
+    virtual sentwin::runtime::IScriptRuntime* script_runtime() noexcept = 0;
     virtual std::uint64_t loaded_generation() const noexcept = 0;
 };
 
@@ -98,8 +98,8 @@ public:
     bool begin_close(std::string* error = nullptr);
     bool cancel_close(std::string* error = nullptr);
     bool complete_close(std::string* error = nullptr);
-    void bind_editor_dotnet_host(nexus::runtime::DotNetHost* host) noexcept;
-    nexus::runtime::DotNetHost* editor_dotnet_host() const noexcept;
+    void bind_editor_dotnet_host(sentwin::runtime::DotNetHost* host) noexcept;
+    sentwin::runtime::DotNetHost* editor_dotnet_host() const noexcept;
     bool install_script_services(
         std::unique_ptr<IEditorProjectScriptServices> services,
         std::string* error = nullptr);
@@ -107,7 +107,7 @@ public:
     EditorProjectScriptCloseResult release_script_services(
         std::chrono::milliseconds timeout = std::chrono::seconds(2)) noexcept;
     ScriptCompilationService* script_compilation_service() const noexcept;
-    nexus::runtime::IScriptRuntime* script_runtime() const noexcept;
+    sentwin::runtime::IScriptRuntime* script_runtime() const noexcept;
     std::uint64_t script_module_generation() const noexcept;
 
     EditorProjectState state() const;
@@ -129,11 +129,11 @@ private:
     std::atomic<bool> cancel_requested_{false};
     std::uint64_t operation_token_ = 0;
     std::string last_error_;
-    nexus::runtime::DotNetHost* dotnet_host_ = nullptr;
+    sentwin::runtime::DotNetHost* dotnet_host_ = nullptr;
     std::unique_ptr<IEditorProjectScriptServices> script_services_;
 };
 
 const char* editor_project_state_name(EditorProjectState state);
 const char* editor_project_stage_name(EditorProjectInitializationStage stage);
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

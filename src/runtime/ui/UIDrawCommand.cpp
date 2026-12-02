@@ -4,7 +4,7 @@
 #include <cmath>
 #include <numeric>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 std::vector<UIDrawCommand> build_ui_draw_commands(
     std::span<const UiLayoutEntry> layout,
@@ -57,4 +57,4 @@ std::vector<UIDrawCommand> build_ui_draw_commands(
     return commands;
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

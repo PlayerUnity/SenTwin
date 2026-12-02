@@ -7,7 +7,7 @@
 #include <sstream>
 #include <unordered_set>
 
-namespace nexus::input {
+namespace sentwin::input {
 namespace {
 
 constexpr float kActiveEpsilon = 0.0001f;
@@ -25,35 +25,35 @@ std::string lower(std::string_view value) {
     return result;
 }
 
-std::string key_path(NexusKey key) {
-    if (key >= NexusKey::A && key <= NexusKey::Z) {
+std::string key_path(SenTwinKey key) {
+    if (key >= SenTwinKey::A && key <= SenTwinKey::Z) {
         const char letter = static_cast<char>('a' +
-            (static_cast<int>(key) - static_cast<int>(NexusKey::A)));
+            (static_cast<int>(key) - static_cast<int>(SenTwinKey::A)));
         return std::string("<Keyboard>/") + letter;
     }
     switch (key) {
-    case NexusKey::Space: return "<Keyboard>/space";
-    case NexusKey::Enter: return "<Keyboard>/enter";
-    case NexusKey::Escape: return "<Keyboard>/escape";
-    case NexusKey::LeftShift: return "<Keyboard>/leftShift";
-    case NexusKey::RightShift: return "<Keyboard>/rightShift";
-    case NexusKey::LeftControl: return "<Keyboard>/leftControl";
-    case NexusKey::RightControl: return "<Keyboard>/rightControl";
-    case NexusKey::Left: return "<Keyboard>/leftArrow";
-    case NexusKey::Right: return "<Keyboard>/rightArrow";
-    case NexusKey::Up: return "<Keyboard>/upArrow";
-    case NexusKey::Down: return "<Keyboard>/downArrow";
+    case SenTwinKey::Space: return "<Keyboard>/space";
+    case SenTwinKey::Enter: return "<Keyboard>/enter";
+    case SenTwinKey::Escape: return "<Keyboard>/escape";
+    case SenTwinKey::LeftShift: return "<Keyboard>/leftShift";
+    case SenTwinKey::RightShift: return "<Keyboard>/rightShift";
+    case SenTwinKey::LeftControl: return "<Keyboard>/leftControl";
+    case SenTwinKey::RightControl: return "<Keyboard>/rightControl";
+    case SenTwinKey::Left: return "<Keyboard>/leftArrow";
+    case SenTwinKey::Right: return "<Keyboard>/rightArrow";
+    case SenTwinKey::Up: return "<Keyboard>/upArrow";
+    case SenTwinKey::Down: return "<Keyboard>/downArrow";
     default: return {};
     }
 }
 
-std::string mouse_button_path(NexusMouseButton button) {
+std::string mouse_button_path(SenTwinMouseButton button) {
     switch (button) {
-    case NexusMouseButton::Left: return "<Mouse>/leftButton";
-    case NexusMouseButton::Right: return "<Mouse>/rightButton";
-    case NexusMouseButton::Middle: return "<Mouse>/middleButton";
-    case NexusMouseButton::Button4: return "<Mouse>/button4";
-    case NexusMouseButton::Button5: return "<Mouse>/button5";
+    case SenTwinMouseButton::Left: return "<Mouse>/leftButton";
+    case SenTwinMouseButton::Right: return "<Mouse>/rightButton";
+    case SenTwinMouseButton::Middle: return "<Mouse>/middleButton";
+    case SenTwinMouseButton::Button4: return "<Mouse>/button4";
+    case SenTwinMouseButton::Button5: return "<Mouse>/button5";
     default: return {};
     }
 }
@@ -170,19 +170,19 @@ bool InputActionRuntime::compile_asset(
                 if (path.starts_with("<keyboard>/")) {
                     const std::string key_name = path.substr(11);
                     if (key_name.size() == 1 && key_name[0] >= 'a' && key_name[0] <= 'z')
-                        resolved.key = static_cast<NexusKey>(
-                            static_cast<int>(NexusKey::A) + key_name[0] - 'a');
-                    else if (key_name == "space") resolved.key = NexusKey::Space;
-                    else if (key_name == "enter") resolved.key = NexusKey::Enter;
-                    else if (key_name == "escape") resolved.key = NexusKey::Escape;
-                    else if (key_name == "leftshift") resolved.key = NexusKey::LeftShift;
-                    else if (key_name == "rightshift") resolved.key = NexusKey::RightShift;
-                    else if (key_name == "leftcontrol") resolved.key = NexusKey::LeftControl;
-                    else if (key_name == "rightcontrol") resolved.key = NexusKey::RightControl;
-                    else if (key_name == "leftarrow") resolved.key = NexusKey::Left;
-                    else if (key_name == "rightarrow") resolved.key = NexusKey::Right;
-                    else if (key_name == "uparrow") resolved.key = NexusKey::Up;
-                    else if (key_name == "downarrow") resolved.key = NexusKey::Down;
+                        resolved.key = static_cast<SenTwinKey>(
+                            static_cast<int>(SenTwinKey::A) + key_name[0] - 'a');
+                    else if (key_name == "space") resolved.key = SenTwinKey::Space;
+                    else if (key_name == "enter") resolved.key = SenTwinKey::Enter;
+                    else if (key_name == "escape") resolved.key = SenTwinKey::Escape;
+                    else if (key_name == "leftshift") resolved.key = SenTwinKey::LeftShift;
+                    else if (key_name == "rightshift") resolved.key = SenTwinKey::RightShift;
+                    else if (key_name == "leftcontrol") resolved.key = SenTwinKey::LeftControl;
+                    else if (key_name == "rightcontrol") resolved.key = SenTwinKey::RightControl;
+                    else if (key_name == "leftarrow") resolved.key = SenTwinKey::Left;
+                    else if (key_name == "rightarrow") resolved.key = SenTwinKey::Right;
+                    else if (key_name == "uparrow") resolved.key = SenTwinKey::Up;
+                    else if (key_name == "downarrow") resolved.key = SenTwinKey::Down;
                     else return fail("Unsupported keyboard control path: " + binding.control_path);
                     resolved.control = ResolvedControlKind::Key;
                     resolved.device_available = devices.keyboard;
@@ -190,13 +190,13 @@ bool InputActionRuntime::compile_asset(
                     const std::string control = path.substr(8);
                     if (control == "leftbutton") {
                         resolved.control = ResolvedControlKind::MouseButton;
-                        resolved.mouse_button = NexusMouseButton::Left;
+                        resolved.mouse_button = SenTwinMouseButton::Left;
                     } else if (control == "rightbutton") {
                         resolved.control = ResolvedControlKind::MouseButton;
-                        resolved.mouse_button = NexusMouseButton::Right;
+                        resolved.mouse_button = SenTwinMouseButton::Right;
                     } else if (control == "middlebutton") {
                         resolved.control = ResolvedControlKind::MouseButton;
-                        resolved.mouse_button = NexusMouseButton::Middle;
+                        resolved.mouse_button = SenTwinMouseButton::Middle;
                     } else if (control == "position")
                         resolved.control = ResolvedControlKind::MousePosition;
                     else if (control == "delta")
@@ -563,4 +563,4 @@ InputVector2 InputActionRuntime::read_vector2(std::string_view uuid) const noexc
     const auto* found = value(uuid); return found ? found->axis2d : InputVector2{};
 }
 
-} // namespace nexus::input
+} // namespace sentwin::input

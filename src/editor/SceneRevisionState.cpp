@@ -1,6 +1,6 @@
 #include "SceneRevisionState.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 void SceneRevisionState::initialize_clean() noexcept {
     current_state_id_ = saved_state_id_ = 1;
@@ -48,4 +48,4 @@ bool SceneRevisionState::restore_snapshot(const Snapshot& snapshot) noexcept {
     return true;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

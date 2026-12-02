@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <string>
 
-namespace nexus::rhi::vulkan::preview {
+namespace sentwin::rhi::vulkan::preview {
 
 enum class PreviewRenderStatus : std::uint8_t {
     Success,
@@ -18,6 +18,7 @@ enum class PreviewRenderStatus : std::uint8_t {
     CreationFailed,
     BudgetExceeded,
     NotInitialized,
+    RequestTooLarge,
 };
 
 struct PreviewRenderResult {
@@ -62,8 +63,11 @@ public:
         VkDevice device, std::uint32_t size,
         PreviewRenderTarget& output) = 0;
     virtual void destroy(VkDevice device, PreviewRenderTarget& target) = 0;
+    virtual PreviewRenderResult create_hdr(VkPhysicalDevice, VkDevice, std::uint32_t, PreviewRenderTarget&) {
+        return {PreviewRenderStatus::UnsupportedDevice,"Preview backend has no floating-point target support."};
+    }
 };
 
 std::uint32_t normalize_preview_size(std::uint32_t requested) noexcept;
 
-} // namespace nexus::rhi::vulkan::preview
+} // namespace sentwin::rhi::vulkan::preview

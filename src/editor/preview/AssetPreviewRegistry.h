@@ -5,7 +5,7 @@
 #include <map>
 #include <memory>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 
 enum class AssetPreviewRegistrationResult : std::uint8_t {
     Registered,
@@ -40,4 +40,4 @@ private:
         providers_;
 };
 
-} // namespace nexus::editor::preview
+} // namespace sentwin::editor::preview

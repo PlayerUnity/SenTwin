@@ -1,0 +1,46 @@
+set(_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+if(CMAKE_INSTALL_COMPONENT STREQUAL "Hub")
+    set(_base "${_root}/Hub")
+    set(_required SenTwinHub Resources/fonts/SourceHanSansSC-Medium.otf
+        Resources/fonts/SourceHanSansSC-Bold.otf Resources/fonts/SourceHanSans-OFL.txt
+        Resources/icons/hub-brand.png)
+    set(_executables SenTwinHub)
+    foreach(_forbidden Runtime Managed Tools)
+        if(EXISTS "${_base}/${_forbidden}")
+            message(FATAL_ERROR "Hub must not carry the project runtime: ${_forbidden}")
+        endif()
+    endforeach()
+else()
+    set(_base "${_root}/Editors/@PROJECT_VERSION@")
+    set(_required SenTwinEditor EditorManifest.json .sentwin-editor-complete
+        Managed/SenTwin.ScriptCore.dll Managed/SenTwin.ScriptHost.dll
+        Managed/SenTwin.ScriptHost.runtimeconfig.json
+        Runtime/dotnet/dotnet
+        Runtime/dotnet/host/fxr/@SENTWIN_DOTNET_RUNTIME_VERSION@/libhostfxr.so
+        Runtime/dotnet/shared/Microsoft.NETCore.App/@SENTWIN_DOTNET_RUNTIME_VERSION@/libcoreclr.so
+        Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler
+        Tools/SenTwin.ScriptCompiler/Microsoft.CodeAnalysis.CSharp.dll
+        assets/editor/fonts/Inter-Regular.otf assets/editor/fonts/Inter-OFL.txt
+        assets/editor/fonts/SourceHanSansSC-Medium.otf assets/editor/fonts/SourceHanSans-OFL.txt
+        shaders/mesh.vert.spv shaders/mesh.frag.spv shaders/view_display.frag.spv
+        Templates/Empty/Template.json Licenses/Managed/dotnet-LICENSE.txt
+        Licenses/Physics/Jolt-MIT.txt)
+    set(_executables SenTwinEditor Runtime/dotnet/dotnet Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler)
+    foreach(_forbidden sdk packs templates sdk-manifests)
+        if(EXISTS "${_base}/Runtime/dotnet/${_forbidden}")
+            message(FATAL_ERROR "Private runtime contains SDK content: ${_forbidden}")
+        endif()
+    endforeach()
+endif()
+foreach(_file IN LISTS _required)
+    if(NOT EXISTS "${_base}/${_file}")
+        message(FATAL_ERROR "Linux component is incomplete: ${_base}/${_file}")
+    endif()
+endforeach()
+foreach(_file IN LISTS _executables)
+    execute_process(COMMAND test -x "${_base}/${_file}" RESULT_VARIABLE _status)
+    if(NOT _status EQUAL 0)
+        message(FATAL_ERROR "Linux executable permission is missing: ${_file}")
+    endif()
+endforeach()
+message(STATUS "Linux ${CMAKE_INSTALL_COMPONENT} layout verified: ${_base}")

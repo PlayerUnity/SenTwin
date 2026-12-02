@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 class VulkanDirectionalShadowDepthPass;
 
@@ -19,6 +19,7 @@ enum class ShadowMapResourceStatus : std::uint8_t {
     UnsupportedFormat,
     CreationFailed,
     NotInitialized,
+    BudgetExceeded,
 };
 
 struct ShadowMapResourceResult {
@@ -44,6 +45,7 @@ struct ShadowMapResources {
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
     std::uint32_t resolution = 0;
     bool hardware_compare = false;
+    std::uint64_t allocated_bytes = 0;
     std::vector<std::uint64_t> frame_last_use_serial;
 
     bool valid() const {
@@ -65,7 +67,14 @@ public:
         std::uint32_t frames_in_flight,
         ShadowMapResources& output) = 0;
     virtual void destroy(VkDevice device, ShadowMapResources& resources) = 0;
+    // Opt-in bounded allocation. Legacy test backends need not implement it.
+    virtual ShadowMapResourceResult create_bounded(VkPhysicalDevice, VkDevice,
+        std::uint32_t, std::uint32_t, std::uint64_t, ShadowMapResources&) {
+        return {ShadowMapResourceStatus::CreationFailed,"Backend does not support bounded allocation"};
+    }
 };
+
+std::unique_ptr<IDirectionalShadowResourceBackend> make_shadow_resource_backend();
 
 class VulkanDirectionalShadowSystem {
 public:
@@ -85,7 +94,8 @@ public:
     ShadowMapResourceResult request_resolution(std::uint32_t resolution);
     ShadowMapResourceResult commit_pending(std::uint64_t submission_serial);
     ShadowMapResourceResult initialize_depth_pass(
-        const std::filesystem::path& shader_root);
+        const std::filesystem::path& shader_root,
+        VkDescriptorSetLayout material_layout = VK_NULL_HANDLE);
     void mark_used(std::uint32_t frame_slot, std::uint64_t submission_serial);
     std::size_t collect_retired(std::uint64_t completed_serial);
     void retire_current(std::uint64_t submission_serial);
@@ -123,4 +133,4 @@ private:
     std::unique_ptr<VulkanDirectionalShadowDepthPass> depth_pass_;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

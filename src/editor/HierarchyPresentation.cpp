@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 bool hierarchy_row_mutable(HierarchyRowKind kind) {
     return kind != HierarchyRowKind::SourceNode && kind != HierarchyRowKind::Scene;
 }

@@ -1,16 +1,19 @@
 #pragma once
 
 #include "VulkanCommon.h"
+#include <atomic>
 
 class VulkanContext {
     friend struct RuntimeUIRenderPassTestFixture; // GPU test supplies owned device handles, never a fake renderer.
 public:
-    void init(GLFWwindow* window, const char* application_name = "Nexus Editor");
+    void init(GLFWwindow* window, const char* application_name = "SenTwin Editor");
     void cleanup();
 
     QueueFamilyIndices find_queue_families(VkPhysicalDevice device) const;
     SwapchainSupportDetails query_swapchain_support(VkPhysicalDevice device) const;
 
+    bool validation_enabled() const noexcept { return validation_enabled_; }
+    std::uint64_t validation_error_count() const noexcept { return validation_errors_.load(); }
     VkInstance instance() const { return instance_; }
     VkSurfaceKHR surface() const { return surface_; }
     VkPhysicalDevice physical_device() const { return physical_device_; }
@@ -37,6 +40,8 @@ public:
     }
 
 private:
+    static VKAPI_ATTR VkBool32 VKAPI_CALL validation_callback(VkDebugUtilsMessageSeverityFlagBitsEXT,
+        VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT*, void*);
     void create_instance();
     void create_surface();
     void print_available_gpus();
@@ -47,8 +52,11 @@ private:
     bool is_validation_layer_available(const char* layer_name) const;
 
 private:
+    VkDebugUtilsMessengerEXT validation_messenger_ = VK_NULL_HANDLE;
+    std::atomic_uint64_t validation_errors_{0};
+    bool validation_enabled_ = false;
     GLFWwindow* window_ = nullptr;
-    const char* application_name_ = "Nexus Editor";
+    const char* application_name_ = "SenTwin Editor";
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;

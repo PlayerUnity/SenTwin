@@ -12,33 +12,33 @@ void touch(const std::filesystem::path& path) {
 }
 void resources(const std::filesystem::path& root) {
     touch(root / "assets/editor/fonts/Inter.otf");
-    touch(root / "assets/editor/icons/Nexus.ico");
+    touch(root / "assets/editor/icons/SenTwin.ico");
     touch(root / "Templates/Empty/Template.json");
     for (const auto* shader : {"mesh.vert.spv", "mesh.frag.spv",
             "hiz_build.comp.spv", "occlusion_cull.comp.spv"})
         touch(root / "shaders" / shader);
 #ifdef _WIN32
     touch(root / "Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll");
-    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe");
+    touch(root / "Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.exe");
 #elif defined(__APPLE__)
     touch(root / "Runtime/dotnet/host/fxr/10.0.9/libhostfxr.dylib");
-    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler");
+    touch(root / "Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler");
 #else
     touch(root / "Runtime/dotnet/host/fxr/10.0.9/libhostfxr.so");
-    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler");
+    touch(root / "Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler");
 #endif
-    touch(root / "Managed/Nexus.ScriptHost.dll");
-    touch(root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
+    touch(root / "Managed/SenTwin.ScriptHost.dll");
+    touch(root / "Managed/SenTwin.ScriptHost.runtimeconfig.json");
 }
 }
 
 int main() {
-    using namespace nexus::core;
+    using namespace sentwin::core;
     const auto root = std::filesystem::temp_directory_path() /
-        "NexusEditorStartupValidatorTests";
+        "SenTwinEditorStartupValidatorTests";
     std::filesystem::remove_all(root);
     resources(root);
-    const auto context = EditorRuntimeContext::discover(root / "NexusEditor.exe");
+    const auto context = EditorRuntimeContext::discover(root / "SenTwinEditor.exe");
     auto missing = EditorStartupValidator::validate_installation(context);
     assert(missing.error == EditorStartupValidationError::ManifestMissing);
     const auto development = EditorStartupValidator::validate_installation(
@@ -50,14 +50,14 @@ int main() {
         EditorStartupValidationError::ResourceMissing);
     touch(root / "shaders/mesh.vert.spv");
     std::filesystem::remove(
-        root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
+        root / "Managed/SenTwin.ScriptHost.runtimeconfig.json");
     const auto missing_runtime_config =
         EditorStartupValidator::validate_installation(
             context, true, current_editor_version());
     assert(missing_runtime_config.error ==
         EditorStartupValidationError::ResourceMissing);
     assert(missing_runtime_config.message.find(
-        "Nexus.ScriptHost.runtimeconfig.json") != std::string::npos);
+        "SenTwin.ScriptHost.runtimeconfig.json") != std::string::npos);
 
     ProjectLoadResult project;
     project.success = true;

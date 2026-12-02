@@ -1,6 +1,6 @@
 #include "InputActionSnapshot.h"
 
-namespace nexus::input {
+namespace sentwin::input {
 namespace {
 
 constexpr std::uint8_t flag(InputActionSnapshotFlag value) noexcept {
@@ -90,6 +90,8 @@ void build_input_action_snapshot_into(
     snapshot.game_view_focused = game_view_focused;
     snapshot.sequence = frame_sequence;
     snapshot.source_frame_sequence = frame_sequence;
+    snapshot.pointer_screen_valid = false;
+    snapshot.pointer_screen_position = snapshot.pointer_screen_extent = {};
 
     const auto& descriptors = runtime.snapshot_descriptors();
     snapshot.actions.clear();
@@ -122,4 +124,4 @@ void build_input_action_snapshot_into(
         snapshot.move_axis = {move->value_x, move->value_y};
 }
 
-} // namespace nexus::input
+} // namespace sentwin::input

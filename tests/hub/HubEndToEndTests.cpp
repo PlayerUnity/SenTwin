@@ -29,9 +29,9 @@ void touch(const std::filesystem::path& path) {
     std::ofstream(path, std::ios::binary).put('\0');
 }
 
-nexus::core::EditorRuntimeContext make_editor_context(
+sentwin::core::EditorRuntimeContext make_editor_context(
     const std::filesystem::path& root) {
-    nexus::core::EditorRuntimeContext context;
+    sentwin::core::EditorRuntimeContext context;
     context.installation_root = root / "Editor Installation";
     context.editor_resources_root = context.installation_root / "assets/editor";
     context.shader_root = context.installation_root / "shaders";
@@ -48,8 +48,8 @@ nexus::core::EditorRuntimeContext make_editor_context(
     return context;
 }
 
-nexus::hub::OpenExistingProjectResult wait_for_open(
-    nexus::hub::OpenExistingProjectJob& job) {
+sentwin::hub::OpenExistingProjectResult wait_for_open(
+    sentwin::hub::OpenExistingProjectJob& job) {
     for (int attempt = 0; attempt < 500; ++attempt) {
         if (auto result = job.take_ready_result()) return *result;
         std::this_thread::sleep_for(2ms);
@@ -57,8 +57,8 @@ nexus::hub::OpenExistingProjectResult wait_for_open(
     throw std::runtime_error("Open Existing Project job timed out");
 }
 
-nexus::hub::HubProjectRelocationResult wait_for_relocation(
-    nexus::hub::HubProjectController& controller) {
+sentwin::hub::HubProjectRelocationResult wait_for_relocation(
+    sentwin::hub::HubProjectController& controller) {
     for (int attempt = 0; attempt < 500; ++attempt) {
         controller.poll_validation_results();
         if (auto result = controller.take_relocation_result()) return *result;
@@ -70,9 +70,9 @@ nexus::hub::HubProjectRelocationResult wait_for_relocation(
 } // namespace
 
 int main() {
-    using namespace nexus;
+    using namespace sentwin;
     const auto root = (std::filesystem::temp_directory_path() /
-        L"Nexus Hub End To End 涓枃 Tests").lexically_normal();
+        L"SenTwin Hub End To End 涓枃 Tests").lexically_normal();
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
 
@@ -225,15 +225,15 @@ int main() {
     hub::EditorInstallation runtime;
     runtime.editor_id.value = "editor-current";
     runtime.editor_version = std::string(core::current_editor_version());
-    runtime.editor_executable = root / "Missing Editor/NexusEditor.exe";
+    runtime.editor_executable = root / "Missing Editor/SenTwinEditor.exe";
     runtime.installation_root = runtime.editor_executable.parent_path();
     hub::EditorLaunchService missing_editor_service;
     require(missing_editor_service.launch(relocated.candidate.context, runtime).error ==
             hub::EditorLaunchError::InvalidEditorExecutable,
-        "Missing NexusEditor executable was not reported");
+        "Missing SenTwinEditor executable was not reported");
 
     runtime.editor_executable =
-        root / "Editor Installation With Spaces/NexusEditor.exe";
+        root / "Editor Installation With Spaces/SenTwinEditor.exe";
     runtime.installation_root = runtime.editor_executable.parent_path();
     touch(runtime.editor_executable);
     std::filesystem::path launched_executable;
@@ -296,6 +296,6 @@ int main() {
                 recent_file.parent_path() / "Library"),
         "Editor Installation or Editor User Data was used as a User Project");
     std::filesystem::remove_all(root);
-    std::cout << "Nexus Hub end-to-end tests passed\n";
+    std::cout << "SenTwin Hub end-to-end tests passed\n";
     return 0;
 }

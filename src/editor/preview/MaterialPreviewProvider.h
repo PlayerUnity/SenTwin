@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IAssetPreviewProvider.h"
+#include "ModelPreviewProvider.h"
 #include "../../assets/material/CpuMaterialAsset.h"
 #include "../../assets/texture/TextureAsset.h"
 
@@ -12,7 +13,13 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
+struct MaterialPreviewPayload final : IAssetPreviewCpuPayload {
+    assets::MaterialAsset material;
+    std::size_t estimated_bytes() const noexcept override {return sizeof(*this)+material.textures.size()*sizeof(assets::MaterialTextureBinding);}
+};
+// Fixed bounded sphere; UV0/UV1 intentionally identical in the preview only.
+const ModelPreviewPayload& material_preview_sphere();
 
 struct MaterialPreviewTexture {
     std::uint32_t width = 0;
@@ -32,6 +39,9 @@ public:
     virtual std::optional<assets::MaterialAsset> load_material(
         std::string_view material_uuid,
         std::string& error) = 0;
+    virtual AssetPreviewErrorType material_failure_type(std::string_view) const {
+        return AssetPreviewErrorType::AssetMissing;
+    }
     virtual std::optional<MaterialPreviewTexture> load_preview_texture(
         std::string_view texture_uuid,
         std::uint32_t maximum_dimension,
@@ -41,7 +51,7 @@ public:
 class MaterialPreviewProvider final : public IAssetPreviewProvider {
 public:
     explicit MaterialPreviewProvider(
-        std::shared_ptr<IMaterialPreviewAssetSource> source);
+        std::shared_ptr<IMaterialPreviewAssetSource> source,bool gpu=false);
 
     AssetPreviewType preview_type() const noexcept override;
     std::string_view provider_name() const noexcept override;
@@ -50,6 +60,7 @@ public:
 
 private:
     std::shared_ptr<IMaterialPreviewAssetSource> source_;
+    bool gpu_=false;
 };
 
-} // namespace nexus::editor::preview
+} // namespace sentwin::editor::preview

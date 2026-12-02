@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 struct PhysicsSettings {
     // Leaves headroom beyond the 1,000 Static + 100 Dynamic acceptance scene.
@@ -14,4 +14,4 @@ struct PhysicsSettings {
     bool queries_hit_triggers = true;
 };
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

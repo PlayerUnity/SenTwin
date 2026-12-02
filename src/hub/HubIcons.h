@@ -3,7 +3,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
-namespace nexus::hub {
+namespace sentwin::hub {
 enum class HubIcon : unsigned { Projects, Settings, Open, OpenLight, Create, Launch, Import, Scan, Search, Empty, Manage, Close, Chevron, Checked, Installs, Count };
 struct HubIconTexture { ImTextureID texture = 0; float aspect = 1; ImVec2 source_size{16, 16}; };
 inline std::array<HubIconTexture, static_cast<unsigned>(HubIcon::Count)> hub_icon_textures{};
@@ -22,4 +22,4 @@ inline void DrawHubIcon(ImDrawList* draw, HubIcon icon, ImVec2 position, ImVec2 
     position = {std::round(position.x), std::round(position.y)};
     draw->AddImage(resource.texture, position, end, {0, 0}, {1, 1}, tint);
 }
-} // namespace nexus::hub
+} // namespace sentwin::hub

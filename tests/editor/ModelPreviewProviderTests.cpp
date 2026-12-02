@@ -5,12 +5,13 @@
 
 namespace {
 
-using namespace nexus::editor::preview;
+using namespace sentwin::editor::preview;
 
 class FakeSource final : public IModelPreviewAssetSource {
 public:
     std::optional<ModelPreviewIndex> read_index(
         std::string_view uuid, std::string& error) override {
+        if(cancel_after_index)cancel_after_index->store(true);
         if (deleted || uuid != index.model_uuid) {
             error = "model deleted";
             return std::nullopt;
@@ -19,6 +20,9 @@ public:
     }
     ModelPreviewLoadResult read_lowest_complete_lod(
         const ModelPreviewIndex&) override {
+        if(cancel_after_lod)cancel_after_lod->store(true);
+        ++geometry_reads;
+        if(shared_result)return {ModelPreviewLoadStatus::Ready,shared_result,{}};
         if (loading) return {ModelPreviewLoadStatus::Loading, {}, "loading"};
         if (deleted) return {ModelPreviewLoadStatus::Deleted, {}, "deleted"};
         return {ModelPreviewLoadStatus::Ready,
@@ -29,6 +33,9 @@ public:
     ModelPreviewPayload payload;
     bool loading = false;
     bool deleted = false;
+    int geometry_reads=0;
+    std::shared_ptr<ModelPreviewPayload> shared_result;
+    std::shared_ptr<std::atomic<bool>> cancel_after_index,cancel_after_lod;
 };
 
 AssetPreviewRequest request() {
@@ -39,7 +46,7 @@ AssetPreviewRequest request() {
     value.key.preview_type = AssetPreviewType::Model;
     value.key.width = value.key.height = 128;
     value.key.preview_settings_generation = 1;
-    value.asset_type = nexus::assets::AssetType::Model;
+    value.asset_type = sentwin::assets::AssetType::Model;
     value.request_generation = 7;
     return value;
 }
@@ -78,6 +85,7 @@ void test_small_and_large_complete_low_lod() {
         ModelPreviewProvider provider(data);
         const auto result = provider.prepare_cpu(request());
         assert(result.ready_for_gpu());
+        assert(result.full_geometry_validations==1 && result.validation_elapsed_ms>=0);
         auto payload = std::dynamic_pointer_cast<const ModelPreviewPayload>(
             result.render_payload);
         assert(payload && payload->draws.size() == count);
@@ -107,7 +115,7 @@ void test_partial_loading_deleted_and_duplicate_rejected() {
     auto data = source(3);
     ModelPreviewProvider provider(data);
     data->loading = true;
-    assert(provider.prepare_cpu(request()).state == AssetPreviewState::Cancelled);
+    assert(provider.prepare_cpu(request()).state == AssetPreviewState::Waiting);
     data->loading = false;
     data->payload.complete_outline = false;
     assert(provider.prepare_cpu(request()).state == AssetPreviewState::Failed);
@@ -124,6 +132,54 @@ void test_partial_loading_deleted_and_duplicate_rejected() {
 } // namespace
 
 int main() {
+    {
+        auto data=source(2);ModelPreviewProvider provider(data);auto r=request();
+        r.preparation_cancelled=std::make_shared<std::atomic<bool>>(true);
+        assert(provider.prepare_cpu(r).state==AssetPreviewState::Cancelled && data->geometry_reads==0);
+        r.preparation_cancelled->store(false);data->cancel_after_index=r.preparation_cancelled;
+        assert(provider.prepare_cpu(r).state==AssetPreviewState::Cancelled && data->geometry_reads==0);
+        data->cancel_after_index.reset();r.preparation_cancelled->store(false);data->cancel_after_lod=r.preparation_cancelled;
+        const auto cancelled=provider.prepare_cpu(r);
+        assert(cancelled.state==AssetPreviewState::Cancelled && !cancelled.render_payload && cancelled.full_geometry_validations==0);
+        std::string diagnostic;std::atomic<bool> stop{true};
+        assert(!validate_model_preview_payload(data->payload,diagnostic,&stop) && diagnostic=="Preview cancelled");
+    }
+    {
+        auto data=source(1);data->shared_result=std::make_shared<ModelPreviewPayload>(data->payload);
+        ModelPreviewProvider provider(data);const auto ready=provider.prepare_cpu(request());assert(ready.ready_for_gpu());
+        data->shared_result->draws[0].indices[0]=999;
+        const auto frozen=std::dynamic_pointer_cast<const ModelPreviewPayload>(ready.render_payload);
+        assert(frozen && frozen->draws[0].indices[0]==0); // source cache aliases cannot mutate the certificate
+    }
+    {
+        auto data=source(1);auto& draw=data->payload.draws[0];draw.vertices.resize(4);
+        draw.indices.assign((8u*preview_mib-4*sizeof(ModelPreviewVertex))/sizeof(uint32_t),0);
+        assert(draw.indices.size()%3==0);
+        ModelPreviewProvider provider(data);auto r=request();
+        auto ready=provider.prepare_cpu(r);assert(ready.ready_for_gpu() && ready.render_payload->gpu_upload_bytes()==8u*preview_mib);
+        --r.preparation_limits.geometry_bytes;assert(provider.prepare_cpu(r).error.type==AssetPreviewErrorType::BudgetExceeded);
+        data->index.minimum_geometry_bytes=8u*preview_mib+1;const auto reads=data->geometry_reads;
+        assert(provider.prepare_cpu(request()).error.type==AssetPreviewErrorType::BudgetExceeded && data->geometry_reads==reads);
+    }
+    {
+        auto data=source(1);ModelPreviewProvider provider(data);auto r=request();
+        const auto exact=model_preview_sizes(data->payload).geometry_bytes;
+        r.preparation_limits.geometry_bytes=exact;
+        auto ready=provider.prepare_cpu(r);assert(ready.ready_for_gpu());
+        const auto prepared=std::dynamic_pointer_cast<const PreparedModelPreviewPayload>(ready.render_payload);
+        assert(prepared && prepared->validated_for(r.key,r.request_generation));
+        auto expired=r.key;++expired.artifact_generation;assert(!prepared->validated_for(expired,r.request_generation));
+        r.preparation_limits.geometry_bytes=exact-1;
+        assert(provider.prepare_cpu(r).error.type==AssetPreviewErrorType::BudgetExceeded);
+        const auto before=data->geometry_reads;
+        data->index.minimum_geometry_bytes=exact;
+        assert(provider.prepare_cpu(r).error.type==AssetPreviewErrorType::BudgetExceeded && data->geometry_reads==before);
+        data->index.minimum_geometry_bytes=0;r.preparation_limits.geometry_bytes=exact;
+        r.preparation_limits.result_bytes=1;
+        assert(provider.prepare_cpu(r).error.type==AssetPreviewErrorType::BudgetExceeded);
+        r.preparation_limits.result_bytes=32*preview_mib;r.preparation_limits.draw_items=0;
+        assert(provider.prepare_cpu(r).error.type==AssetPreviewErrorType::BudgetExceeded);
+    }
     test_small_and_large_complete_low_lod();
     test_multi_mesh_and_missing_material_fallback();
     test_partial_loading_deleted_and_duplicate_rejected();

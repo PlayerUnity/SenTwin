@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class ScriptInspectorPropertyType : std::uint8_t {
     Bool, Int, Float, String, Vector2, Vector3, Quaternion, Color,
@@ -20,7 +20,7 @@ struct ScriptInspectorProperty {
     std::string display_name;
     std::string tooltip;
     ScriptInspectorPropertyType type = ScriptInspectorPropertyType::Bool;
-    nexus::scene::BehaviorPropertyValue default_value = false;
+    sentwin::scene::BehaviorPropertyValue default_value = false;
 };
 
 struct ScriptInspectorType {
@@ -42,20 +42,20 @@ public:
         std::string_view asset_uuid,
         std::string_view type_id) const noexcept;
     std::vector<const ScriptInspectorType*> available_types(
-        const nexus::assets::AssetRegistry& registry) const;
+        const sentwin::assets::AssetRegistry& registry) const;
     // A file can declare several behaviours. Never guess which one to attach.
     const ScriptInspectorType* unique_source_type(std::string_view asset_uuid,
-        const nexus::assets::AssetRegistry& registry, bool* ambiguous = nullptr) const;
+        const sentwin::assets::AssetRegistry& registry, bool* ambiguous = nullptr) const;
 
 private:
     std::vector<ScriptInspectorType> types_;
 };
 
-nexus::scene::ScriptSnapshot bind_script_type(
-    const nexus::scene::ScriptSnapshot& current,
+sentwin::scene::ScriptSnapshot bind_script_type(
+    const sentwin::scene::ScriptSnapshot& current,
     const ScriptInspectorType& type,
     std::string asset_uuid);
-nexus::scene::ScriptSnapshot clear_script_binding(
-    const nexus::scene::ScriptSnapshot& current);
+sentwin::scene::ScriptSnapshot clear_script_binding(
+    const sentwin::scene::ScriptSnapshot& current);
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

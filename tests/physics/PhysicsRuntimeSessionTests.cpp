@@ -3,15 +3,15 @@
 #include <cstdlib>
 #include <iostream>
 
-using namespace nexus::physics;
+using namespace sentwin::physics;
 
 namespace {
 void require(bool condition, const char* message) {
     if (!condition) { std::cerr << message << '\n'; std::exit(1); }
 }
 PhysicsWorldScope scope(const char* project, const char* scene, std::uint64_t play) {
-    return {project, {scene}, nexus::runtime::PlaySessionGeneration(play),
-        nexus::runtime::RuntimeEpoch(play)};
+    return {project, {scene}, sentwin::runtime::PlaySessionGeneration(play),
+        sentwin::runtime::RuntimeEpoch(play)};
 }
 }
 

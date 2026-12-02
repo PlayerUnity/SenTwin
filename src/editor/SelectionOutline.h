@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <span>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 // A selection is a value snapshot, never a retained Scene/Component pointer.
 struct OutlineSelection {
     GameObjectId object;
@@ -24,17 +24,20 @@ struct OutlineSelection {
         return false;
     }
 };
-inline bool outline_edge(std::span<const uint8_t> mask, int width, int height,
+enum class OutlineCoverage : uint8_t { Empty, Visible, Occluded };
+
+inline bool outline_edge(std::span<const OutlineCoverage> mask, int width, int height,
                          int x, int y, int radius = 2) {
     if (width <= 0 || height <= 0 || mask.size() != size_t(width)*size_t(height) ||
-        x < 0 || y < 0 || x >= width || y >= height || mask[size_t(y)*width+x]) return false;
+        x < 0 || y < 0 || x >= width || y >= height ||
+        mask[size_t(y)*width+x] != OutlineCoverage::Empty) return false;
     radius = std::clamp(radius, 1, 4);
     for (int dy = -radius; dy <= radius; ++dy)
         for (int dx = -radius; dx <= radius; ++dx) {
             const int nx = x+dx, ny = y+dy;
             if (dx*dx+dy*dy <= radius*radius && nx >= 0 && ny >= 0 && nx < width && ny < height &&
-                mask[size_t(ny)*width+nx]) return true;
+                mask[size_t(ny)*width+nx] == OutlineCoverage::Visible) return true;
         }
     return false;
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

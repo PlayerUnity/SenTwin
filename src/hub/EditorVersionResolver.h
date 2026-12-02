@@ -5,7 +5,7 @@
 
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class EditorVersionResolution : uint8_t {
     ExactMatch,
@@ -31,4 +31,4 @@ public:
         const EditorInstallationRegistry& registry);
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

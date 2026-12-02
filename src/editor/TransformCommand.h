@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class ITransformCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
@@ -67,4 +67,4 @@ private:
         TransformCommandOperation::Position;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

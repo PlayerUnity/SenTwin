@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct EditorInstallationRegistryLoadResult;
 
@@ -56,4 +56,4 @@ struct EditorInstallationRegistryLoadResult {
     std::filesystem::path damaged_file;
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

@@ -1,14 +1,24 @@
 #include "Scene.h"
+#include "SceneAuthoringSnapshot.h"
+#include "ModelMaterialOverridesJson.h"
 #include "../core/FrameDiagnostics.h"
 
-namespace fd = nexus::core::diagnostics;
+namespace fd = sentwin::core::diagnostics;
 #include "ColliderComponent.h"
 #include "RigidbodyComponent.h"
 #include "UICanvasComponent.h"
+#include "UICanvasSerialization.h"
 #include "UIRectComponent.h"
 #include "UIImageComponent.h"
 #include "UITextComponent.h"
 #include "UIButtonComponent.h"
+#include "UIInputFieldSerialization.h"
+#include "LocalLightSerialization.h"
+#include "PointLightComponent.h"
+#include "SpotLightComponent.h"
+
+using sentwin::scene::PointLightComponent;
+using sentwin::scene::SpotLightComponent;
 
 #include "../editor/ComponentDescriptorRegistry.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
@@ -38,6 +48,31 @@ namespace fd = nexus::core::diagnostics;
 #endif
 
 namespace {
+
+// Copies configuration only; no pose, identity or ownership is duplicated in a
+// component. Used by extraction and all cached publication paths for both kinds.
+bool read_local_light_config(const GameObject& object, sentwin::scene::LocalLightKind kind,
+    sentwin::scene::PointLightData& data, glm::vec2& angles, std::uint64_t* identity=nullptr) {
+    using namespace sentwin::scene;
+    if (kind == LocalLightKind::Point) {
+        const auto* component = object.component<PointLightComponent>();
+        if (!component) return false;
+        data = component->data();
+        if(identity)*identity=component->instance_identity();
+        angles = {20,30};
+        return true;
+    }
+    if (kind == LocalLightKind::Spot) {
+        const auto* component = object.component<SpotLightComponent>();
+        if (!component) return false;
+        const auto& spot = component->data();
+        data = {spot.color, spot.intensity, spot.range, spot.shadow};
+        if(identity)*identity=component->instance_identity();
+        angles = {spot.inner_spot_angle, spot.outer_spot_angle};
+        return true;
+    }
+    return false;
+}
 
 bool publish_scene_file_atomically(
     const std::filesystem::path& temporary,
@@ -99,7 +134,7 @@ glm::vec3 json_to_vec3(const nlohmann::json& value, const glm::vec3& fallback) {
 }
 
 nlohmann::json behavior_property_to_json(
-    const nexus::scene::SerializedBehaviorProperty& property) {
+    const sentwin::scene::SerializedBehaviorProperty& property) {
     nlohmann::json result{{"id", property.property_id}};
     std::visit([&](const auto& value) {
         using T = std::decay_t<decltype(value)>;
@@ -130,10 +165,10 @@ nlohmann::json behavior_property_to_json(
     return result;
 }
 
-std::optional<nexus::scene::SerializedBehaviorProperty>
+std::optional<sentwin::scene::SerializedBehaviorProperty>
 behavior_property_from_json(const nlohmann::json& source) {
     if (!source.is_object()) return std::nullopt;
-    nexus::scene::SerializedBehaviorProperty result;
+    sentwin::scene::SerializedBehaviorProperty result;
     result.property_id = source.value("id", "");
     const std::string type = source.value("value_type", "");
     if (result.property_id.empty() || !source.contains("value"))
@@ -154,7 +189,7 @@ behavior_property_from_json(const nlohmann::json& source) {
     else if (type == "game_object_id" && value.is_string())
         result.value = GameObjectId::from_string(value.get<std::string>());
     else if (type == "asset_uuid" && value.is_string())
-        result.value = nexus::scene::BehaviorAssetUuid{value.get<std::string>()};
+        result.value = sentwin::scene::BehaviorAssetUuid{value.get<std::string>()};
     else return std::nullopt;
     return result;
 }
@@ -190,7 +225,7 @@ void Scene::create_default_scene(VkPhysicalDevice physical_device, VkDevice devi
     quad.component<TransformComponent>()->local_transform().scale =
         glm::vec3(0.55f);
     game_objects_.update_world_transforms();
-    NEXUS_INFO("Scene created with component-native primitive objects");
+    SENTWIN_INFO("Scene created with component-native primitive objects");
 }
 
 void Scene::initialize_asset_manager() {
@@ -208,6 +243,7 @@ void Scene::initialize_artifact_registry() {
 void Scene::create_empty_scene() {
     requires_save_migration_ = false;
     clear();
+    display_settings_ = {sentwin::scene::ToneMapping::FilmicFit, 0.0f};
     game_camera_ = create_default_game_camera();
     directional_light_ = LightObject{};
     directional_light_.transform.set_euler_radians(
@@ -215,7 +251,7 @@ void Scene::create_empty_scene() {
     attach_camera_game_object();
     attach_directional_light_game_object();
     game_objects_.update_world_transforms();
-    NEXUS_INFO("Empty Scene created");
+    SENTWIN_INFO("Empty Scene created");
 }
 
 void Scene::cleanup() {
@@ -251,7 +287,31 @@ void Scene::tick_scene_state(float delta_time) {
         });
     game_objects_.update_world_transforms();
     bool render_data_changed = render_data_cache_dirty_;
+    bool local_lights_changed = false;
     if (!render_data_cache_dirty_) {
+        // Mirror the existing camera/mesh published-pose reconciliation for
+        // lights, but patch values instead of invalidating all model proxies.
+        for (auto& cached : render_data_cache_.local_lights) {
+            const auto* object = game_objects_.find(cached.game_object_id);
+            const auto* transform = object ? object->component<TransformComponent>() : nullptr;
+            sentwin::scene::PointLightData light;
+            glm::vec2 angles;
+            std::uint64_t identity=0;
+            if (!transform || !read_local_light_config(*object, cached.kind, light, angles,&identity)) {
+                local_lights_changed = render_data_changed = true;
+                continue;
+            }
+            const bool active = game_objects_.active_in_hierarchy(object->id());
+            if (cached.active != active || cached.light != light || cached.spot_angles != angles || cached.component_identity!=identity ||
+                !matrix_equal(cached.world_transform, transform->world_transform())) {
+                cached.active = active;
+                cached.light = light;
+                cached.component_identity=identity;
+                cached.spot_angles = angles;
+                cached.world_transform = transform->world_transform();
+                local_lights_changed = true;
+            }
+        }
         for (const SceneMeshRenderData& cached :
              render_data_cache_.mesh_renderers) {
             const GameObject* object = game_objects_.find(
@@ -306,6 +366,10 @@ void Scene::tick_scene_state(float delta_time) {
     }
     if (render_data_changed && !render_data_cache_dirty_)
         ++content_generation_;
+    if (local_lights_changed) {
+        render_data_cache_.local_lighting_generation = ++local_lighting_generation_;
+        if (!render_data_changed) render_data_cache_.generation = ++content_generation_;
+    }
     render_data_cache_dirty_ = render_data_changed;
 }
 
@@ -337,44 +401,44 @@ bool Scene::set_game_object_parent_at(
     return game_objects_.set_parent_at(child_id, parent_id, sibling_index);
 }
 
-std::optional<nexus::scene::GameObjectHierarchyLocation>
+std::optional<sentwin::scene::GameObjectHierarchyLocation>
 Scene::game_object_hierarchy_location(const GameObjectId& id) const {
     return game_objects_.location_of(id);
 }
 
-std::optional<nexus::scene::GameObjectReparentPlan>
+std::optional<sentwin::scene::GameObjectReparentPlan>
 Scene::plan_game_object_reparent(
-    const nexus::scene::GameObjectReparentRequest& request) const {
+    const sentwin::scene::GameObjectReparentRequest& request) const {
     return game_objects_.plan_reparent(request);
 }
 
 bool Scene::apply_game_object_reparent(
-    const nexus::scene::GameObjectReparentRequest& request,
-    nexus::scene::GameObjectReparentPlan* applied_plan) {
+    const sentwin::scene::GameObjectReparentRequest& request,
+    sentwin::scene::GameObjectReparentPlan* applied_plan) {
     return game_objects_.apply_reparent(request, applied_plan);
 }
 
-std::optional<nexus::scene::GameObjectHierarchyLocation>
+std::optional<sentwin::scene::GameObjectHierarchyLocation>
 Scene::query_hierarchy_location(const GameObjectId& id) const {
     return game_objects_.location_of(id);
 }
 
-std::optional<nexus::scene::GameObjectReparentPlan> Scene::can_reparent(
-    const nexus::scene::GameObjectReparentRequest& request) {
+std::optional<sentwin::scene::GameObjectReparentPlan> Scene::can_reparent(
+    const sentwin::scene::GameObjectReparentRequest& request) {
     return game_objects_.can_reparent(request);
 }
 
-std::optional<nexus::scene::GameObjectReparentPlan>
+std::optional<sentwin::scene::GameObjectReparentPlan>
 Scene::reparent_game_object(
-    const nexus::scene::GameObjectReparentRequest& request) {
-    nexus::scene::GameObjectReparentPlan applied;
+    const sentwin::scene::GameObjectReparentRequest& request) {
+    sentwin::scene::GameObjectReparentPlan applied;
     if (!game_objects_.apply_reparent(request, &applied)) return std::nullopt;
     return applied;
 }
 
 bool Scene::restore_hierarchy_location(
     const GameObjectId& object_id,
-    const nexus::scene::GameObjectHierarchyLocation& location,
+    const sentwin::scene::GameObjectHierarchyLocation& location,
     bool keep_world_transform) {
     return reparent_game_object({
         object_id, location.parent_id, location.sibling_index,
@@ -438,6 +502,14 @@ GameObjectSnapshot Scene::make_game_object_snapshot(
         snapshot.transform.position = glm::vec3(0.0f, 0.0f, 3.0f);
         snapshot.camera = CameraComponentSnapshot{};
         break;
+    case GameObjectSnapshotKind::PointLight:
+        snapshot.name = make_unique_name("Point Light");
+        snapshot.point_light = sentwin::scene::PointLightData{};
+        break;
+    case GameObjectSnapshotKind::SpotLight:
+        snapshot.name = make_unique_name("Spot Light");
+        snapshot.spot_light = sentwin::scene::SpotLightData{};
+        break;
     case GameObjectSnapshotKind::DirectionalLight:
         snapshot.name = make_unique_name("Directional Light");
         snapshot.transform.set_euler_radians(
@@ -450,42 +522,42 @@ GameObjectSnapshot Scene::make_game_object_snapshot(
         break;
     case GameObjectSnapshotKind::UICanvas:
         snapshot.name = make_unique_name("Canvas");
-        snapshot.ui_canvas = nexus::runtime::ui::UiCanvasData{};
+        snapshot.ui_canvas = sentwin::runtime::ui::UiCanvasData{};
         break;
     case GameObjectSnapshotKind::UIEmpty:
         snapshot.name = make_unique_name("UI Object");
-        snapshot.ui_rect = nexus::runtime::ui::UiRectData{};
+        snapshot.ui_rect = sentwin::runtime::ui::UiRectData{};
         break;
     case GameObjectSnapshotKind::UIImage:
         snapshot.name = make_unique_name("Image");
-        snapshot.ui_rect = nexus::runtime::ui::UiRectData{};
-        snapshot.ui_image = nexus::runtime::ui::UiImageData{};
+        snapshot.ui_rect = sentwin::runtime::ui::UiRectData{};
+        snapshot.ui_image = sentwin::runtime::ui::UiImageData{};
         break;
     case GameObjectSnapshotKind::UIText:
         snapshot.name = make_unique_name("Text");
-        snapshot.ui_rect = nexus::runtime::ui::UiRectData{};
-        snapshot.ui_text = nexus::runtime::ui::UiTextData{};
+        snapshot.ui_rect = sentwin::runtime::ui::UiRectData{};
+        snapshot.ui_text = sentwin::runtime::ui::UiTextData{};
         snapshot.ui_text->utf8_text = "Text";
         break;
     case GameObjectSnapshotKind::UIButton: {
         snapshot.name = make_unique_name("Button");
-        snapshot.ui_rect = nexus::runtime::ui::UiRectData{};
-        snapshot.ui_image = nexus::runtime::ui::UiImageData{};
+        snapshot.ui_rect = sentwin::runtime::ui::UiRectData{};
+        snapshot.ui_image = sentwin::runtime::ui::UiImageData{};
         snapshot.ui_image->color = {0.25f, 0.35f, 0.52f, 1.0f};
-        snapshot.ui_button = nexus::runtime::ui::UiButtonData{};
+        snapshot.ui_button = sentwin::runtime::ui::UiButtonData{};
         GameObjectSnapshot label;
         label.id = GameObjectId::generate();
         label.parent_id = snapshot.id;
         label.name = "Text";
         label.kind = GameObjectSnapshotKind::UIText;
-        label.ui_rect = nexus::runtime::ui::UiRectData{};
+        label.ui_rect = sentwin::runtime::ui::UiRectData{};
         label.ui_rect->anchor_min = {0.0f, 0.0f};
         label.ui_rect->anchor_max = {1.0f, 1.0f};
         label.ui_rect->size_delta = {0.0f, 0.0f};
-        label.ui_text = nexus::runtime::ui::UiTextData{};
+        label.ui_text = sentwin::runtime::ui::UiTextData{};
         label.ui_text->utf8_text = "Button";
-        label.ui_text->horizontal_align = nexus::runtime::ui::UiTextHorizontalAlign::Center;
-        label.ui_text->vertical_align = nexus::runtime::ui::UiTextVerticalAlign::Middle;
+        label.ui_text->horizontal_align = sentwin::runtime::ui::UiTextHorizontalAlign::Center;
+        label.ui_text->vertical_align = sentwin::runtime::ui::UiTextVerticalAlign::Middle;
         snapshot.children.push_back(std::move(label));
         break;
     }
@@ -523,6 +595,11 @@ bool Scene::restore_game_object_snapshot_recursive(
         if (error) *error = "UI Button snapshot requires UI Rect and Image data";
         return false;
     }
+    if ((snapshot.point_light && !sentwin::scene::valid_local_light(*snapshot.point_light)) ||
+        (snapshot.spot_light && !sentwin::scene::valid_local_light(*snapshot.spot_light))) {
+        if (error) *error = "Invalid local light creation snapshot";
+        return false;
+    }
     if (game_objects_.find(snapshot.id) != nullptr) {
         if (error) *error = "GameObject snapshot contains a duplicate ID";
         return false;
@@ -549,13 +626,11 @@ bool Scene::restore_game_object_snapshot_recursive(
             material_ref.asset = asset_manager_.material_asset(
                 material_ref.handle.uuid);
         if (!material_ref.asset)
-            material_ref.asset = asset_manager_.default_material_asset();
+            material_ref.asset = material_ref.handle.valid()?asset_manager_.missing_material_asset():asset_manager_.default_material_asset();
         // Runtime fallback must not replace the persistent user UUID. This is
         // especially important for Missing and explicitly cleared refs.
         material_ref.handle = snapshot.primitive->material_ref;
-        const Material material = snapshot.primitive->material_ref.valid()
-            ? snapshot.primitive->material
-            : material_ref.asset->material;
+        const Material material = material_ref.asset->material;
         object.add_component<MeshRendererComponent>(
             std::move(mesh), std::move(material_ref),
             material);
@@ -577,8 +652,18 @@ bool Scene::restore_game_object_snapshot_recursive(
             game_objects_.find(directional_light_.game_object_id) == nullptr)
             directional_light_.game_object_id = object.id();
     }
-    if (snapshot.model)
+    if (snapshot.point_light) {
+        object.add_component<PointLightComponent>()->set_data(*snapshot.point_light);
+        ++local_lighting_generation_;
+    }
+    if (snapshot.spot_light) {
+        object.add_component<SpotLightComponent>()->set_data(*snapshot.spot_light);
+        ++local_lighting_generation_;
+    }
+    if (snapshot.model) {
         object.add_component<ModelComponent>(snapshot.model->model_ref, nullptr);
+        object.component<ModelComponent>()->set_material_overrides(snapshot.model->material_overrides);
+    }
     if (snapshot.ui_canvas) {
         auto* canvas = object.add_component<UICanvasComponent>();
         if (!canvas || !canvas->set_data(*snapshot.ui_canvas)) {
@@ -679,8 +764,12 @@ std::optional<GameObjectSnapshot> Scene::capture_game_object_subtree(
     } else if (const ModelComponent* model =
                    object->component<ModelComponent>()) {
         snapshot.kind = GameObjectSnapshotKind::Model;
-        snapshot.model = ModelComponentSnapshot{model->model_ref()};
+        snapshot.model = ModelComponentSnapshot{model->model_ref(),model->material_overrides()};
     }
+    if (const auto* light = object->component<PointLightComponent>())
+        snapshot.point_light = light->data();
+    if (const auto* light = object->component<SpotLightComponent>())
+        snapshot.spot_light = light->data();
     if (const auto* canvas = object->component<UICanvasComponent>()) {
         snapshot.kind = GameObjectSnapshotKind::UICanvas;
         snapshot.ui_canvas = canvas->data();
@@ -722,7 +811,10 @@ bool Scene::remove_game_object_for_command(const GameObjectId& id) {
         invalidate_model_runtime_request(id);
     if (ModelComponent* model = object->component<ModelComponent>();
         model != nullptr && model->runtime_instance() != nullptr) {
-        return remove_model_instance(model->runtime_instance());
+        const bool local_light = object->component<PointLightComponent>() || object->component<SpotLightComponent>();
+        const bool removed = remove_model_instance(model->runtime_instance());
+        if (removed && local_light) ++local_lighting_generation_;
+        return removed;
     }
     std::optional<ModelInstanceDeletionContext> pending_model_deletion;
     if (const ModelComponent* model = object->component<ModelComponent>();
@@ -743,8 +835,10 @@ bool Scene::remove_game_object_for_command(const GameObjectId& id) {
         directional_light_.game_object_id = {};
     if (object->component<MeshRendererComponent>() != nullptr)
         detach_mesh_renderer_runtime_references(id);
+    const bool local_light = object->component<PointLightComponent>() || object->component<SpotLightComponent>();
     const bool removed = game_objects_.remove(id);
     if (removed) {
+        if (local_light) ++local_lighting_generation_;
         if (!game_camera_.game_object_id.valid()) {
             for (const auto& candidate : game_objects_.objects()) {
                 if (candidate && candidate->component<CameraComponent>()) {
@@ -872,6 +966,7 @@ bool Scene::set_runtime_game_object_transform(
         if (!world) return;
         const glm::mat4& matrix = world->world_transform();
         if (!render_data_cache_dirty_) {
+            patch_cached_local_lights(current_id, &matrix);
             for (SceneMeshRenderData& mesh :
                  render_data_cache_.mesh_renderers) {
                 if (mesh.game_object_id != current_id) continue;
@@ -908,6 +1003,11 @@ bool Scene::set_runtime_game_object_transform(
             self(self, child);
     };
     update_cached_subtree(update_cached_subtree, id);
+    if (subtree_has_local_light(id)) {
+        ++local_lighting_generation_;
+        if (!render_data_cache_dirty_)
+            render_data_cache_.local_lighting_generation = local_lighting_generation_;
+    }
     ++content_generation_;
     if (!render_data_cache_dirty_)
         render_data_cache_.generation = content_generation_;
@@ -931,6 +1031,22 @@ bool Scene::set_runtime_render_pose(const GameObjectId& id,
     // once before applying a render-only pose. Subsequent frames patch in place.
     (void)extract_render_data();
     const glm::mat4 new_delta = world_matrix * glm::inverse(authoritative);
+    if (subtree_has_local_light(id)) {
+        ++local_lighting_generation_;
+        render_data_cache_.local_lighting_generation = local_lighting_generation_;
+        // Derive every descendant from authoritative world pose, never from
+        // last frame's interpolated result (which would compound the delta).
+        const auto patch_lights = [&](auto&& self, const GameObjectId& current_id) -> void {
+            const auto* current = game_objects_.find(current_id);
+            if (!current) return;
+            if (const auto* pose = current->component<TransformComponent>()) {
+                const auto display = new_delta * pose->world_transform();
+                patch_cached_local_lights(current_id, &display);
+            }
+            for (const auto& child : current->children()) self(self, child);
+        };
+        patch_lights(patch_lights, id);
+    }
     for (SceneMeshRenderData& mesh : render_data_cache_.mesh_renderers) {
         if (mesh.game_object_id != id) continue;
         mesh.world_transform = world_matrix;
@@ -960,10 +1076,11 @@ bool Scene::set_runtime_render_pose(const GameObjectId& id,
             ++node.world_transform_generation;
             ++node.bounds_generation;
         }
+        ++proxy.published_pose_generation;
         for (RenderProxyMeshRange& range : proxy.mesh_ranges) {
-            if (!range.gpu_mesh || range.submesh_index != 0 ||
+            if (!range.metadata || range.submesh_index != 0 ||
                 range.node_index >= proxy.nodes.size()) continue;
-            const auto& chunks = range.gpu_mesh->chunks();
+            const auto& chunks = range.metadata->chunks;
             range.chunk_world_bounds.resize(chunks.size());
             for (std::size_t index = 0; index < chunks.size(); ++index)
                 range.chunk_world_bounds[index] = chunks[index].bounds.transformed(
@@ -981,7 +1098,7 @@ bool Scene::set_runtime_behavior_enabled(
         return false;
     GameObject* object = game_objects_.find(id);
     auto* behavior = object
-        ? object->component<nexus::scene::BehaviorComponent>() : nullptr;
+        ? object->component<sentwin::scene::BehaviorComponent>() : nullptr;
     if (!behavior) return false;
     behavior->set_enabled(enabled);
     return true;
@@ -1123,49 +1240,49 @@ namespace {
 std::vector<ComponentType> scene_component_types(const GameObject& object) {
     std::vector<ComponentType> result;
     for (const auto& descriptor :
-         nexus::editor::component_descriptors()) {
+         sentwin::editor::component_descriptors()) {
         if (object.has_component(descriptor.component_type))
             result.push_back(descriptor.component_type);
     }
     return result;
 }
 
-nexus::scene::SceneComponentMutationResult component_constraint_failure(
-    const nexus::editor::ComponentConstraintResult& constraint,
+sentwin::scene::SceneComponentMutationResult component_constraint_failure(
+    const sentwin::editor::ComponentConstraintResult& constraint,
     bool removing) {
-    using Code = nexus::editor::ComponentConstraintCode;
-    using Status = nexus::scene::SceneComponentMutationStatus;
+    using Code = sentwin::editor::ComponentConstraintCode;
+    using Status = sentwin::scene::SceneComponentMutationStatus;
     switch (constraint.code) {
     case Code::Allowed:
-        return nexus::scene::SceneComponentMutationResult::ok();
+        return sentwin::scene::SceneComponentMutationResult::ok();
     case Code::AlreadyPresent:
-        return nexus::scene::SceneComponentMutationResult::failed(
+        return sentwin::scene::SceneComponentMutationResult::failed(
             Status::NoChange, "GameObject already contains this component");
     case Code::ComponentMissing:
-        return nexus::scene::SceneComponentMutationResult::failed(
+        return sentwin::scene::SceneComponentMutationResult::failed(
             Status::ComponentMissing, "GameObject does not contain this component");
     case Code::NotRegistered:
-        return nexus::scene::SceneComponentMutationResult::failed(
+        return sentwin::scene::SceneComponentMutationResult::failed(
             Status::InvalidComponent, "Component type is not registered");
     case Code::NotAddable:
-        return nexus::scene::SceneComponentMutationResult::failed(
+        return sentwin::scene::SceneComponentMutationResult::failed(
             Status::InvalidComponent, "Component type cannot be added");
     case Code::NotRemovable:
-        return nexus::scene::SceneComponentMutationResult::failed(
+        return sentwin::scene::SceneComponentMutationResult::failed(
             Status::InvalidComponent, "Component type cannot be removed");
     case Code::MissingDependency:
-        return nexus::scene::SceneComponentMutationResult::failed(
+        return sentwin::scene::SceneComponentMutationResult::failed(
             Status::InvalidComponent, "Required component is missing");
     case Code::Conflict:
-        return nexus::scene::SceneComponentMutationResult::failed(
+        return sentwin::scene::SceneComponentMutationResult::failed(
             Status::InvalidComponent, "A conflicting component is present");
     case Code::RequiredByOther:
-        return nexus::scene::SceneComponentMutationResult::failed(
+        return sentwin::scene::SceneComponentMutationResult::failed(
             Status::InvalidComponent,
             removing ? "Another component depends on this component"
                      : "Component dependency validation failed");
     }
-    return nexus::scene::SceneComponentMutationResult::failed(
+    return sentwin::scene::SceneComponentMutationResult::failed(
         Status::InternalError, "Unknown component constraint result");
 }
 
@@ -1175,18 +1292,22 @@ std::unique_ptr<Component> make_default_component(ComponentType type) {
         return std::make_unique<CameraComponent>();
     case ComponentType::DirectionalLight:
         return std::make_unique<DirectionalLightComponent>();
+    case ComponentType::PointLight:
+        return std::make_unique<PointLightComponent>();
+    case ComponentType::SpotLight:
+        return std::make_unique<SpotLightComponent>();
     case ComponentType::MeshRenderer:
         return std::make_unique<MeshRendererComponent>();
     case ComponentType::Model:
         return std::make_unique<ModelComponent>();
     case ComponentType::Behavior:
-        return std::make_unique<nexus::scene::BehaviorComponent>(
-            nexus::scene::BehaviorTypeId{"nexus.builtin.rotator"}, true,
-            std::vector<nexus::scene::SerializedBehaviorProperty>{
+        return std::make_unique<sentwin::scene::BehaviorComponent>(
+            sentwin::scene::BehaviorTypeId{"sentwin.builtin.rotator"}, true,
+            std::vector<sentwin::scene::SerializedBehaviorProperty>{
                 {"angular_velocity", glm::vec3(0.0f, 45.0f, 0.0f)},
                 {"use_local_space", true}});
     case ComponentType::Script:
-        return std::make_unique<nexus::scene::ScriptComponent>();
+        return std::make_unique<sentwin::scene::ScriptComponent>();
     case ComponentType::BoxCollider:
         return std::make_unique<BoxColliderComponent>();
     case ComponentType::SphereCollider:
@@ -1203,6 +1324,8 @@ std::unique_ptr<Component> make_default_component(ComponentType type) {
         return std::make_unique<UITextComponent>();
     case ComponentType::UIButton:
         return std::make_unique<UIButtonComponent>();
+    case ComponentType::UIInputField:
+        return std::make_unique<UIInputFieldComponent>();
     default:
         return nullptr;
     }
@@ -1210,17 +1333,17 @@ std::unique_ptr<Component> make_default_component(ComponentType type) {
 
 } // namespace
 
-nexus::scene::SceneComponentMutationResult Scene::add_component(
+sentwin::scene::SceneComponentMutationResult Scene::add_component(
     const GameObjectId& id,
     ComponentType type) {
-    using Result = nexus::scene::SceneComponentMutationResult;
-    using Status = nexus::scene::SceneComponentMutationStatus;
+    using Result = sentwin::scene::SceneComponentMutationResult;
+    using Status = sentwin::scene::SceneComponentMutationStatus;
     GameObject* object = game_objects_.find(id);
     if (!object)
         return Result::failed(Status::TargetMissing,
             "Target GameObject does not exist");
     const auto existing = scene_component_types(*object);
-    const auto constraint = nexus::editor::can_add_component(existing, type);
+    const auto constraint = sentwin::editor::can_add_component(existing, type);
     if (!constraint.allowed())
         return component_constraint_failure(constraint, false);
 
@@ -1236,23 +1359,23 @@ nexus::scene::SceneComponentMutationResult Scene::add_component(
     return Result::ok();
 }
 
-nexus::scene::SceneComponentMutationResult Scene::remove_component(
+sentwin::scene::SceneComponentMutationResult Scene::remove_component(
     const GameObjectId& id,
     ComponentType type) {
-    using Result = nexus::scene::SceneComponentMutationResult;
-    using Status = nexus::scene::SceneComponentMutationStatus;
+    using Result = sentwin::scene::SceneComponentMutationResult;
+    using Status = sentwin::scene::SceneComponentMutationStatus;
     GameObject* object = game_objects_.find(id);
     if (!object)
         return Result::failed(Status::TargetMissing,
             "Target GameObject does not exist");
     const auto existing = scene_component_types(*object);
-    const auto constraint = nexus::editor::can_remove_component(existing, type);
+    const auto constraint = sentwin::editor::can_remove_component(existing, type);
     if (!constraint.allowed())
         return component_constraint_failure(constraint, true);
 
     Component* component = object->component(type);
     std::string capture_error;
-    auto snapshot = nexus::scene::capture_component_snapshot(
+    auto snapshot = sentwin::scene::capture_component_snapshot(
         *component, &capture_error);
     if (!snapshot)
         return Result::failed(Status::InvalidSnapshot,
@@ -1276,23 +1399,23 @@ nexus::scene::SceneComponentMutationResult Scene::remove_component(
     return result;
 }
 
-nexus::scene::SceneComponentMutationResult Scene::restore_component(
+sentwin::scene::SceneComponentMutationResult Scene::restore_component(
     const GameObjectId& id,
-    const nexus::scene::ComponentSnapshot& snapshot) {
-    using Result = nexus::scene::SceneComponentMutationResult;
-    using Status = nexus::scene::SceneComponentMutationStatus;
+    const sentwin::scene::ComponentSnapshot& snapshot) {
+    using Result = sentwin::scene::SceneComponentMutationResult;
+    using Status = sentwin::scene::SceneComponentMutationStatus;
     GameObject* object = game_objects_.find(id);
     if (!object)
         return Result::failed(Status::TargetMissing,
             "Target GameObject does not exist");
-    if (auto validation = nexus::scene::validate_component_snapshot(snapshot);
+    if (auto validation = sentwin::scene::validate_component_snapshot(snapshot);
         !validation.success)
         return Result::failed(Status::InvalidSnapshot,
             std::move(validation.error));
 
-    const ComponentType type = nexus::scene::component_type(snapshot);
+    const ComponentType type = sentwin::scene::component_type(snapshot);
     const auto existing = scene_component_types(*object);
-    const auto constraint = nexus::editor::can_add_component(existing, type);
+    const auto constraint = sentwin::editor::can_add_component(existing, type);
     if (!constraint.allowed())
         return component_constraint_failure(constraint, false);
 
@@ -1300,7 +1423,7 @@ nexus::scene::SceneComponentMutationResult Scene::restore_component(
     if (!candidate || candidate->type() != type)
         return Result::failed(Status::InternalError,
             "Component factory could not create a matching component");
-    if (auto restored = nexus::scene::restore_component_snapshot(
+    if (auto restored = sentwin::scene::restore_component_snapshot(
             *candidate, snapshot); !restored.success)
         return Result::failed(Status::InvalidSnapshot,
             std::move(restored.error));
@@ -1365,6 +1488,8 @@ void Scene::notify_component_structure_changed(
         reconcile_directional_light_selection();
         ++lighting_generation_;
         ++shadow_settings_generation_;
+    } else if (component_type == ComponentType::PointLight || component_type == ComponentType::SpotLight) {
+        ++local_lighting_generation_;
     } else if (component_type == ComponentType::MeshRenderer) {
         if (GameObject* object = game_objects_.find(object_id);
             object && object->component<MeshRendererComponent>()) {
@@ -1404,6 +1529,7 @@ GameObject* Scene::duplicate_game_object(const GameObjectId& id) {
                 set_game_object_parent(
                     duplicate->id(), source_parent, true);
             if (duplicate != nullptr) {
+                if (subtree_has_local_light(duplicate->id())) ++local_lighting_generation_;
                 refresh_mesh_renderer_runtime_references(duplicate->id());
                 ++mesh_renderer_generation_;
                 render_data_cache_dirty_ = true;
@@ -1422,6 +1548,7 @@ GameObject* Scene::duplicate_game_object(const GameObjectId& id) {
                 set_game_object_parent(
                     duplicate_object->id(), source_parent, true);
             if (duplicate_object != nullptr) {
+                if (subtree_has_local_light(duplicate_object->id())) ++local_lighting_generation_;
                 render_data_cache_dirty_ = true;
                 ++content_generation_;
             }
@@ -1430,6 +1557,7 @@ GameObject* Scene::duplicate_game_object(const GameObjectId& id) {
     }
     GameObject* duplicate = game_objects_.duplicate(id);
     if (duplicate != nullptr) {
+        if (subtree_has_local_light(duplicate->id())) ++local_lighting_generation_;
         render_data_cache_dirty_ = true;
         ++content_generation_;
     }
@@ -1469,18 +1597,24 @@ bool Scene::remove_game_object(const GameObjectId& id) {
         }
         if (object->component<MeshRendererComponent>() != nullptr) {
             detach_mesh_renderer_runtime_references(id);
+            const bool local_light = object->component<PointLightComponent>() || object->component<SpotLightComponent>();
             const bool removed = game_objects_.remove(id);
-            if (removed) ++content_generation_;
+            if (removed) { ++content_generation_; if (local_light) ++local_lighting_generation_; }
             return removed;
         }
         if (ModelComponent* model =
                 object->component<ModelComponent>();
             model != nullptr && model->runtime_instance() != nullptr) {
-            return remove_model_instance(model->runtime_instance());
+            const bool local_light = object->component<PointLightComponent>() || object->component<SpotLightComponent>();
+            const bool removed = remove_model_instance(model->runtime_instance());
+            if (removed && local_light) ++local_lighting_generation_;
+            return removed;
         }
     }
+    const auto* object = game_objects_.find(id);
+    const bool local_light = object && (object->component<PointLightComponent>() || object->component<SpotLightComponent>());
     const bool removed = game_objects_.remove(id);
-    if (removed) ++content_generation_;
+    if (removed) { ++content_generation_; if (local_light) ++local_lighting_generation_; }
     return removed;
 }
 
@@ -1495,6 +1629,7 @@ bool Scene::set_game_object_parent(
     if (changed) {
         render_data_cache_dirty_ = true;
         ++content_generation_;
+        if (subtree_has_local_light(child_id)) ++local_lighting_generation_;
         for (const std::unique_ptr<ModelInstance>& instance :
              model_instances_) {
             if (instance) sync_model_instance_from_game_object(*instance);
@@ -1504,9 +1639,9 @@ bool Scene::set_game_object_parent(
 }
 
 bool Scene::attach_prefab_instance(
-    const nexus::scene::PrefabInstanceIdentity& identity,
+    const sentwin::scene::PrefabInstanceIdentity& identity,
     bool missing_prefab,
-    std::shared_ptr<const nexus::scene::PrefabData> source_prefab,
+    std::shared_ptr<const sentwin::scene::PrefabData> source_prefab,
     std::uint64_t source_generation) {
     if (!identity.prefab_asset_uuid.valid() || !identity.instance_root_id.valid() ||
         game_object(identity.instance_root_id) == nullptr) return false;
@@ -1538,7 +1673,7 @@ void Scene::detach_prefab_instance(const GameObjectId& instance_root_id) {
     });
 }
 
-const nexus::scene::PrefabInstanceLink* Scene::prefab_instance_link(
+const sentwin::scene::PrefabInstanceLink* Scene::prefab_instance_link(
     const GameObjectId& object_id) const {
     const auto found = prefab_instance_links_.find(object_id);
     return found == prefab_instance_links_.end() ? nullptr : &found->second;
@@ -1546,6 +1681,7 @@ const nexus::scene::PrefabInstanceLink* Scene::prefab_instance_link(
 
 void Scene::notify_game_object_changed(const GameObjectId& id) {
     if (game_objects_.find(id) == nullptr) return;
+    if (subtree_has_local_light(id)) ++local_lighting_generation_;
     game_objects_.update_world_transforms();
     if (const GameObject* object = game_objects_.find(id)) {
         if (object->component<CameraComponent>() != nullptr) {
@@ -1569,39 +1705,48 @@ void Scene::notify_game_object_changed(const GameObjectId& id) {
 bool Scene::notify_component_changed(
     const GameObjectId& id,
     ComponentType component_type,
-    nexus::scene::ComponentPropertyChangeImpact impacts) {
+    sentwin::scene::ComponentPropertyChangeImpact impacts) {
     const GameObject* object = game_objects_.find(id);
     if (object == nullptr || object->component(component_type) == nullptr)
         return false;
-    using Impact = nexus::scene::ComponentPropertyChangeImpact;
-    if (nexus::scene::has_change_impact(impacts, Impact::Camera)) {
+    using Impact = sentwin::scene::ComponentPropertyChangeImpact;
+    if (sentwin::scene::has_change_impact(impacts, Impact::Camera)) {
         game_camera_.game_object_id = id;
         sync_camera_from_game_object();
         ++camera_generation_;
     }
-    if (nexus::scene::has_change_impact(impacts, Impact::Lighting)) {
+    if (sentwin::scene::has_change_impact(impacts, Impact::Lighting)) {
         directional_light_.game_object_id = id;
         sync_directional_light_from_game_object();
         ++lighting_generation_;
     }
-    if (nexus::scene::has_change_impact(impacts, Impact::ShadowSettings))
+    if (sentwin::scene::has_change_impact(impacts, Impact::ShadowSettings))
         ++shadow_settings_generation_;
-    if (nexus::scene::has_change_impact(impacts, Impact::RenderData) ||
-        nexus::scene::has_change_impact(impacts, Impact::RenderProxy) ||
-        nexus::scene::has_change_impact(impacts, Impact::Bounds) ||
-        nexus::scene::has_change_impact(impacts, Impact::Picking) ||
-        nexus::scene::has_change_impact(impacts, Impact::Visibility) ||
-        nexus::scene::has_change_impact(impacts, Impact::Material) ||
-        nexus::scene::has_change_impact(impacts, Impact::Pipeline)) {
+    if (sentwin::scene::has_change_impact(impacts, Impact::LocalLighting))
+        ++local_lighting_generation_;
+    if (sentwin::scene::has_change_impact(impacts, Impact::RenderData) ||
+        sentwin::scene::has_change_impact(impacts, Impact::RenderProxy) ||
+        sentwin::scene::has_change_impact(impacts, Impact::Bounds) ||
+        sentwin::scene::has_change_impact(impacts, Impact::Picking) ||
+        sentwin::scene::has_change_impact(impacts, Impact::Visibility) ||
+        sentwin::scene::has_change_impact(impacts, Impact::Material) ||
+        sentwin::scene::has_change_impact(impacts, Impact::Pipeline)) {
         render_data_cache_dirty_ = true;
     }
     ++content_generation_;
+    if (!render_data_cache_dirty_ && sentwin::scene::has_change_impact(impacts, Impact::LocalLighting)) {
+        // A configuration edit must not snap an already-published interpolated
+        // pose back to the authoritative physics pose within this frame.
+        patch_cached_local_lights(id, nullptr);
+        render_data_cache_.generation = content_generation_;
+        render_data_cache_.local_lighting_generation = local_lighting_generation_;
+    }
     return true;
 }
 
 void Scene::notify_game_object_reparented(
-    const nexus::scene::GameObjectReparentPlan& plan) {
-    if (plan.kind == nexus::scene::GameObjectReparentKind::NoChange ||
+    const sentwin::scene::GameObjectReparentPlan& plan) {
+    if (plan.kind == sentwin::scene::GameObjectReparentKind::NoChange ||
         game_objects_.find(plan.request.object_id) == nullptr) {
         return;
     }
@@ -1611,8 +1756,33 @@ void Scene::notify_game_object_reparented(
     // transform propagated into ModelNode/chunk bounds. Unrelated instances
     // keep their Transform/Bounds/RenderProxy generations unchanged.
     sync_model_instances_in_subtree(plan.request.object_id);
+    if (subtree_has_local_light(plan.request.object_id)) ++local_lighting_generation_;
     render_data_cache_dirty_ = true;
     ++content_generation_;
+}
+
+bool Scene::subtree_has_local_light(const GameObjectId& root_id) const {
+    const auto* object = game_objects_.find(root_id);
+    if (!object) return false;
+    if (object->component<PointLightComponent>() || object->component<SpotLightComponent>()) return true;
+    for (const auto& child : object->children())
+        if (subtree_has_local_light(child)) return true;
+    return false;
+}
+
+void Scene::patch_cached_local_lights(const GameObjectId& id, const glm::mat4* matrix) {
+    if (render_data_cache_dirty_) return;
+    const auto* object = game_objects_.find(id);
+    if (!object) return; // Topology changes use full extraction.
+    auto& lights = render_data_cache_.local_lights;
+    auto found = std::lower_bound(lights.begin(), lights.end(), id,
+        [](const auto& value, const auto& key) { return value.game_object_id < key; });
+    while (found != lights.end() && found->game_object_id == id) {
+        read_local_light_config(*object, found->kind, found->light, found->spot_angles,&found->component_identity);
+        found->active = game_objects_.active_in_hierarchy(id);
+        if (matrix) found->world_transform = *matrix;
+        ++found;
+    }
 }
 
 bool Scene::sync_model_instances_in_subtree(const GameObjectId& root_id) {
@@ -1643,11 +1813,11 @@ std::size_t Scene::mark_script_asset_missing(
     if (script_asset_uuid.empty()) return 0;
     std::size_t affected = 0;
     for (const auto& object : game_objects_.objects()) {
-        auto* script = object->component<nexus::scene::ScriptComponent>();
+        auto* script = object->component<sentwin::scene::ScriptComponent>();
         if (!script || script->script_asset_uuid() != script_asset_uuid)
             continue;
         script->set_runtime_status(
-            nexus::scene::ScriptRuntimeState::Missing, diagnostic);
+            sentwin::scene::ScriptRuntimeState::Missing, diagnostic);
         ++affected;
     }
     return affected;
@@ -1664,6 +1834,7 @@ const SceneRenderData& Scene::extract_render_data() const {
     result.extraction_scope = render_extraction_scope_;
     result.camera_generation = camera_generation_;
     result.lighting_generation = lighting_generation_;
+    result.local_lighting_generation = local_lighting_generation_;
     result.shadow_settings_generation = shadow_settings_generation_;
     result.mesh_renderer_generation = mesh_renderer_generation_;
     result.mesh_renderers.reserve(game_objects_.size());
@@ -1671,6 +1842,17 @@ const SceneRenderData& Scene::extract_render_data() const {
     for (const std::unique_ptr<GameObject>& object :
          game_objects_.objects()) {
         if (!object) continue;
+        if (const auto* transform = object->component<TransformComponent>()) {
+            for (const auto kind : {sentwin::scene::LocalLightKind::Point, sentwin::scene::LocalLightKind::Spot}) {
+                sentwin::scene::LocalLightRenderData light;
+                light.kind = kind;
+                if (!read_local_light_config(*object, kind, light.light, light.spot_angles,&light.component_identity)) continue;
+                light.game_object_id = object->id();
+                light.active = game_objects_.active_in_hierarchy(object->id());
+                light.world_transform = transform->world_transform();
+                result.local_lights.push_back(std::move(light));
+            }
+        }
         if (const MeshRendererComponent* renderer =
                 object->component<MeshRendererComponent>()) {
             glm::mat4 world_transform(1.0f);
@@ -1758,6 +1940,8 @@ const SceneRenderData& Scene::extract_render_data() const {
             }
         }
     }
+    std::sort(result.local_lights.begin(), result.local_lights.end(),
+        sentwin::scene::local_light_key_less);
     render_data_cache_ = std::move(result);
     render_data_cache_dirty_ = false;
     return render_data_cache_;
@@ -1775,11 +1959,14 @@ ModelInstance* Scene::create_model_instance(
         ModelInstance::create(std::move(create_info), error);
     if (!instance) return nullptr;
     ModelInstance* result = instance.get();
+    for(const auto& [slot,uuid]:result->material_remaps())
+        if(const auto shared=asset_manager_.loaded_material_asset(uuid))
+            result->publish_material(uuid,material_surface_data(*shared,true));
     render_data_cache_dirty_ = true;
     ++content_generation_;
     model_instances_.push_back(std::move(instance));
     attach_model_game_object(*result);
-    NEXUS_INFO("Model instance created: '{}' ({} nodes)",
+    SENTWIN_INFO("Model instance created: '{}' ({} nodes)",
         result->name(), result->nodes().size());
     return result;
 }
@@ -1815,14 +2002,19 @@ ModelInstance* Scene::duplicate_model_instance(const ModelInstance* source) {
     }
 
     std::unique_ptr<ModelInstance> duplicate = source->clone(unique_name);
+    const auto* source_object=game_object_for_model(source);
+    const auto* source_component=source_object?source_object->component<ModelComponent>():nullptr;
+    const auto overrides=source_component?source_component->material_overrides():ModelMaterialOverrides{};
     duplicate->transform().position.x += 0.25f;
     duplicate->update_world_transforms();
     ModelInstance* result = duplicate.get();
     model_instances_.push_back(std::move(duplicate));
-    attach_model_game_object(*result);
+    auto& duplicate_object=attach_model_game_object(*result);
+    duplicate_object.component<ModelComponent>()->set_material_overrides(overrides);
+    resolve_model_material_bindings(duplicate_object.id());
     render_data_cache_dirty_ = true;
     ++content_generation_;
-    NEXUS_INFO("Duplicated Model Instance: '{}'", result->name());
+    SENTWIN_INFO("Duplicated Model Instance: '{}'", result->name());
     return result;
 }
 
@@ -1854,7 +2046,7 @@ bool Scene::remove_model_instance(const ModelInstance* instance) {
     (*found)->set_runtime_detached(true);
     if (model_instance_deletion_observer_)
         model_instance_deletion_observer_(true, deletion, 0.0);
-    NEXUS_INFO("Deleted Model Instance: '{}'", (*found)->name());
+    SENTWIN_INFO("Deleted Model Instance: '{}'", (*found)->name());
     if (GameObject* object = game_object_for_model(found->get())) {
         game_objects_.remove(object->id());
     }
@@ -1934,7 +2126,7 @@ size_t Scene::remove_model_instances(
             game_objects_.remove(object->id());
         }
 
-        NEXUS_INFO("Deleted Model Instance: '{}'", instance->name());
+        SENTWIN_INFO("Deleted Model Instance: '{}'", instance->name());
         iterator = model_instances_.erase(iterator);
         ++removed;
         render_data_cache_dirty_ = true;
@@ -2178,7 +2370,7 @@ GameObject& Scene::create_primitive_object(PrimitiveMeshType type) {
     game_objects_.update_world_transforms();
     render_data_cache_dirty_ = true;
     ++content_generation_;
-    NEXUS_INFO("Created component-native primitive: {}", object.name());
+    SENTWIN_INFO("Created component-native primitive: {}", object.name());
     return object;
 }
 
@@ -2228,7 +2420,7 @@ bool Scene::resolve_material_reference_binding(
             resolved = asset_manager_.material_asset(uuid);
     }
     const bool is_missing = !uuid.empty() && !resolved;
-    renderer->material_ref().asset = resolved ? resolved : fallback;
+    renderer->material_ref().asset = resolved ? resolved : (uuid.empty()?fallback:asset_manager_.missing_material_asset());
     renderer->material() = renderer->material_ref().asset->material;
     // Deliberately do not replace handle with the fallback handle. Empty is a
     // cleared user reference and an unresolved UUID is a persistent Missing ref.
@@ -2239,6 +2431,27 @@ bool Scene::resolve_material_reference_binding(
     ++content_generation_;
     ++mesh_renderer_generation_;
     refresh_mesh_renderer_runtime_references(object_id);
+    return true;
+}
+
+bool Scene::resolve_model_material_bindings(const GameObjectId& object_id,bool* missing) {
+    if(missing)*missing=false;
+    auto* object=game_objects_.find(object_id);
+    auto* component=object?object->component<ModelComponent>():nullptr;
+    if(!component)return false;
+    auto* instance=component->runtime_instance();
+    if(!instance)return true; // persisted during async loading; latest values applied at attach
+    bool changed=instance->set_material_overrides(component->material_overrides());
+    for(const auto& [slot,uuid]:component->material_overrides()) {
+        if(!instance->material_slot(slot))continue; // orphan: never guess another slot
+        // Project/Player setup and asset events own loading. A missing binding
+        // must not trigger AssetManager's legacy whole-project reload fallback.
+        auto asset=asset_manager_.loaded_material_asset(uuid);
+        if(!asset&&missing)*missing=true;
+        changed|=instance->publish_material(uuid,material_surface_data(
+            asset?*asset:*asset_manager_.missing_material_asset(),true));
+    }
+    if(changed)++material_binding_generation_;
     return true;
 }
 
@@ -2362,7 +2575,8 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
         std::filesystem::create_directories(path.parent_path());
 
         nlohmann::json root{};
-        root["version"] = 5;
+        root["version"] = 6;
+        root["display_settings"] = sentwin::scene::display_settings_json(display_settings_);
         root["game_objects"] = nlohmann::json::array();
         const auto transform_component_json =
             [](const Transform& transform) {
@@ -2394,7 +2608,7 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"instance_root_id", link->instance_root_id.value()}};
                 if (object->id() == link->instance_root_id && link->source_prefab) {
                     std::string source;
-                    if (nexus::assets::PrefabAssetSerializer::serialize_to_utf8(
+                    if (sentwin::assets::PrefabAssetSerializer::serialize_to_utf8(
                             *link->source_prefab, source)) {
                         object_json["prefab_source"] = nlohmann::json::parse(source);
                         object_json["prefab_generation"] = link->source_generation;
@@ -2429,7 +2643,8 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                 object_json["components"].push_back({
                     {"type", "Model"},
                     {"model_ref", {
-                        {"uuid", model->model_ref().uuid}}}
+                        {"uuid", model->model_ref().uuid}}},
+                    {"material_overrides",model_material_overrides_json(model->material_overrides())}
                 });
             }
             if (const CameraComponent* camera =
@@ -2456,6 +2671,10 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"shadow_resolution", light->shadow_resolution()}
                 });
             }
+            if (const auto* light = object->component<PointLightComponent>())
+                object_json["components"].push_back(sentwin::scene::local_light_to_json(light->data()));
+            if (const auto* light = object->component<SpotLightComponent>())
+                object_json["components"].push_back(sentwin::scene::local_light_to_json(light->data()));
             if (const auto* collider = object->component<BoxColliderComponent>()) {
                 object_json["components"].push_back({
                     {"type", "BoxCollider"}, {"enabled", collider->enabled()},
@@ -2505,14 +2724,15 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"enabled", data.enabled},
                     {"reference_resolution", nlohmann::json::array({
                         data.reference_resolution.x, data.reference_resolution.y})},
-                    {"scale_mode", data.scale_mode == nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize
+                    {"scale_mode", data.scale_mode == sentwin::runtime::ui::UiCanvasScaleMode::ConstantPixelSize
                         ? "ConstantPixelSize" : "ScaleWithScreenSize"},
                     {"match_width_or_height", data.match_width_or_height},
                     {"sort_order", data.sort_order}});
+                sentwin::scene::write_canvas_world_fields(object_json["components"].back(), data);
             }
             if (const auto* rect = object->component<UIRectComponent>()) {
                 const auto& data = rect->data();
-                const auto vec2 = [](nexus::runtime::ui::UiVec2 v) {
+                const auto vec2 = [](sentwin::runtime::ui::UiVec2 v) {
                     return nlohmann::json::array({v.x, v.y});
                 };
                 object_json["components"].push_back({
@@ -2550,6 +2770,8 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"wrap", data.wrap}, {"clip", data.clip},
                     {"raycast_target", data.raycast_target}});
             }
+            if (const auto* field = object->component<UIInputFieldComponent>())
+                object_json["components"].push_back(sentwin::scene::input_field_to_json(field->data()));
             if (const auto* button = object->component<UIButtonComponent>()) {
                 const auto& data = button->data();
                 nlohmann::json colors = nlohmann::json::array();
@@ -2562,8 +2784,8 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"target_graphic_id", data.target_graphic_id.value()},
                     {"state_colors", std::move(colors)}});
             }
-            if (const nexus::scene::BehaviorComponent* behavior =
-                    object->component<nexus::scene::BehaviorComponent>()) {
+            if (const sentwin::scene::BehaviorComponent* behavior =
+                    object->component<sentwin::scene::BehaviorComponent>()) {
                 nlohmann::json properties = nlohmann::json::array();
                 for (const auto& property : behavior->serialized_properties())
                     properties.push_back(behavior_property_to_json(property));
@@ -2575,8 +2797,8 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"serialized_properties", std::move(properties)}
                 });
             }
-            if (const nexus::scene::ScriptComponent* script =
-                    object->component<nexus::scene::ScriptComponent>()) {
+            if (const sentwin::scene::ScriptComponent* script =
+                    object->component<sentwin::scene::ScriptComponent>()) {
                 nlohmann::json properties = nlohmann::json::array();
                 for (const auto& property : script->serialized_properties())
                     properties.push_back(behavior_property_to_json(property));
@@ -2596,7 +2818,7 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
         temporary += ".tmp-" + std::to_string(nonce);
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         if (!file.is_open()) {
-            NEXUS_ERROR("Failed to open scene file for writing: {}", path.string());
+            SENTWIN_ERROR("Failed to open scene file for writing: {}", path.string());
             return false;
         }
 
@@ -2606,7 +2828,7 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
             file.close();
             std::error_code ignored;
             std::filesystem::remove(temporary, ignored);
-            NEXUS_ERROR("Failed to write scene file: {}", path.string());
+            SENTWIN_ERROR("Failed to write scene file: {}", path.string());
             return false;
         }
         file.close();
@@ -2615,29 +2837,361 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                 temporary, path, publish_error)) {
             std::error_code ignored;
             std::filesystem::remove(temporary, ignored);
-            NEXUS_ERROR(
+            SENTWIN_ERROR(
                 "Failed to save scene '{}': {}", path.string(),
                 publish_error);
             return false;
         }
-        NEXUS_INFO("Scene saved: {}", path.string());
+        SENTWIN_INFO("Scene saved: {}", path.string());
         return true;
     } catch (const std::exception& error) {
-        NEXUS_ERROR("Failed to save scene '{}': {}", path.string(), error.what());
+        SENTWIN_ERROR("Failed to save scene '{}': {}", path.string(), error.what());
         return false;
+    }
+}
+
+namespace {
+std::uint8_t read_physics_layer(const nlohmann::json& object_json) {
+            const int layer = object_json.value("layer", 0);
+            if (layer < 0 || layer > 31)
+                throw std::runtime_error("Invalid GameObject Physics Layer");
+            return static_cast<std::uint8_t>(layer);
+}
+std::optional<sentwin::scene::ComponentSnapshot> read_persistent_component(
+    const nlohmann::json& component, const GameObjectId& id) {
+    const std::string type = component.value("type", "");
+    std::optional<sentwin::scene::ComponentSnapshot> snapshot;
+    if (type == "MeshRenderer") {
+        sentwin::scene::MeshRendererSnapshot value;
+        if (component.contains("mesh_ref") &&
+            component["mesh_ref"].is_object())
+            value.mesh_ref.uuid =
+                component["mesh_ref"].value("uuid", "");
+        if (component.contains("material_ref") &&
+            component["material_ref"].is_object())
+            value.material_ref.uuid = component["material_ref"]
+                .value("uuid", "");
+        if (component.contains("material") &&
+            component["material"].is_object()) {
+            const auto& material = component["material"];
+            value.material.base_color = json_to_vec3(
+                material.value("base_color",
+                    nlohmann::json::array()),
+                glm::vec3(1.0f));
+            value.material.roughness =
+                material.value("roughness", 0.5f);
+            value.material.metallic =
+                material.value("metallic", 0.0f);
+            value.material.texture_slot =
+                material.value("texture_slot", "");
+        }
+        snapshot = std::move(value);
+    } else if (type == "Model") {
+        sentwin::scene::ModelSnapshot value;
+        value.material_overrides=read_model_material_overrides(component);
+        if (component.contains("model_ref") &&
+            component["model_ref"].is_object())
+            value.model_ref.uuid =
+                component["model_ref"].value("uuid", "");
+        snapshot = std::move(value);
+    } else if (type == "Camera") {
+        snapshot = sentwin::scene::CameraSnapshot{
+            component.value("field_of_view_degrees", 45.0f),
+            component.value("near_plane", 0.1f),
+            component.value("far_plane", 10000.0f)};
+    } else if (type == "DirectionalLight") {
+        snapshot = sentwin::scene::DirectionalLightSnapshot{
+            json_to_vec3(component.value(
+                "color", nlohmann::json::array()),
+                glm::vec3(1.0f, 0.96f, 0.84f)),
+            component.value("intensity", 1.0f),
+            component.value("cast_shadows", true),
+            component.value("shadow_strength", 1.0f),
+            component.value("shadow_bias",
+                DirectionalLightComponent::kDefaultShadowBias),
+            component.value("shadow_normal_bias",
+                DirectionalLightComponent::kDefaultShadowNormalBias),
+            component.value("shadow_distance",
+                DirectionalLightComponent::kDefaultShadowDistance),
+            component.value("shadow_resolution",
+                DirectionalLightComponent::kDefaultShadowResolution)};
+    } else if (type == "PointLight") {
+        snapshot = sentwin::scene::PointLightSnapshot{
+            sentwin::scene::local_light_from_json<sentwin::scene::PointLightData>(component)};
+    } else if (type == "SpotLight") {
+        snapshot = sentwin::scene::SpotLightSnapshot{
+            sentwin::scene::local_light_from_json<sentwin::scene::SpotLightData>(component)};
+    } else if (type == "BoxCollider" || type == "SphereCollider") {
+        sentwin::scene::ColliderSnapshotCommon common;
+        common.enabled = component.value("enabled", true);
+        common.center = json_to_vec3(component.value(
+            "center", nlohmann::json::array()), glm::vec3(0.0f));
+        common.is_trigger = component.value("is_trigger", false);
+        common.layer = component.value("layer", std::uint32_t{0});
+        common.contact_enabled = component.value("contact_enabled", true);
+        common.friction = component.value("friction", 0.2f);
+        common.restitution = component.value("restitution", 0.0f);
+        if (type == "BoxCollider")
+            snapshot = sentwin::scene::BoxColliderSnapshot{
+                common, json_to_vec3(component.value(
+                    "size", nlohmann::json::array()), glm::vec3(1.0f))};
+        else
+            snapshot = sentwin::scene::SphereColliderSnapshot{
+                common, component.value("radius", 0.5f)};
+    } else if (type == "UIImage") {
+        sentwin::scene::UIImageSnapshot value;
+        value.data_version = component.value("data_version", UIImageComponent::kDataVersion);
+        value.data.enabled = component.value("enabled", true);
+        const auto color = component.value("color",
+            nlohmann::json::array({1.0f, 1.0f, 1.0f, 1.0f}));
+        if (!color.is_array() || color.size() != 4) throw std::runtime_error("Invalid component payload: " + type);
+        value.data.color = {color.at(0).get<float>(),
+            color.at(1).get<float>(), color.at(2).get<float>(),
+            color.at(3).get<float>()};
+        value.data.opacity = component.value("opacity", 1.0f);
+        value.data.texture_ref.uuid = component.value(
+            "texture_uuid", std::string{});
+        value.data.maintain_aspect = component.value(
+            "maintain_aspect", true);
+        value.data.raycast_target = component.value("raycast_target", true);
+        snapshot = value;
+    } else if (type == "UIText") {
+        sentwin::scene::UITextSnapshot value;
+        value.data_version = component.value("data_version", UITextComponent::kDataVersion);
+        value.data.enabled = component.value("enabled", true);
+        value.data.utf8_text = component.value("text", std::string{});
+        value.data.font_ref.uuid = component.value("font_uuid", std::string{});
+        value.data.font_size = component.value("font_size", 24.0f);
+        const auto color = component.value("color",
+            nlohmann::json::array({1.0f, 1.0f, 1.0f, 1.0f}));
+        if (!color.is_array() || color.size() != 4) throw std::runtime_error("Invalid component payload: " + type);
+        value.data.color = {color.at(0).get<float>(), color.at(1).get<float>(),
+            color.at(2).get<float>(), color.at(3).get<float>()};
+        value.data.horizontal_align = static_cast<sentwin::runtime::ui::UiTextHorizontalAlign>(
+            component.value("horizontal_align", 0));
+        value.data.vertical_align = static_cast<sentwin::runtime::ui::UiTextVerticalAlign>(
+            component.value("vertical_align", 0));
+        value.data.wrap = component.value("wrap", true);
+        value.data.clip = component.value("clip", true);
+        value.data.raycast_target = component.value("raycast_target", false);
+        snapshot = value;
+    } else if (type == "UIInputField") {
+        sentwin::scene::UIInputFieldSnapshot value;
+        value.data = sentwin::scene::input_field_from_json(component);
+        snapshot = value;
+    } else if (type == "UIButton") {
+        sentwin::scene::UIButtonSnapshot value;
+        value.data_version = component.value("data_version", UIButtonComponent::kDataVersion);
+        value.data.enabled = component.value("enabled", true);
+        value.data.interactable = component.value("interactable", true);
+        value.data.target_graphic_id = GameObjectId::from_string(
+            component.value("target_graphic_id", std::string{}));
+        const auto colors = component.value("state_colors", nlohmann::json::array());
+        if (!colors.is_array() || colors.size() != 4) throw std::runtime_error("Invalid component payload: " + type);
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto& color = colors.at(i);
+            if (!color.is_array() || color.size() != 4) throw std::runtime_error("Invalid component payload: " + type);
+            value.data.state_colors[i] = {color.at(0).get<float>(),
+                color.at(1).get<float>(), color.at(2).get<float>(),
+                color.at(3).get<float>()};
+        }
+        snapshot = value;
+    } else if (type == "UIRect") {
+        sentwin::scene::UIRectSnapshot value;
+        value.data_version = component.value("data_version", UIRectComponent::kDataVersion);
+        const auto read_vec2 = [&](const char* key, sentwin::runtime::ui::UiVec2 fallback) {
+            const auto json = component.value(key,
+                nlohmann::json::array({fallback.x, fallback.y}));
+            if (!json.is_array() || json.size() != 2)
+                throw std::runtime_error("Invalid UI Rect vector");
+            return sentwin::runtime::ui::UiVec2{
+                json.at(0).get<float>(), json.at(1).get<float>()};
+        };
+        value.data.enabled = component.value("enabled", true);
+        value.data.anchor_min = read_vec2("anchor_min", value.data.anchor_min);
+        value.data.anchor_max = read_vec2("anchor_max", value.data.anchor_max);
+        value.data.pivot = read_vec2("pivot", value.data.pivot);
+        value.data.anchored_position = read_vec2("anchored_position", value.data.anchored_position);
+        value.data.size_delta = read_vec2("size_delta", value.data.size_delta);
+        value.data.minimum_size = read_vec2("minimum_size", value.data.minimum_size);
+        value.data.rotation_degrees = component.value("rotation_degrees", 0.0f);
+        snapshot = value;
+    } else if (type == "UICanvas") {
+        sentwin::scene::UICanvasSnapshot value;
+        value.data_version = component.value("data_version", 1u);
+        value.data.enabled = component.value("enabled", true);
+        const auto resolution = component.value("reference_resolution",
+            nlohmann::json::array({1920.0f, 1080.0f}));
+        if (!resolution.is_array() || resolution.size() != 2) throw std::runtime_error("Invalid component payload: " + type);
+        value.data.reference_resolution = {
+            resolution.at(0).get<float>(), resolution.at(1).get<float>()};
+        const std::string scale = component.value("scale_mode", "ScaleWithScreenSize");
+        if (scale == "ConstantPixelSize")
+            value.data.scale_mode = sentwin::runtime::ui::UiCanvasScaleMode::ConstantPixelSize;
+        else if (scale == "ScaleWithScreenSize")
+            value.data.scale_mode = sentwin::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize;
+        else throw std::runtime_error("Invalid component payload: " + type);
+        value.data.match_width_or_height = component.value("match_width_or_height", 0.5f);
+        value.data.sort_order = component.value("sort_order", 0);
+        if (!sentwin::scene::read_canvas_world_fields(component, value.data_version, value.data)) throw std::runtime_error("Invalid component payload: " + type);
+        value.data_version = UICanvasComponent::kDataVersion;
+        snapshot = value;
+    } else if (type == "Rigidbody") {
+        sentwin::scene::RigidbodySnapshot value;
+        const std::string motion = component.value("motion_type", "Dynamic");
+        if (motion == "Dynamic") value.motion_type = RigidbodyMotionType::Dynamic;
+        else if (motion == "Kinematic") value.motion_type = RigidbodyMotionType::Kinematic;
+        else throw std::runtime_error("Invalid component payload: " + type);
+        value.mass = component.value("mass", 1.0f);
+        value.use_gravity = component.value("use_gravity", true);
+        value.linear_damping = component.value("linear_damping", 0.05f);
+        value.angular_damping = component.value("angular_damping", 0.05f);
+        value.initial_linear_velocity = json_to_vec3(component.value(
+            "initial_linear_velocity", nlohmann::json::array()), glm::vec3(0.0f));
+        value.initial_angular_velocity = json_to_vec3(component.value(
+            "initial_angular_velocity", nlohmann::json::array()), glm::vec3(0.0f));
+        value.freeze_rotation = component.value("freeze_rotation", false);
+        value.allow_sleep = component.value("allow_sleep", true);
+        const std::string interpolation = component.value("interpolation", "None");
+        if (interpolation == "None") value.interpolation = RigidbodyInterpolation::None;
+        else if (interpolation == "Interpolate") value.interpolation = RigidbodyInterpolation::Interpolate;
+        else throw std::runtime_error("Invalid component payload: " + type);
+        const std::string collision = component.value("collision_detection", "Discrete");
+        if (collision == "Discrete") value.collision_detection = RigidbodyCollisionDetection::Discrete;
+        else if (collision == "Continuous") value.collision_detection = RigidbodyCollisionDetection::Continuous;
+        else throw std::runtime_error("Invalid component payload: " + type);
+        value.max_linear_velocity = component.value("max_linear_velocity", 500.0f);
+        value.max_angular_velocity = component.value("max_angular_velocity", 47.12389f);
+        value.enabled = component.value("enabled", true);
+        snapshot = value;
+    } else if (type == "Behavior") {
+        sentwin::scene::BehaviorSnapshot value;
+        value.behavior_type_id.value =
+            component.value("behavior_type_id", "");
+        value.enabled = component.value("enabled", true);
+        value.execution_order =
+            component.value("execution_order", 0);
+        if (component.contains("serialized_properties") &&
+            component["serialized_properties"].is_array()) {
+            for (const auto& property :
+                 component["serialized_properties"]) {
+                auto parsed = behavior_property_from_json(property);
+                if (!parsed) {
+                    SENTWIN_ERROR(
+                        "Invalid Behavior property on '{}'",
+                        id.value());
+                    throw std::runtime_error("Invalid component payload: " + type);
+                }
+                value.serialized_properties.push_back(
+                    std::move(*parsed));
+            }
+        }
+        snapshot = std::move(value);
+    } else if (type == "Script") {
+        sentwin::scene::ScriptSnapshot value;
+        value.script_asset_uuid =
+            component.value("script_asset_uuid", "");
+        value.script_type_id =
+            component.value("script_type_id", "");
+        value.enabled = component.value("enabled", true);
+        if (component.contains("serialized_properties") &&
+            component["serialized_properties"].is_array()) {
+            for (const auto& property :
+                 component["serialized_properties"]) {
+                auto parsed = behavior_property_from_json(property);
+                if (!parsed) {
+                    SENTWIN_ERROR(
+                        "Invalid Script property on '{}'",
+                        id.value());
+                    throw std::runtime_error("Invalid component payload: " + type);
+                }
+                value.serialized_properties.push_back(
+                    std::move(*parsed));
+            }
+        }
+        snapshot = std::move(value);
+    }
+    return snapshot;
+}
+}
+sentwin::scene::SceneAuthoringSnapshotResult sentwin::scene::parse_component_scene_snapshot(
+    const nlohmann::json& root, SceneAuthoringSnapshot& output) {
+    try {
+        const int version = root.at("version").get<int>();
+        if (version < 4 || version > 6 || !root.at("game_objects").is_array())
+            throw std::runtime_error("Expected component Scene v4/v5/v6");
+        SceneAuthoringSnapshot candidate;
+        candidate.configuration.display_settings = read_display_settings(root);
+        std::unordered_map<std::string, std::size_t> siblings;
+        for (const auto& object : root.at("game_objects")) {
+            SceneAuthoringGameObjectSnapshot row;
+            row.id = GameObjectId::from_string(object.at("id").get<std::string>());
+            row.parent_id = GameObjectId::from_string(object.value("parent_id", std::string{}));
+            row.sibling_index = object.value("sibling_index", siblings[row.parent_id.value()]++);
+            row.name = object.value("name", std::string{"GameObject"});
+            row.active = object.value("active", true);
+            row.layer = read_physics_layer(object);
+            if (!object.at("components").is_array()) throw std::runtime_error("Invalid component table");
+            for (const auto& component : object.at("components")) {
+                const auto type = component.at("type").get<std::string>();
+                if (type == "Transform") {
+                    TransformSnapshot transform;
+                    const auto vector = [&](const char* key) {
+                        const auto& value = component.at(key);
+                        if (!value.is_array() || value.size() != 3) throw std::runtime_error("Invalid Transform vector");
+                        return glm::vec3(value.at(0).get<float>(), value.at(1).get<float>(), value.at(2).get<float>());
+                    };
+                    transform.local.position = vector("position");
+                    transform.local.set_euler_radians(vector("rotation"));
+                    transform.local.scale = vector("scale");
+                    row.components.emplace_back(transform);
+                } else {
+                    auto decoded = read_persistent_component(component, row.id);
+                    if (!decoded) throw std::runtime_error("Unsupported Scene component: " + type);
+                    row.components.push_back(std::move(*decoded));
+                    if (type == "Camera" && !candidate.configuration.active_camera_id.valid()) candidate.configuration.active_camera_id = row.id;
+                    if (type == "DirectionalLight" && !candidate.configuration.directional_light_id.valid()) candidate.configuration.directional_light_id = row.id;
+                }
+            }
+            candidate.game_objects.push_back(std::move(row));
+        }
+        std::unordered_map<std::string, const nlohmann::json*> objects;
+        for (const auto& object : root.at("game_objects")) objects.emplace(object.at("id").get<std::string>(), &object);
+        for (const auto& object : root.at("game_objects")) {
+            if (!object.contains("prefab_instance")) continue;
+            const auto& link = object.at("prefab_instance");
+            const auto root_id = link.at("root_id").get<std::string>();
+            if (!objects.contains(root_id) || link.at("asset_uuid").get<std::string>().empty() || link.at("node_id").get<std::string>().empty())
+                throw std::runtime_error("Invalid Prefab instance association");
+            if (object.contains("prefab_source")) {
+                PrefabData baseline; std::string error;
+                if (!sentwin::assets::PrefabAssetSerializer::deserialize_from_utf8(object.at("prefab_source").dump(), baseline, &error))
+                    throw std::runtime_error("Invalid saved Prefab source baseline: " + error);
+            }
+        }
+        auto valid = validate_authoring_snapshot(candidate);
+        if (!valid.success()) return valid;
+        output = std::move(candidate);
+        return {};
+    } catch (const std::exception& error) {
+        return {SceneAuthoringSnapshotStatus::InvalidComponent, error.what()};
     }
 }
 
 bool Scene::load_from_file(const std::filesystem::path& path) {
     try {
         std::ifstream file(path);
-        if (!file.is_open()) {
-            NEXUS_ERROR("Failed to open scene file for reading: {}", path.string());
-            return false;
-        }
-
-        nlohmann::json root{};
-        file >> root;
+        if (!file) return false;
+        nlohmann::json root; file >> root;
+        return load_from_document(std::move(root), path);
+    } catch (const std::exception& error) {
+        SENTWIN_ERROR("Failed to read Scene '{}': {}", path.string(), error.what());
+        return false;
+    }
+}
+bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path& path) {
+    try {
+        const auto loaded_display_settings = sentwin::scene::read_display_settings(root);
 
         const bool component_scene =
             root.value("version", 0) >= 4 &&
@@ -2647,6 +3201,16 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             ? root["game_objects"] : nlohmann::json::array();
         const int source_version = root.value("version", 1);
         if (component_scene) {
+            // Validate new component payloads before the compatibility loader
+            // replaces any Scene state. Share the exact validator with Prefab/preflight.
+            for (const auto& object : serialized_component_objects) {
+                if (!object.contains("components")) continue;
+                for (const auto& component : object["components"]) {
+                    const auto type = component.value("type", "");
+                    if (type == "PointLight") (void)sentwin::scene::local_light_from_json<sentwin::scene::PointLightData>(component);
+                    if (type == "SpotLight") (void)sentwin::scene::local_light_from_json<sentwin::scene::SpotLightData>(component);
+                }
+            }
             nlohmann::json legacy_root{
                 {"version", source_version},
                 {"objects", nlohmann::json::array()},
@@ -2745,14 +3309,14 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             }
             root = std::move(legacy_root);
         } else if (source_version < 4) {
-            NEXUS_INFO(
+            SENTWIN_INFO(
                 "Scene legacy format v{} detected; it will be "
                 "migrated to GameObject/Components v4 on next save",
                 source_version);
         }
 
         if (!root.contains("objects") || !root["objects"].is_array()) {
-            NEXUS_ERROR("Invalid scene file: {}", path.string());
+            SENTWIN_ERROR("Invalid scene file: {}", path.string());
             return false;
         }
 
@@ -2762,7 +3326,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
 
         struct LoadedHierarchyLocation {
             GameObjectId id;
-            nexus::scene::GameObjectHierarchyLocation location;
+            sentwin::scene::GameObjectHierarchyLocation location;
         };
         std::vector<LoadedHierarchyLocation> loaded_hierarchy_locations;
         if (root.contains("hierarchy_locations") &&
@@ -2781,12 +3345,6 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             }
         }
 
-        const auto read_physics_layer = [](const nlohmann::json& object_json) {
-            const int layer = object_json.value("layer", 0);
-            if (layer < 0 || layer > 31)
-                throw std::runtime_error("Invalid GameObject Physics Layer");
-            return static_cast<std::uint8_t>(layer);
-        };
         struct LoadedMeshObject {
             GameObjectId id;
             GameObjectId parent_id;
@@ -2982,7 +3540,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                             asset_manager_.get_or_create_primitive_mesh(
                                 PrimitiveMeshType::Cube);
                     }
-                    NEXUS_ERROR(
+                    SENTWIN_ERROR(
                         "Missing Asset: type=Mesh uuid='{}' object='{}' fallback='{}'",
                         mesh_uuid,
                         name,
@@ -3026,9 +3584,9 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 object.material_ref.asset = asset_manager_.material_asset(material_uuid);
                 object.material_ref.handle.uuid = material_uuid;
                 if (!object.material_ref.asset) {
-                    object.material_ref.asset = asset_manager_.default_material_asset();
-                    NEXUS_ERROR(
-                        "Missing Asset: type=Material uuid='{}' object='{}' fallback='material:default'",
+                    object.material_ref.asset = asset_manager_.missing_material_asset();
+                    SENTWIN_TRACE(
+                        "Missing Asset: type=Material uuid='{}' object='{}' fallback='material:missing'",
                         material_uuid,
                         name);
                 }
@@ -3100,248 +3658,11 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 for (const nlohmann::json& component :
                      object_json["components"]) {
                     const std::string type = component.value("type", "");
-                    std::optional<nexus::scene::ComponentSnapshot> snapshot;
-                    if (type == "MeshRenderer") {
-                        nexus::scene::MeshRendererSnapshot value;
-                        if (component.contains("mesh_ref") &&
-                            component["mesh_ref"].is_object())
-                            value.mesh_ref.uuid =
-                                component["mesh_ref"].value("uuid", "");
-                        if (component.contains("material_ref") &&
-                            component["material_ref"].is_object())
-                            value.material_ref.uuid = component["material_ref"]
-                                .value("uuid", "");
-                        if (component.contains("material") &&
-                            component["material"].is_object()) {
-                            const auto& material = component["material"];
-                            value.material.base_color = json_to_vec3(
-                                material.value("base_color",
-                                    nlohmann::json::array()),
-                                glm::vec3(1.0f));
-                            value.material.roughness =
-                                material.value("roughness", 0.5f);
-                            value.material.metallic =
-                                material.value("metallic", 0.0f);
-                            value.material.texture_slot =
-                                material.value("texture_slot", "");
-                        }
-                        snapshot = std::move(value);
-                    } else if (type == "Model") {
-                        nexus::scene::ModelSnapshot value;
-                        if (component.contains("model_ref") &&
-                            component["model_ref"].is_object())
-                            value.model_ref.uuid =
-                                component["model_ref"].value("uuid", "");
-                        snapshot = std::move(value);
-                    } else if (type == "Camera") {
-                        snapshot = nexus::scene::CameraSnapshot{
-                            component.value("field_of_view_degrees", 45.0f),
-                            component.value("near_plane", 0.1f),
-                            component.value("far_plane", 10000.0f)};
-                    } else if (type == "DirectionalLight") {
-                        snapshot = nexus::scene::DirectionalLightSnapshot{
-                            json_to_vec3(component.value(
-                                "color", nlohmann::json::array()),
-                                glm::vec3(1.0f, 0.96f, 0.84f)),
-                            component.value("intensity", 1.0f),
-                            component.value("cast_shadows", true),
-                            component.value("shadow_strength", 1.0f),
-                            component.value("shadow_bias",
-                                DirectionalLightComponent::kDefaultShadowBias),
-                            component.value("shadow_normal_bias",
-                                DirectionalLightComponent::kDefaultShadowNormalBias),
-                            component.value("shadow_distance",
-                                DirectionalLightComponent::kDefaultShadowDistance),
-                            component.value("shadow_resolution",
-                                DirectionalLightComponent::kDefaultShadowResolution)};
-                    } else if (type == "BoxCollider" || type == "SphereCollider") {
-                        nexus::scene::ColliderSnapshotCommon common;
-                        common.enabled = component.value("enabled", true);
-                        common.center = json_to_vec3(component.value(
-                            "center", nlohmann::json::array()), glm::vec3(0.0f));
-                        common.is_trigger = component.value("is_trigger", false);
-                        common.layer = component.value("layer", std::uint32_t{0});
-                        common.contact_enabled = component.value("contact_enabled", true);
-                        common.friction = component.value("friction", 0.2f);
-                        common.restitution = component.value("restitution", 0.0f);
-                        if (type == "BoxCollider")
-                            snapshot = nexus::scene::BoxColliderSnapshot{
-                                common, json_to_vec3(component.value(
-                                    "size", nlohmann::json::array()), glm::vec3(1.0f))};
-                        else
-                            snapshot = nexus::scene::SphereColliderSnapshot{
-                                common, component.value("radius", 0.5f)};
-                    } else if (type == "UIImage") {
-                        nexus::scene::UIImageSnapshot value;
-                        value.data_version = component.value("data_version", UIImageComponent::kDataVersion);
-                        value.data.enabled = component.value("enabled", true);
-                        const auto color = component.value("color",
-                            nlohmann::json::array({1.0f, 1.0f, 1.0f, 1.0f}));
-                        if (!color.is_array() || color.size() != 4) return false;
-                        value.data.color = {color.at(0).get<float>(),
-                            color.at(1).get<float>(), color.at(2).get<float>(),
-                            color.at(3).get<float>()};
-                        value.data.opacity = component.value("opacity", 1.0f);
-                        value.data.texture_ref.uuid = component.value(
-                            "texture_uuid", std::string{});
-                        value.data.maintain_aspect = component.value(
-                            "maintain_aspect", true);
-                        value.data.raycast_target = component.value("raycast_target", true);
-                        snapshot = value;
-                    } else if (type == "UIText") {
-                        nexus::scene::UITextSnapshot value;
-                        value.data_version = component.value("data_version", UITextComponent::kDataVersion);
-                        value.data.enabled = component.value("enabled", true);
-                        value.data.utf8_text = component.value("text", std::string{});
-                        value.data.font_ref.uuid = component.value("font_uuid", std::string{});
-                        value.data.font_size = component.value("font_size", 24.0f);
-                        const auto color = component.value("color",
-                            nlohmann::json::array({1.0f, 1.0f, 1.0f, 1.0f}));
-                        if (!color.is_array() || color.size() != 4) return false;
-                        value.data.color = {color.at(0).get<float>(), color.at(1).get<float>(),
-                            color.at(2).get<float>(), color.at(3).get<float>()};
-                        value.data.horizontal_align = static_cast<nexus::runtime::ui::UiTextHorizontalAlign>(
-                            component.value("horizontal_align", 0));
-                        value.data.vertical_align = static_cast<nexus::runtime::ui::UiTextVerticalAlign>(
-                            component.value("vertical_align", 0));
-                        value.data.wrap = component.value("wrap", true);
-                        value.data.clip = component.value("clip", true);
-                        value.data.raycast_target = component.value("raycast_target", false);
-                        snapshot = value;
-                    } else if (type == "UIButton") {
-                        nexus::scene::UIButtonSnapshot value;
-                        value.data_version = component.value("data_version", UIButtonComponent::kDataVersion);
-                        value.data.enabled = component.value("enabled", true);
-                        value.data.interactable = component.value("interactable", true);
-                        value.data.target_graphic_id = GameObjectId::from_string(
-                            component.value("target_graphic_id", std::string{}));
-                        const auto colors = component.value("state_colors", nlohmann::json::array());
-                        if (!colors.is_array() || colors.size() != 4) return false;
-                        for (std::size_t i = 0; i < 4; ++i) {
-                            const auto& color = colors.at(i);
-                            if (!color.is_array() || color.size() != 4) return false;
-                            value.data.state_colors[i] = {color.at(0).get<float>(),
-                                color.at(1).get<float>(), color.at(2).get<float>(),
-                                color.at(3).get<float>()};
-                        }
-                        snapshot = value;
-                    } else if (type == "UIRect") {
-                        nexus::scene::UIRectSnapshot value;
-                        value.data_version = component.value("data_version", UIRectComponent::kDataVersion);
-                        const auto read_vec2 = [&](const char* key, nexus::runtime::ui::UiVec2 fallback) {
-                            const auto json = component.value(key,
-                                nlohmann::json::array({fallback.x, fallback.y}));
-                            if (!json.is_array() || json.size() != 2)
-                                throw std::runtime_error("Invalid UI Rect vector");
-                            return nexus::runtime::ui::UiVec2{
-                                json.at(0).get<float>(), json.at(1).get<float>()};
-                        };
-                        value.data.enabled = component.value("enabled", true);
-                        value.data.anchor_min = read_vec2("anchor_min", value.data.anchor_min);
-                        value.data.anchor_max = read_vec2("anchor_max", value.data.anchor_max);
-                        value.data.pivot = read_vec2("pivot", value.data.pivot);
-                        value.data.anchored_position = read_vec2("anchored_position", value.data.anchored_position);
-                        value.data.size_delta = read_vec2("size_delta", value.data.size_delta);
-                        value.data.minimum_size = read_vec2("minimum_size", value.data.minimum_size);
-                        value.data.rotation_degrees = component.value("rotation_degrees", 0.0f);
-                        snapshot = value;
-                    } else if (type == "UICanvas") {
-                        nexus::scene::UICanvasSnapshot value;
-                        value.data_version = component.value("data_version", UICanvasComponent::kDataVersion);
-                        value.data.enabled = component.value("enabled", true);
-                        const auto resolution = component.value("reference_resolution",
-                            nlohmann::json::array({1920.0f, 1080.0f}));
-                        if (!resolution.is_array() || resolution.size() != 2) return false;
-                        value.data.reference_resolution = {
-                            resolution.at(0).get<float>(), resolution.at(1).get<float>()};
-                        const std::string scale = component.value("scale_mode", "ScaleWithScreenSize");
-                        if (scale == "ConstantPixelSize")
-                            value.data.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize;
-                        else if (scale == "ScaleWithScreenSize")
-                            value.data.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize;
-                        else return false;
-                        value.data.match_width_or_height = component.value("match_width_or_height", 0.5f);
-                        value.data.sort_order = component.value("sort_order", 0);
-                        snapshot = value;
-                    } else if (type == "Rigidbody") {
-                        nexus::scene::RigidbodySnapshot value;
-                        const std::string motion = component.value("motion_type", "Dynamic");
-                        if (motion == "Dynamic") value.motion_type = RigidbodyMotionType::Dynamic;
-                        else if (motion == "Kinematic") value.motion_type = RigidbodyMotionType::Kinematic;
-                        else return false;
-                        value.mass = component.value("mass", 1.0f);
-                        value.use_gravity = component.value("use_gravity", true);
-                        value.linear_damping = component.value("linear_damping", 0.05f);
-                        value.angular_damping = component.value("angular_damping", 0.05f);
-                        value.initial_linear_velocity = json_to_vec3(component.value(
-                            "initial_linear_velocity", nlohmann::json::array()), glm::vec3(0.0f));
-                        value.initial_angular_velocity = json_to_vec3(component.value(
-                            "initial_angular_velocity", nlohmann::json::array()), glm::vec3(0.0f));
-                        value.freeze_rotation = component.value("freeze_rotation", false);
-                        value.allow_sleep = component.value("allow_sleep", true);
-                        const std::string interpolation = component.value("interpolation", "None");
-                        if (interpolation == "None") value.interpolation = RigidbodyInterpolation::None;
-                        else if (interpolation == "Interpolate") value.interpolation = RigidbodyInterpolation::Interpolate;
-                        else return false;
-                        const std::string collision = component.value("collision_detection", "Discrete");
-                        if (collision == "Discrete") value.collision_detection = RigidbodyCollisionDetection::Discrete;
-                        else if (collision == "Continuous") value.collision_detection = RigidbodyCollisionDetection::Continuous;
-                        else return false;
-                        value.max_linear_velocity = component.value("max_linear_velocity", 500.0f);
-                        value.max_angular_velocity = component.value("max_angular_velocity", 47.12389f);
-                        value.enabled = component.value("enabled", true);
-                        snapshot = value;
-                    } else if (type == "Behavior") {
-                        nexus::scene::BehaviorSnapshot value;
-                        value.behavior_type_id.value =
-                            component.value("behavior_type_id", "");
-                        value.enabled = component.value("enabled", true);
-                        value.execution_order =
-                            component.value("execution_order", 0);
-                        if (component.contains("serialized_properties") &&
-                            component["serialized_properties"].is_array()) {
-                            for (const auto& property :
-                                 component["serialized_properties"]) {
-                                auto parsed = behavior_property_from_json(property);
-                                if (!parsed) {
-                                    NEXUS_ERROR(
-                                        "Invalid Behavior property on '{}'",
-                                        id.value());
-                                    return false;
-                                }
-                                value.serialized_properties.push_back(
-                                    std::move(*parsed));
-                            }
-                        }
-                        snapshot = std::move(value);
-                    } else if (type == "Script") {
-                        nexus::scene::ScriptSnapshot value;
-                        value.script_asset_uuid =
-                            component.value("script_asset_uuid", "");
-                        value.script_type_id =
-                            component.value("script_type_id", "");
-                        value.enabled = component.value("enabled", true);
-                        if (component.contains("serialized_properties") &&
-                            component["serialized_properties"].is_array()) {
-                            for (const auto& property :
-                                 component["serialized_properties"]) {
-                                auto parsed = behavior_property_from_json(property);
-                                if (!parsed) {
-                                    NEXUS_ERROR(
-                                        "Invalid Script property on '{}'",
-                                        id.value());
-                                    return false;
-                                }
-                                value.serialized_properties.push_back(
-                                    std::move(*parsed));
-                            }
-                        }
-                        snapshot = std::move(value);
-                    }
+                    auto snapshot = read_persistent_component(component, id);
                     if (!snapshot) continue;
                     const auto restored = restore_component(id, *snapshot);
                     if (!restored.success()) {
-                        NEXUS_ERROR(
+                        SENTWIN_ERROR(
                             "Failed to restore Scene component '{}' on '{}': {}",
                             type, id.value(), restored.diagnostic);
                         return false;
@@ -3399,7 +3720,7 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             pending_model_instances_ = std::move(loaded_model_instances);
 
         if (component_scene) {
-            struct PendingPrefab { AssetHandle asset; GameObjectId root; std::vector<nexus::scene::PrefabInstanceNodeLink> nodes; std::shared_ptr<nexus::scene::PrefabData> source; std::uint64_t generation = 1; };
+            struct PendingPrefab { AssetHandle asset; GameObjectId root; std::vector<sentwin::scene::PrefabInstanceNodeLink> nodes; std::shared_ptr<sentwin::scene::PrefabData> source; std::uint64_t generation = 1; };
             std::unordered_map<GameObjectId, PendingPrefab> prefabs;
             for (const auto& saved : serialized_component_objects) {
                 if (!saved.contains("prefab_instance") || !saved["prefab_instance"].is_object()) continue;
@@ -3413,9 +3734,9 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
                 auto& value = prefabs[root_id]; value.asset.uuid = asset_uuid; value.root = root_id;
                 value.nodes.push_back({{node_id}, object_id});
                 if (object_id == root_id && saved.contains("prefab_source")) {
-                    value.source = std::make_shared<nexus::scene::PrefabData>();
+                    value.source = std::make_shared<sentwin::scene::PrefabData>();
                     std::string source_error;
-                    if (!nexus::assets::PrefabAssetSerializer::deserialize_from_utf8(
+                    if (!sentwin::assets::PrefabAssetSerializer::deserialize_from_utf8(
                             saved["prefab_source"].dump(), *value.source, &source_error))
                         throw std::runtime_error("Invalid saved Prefab source baseline: " + source_error);
                     value.generation = saved.value("prefab_generation", std::uint64_t{1});
@@ -3429,16 +3750,17 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
             }
         }
 
-        NEXUS_INFO(
+        SENTWIN_INFO(
             "Scene loaded: {} (source format v{}, runtime "
             "GameObjects={})",
             path.string(),
             source_version,
             game_objects_.size());
-        requires_save_migration_ = source_version < 5;
+        display_settings_ = loaded_display_settings;
+        requires_save_migration_ = source_version < 6;
         return true;
     } catch (const std::exception& error) {
-        NEXUS_ERROR("Failed to load scene '{}': {}", path.string(), error.what());
+        SENTWIN_ERROR("Failed to load scene '{}': {}", path.string(), error.what());
         return false;
     }
 }
@@ -3454,6 +3776,7 @@ bool Scene::validate_scene_file(
         }
         nlohmann::json root;
         file >> root;
+        (void)sentwin::scene::read_display_settings(root);
         const bool component_scene = root.value("version", 0) >= 4 &&
             root.contains("game_objects") && root["game_objects"].is_array();
         const bool legacy_scene = root.contains("objects") &&
@@ -3538,6 +3861,23 @@ Scene::missing_model_instances() const {
     return missing_model_instances_;
 }
 
+void Scene::publish_material_updates() {
+    bool model_material_changed=false;
+    for(const auto& uuid:asset_manager_.take_material_updates()) {
+        auto shared=asset_manager_.loaded_material_asset(uuid);
+        const auto surface=material_surface_data(shared?*shared:*asset_manager_.missing_material_asset(),true);
+        for(const auto& instance:model_instances_)if(instance)model_material_changed|=instance->publish_material(uuid,surface);
+        // Reference objects normally already share this cache allocation. Only
+        // missing/restored references require a pointer replacement.
+        for(const auto& object:game_objects_.objects()) {
+            auto* renderer=object?object->component<MeshRendererComponent>():nullptr;
+            if(renderer && renderer->material_ref().handle.uuid==uuid)
+                renderer->material_ref().asset=shared?shared:asset_manager_.missing_material_asset();
+        }
+    }
+    if(model_material_changed)++material_binding_generation_;
+}
+
 void Scene::refresh_material_references() {
     const std::shared_ptr<MaterialAsset> default_material =
         asset_manager_.default_material_asset();
@@ -3583,10 +3923,11 @@ void Scene::refresh_material_references() {
             continue;
         }
 
-        changed |= renderer->material_ref().asset != default_material;
-        renderer->material_ref().asset = default_material;
-        renderer->material() = default_material->material;
-        NEXUS_TRACE(
+        const auto missing_material=asset_manager_.missing_material_asset();
+        changed |= renderer->material_ref().asset != missing_material;
+        renderer->material_ref().asset = missing_material;
+        renderer->material() = missing_material->material;
+        SENTWIN_TRACE(
             "Missing Asset: type=Material uuid='{}' object='{}' fallback='material:default'",
             referenced_uuid,
             object->name());
@@ -3600,11 +3941,48 @@ void Scene::refresh_material_references() {
     }
 }
 
+void Scene::replace_runtime_publication(Scene& prepared) {
+    if (this == &prepared || runtime_updates_enabled_ || prepared.runtime_updates_enabled_)
+        throw std::runtime_error("Runtime Scene publication requires two stopped Scenes");
+    clear(); // Original CPU clear rotates scope/lifetime; never clears AssetManager caches.
+    using std::swap;
+    swap(game_objects_, prepared.game_objects_);
+    swap(model_instances_, prepared.model_instances_);
+    swap(pending_model_instances_, prepared.pending_model_instances_);
+    swap(missing_model_instances_, prepared.missing_model_instances_);
+    swap(model_runtime_generations_, prepared.model_runtime_generations_);
+    swap(mesh_reference_generations_, prepared.mesh_reference_generations_);
+    swap(material_reference_generations_, prepared.material_reference_generations_);
+    swap(mesh_renderer_mesh_runtime_refs_, prepared.mesh_renderer_mesh_runtime_refs_);
+    swap(mesh_renderer_material_runtime_refs_, prepared.mesh_renderer_material_runtime_refs_);
+    swap(mesh_runtime_reference_counts_, prepared.mesh_runtime_reference_counts_);
+    swap(material_runtime_reference_counts_, prepared.material_runtime_reference_counts_);
+    swap(prefab_instance_links_, prepared.prefab_instance_links_);
+    swap(pending_parent_bindings_, prepared.pending_parent_bindings_);
+    swap(game_camera_, prepared.game_camera_);
+    swap(directional_light_, prepared.directional_light_);
+    swap(display_settings_, prepared.display_settings_);
+    requires_save_migration_ = prepared.requires_save_migration_;
+    game_objects_.update_world_transforms();
+    reconcile_camera_selection(); reconcile_directional_light_selection();
+    // Reuse the stable project's cached primitive/material objects after adoption.
+    for (const auto& object : game_objects_.objects()) {
+        const auto location = game_objects_.location_of(object->id());
+        if (location && !location->parent_id.valid()) resolve_restored_asset_references(object->id());
+    }
+    render_data_cache_dirty_ = true;
+}
+
 void Scene::clear() {
+    runtime_scene_uuid_.clear();
+    display_settings_ = {};
     render_extraction_scope_ = next_scene_render_scope();
     runtime_ui_button_presentation_.clear();
-    // RenderProxyMeshRange owns GpuMesh references. Release them before the
-    // runtime ModelInstances and before the renderer retires its page pool.
+    runtime_ui_input_fields_.clear();
+    runtime_ui_text_geometry_.clear();
+    runtime_ui_text_events_.clear();
+    // Clear borrowed runtime pointers before destroying CPU instances. GPU
+    // leases belong to the renderer's resolved publication, not this cache.
     render_data_cache_ = {};
     render_data_cache_dirty_ = true;
     ++content_generation_;
@@ -3612,6 +3990,7 @@ void Scene::clear() {
     ++lighting_generation_;
     ++shadow_settings_generation_;
     ++mesh_renderer_generation_;
+    ++local_lighting_generation_;
     ++lifetime_generation_;
     model_instances_.clear();
     game_objects_.clear();
@@ -3728,6 +4107,9 @@ GameObject& Scene::attach_model_game_object(ModelInstance& instance) {
         model->set_model_ref(instance.model_ref());
         model->set_runtime_instance(&instance);
     }
+    // Never copy bindings out of an old async load request: authoring values
+    // may have changed while GPU upload was in flight.
+    resolve_model_material_bindings(object.id());
     if (instance.requested_parent_id().valid() &&
         !game_objects_.set_parent(
             object.id(),

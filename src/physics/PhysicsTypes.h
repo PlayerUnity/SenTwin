@@ -7,7 +7,7 @@
 #include <compare>
 #include <string>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 using PhysicsLayer = std::uint8_t;
 inline constexpr PhysicsLayer kDefaultPhysicsLayer = 0;
@@ -75,9 +75,9 @@ struct PhysicsBodyIdentity {
 
 struct PhysicsWorldScope {
     std::string project_uuid;
-    nexus::runtime::SceneIdentity scene_identity;
-    nexus::runtime::PlaySessionGeneration play_session_generation;
-    nexus::runtime::RuntimeEpoch runtime_epoch;
+    sentwin::runtime::SceneIdentity scene_identity;
+    sentwin::runtime::PlaySessionGeneration play_session_generation;
+    sentwin::runtime::RuntimeEpoch runtime_epoch;
     [[nodiscard]] bool valid() const noexcept {
         return !project_uuid.empty() && scene_identity.valid() &&
             play_session_generation.valid() && runtime_epoch.valid();
@@ -123,4 +123,4 @@ struct PhysicsBodyDescriptor {
 [[nodiscard]] PhysicsResult validate_body_descriptor(
     const PhysicsBodyDescriptor& descriptor) noexcept;
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

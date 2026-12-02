@@ -6,7 +6,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 bool safe_relative(const std::filesystem::path& path) {
@@ -136,4 +136,4 @@ EditorManifestLoadResult EditorManifestLoader::load(
     return result;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

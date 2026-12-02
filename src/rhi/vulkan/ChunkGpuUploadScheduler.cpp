@@ -7,7 +7,7 @@
 #include <chrono>
 #include <cstring>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 struct MeshletGpuRecord {
@@ -55,7 +55,7 @@ GpuUploadPayload vertex_bytes(
 
 struct ChunkGpuUploadScheduler::Entry {
     ChunkResidencyKey key;
-    nexus::assets::MeshChunkLoadResult result;
+    sentwin::assets::MeshChunkLoadResult result;
     std::shared_ptr<GpuUploadTicket> aggregate =
         std::make_shared<GpuUploadTicket>();
     std::vector<VulkanBufferPageAllocation> allocations;
@@ -82,7 +82,7 @@ ChunkGpuUploadScheduler::~ChunkGpuUploadScheduler() {
 std::shared_ptr<GpuUploadTicket>
 ChunkGpuUploadScheduler::enqueue(
     ChunkResidencyKey key,
-    nexus::assets::MeshChunkLoadResult result,
+    sentwin::assets::MeshChunkLoadResult result,
     std::string* error) {
     if (shutdown_ || !key.valid() ||
         !result.payload_checksum_verified ||
@@ -355,4 +355,4 @@ ChunkGpuUploadScheduler::ranges(
     return found->ranges;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

@@ -56,7 +56,7 @@ Hierarchy 空白和 Main Camera 内部创建子对象，三个拖动分别只执
 模型加载并显示，日志没有 VUID 或 error。没有修改原项目或保存测试 Scene。
 完整 Undo/Redo、同级拖放边界及大模型拖动性能仍需用户验收。
 
-验证结果：NexusEditor Debug 构建成功；10 项相关 CTest 通过，包含本轮重新构建的
+验证结果：SenTwinEditor Debug 构建成功；10 项相关 CTest 通过，包含本轮重新构建的
 ModelAssetDrop、CreateGameObjectCommand、SceneRestoreTransaction 测试；后者实际验证
 Scene 中间插入、根排序、捕获后删除/恢复的同级顺序。其余既有测试作为回归运行。
 

@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class AssetRegistryChangeType : uint8_t {
     Added,
@@ -30,4 +30,4 @@ std::vector<AssetRegistryChange> diff_asset_registries(
 
 const char* asset_registry_change_type_name(AssetRegistryChangeType type);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

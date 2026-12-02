@@ -8,7 +8,7 @@
 #include <cmath>
 #include <unordered_map>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 const PrefabNodeData* find_node(const PrefabData& p, const std::string& id) {
     auto i=std::find_if(p.nodes.begin(),p.nodes.end(),[&](const auto& n){return n.id.value==id;});
@@ -93,7 +93,40 @@ std::optional<PrefabOverrideState> inspect_prefab_overrides(const Scene& scene,c
                 if(type==ComponentType::Transform){if(object->id()==root)s.entries.push_back({link->prefab_node_id,"transform.local","Root Transform"});continue;}
                 if(type==ComponentType::Camera){const auto&a=std::get<CameraSnapshot>(*current);const auto&b=std::get<CameraSnapshot>(c);if(a.field_of_view_degrees!=b.field_of_view_degrees)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::CameraFieldOfViewDegrees),"Field of View"});if(a.near_plane!=b.near_plane)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::CameraNearPlane),"Near Plane"});if(a.far_plane!=b.far_plane)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::CameraFarPlane),"Far Plane"});}
                 else if(type==ComponentType::DirectionalLight){const auto&a=std::get<DirectionalLightSnapshot>(*current);const auto&b=std::get<DirectionalLightSnapshot>(c);if(!glm::all(glm::equal(a.color,b.color)))s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightColor),"Light Color"});if(a.intensity!=b.intensity)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightIntensity),"Light Intensity"});if(a.cast_shadows!=b.cast_shadows)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightCastShadows),"Cast Shadows"});if(a.shadow_strength!=b.shadow_strength)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowStrength),"Shadow Strength"});if(a.shadow_bias!=b.shadow_bias)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowBias),"Shadow Bias"});if(a.shadow_normal_bias!=b.shadow_normal_bias)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowNormalBias),"Shadow Normal Bias"});if(a.shadow_distance!=b.shadow_distance)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowDistance),"Shadow Distance"});if(a.shadow_resolution!=b.shadow_resolution)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::DirectionalLightShadowResolution),"Shadow Resolution"});}
-                else if(type==ComponentType::Model){if(std::get<ModelSnapshot>(*current).model_ref.uuid!=std::get<ModelSnapshot>(c).model_ref.uuid)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::ModelReference),"ModelRef"});}
+                else if (type == ComponentType::PointLight || type == ComponentType::SpotLight) {
+                    const bool point = type == ComponentType::PointLight;
+                    const auto a = point ? std::get<PointLightSnapshot>(*current).data : PointLightData{
+                        std::get<SpotLightSnapshot>(*current).data.color, std::get<SpotLightSnapshot>(*current).data.intensity,
+                        std::get<SpotLightSnapshot>(*current).data.range,std::get<SpotLightSnapshot>(*current).data.shadow};
+                    const auto b = point ? std::get<PointLightSnapshot>(c).data : PointLightData{
+                        std::get<SpotLightSnapshot>(c).data.color, std::get<SpotLightSnapshot>(c).data.intensity,
+                        std::get<SpotLightSnapshot>(c).data.range,std::get<SpotLightSnapshot>(c).data.shadow};
+                    if (a.color != b.color) s.entries.push_back({link->prefab_node_id,
+                        stable_id(point ? ComponentPropertyId::PointLightColor : ComponentPropertyId::SpotLightColor), "Light Color"});
+                    if (a.intensity != b.intensity) s.entries.push_back({link->prefab_node_id,
+                        stable_id(point ? ComponentPropertyId::PointLightIntensity : ComponentPropertyId::SpotLightIntensity), "Light Intensity"});
+                    if (a.range != b.range) s.entries.push_back({link->prefab_node_id,
+                        stable_id(point ? ComponentPropertyId::PointLightRange : ComponentPropertyId::SpotLightRange), "Light Range"});
+                    const auto entry=[&](bool differs,ComponentPropertyId p,ComponentPropertyId cone,const char* label){
+                        if(differs)s.entries.push_back({link->prefab_node_id,stable_id(point?p:cone),label});
+                    };
+                    entry(a.shadow.cast_shadows!=b.shadow.cast_shadows,ComponentPropertyId::PointLightCastShadows,ComponentPropertyId::SpotLightCastShadows,"Cast Shadows");
+                    entry(a.shadow.strength!=b.shadow.strength,ComponentPropertyId::PointLightShadowStrength,ComponentPropertyId::SpotLightShadowStrength,"Shadow Strength");
+                    entry(a.shadow.depth_bias!=b.shadow.depth_bias,ComponentPropertyId::PointLightShadowBias,ComponentPropertyId::SpotLightShadowBias,"Shadow Bias");
+                    entry(a.shadow.normal_bias!=b.shadow.normal_bias,ComponentPropertyId::PointLightShadowNormalBias,ComponentPropertyId::SpotLightShadowNormalBias,"Shadow Normal Bias");
+                    entry(a.shadow.resolution!=b.shadow.resolution,ComponentPropertyId::PointLightShadowResolution,ComponentPropertyId::SpotLightShadowResolution,"Shadow Resolution");
+                    if (!point) {
+                        const auto& ca = std::get<SpotLightSnapshot>(*current).data;
+                        const auto& cb = std::get<SpotLightSnapshot>(c).data;
+                        if (ca.inner_spot_angle != cb.inner_spot_angle || ca.outer_spot_angle != cb.outer_spot_angle)
+                            s.entries.push_back({link->prefab_node_id, stable_id(ComponentPropertyId::SpotLightAngles), "Spot Angles"});
+                    }
+                }
+                else if(type==ComponentType::Model){
+                    const auto& a=std::get<ModelSnapshot>(*current);const auto& b=std::get<ModelSnapshot>(c);
+                    if(a.model_ref.uuid!=b.model_ref.uuid)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::ModelReference),"ModelRef"});
+                    if(a.material_overrides!=b.material_overrides)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::ModelMaterialReference),"Model Materials"});
+                }
                 else if(type==ComponentType::MeshRenderer){const auto&a=std::get<MeshRendererSnapshot>(*current);const auto&b=std::get<MeshRendererSnapshot>(c);if(a.mesh_ref.uuid!=b.mesh_ref.uuid)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::MeshRendererMeshReference),"MeshRef"});if(a.material_ref.uuid!=b.material_ref.uuid)s.entries.push_back({link->prefab_node_id,stable_id(ComponentPropertyId::MeshRendererMaterialReference),"MaterialRef"});}
                 else if(type==ComponentType::Behavior) append_behavior_overrides(s, link->prefab_node_id, std::get<BehaviorSnapshot>(*current), std::get<BehaviorSnapshot>(c));
             }
@@ -112,4 +145,4 @@ std::optional<GameObjectSubtreeSnapshot> build_revert_all_prefab_snapshot(
         for(auto& child:target.children)apply(child);
     };apply(snapshot->root);return snapshot;
 }
-} // namespace nexus::scene
+} // namespace sentwin::scene

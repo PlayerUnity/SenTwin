@@ -9,9 +9,9 @@
 class VulkanRhiRenderer final : public IRhiRenderer {
 public:
     VulkanRhiRenderer(
-        const nexus::core::EditorRuntimeContext& editor_context,
-        const nexus::core::ProjectContext& project_context,
-        nexus::editor::EditorProjectLifecycle* project_lifecycle = nullptr)
+        const sentwin::core::EditorRuntimeContext& editor_context,
+        const sentwin::core::ProjectContext& project_context,
+        sentwin::editor::EditorProjectLifecycle* project_lifecycle = nullptr)
         : editor_context_(editor_context), project_context_(project_context),
           project_lifecycle_(project_lifecycle) {}
     void init(GLFWwindow* window) override;
@@ -29,7 +29,7 @@ private:
     bool context_initialized_ = false;
     bool swapchain_initialized_ = false;
     bool renderer_initialization_started_ = false;
-    nexus::core::EditorRuntimeContext editor_context_;
-    nexus::core::ProjectContext project_context_;
-    nexus::editor::EditorProjectLifecycle* project_lifecycle_ = nullptr;
+    sentwin::core::EditorRuntimeContext editor_context_;
+    sentwin::core::ProjectContext project_context_;
+    sentwin::editor::EditorProjectLifecycle* project_lifecycle_ = nullptr;
 };

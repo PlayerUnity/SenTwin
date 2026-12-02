@@ -133,7 +133,7 @@ The executable source of truth is `src/hub/HubTheme.h` / `HubTheme.cpp`.
 Current regression results, package verification and pending manual acceptance
 are recorded in [hub-regression-checklist.md](hub-regression-checklist.md).
 This specification references the locally inspected Infernux Hub layout, not its
-source implementation or brand assets. Keep Nexus branding and the existing
+source implementation or brand assets. Keep SenTwin branding and the existing
 Inter / Chinese fallback font resources. No images or fonts were copied.
 
 ## Tokens (logical pixels at 100%)
@@ -152,7 +152,7 @@ Inter / Chinese fallback font resources. No images or fonts were copied.
 | Scrollbar / minimum grab / rounding | 8 / 30 / 2 |
 | Create / install / error dialog minimum | 560 x 460 / 520 x 420 / 420 x 180 |
 | Dialog padding / footer gap | 28 x 26 / 20 |
-| Window minimum | 960 x 640 (existing Nexus constraint) |
+| Window minimum | 960 x 640 (existing SenTwin constraint) |
 
 Dialog heights are minima, not fixed: content, localisation and errors may grow
 them. At small windows constrain to available work area and scroll the form while
@@ -188,7 +188,7 @@ Rebuilding font atlases on monitor DPI changes remains an application-layer task
 
 Global ImGui palette, border/rounding and scrollbar consume the theme. A scoped
 button helper balances its style stack and explicitly styles disabled controls.
-Outer shell adoption: the full-height sidebar is 232 logical pixels, with Nexus
+Outer shell adoption: the full-height sidebar is 232 logical pixels, with SenTwin
 branding and Projects / Installs / Settings navigation. Projects is
 the default. Home has no visible entry; its statistics and service data remain.
 Only the current page is drawn. Discussion is no longer reachable or compiled
@@ -225,7 +225,7 @@ the style is rebuilt from its baseline rather than repeatedly scaled.
 Page notices/errors use the shared card surface; their repair/log callbacks
 are preserved. This does not claim pixel equivalence or full reference feature parity.
 
-`NexusHubWidgetTests` exercises 16 dark/light, Chinese/English and 100/125/150/200%
+`SenTwinHubWidgetTests` exercises 16 dark/light, Chinese/English and 100/125/150/200%
 combinations with actual existing font files. It checks glyph availability, measured
 control rectangles, enabled/disabled click behaviour, UTF-8 search edits, stack
 restoration, fixed card geometry and immediate exclusive selection borders. Its
@@ -235,7 +235,7 @@ OS monitor scaling validation. Physical DPI/hover appearance needs manual review
 ## Projects header and search
 
 The active Projects page now uses the local Infernux ControlPane / ProjectListPane
-arrangement: title and short Nexus subtitle on the left, Open Project, New Project,
+arrangement: title and short SenTwin subtitle on the left, Open Project, New Project,
 Launch on the right in that order. Action spacing is 8, minimum button size 88x38,
 title/subtitle spacing 2, header/search spacing 16. The separate search row is
 right-aligned at 300x36 with a 10px gap before list/status content (logical pixels).
@@ -257,8 +257,8 @@ Projects now uses a scrollable, fixed-height card list rather than the former
 multi-column 236px grid. Infernux's `_ProjectCard` is the visual reference: 72px
 height, 6px inter-row gap, 12px left/8px vertical/10px right padding, 12px column
 spacing, 2px between name and path, and 4px reserved on the list's right edge.
-Names use 15px and paths 12px text. The right metadata column retains Nexus's
-required Editor version and cached availability/validation state. Nexus keeps an
+Names use 15px and paths 12px text. The right metadata column retains SenTwin's
+required Editor version and cached availability/validation state. SenTwin keeps an
 explicit Open button in addition to the reference's 38x32 action menu.
 
 Name/path truncation respects UTF-8 boundaries; hovering the body shows full name,
@@ -283,7 +283,7 @@ users must screenshot-review both languages and test Locate/Remove in the Hub.
 The dialog follows the local NewProjectView's header/form/footer hierarchy, without
 its Python/runtime dependencies. It uses 560px default width, outer 28x26 padding,
 4px header text spacing, a bordered form with 20x18 padding, 16px field groups,
-7px label/input gaps, 38px inputs and an 8px location-chooser gap. Nexus retains
+7px label/input gaps, 38px inputs and an 8px location-chooser gap. SenTwin retains
 Name, Location, Editor Version, Template, final root/file path preview and the
 open-after-create preference. The form scrolls independently; the Cancel/Create
 footer stays outside it, right aligned, with 88px minimum width and 36px height.
@@ -311,7 +311,7 @@ created project still require user testing, not a headless-test claim.
 The actual local InstallsView supplies the visual hierarchy: title/subtitle left,
 Locate then Install on the right (36px height, 90/130px minimum widths, 8px gap),
 then a runtime information surface, then a separate scrollable version list.
-Nexus's environment card reports cached valid Editor count, managed installation
+SenTwin's environment card reports cached valid Editor count, managed installation
 root, registry path and real install/uninstall task progress/failures. It does not
 claim to inspect .NET, install Python, or offer a fake online runtime installer.
 Active tasks take precedence over retained failures in the two-row task summary;
@@ -340,7 +340,7 @@ still be manually checked in the Hub.
 ## Settings page
 
 The local SettingsView's title/subtitle and grouped cards guide the presentation.
-Nexus uses five content-sized cards: Language, Appearance, Editor installations,
+SenTwin uses five content-sized cards: Language, Appearance, Editor installations,
 Hub Update and About. Card padding is 20x18, internal spacing 12px, label spacing
 6px and group spacing 18px. Language/theme controls sit beside their descriptions
 at normal width and stack below them when space is limited. There are no nested
@@ -365,7 +365,7 @@ warning and fall back to defaults.
 Tests cover save/reload (including Chinese paths), next-frame changes, malformed
 settings, localization completeness, card geometry and actual current-frame
 background draw colours through repeated dark/light changes at 100/125/150/200%
-DPI. All 15 Hub CTests and NexusHub Debug build pass. These are headless tests,
+DPI. All 15 Hub CTests and SenTwinHub Debug build pass. These are headless tests,
 not screenshot or native-window proof: users must still check visible theme
 transitions, long translated text, restart persistence, titlebar drag/resize and
 Windows file-dialog stacking on their monitor.
@@ -374,9 +374,9 @@ Windows file-dialog stacking on their monitor.
 
 The local DiscussionView supplies only the page/hero hierarchy: 32x30 outer
 padding, title and subtitle, then a content-sized hero with 30x30 padding,
-26px brand/copy gap and 8px copy spacing. Nexus draws its own text brand rather
+26px brand/copy gap and 8px copy spacing. SenTwin draws its own text brand rather
 than copying the reference's glyph, wording, images or address. The hero shows
-Nexus community identity, an explicit not-open status and an explanation that
+SenTwin community identity, an explicit not-open status and an explanation that
 no official destination has been confirmed. The final information region reserves
 space for a future confirmed link; there is no clickable community button, URL,
 network request or new service. Navigation remains the existing Discussion entry.

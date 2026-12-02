@@ -12,6 +12,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 
 namespace {
@@ -23,6 +24,10 @@ bool require(bool condition, const char* message) {
 
 bool near(float left, float right) {
     return std::abs(left - right) < 0.001f;
+}
+ModelInstanceMeshBinding cpu_binding(const char* id) {
+    auto metadata=std::make_shared<sentwin::assets::MeshRenderMetadata>();metadata->handle.uuid=id;
+    return {AssetHandle{id},std::move(metadata),"test-v1"};
 }
 
 } // namespace
@@ -47,7 +52,7 @@ int main() {
             Aabb(glm::vec3(100.0f), glm::vec3(101.0f))),
         "Frustum accepted an AABB outside the view");
 
-    using namespace nexus::assets;
+    using namespace sentwin::assets;
     auto model = std::make_shared<ModelAsset>();
     model->handle.uuid = "model-instance-test";
     model->name = "Factory";
@@ -80,11 +85,9 @@ int main() {
     ModelInstanceCreateInfo create_info;
     create_info.model = model;
     create_info.transform.position = glm::vec3(10, 0, 0);
-    create_info.gpu_meshes.emplace(
-        "mesh-a", std::make_shared<nexus::rhi::vulkan::GpuMesh>());
-    create_info.gpu_meshes.emplace(
-        "mesh-b", std::make_shared<nexus::rhi::vulkan::GpuMesh>());
-    auto material = std::make_shared<nexus::assets::MaterialAsset>();
+    create_info.meshes.emplace("mesh-a",cpu_binding("mesh-a"));
+    create_info.meshes.emplace("mesh-b",cpu_binding("mesh-b"));
+    auto material = std::make_shared<sentwin::assets::MaterialAsset>();
     material->handle.uuid = "material-a";
     material->base_color = glm::vec4(0.8f, 0.1f, 0.2f, 0.6f);
     material->metallic = 0.7f;
@@ -130,16 +133,16 @@ int main() {
     const ModelInstanceMaterial& instance_material =
         instance->material(AssetHandle{"material-a"});
     passed &= require(!instance_material.use_vertex_colors &&
-        (static_cast<unsigned>(nexus::rhi::vulkan::model_material_flags(instance_material, true)) &
-            nexus::rhi::vulkan::kIgnoreModelVertexColors) != 0,
+        (static_cast<unsigned>(sentwin::rhi::vulkan::model_material_flags(instance_material, true)) &
+            sentwin::rhi::vulkan::kIgnoreModelVertexColors) != 0,
         "Default model draw must bypass auxiliary black vertex colors");
     auto tinted_material = instance_material;
     tinted_material.use_vertex_colors = true;
     const auto plain_flags = static_cast<unsigned>(
-        nexus::rhi::vulkan::model_material_flags(instance_material, true));
+        sentwin::rhi::vulkan::model_material_flags(instance_material, true));
     const auto tinted_flags = static_cast<unsigned>(
-        nexus::rhi::vulkan::model_material_flags(tinted_material, true));
-    passed &= require((plain_flags ^ tinted_flags) == nexus::rhi::vulkan::kIgnoreModelVertexColors &&
+        sentwin::rhi::vulkan::model_material_flags(tinted_material, true));
+    passed &= require((plain_flags ^ tinted_flags) == sentwin::rhi::vulkan::kIgnoreModelVertexColors &&
         (plain_flags & 8) == 0,
         "Vertex tint flag must not alter texture, alpha, sidedness or instancing bits");
     passed &= require(
@@ -196,7 +199,7 @@ int main() {
     const uint64_t stable_machine_bounds_generation =
         instance->nodes()[1].bounds_generation;
     {
-        namespace fd = nexus::core::diagnostics;
+        namespace fd = sentwin::core::diagnostics;
         fd::Frame stationary(true, nullptr);
         instance->update_world_transforms();
         passed &= require(instance->last_updated_nodes().empty() &&
@@ -256,28 +259,26 @@ int main() {
         !inactive_duplicate->active(),
         "Duplicated ModelInstance did not preserve Active state");
 
-    // Deleting one of two instances that share a GPU Mesh must retain the
-    // resource; deleting the final additional instance must only release its
-    // own reference.
+    // Scene clones share only immutable CPU metadata, never a GPU lease.
     std::unique_ptr<ModelInstance> shared_instance_a =
         instance->clone("Shared Instance A");
     std::unique_ptr<ModelInstance> shared_instance_b =
         instance->clone("Shared Instance B");
-    std::weak_ptr<nexus::rhi::vulkan::GpuMesh>
+    std::weak_ptr<const sentwin::assets::MeshRenderMetadata>
         shared_instance_mesh =
-            shared_instance_a->nodes()[1].meshes[0].gpu_mesh;
+            shared_instance_a->nodes()[1].meshes[0].metadata;
     const long shared_owner_count = shared_instance_mesh.use_count();
     shared_instance_a.reset();
     passed &= require(
         !shared_instance_mesh.expired() &&
         shared_instance_mesh.use_count() == shared_owner_count - 1,
-        "Deleting one shared Model Instance released its GPU Mesh");
+        "Deleting one shared Model Instance released its CPU metadata");
     shared_instance_b.reset();
     passed &= require(
         !shared_instance_mesh.expired() &&
         shared_instance_mesh.use_count() == shared_owner_count - 2,
         "Deleting the last additional shared Model Instance corrupted "
-        "the original instance GPU Mesh ownership");
+        "the original instance CPU metadata ownership");
 
     GameObject model_object("Factory Adapter");
     TransformComponent* adapter_transform =
@@ -315,8 +316,8 @@ int main() {
         render_proxy.mesh_ranges.size() == 2 &&
         render_proxy.mesh_ranges[0].mesh_ref.uuid == "mesh-a" &&
         render_proxy.mesh_ranges[1].mesh_ref.uuid == "mesh-b" &&
-        render_proxy.mesh_ranges[0].gpu_mesh.get() ==
-            instance->nodes()[1].meshes[0].gpu_mesh.get() &&
+        !render_proxy.mesh_ranges[0].gpu_mesh && render_proxy.mesh_ranges[0].metadata ==
+            instance->nodes()[1].meshes[0].metadata &&
         near(glm::vec3(render_proxy.nodes[1].transform[3]).x, 11.0f) &&
         near(glm::vec3(render_proxy.nodes[1].transform[3]).y, 4.0f) &&
         render_proxy.nodes[1].transform_generation ==
@@ -394,20 +395,20 @@ int main() {
         cloned_model->runtime_instance() == nullptr,
         "ModelComponent clone aliased Scene-owned runtime state");
 
-    nexus::rhi::vulkan::GpuMeshCache gpu_cache;
-    const nexus::rhi::vulkan::GpuMeshCacheKey version_one{
+    sentwin::rhi::vulkan::GpuMeshCache gpu_cache;
+    const sentwin::rhi::vulkan::GpuMeshCacheKey version_one{
         "shared-mesh", "5:content-a",
-        nexus::rhi::vulkan::kGpuMeshLayoutVersion};
+        sentwin::rhi::vulkan::kGpuMeshLayoutVersion};
     bool first_hit = true;
     auto shared_a = gpu_cache.acquire(
         version_one, 4096, 1,
-        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); },
+        [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); },
         &first_hit);
     bool second_hit = false;
     const auto populated_generation = gpu_cache.topology_generation();
     auto shared_b = gpu_cache.acquire(
         version_one, 4096, 1,
-        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); },
+        [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); },
         &second_hit);
     passed &= require(
         shared_a && shared_a == shared_b && !first_hit && second_hit &&
@@ -415,34 +416,48 @@ int main() {
         gpu_cache.topology_generation() == populated_generation,
         "GpuMeshCache did not share one upload between instances");
 
-    nexus::rhi::vulkan::GpuMeshCache deletion_cache;
+    sentwin::rhi::vulkan::GpuMeshCache deletion_cache;
+    {
+        sentwin::rhi::vulkan::GpuMeshCache many;
+        for (size_t index = 0; index < 512; ++index)
+            many.acquire({"unrelated-" + std::to_string(index), "a", 4}, 1, 1,
+                [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); });
+        auto old = many.acquire({"target", "a", 4}, 1, 1,
+            [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); });
+        auto replacement = many.acquire({"target", "b", 4}, 1, 2,
+            [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); });
+        passed &= require(old && replacement && old != replacement &&
+            many.statistics().stale_version_checks == 1 && many.statistics().active_entries == 513 &&
+            many.statistics().retired_entries == 1,
+            "GPU cache version retirement visited unrelated Meshes or changed replacement lifetime");
+    }
     auto deleted_instance_a = deletion_cache.acquire(
         version_one, 4096, 1,
-        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+        [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); });
     auto deleted_instance_b = deletion_cache.acquire(
         version_one, 4096, 1,
-        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+        [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); });
     passed &= require(
-        deletion_cache.statistics().reference_count == 2,
+        deletion_cache.detailed_statistics().reference_count == 2,
         "Shared deletion test did not begin with two instance references");
     deleted_instance_a.reset();
     passed &= require(
-        deletion_cache.statistics().reference_count == 1 &&
+        deletion_cache.detailed_statistics().reference_count == 1 &&
         deletion_cache.statistics().active_entries == 1,
         "Deleting one Model Instance did not preserve the shared cache entry");
     deleted_instance_b.reset();
     passed &= require(
-        deletion_cache.statistics().reference_count == 0 &&
+        deletion_cache.detailed_statistics().reference_count == 0 &&
         deletion_cache.statistics().active_entries == 1,
         "Deleting the last shared Model Instance left a runtime reference");
 
-    std::weak_ptr<nexus::rhi::vulkan::GpuMesh> old_version = shared_a;
-    const nexus::rhi::vulkan::GpuMeshCacheKey version_two{
+    std::weak_ptr<sentwin::rhi::vulkan::GpuMesh> old_version = shared_a;
+    const sentwin::rhi::vulkan::GpuMeshCacheKey version_two{
         "shared-mesh", "5:content-b",
-        nexus::rhi::vulkan::kGpuMeshLayoutVersion};
+        sentwin::rhi::vulkan::kGpuMeshLayoutVersion};
     auto replacement = gpu_cache.acquire(
         version_two, 8192, 10,
-        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+        [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); });
     shared_a.reset();
     gpu_cache.collect_garbage(100);
     passed &= require(
@@ -457,7 +472,7 @@ int main() {
         gpu_cache.statistics().retired_entries == 0 &&
         gpu_cache.statistics().eviction_count == 1,
         "Unused retired GpuMesh was not destroyed after the safety epoch");
-    std::weak_ptr<nexus::rhi::vulkan::GpuMesh> active_version = replacement;
+    std::weak_ptr<sentwin::rhi::vulkan::GpuMesh> active_version = replacement;
     gpu_cache.clear();
     passed &= require(
         !active_version.expired(),
@@ -467,19 +482,19 @@ int main() {
         active_version.expired(),
         "GpuMesh survived after cache and all instance references were released");
 
-    nexus::rhi::vulkan::GpuMeshCache cleanup_cache;
-    const nexus::rhi::vulkan::GpuMeshCacheKey cleanup_key_a{
+    sentwin::rhi::vulkan::GpuMeshCache cleanup_cache;
+    const sentwin::rhi::vulkan::GpuMeshCacheKey cleanup_key_a{
         "cleanup-a", "5:a",
-        nexus::rhi::vulkan::kGpuMeshLayoutVersion};
-    const nexus::rhi::vulkan::GpuMeshCacheKey cleanup_key_b{
+        sentwin::rhi::vulkan::kGpuMeshLayoutVersion};
+    const sentwin::rhi::vulkan::GpuMeshCacheKey cleanup_key_b{
         "cleanup-b", "5:b",
-        nexus::rhi::vulkan::kGpuMeshLayoutVersion};
+        sentwin::rhi::vulkan::kGpuMeshLayoutVersion};
     auto cleanup_a = cleanup_cache.acquire(
         cleanup_key_a, 1024, 1,
-        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+        [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); });
     auto cleanup_b = cleanup_cache.acquire(
         cleanup_key_b, 2048, 1,
-        [] { return std::make_shared<nexus::rhi::vulkan::GpuMesh>(); });
+        [] { return std::make_shared<sentwin::rhi::vulkan::GpuMesh>(); });
     cleanup_cache.invalidate("cleanup-a", 1, 2);
     cleanup_cache.invalidate("cleanup-b", 1, 2);
     cleanup_a.reset();
@@ -500,7 +515,7 @@ int main() {
         second_cleanup.resources == 1 &&
         cleanup_cache.statistics().retired_entries == 0,
         "GpuMesh cleanup did not finish on a later frame");
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     uint64_t material_signature = 0;
     {
         fd::Frame profile(true, nullptr);
@@ -535,8 +550,8 @@ int main() {
     material->use_vertex_colors = true;
     ModelInstanceCreateInfo material_replacement_info;
     material_replacement_info.model = model;
-    material_replacement_info.gpu_meshes.emplace("mesh-a", std::make_shared<nexus::rhi::vulkan::GpuMesh>());
-    material_replacement_info.gpu_meshes.emplace("mesh-b", std::make_shared<nexus::rhi::vulkan::GpuMesh>());
+    material_replacement_info.meshes.emplace("mesh-a",cpu_binding("mesh-a"));
+    material_replacement_info.meshes.emplace("mesh-b",cpu_binding("mesh-b"));
     material_replacement_info.materials.push_back(material);
     std::string replacement_error;
     auto material_replacement = ModelInstance::create(std::move(material_replacement_info), &replacement_error);
@@ -546,14 +561,14 @@ int main() {
         material_replacement->visibility_material_signature() != material_signature &&
         instance->visibility_material_signature() == material_signature,
         "Material replacement kept an old signature or mutated immutable old instance");
-    nexus::rhi::vulkan::GpuMesh replacement_a, replacement_b;
+    sentwin::rhi::vulkan::GpuMesh replacement_a, replacement_b;
     const auto original_gpu_identity = replacement_a.resource_identity();
     replacement_a.destroy();
     passed &= require(replacement_a.resource_identity() != original_gpu_identity &&
         replacement_a.resource_identity() != replacement_b.resource_identity(),
         "GPU replacement/reimport could reuse an old key identity");
     {
-        using namespace nexus::rhi::vulkan;
+        using namespace sentwin::rhi::vulkan;
         SceneRenderData snapshot;
         snapshot.extraction_scope = next_scene_render_scope();
         snapshot.models.emplace_back();
@@ -657,6 +672,86 @@ int main() {
         passed &= require(branch->nodes()[1].world_bounds.valid() && branch->nodes()[2].world_bounds.valid() &&
             branch->nodes()[3].world_transform_generation == sibling_world,
             "Negative scale broke Bounds or unrelated subtree isolation");
+    }
+    render_proxy = extract_model_render_proxy(model_object, *model_component);
+    const auto old_binding = instance->nodes()[1].meshes[0].metadata;
+    const auto unchanged_pose = instance->update_generation();
+    instance->nodes()[1].meshes[0].metadata=cpu_binding("mesh-a").metadata;
+    instance->mark_resource_bindings_changed();
+    passed &= require(update_model_render_proxy(render_proxy, model_object, *model_component) &&
+        instance->update_generation() == unchanged_pose &&
+        render_proxy.source_resource_binding_version == instance->resource_binding_version() &&
+        !render_proxy.mesh_ranges[0].gpu_mesh &&
+        render_proxy.mesh_ranges[0].metadata == instance->nodes()[1].meshes[0].metadata,
+        "Binding replacement without pose change retained old RenderProxy ranges");
+    instance->nodes()[1].meshes[0].metadata = old_binding;
+    instance->mark_resource_bindings_changed();
+    {
+    const auto material_bindings=instance->resource_binding_version(),material_pose=instance->update_generation();
+    const auto material_publication_before=instance->material_generation();
+    auto replacement=*material;replacement.base_color={.1f,.2f,.3f,.7f};replacement.alpha_mode=AlphaMode::Mask;
+    auto material_duplicate=instance->clone("shared material duplicate");
+    passed &= require(instance->publish_material(material->handle.uuid,replacement)&&material_duplicate->publish_material(material->handle.uuid,replacement),"Shared material update did not reach both derived instances");
+    passed &= require(instance->material_generation()==material_publication_before+1 && instance->resource_binding_version()==material_bindings && instance->update_generation()==material_pose,
+        "Material publication changed geometry bindings or pose");
+    passed &= require(instance->material(material->handle).base_color==replacement.base_color && !instance->publish_material(material->handle.uuid,replacement),"Material update not visible or unchanged update advanced generation");
+    passed &= require(!instance->publish_material("other-uuid",replacement),"Material update crossed identity");
+    passed &= require(instance->publish_material(material->handle.uuid,*material)&&instance->material(material->handle).base_color==material->base_color,"Cancel did not restore derived material");
+    auto remapped_model=std::make_shared<ModelAsset>(*model);remapped_model->material_remaps[material->handle.uuid]="authored-shared";
+    ModelInstanceCreateInfo remapped_info;remapped_info.model=remapped_model;remapped_info.materials={material};
+    remapped_info.meshes.emplace("mesh-a",cpu_binding("mesh-a"));remapped_info.meshes.emplace("mesh-b",cpu_binding("mesh-b"));
+    auto remapped_instance=ModelInstance::create(std::move(remapped_info),&error);
+    passed &= require(remapped_instance && remapped_instance->publish_material("authored-shared",replacement) &&
+        remapped_instance->material(material->handle).base_color==replacement.base_color && !remapped_instance->publish_material(material->handle.uuid,*material),
+        "Authored UUID update lost stable imported slot mapping");
+    }
+    {
+        auto slots_model=std::make_shared<ModelAsset>(*model);
+        auto geometry=std::make_shared<MeshRenderMetadata>();geometry->handle.uuid="mesh-a";geometry->texcoord_set_count=2;
+        SubMesh a;a.first_index=0;a.index_count=3;a.material_ref=material->handle;
+        SubMesh b=a;b.first_index=3;
+        geometry->submeshes={a,b};
+        ModelInstanceCreateInfo info;info.model=slots_model;info.materials={material};
+        info.source_materials.emplace(material->handle.uuid,*material);
+        info.meshes.emplace("mesh-a",ModelInstanceMeshBinding{geometry->handle,geometry,"content-A"});
+        info.meshes.emplace("mesh-b",cpu_binding("mesh-b"));
+        auto first=ModelInstance::create(info,&error);auto second=ModelInstance::create(info,&error);
+        passed &= require(first&&second&&first->material_slots().size()==2,"Real submesh slots not extracted");
+        if(!first||!second)return 1;
+        const auto id=first->material_slots()[0].id;
+        passed &= require(first->material_slot(id)&&second->material_slot(id)&&id!=first->material_slots()[1].id,
+            "Slot identity is not stable or distinct for submesh ranges");
+        const auto geometry_generation=first->resource_binding_version();
+        first->set_material_overrides({{id,"custom"}});
+        auto custom=*material;custom.base_color={0,1,0,1};custom.textures[0].texture_ref.uuid="new-override-texture";
+        first->publish_material("custom",custom);
+        passed &= require(first->material(1,"mesh-a",0,material->handle).base_color==custom.base_color &&
+            first->material(1,"mesh-a",1,material->handle).base_color==material->base_color &&
+            second->material(1,"mesh-a",0,material->handle).base_color==material->base_color &&
+            first->material_source_uuid(1,"mesh-a",0,material->handle)=="custom",
+            "Object/slot override leaked into a sibling or shared instance");
+        passed &= require(first->resource_binding_version()==geometry_generation,"Material assignment rebuilt geometry");
+        std::vector<ModelRuntimeResourceKey> texture_references;
+        first->append_material_texture_references(texture_references);
+        passed &= require(std::any_of(texture_references.begin(),texture_references.end(),[](const auto& ref){return ref.uuid=="new-override-texture";}),
+            "Override texture missing from existing runtime resource reference collection");
+        auto changed=info;changed.meshes.at("mesh-a").content_version="content-B";
+        auto reimported=ModelInstance::create(changed,&error);reimported->set_material_overrides({{id,"custom"}});
+        passed &= require(!reimported->material_slot(id)&&!reimported->publish_material("custom",custom)&&
+            reimported->material(1,"mesh-a",0,material->handle).base_color==material->base_color,
+            "Unmatched reimport applied an orphan override to a new slot");
+        changed=info;changed.source_materials.at(material->handle.uuid).name="different-source";
+        auto reordered=ModelInstance::create(changed,&error);
+        passed &= require(!reordered->material_slot(id),"Reused ordinal material UUID silently matched different source");
+        first->set_material_overrides({});
+        texture_references.clear();first->append_material_texture_references(texture_references);
+        passed &= require(std::none_of(texture_references.begin(),texture_references.end(),[](const auto& ref){return ref.uuid=="new-override-texture";}),
+            "Cleared override still retained by current instance resource collection");
+        passed &= require(first->material(1,"mesh-a",0,material->handle).base_color==material->base_color,
+            "Clearing override did not inherit original material");
+        auto duplicate=first->clone("copy");
+        passed &= require(duplicate->source_material(id)&&duplicate->source_material(id)->name==material->name,
+            "Clone lost read-only source material");
     }
     return passed ? 0 : 1;
 }

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class EditorPlayState : std::uint8_t {
     Edit,
@@ -119,4 +119,4 @@ private:
     std::vector<EditorPlayModeEvent> events_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

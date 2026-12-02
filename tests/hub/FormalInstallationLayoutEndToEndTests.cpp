@@ -12,7 +12,7 @@
 #include <fstream>
 
 namespace {
-using namespace nexus;
+using namespace sentwin;
 void touch(const std::filesystem::path& path) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream(path, std::ios::binary).put('\0');
@@ -22,41 +22,41 @@ bool within(const std::filesystem::path& root, const std::filesystem::path& path
     return !relative.empty() && *relative.begin() != "..";
 }
 void make_editor(const std::filesystem::path& root) {
-    touch(root / "NexusEditor.exe");
-    touch(root / ".nexus-editor-complete");
+    touch(root / "SenTwinEditor.exe");
+    touch(root / ".sentwin-editor-complete");
     touch(root / "assets/editor/fonts/Inter-Regular.otf");
-    touch(root / "assets/editor/icons/nexus.ico");
+    touch(root / "assets/editor/icons/sentwin.ico");
     touch(root / "shaders/mesh.vert.spv");
     touch(root / "shaders/mesh.frag.spv");
     touch(root / "shaders/hiz_build.comp.spv");
     touch(root / "shaders/occlusion_cull.comp.spv");
     touch(root / "Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll");
-    touch(root / "Managed/Nexus.ScriptHost.dll");
-    touch(root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
-    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe");
+    touch(root / "Managed/SenTwin.ScriptHost.dll");
+    touch(root / "Managed/SenTwin.ScriptHost.runtimeconfig.json");
+    touch(root / "Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.exe");
     std::filesystem::create_directories(root / "Templates/Empty/Assets/Scripts");
     touch(root / "Templates/Empty/Assets/Scripts/.gitkeep");
     std::filesystem::create_directories(root / "Templates/Empty/ProjectSettings");
     std::ofstream(root / "Templates/Empty/Template.json", std::ios::binary) <<
         R"({"TemplateId":"Empty","DisplayName":"Empty","Description":"Empty Project","FormatVersion":1})";
     std::ofstream(root / "EditorManifest.json", std::ios::binary) <<
-        R"({"FormatVersion":1,"EditorId":"formal-editor-010","EditorVersion":"0.1.0","Platform":"windows","Architecture":"x64","Executable":"NexusEditor.exe","BuildType":"Release","BuildCommit":"test","MinimumHubVersion":"0.1.0","DotNetRuntimeVersion":"10.0.9","ScriptApiVersion":"1.0.0","RequiredDirectories":["assets/editor","shaders","Templates","Runtime/dotnet","Managed","Tools/Nexus.ScriptCompiler"],"IntegrityMarker":".nexus-editor-complete"})";
+        R"({"FormatVersion":1,"EditorId":"formal-editor-010","EditorVersion":"0.1.0","Platform":"windows","Architecture":"x64","Executable":"SenTwinEditor.exe","BuildType":"Release","BuildCommit":"test","MinimumHubVersion":"0.1.0","DotNetRuntimeVersion":"10.0.9","ScriptApiVersion":"1.0.0","RequiredDirectories":["assets/editor","shaders","Templates","Runtime/dotnet","Managed","Tools/SenTwin.ScriptCompiler"],"IntegrityMarker":".sentwin-editor-complete"})";
 }
 }
 
 int main() {
-    using namespace nexus;
+    using namespace sentwin;
     const auto original_cwd = std::filesystem::current_path();
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus 正式安装 空格 中文 E2E";
+        L"SenTwin 正式安装 空格 中文 E2E";
     std::filesystem::remove_all(root);
     const auto product = root / L"程序 安装";
     const auto hub_root = product / "Hub";
     const auto editor_root = product / "Editors/0.1.0";
     const auto unrelated = root / L"完全无关 工作目录";
-    touch(hub_root / "NexusHub.exe");
+    touch(hub_root / "SenTwinHub.exe");
     touch(hub_root / "Resources/fonts/Inter-Regular.otf");
-    touch(hub_root / "Resources/icons/nexus.ico");
+    touch(hub_root / "Resources/icons/sentwin.ico");
     make_editor(editor_root);
     std::filesystem::create_directories(unrelated);
 
@@ -70,7 +70,7 @@ int main() {
     std::filesystem::current_path(unrelated);
 
     const auto hub = hub::HubRuntimeContext::discover(
-        hub_root / "NexusHub.exe", hub_user);
+        hub_root / "SenTwinHub.exe", hub_user);
     assert(hub.valid(&error));
     assert(!hub.development_compatibility && !hub.development_editor_candidate);
     assert(hub.hub_resources_root == hub_root / "Resources");
@@ -96,11 +96,11 @@ int main() {
         editor_root / "Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll");
     assert(editor.managed_assemblies_root == editor_root / "Managed");
     assert(editor.script_host_assembly ==
-        editor_root / "Managed/Nexus.ScriptHost.dll");
+        editor_root / "Managed/SenTwin.ScriptHost.dll");
     assert(editor.script_host_runtime_config ==
-        editor_root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
+        editor_root / "Managed/SenTwin.ScriptHost.runtimeconfig.json");
     assert(editor.script_compiler_executable == editor_root /
-        "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe");
+        "Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.exe");
 
     core::ProjectCreationRequest request_a;
     request_a.parent_directory = root / L"用户项目 空格";
@@ -140,7 +140,7 @@ int main() {
             .arguments=arguments, .process_id=1234, .success=true};
     }, [](uint64_t) { return false; });
     assert(launcher.launch(context_b, *installed).success);
-    assert(launched_executable == editor_root / "NexusEditor.exe");
+    assert(launched_executable == editor_root / "SenTwinEditor.exe");
     assert(launched_arguments.size() == 2 && launched_arguments[0] == "--project");
     assert(std::filesystem::u8path(launched_arguments[1]) == context_b.project_file);
 
@@ -153,7 +153,7 @@ int main() {
     assert(!std::filesystem::exists(hub_root / "Library"));
     assert(!std::filesystem::exists(editor_root / "Library"));
     assert(std::filesystem::is_empty(unrelated));
-    assert(root.string().find("E:/Dev/NexusEngine") == std::string::npos);
+    assert(root.string().find("E:/Dev/SenTwin") == std::string::npos);
 
     std::filesystem::current_path(original_cwd);
     std::filesystem::remove_all(root);

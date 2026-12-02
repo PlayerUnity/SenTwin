@@ -13,8 +13,8 @@ public:
 
     UIImageComponent() : Component(ComponentType::UIImage) {}
 
-    const nexus::runtime::ui::UiImageData& data() const noexcept { return data_; }
-    bool set_data(const nexus::runtime::ui::UiImageData& value) noexcept {
+    const sentwin::runtime::ui::UiImageData& data() const noexcept { return data_; }
+    bool set_data(const sentwin::runtime::ui::UiImageData& value) noexcept {
         const auto& c = value.color;
         if (!std::isfinite(c.r) || !std::isfinite(c.g) ||
             !std::isfinite(c.b) || !std::isfinite(c.a) ||
@@ -32,5 +32,5 @@ public:
     }
 
 private:
-    nexus::runtime::ui::UiImageData data_{};
+    sentwin::runtime::ui::UiImageData data_{};
 };

@@ -4,7 +4,7 @@
 #include "../core/Utf8Path.h"
 #include <algorithm>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 void section_title(const char* title) {
     const auto at = ImGui::GetCursorScreenPos();
@@ -71,7 +71,7 @@ HubSettingsPageGeometry draw_settings_content(const HubUiFrame& frame, HubUiActi
         SettingsCard card("##LanguageSettings");
         {
             SettingsCard row("##LanguageRow", true);
-            control_row(tr(HubTextId::Language), tr(HubTextId::ChooseTheNexusHubInterfaceLanguage), HubTheme::px(m.settings_language_width), [&] {
+            control_row(tr(HubTextId::Language), tr(HubTextId::ChooseTheSenTwinHubInterfaceLanguage), HubTheme::px(m.settings_language_width), [&] {
                 if (widgets::BeginCombo("##Language", frame.language == "en" ? "English" : "简体中文")) {
                     if (ImGui::Selectable("简体中文", frame.language == "zh")) actions.language = "zh";
                     if (ImGui::Selectable("English", frame.language == "en")) actions.language = "en";
@@ -129,12 +129,12 @@ HubSettingsPageGeometry draw_settings_content(const HubUiFrame& frame, HubUiActi
         SettingsCard row("##UpdateRow", true);
         section_title(tr(HubTextId::HubUpdate));
         widgets::Text(zh ? "尚未支持 Hub 在线更新。请使用正式发布包更新。" : "Hub online updates are not supported yet. Use an official release package.", HubTextRole::CardPath, true);
-        // Deliberately no update button: Nexus has no online Hub update service.
+        // Deliberately no update button: SenTwin has no online Hub update service.
     }
     {
         SettingsCard card("##AboutSettings");
         SettingsCard row("##AboutRow", true);
-        section_title(tr(HubTextId::AboutNexusHub));
+        section_title(tr(HubTextId::AboutSenTwinHub));
         widgets::Text(tr(HubTextId::LocalProjectManagementAndEditorLauncherFor), HubTextRole::CardPath, true);
         ImGui::Text(tr(HubTextId::HubVersionValue), frame.hub_version.c_str());
         widgets::Text(zh ? "当前 Editor" : "Current Editor", HubTextRole::FieldLabel);
@@ -143,4 +143,4 @@ HubSettingsPageGeometry draw_settings_content(const HubUiFrame& frame, HubUiActi
     ImGui::PopStyleVar(3); ImGui::PopFont();
     return geometry;
 }
-} // namespace nexus::hub
+} // namespace sentwin::hub

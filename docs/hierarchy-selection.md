@@ -52,7 +52,7 @@ Scene/Project 原有 Generation 重置、Play/Stop 快照恢复和每帧 ID 验�
 
 ## 验证与待验收
 
-NexusEditor Debug 已构建成功，14 项相关 CTest 通过。新增交互测试覆盖单击、Ctrl、
+SenTwinEditor Debug 已构建成功，14 项相关 CTest 通过。新增交互测试覆盖单击、Ctrl、
 固定锚点 Shift、跨 1000 行范围、已选/未选对象右键、源节点权限转换、方向导航及输入隔离；
 ImGui 测试补充真实子窗口焦点/方向键路由。现有命令测试覆盖删除/Undo、复制、重命名取消。
 

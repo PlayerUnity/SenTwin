@@ -2,7 +2,7 @@
 
 #include "../../scene/ModelInstance.h"
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 // Shared by instanced/indirect and direct model submission. Bit 3 belongs to
 // the draw's instancing mode; material flags must never set it.
@@ -20,4 +20,4 @@ inline float model_material_flags(const ModelInstanceMaterial& material, bool do
         (material.use_vertex_colors ? 0.0f : static_cast<float>(kIgnoreModelVertexColors));
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

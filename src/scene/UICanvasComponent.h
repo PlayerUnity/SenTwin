@@ -6,24 +6,16 @@
 #include <memory>
 #include <cmath>
 
-// Persistent Screen Space Overlay settings. Runtime layout/render state is not stored here.
+// Persistent Canvas settings. Runtime geometry/render state is not stored here.
 class UICanvasComponent final : public Component {
 public:
-    static constexpr std::uint32_t kDataVersion = 1;
+    static constexpr std::uint32_t kDataVersion = 2;
 
     UICanvasComponent() : Component(ComponentType::UICanvas) {}
 
-    const nexus::runtime::ui::UiCanvasData& data() const noexcept { return data_; }
-    bool set_data(const nexus::runtime::ui::UiCanvasData& value) noexcept {
-        if (value.scale_mode != nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize &&
-            value.scale_mode != nexus::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize)
-            return false;
-        if (!std::isfinite(value.reference_resolution.x) ||
-            !std::isfinite(value.reference_resolution.y) ||
-            value.reference_resolution.x < 1.0f || value.reference_resolution.y < 1.0f ||
-            !std::isfinite(value.match_width_or_height) ||
-            value.match_width_or_height < 0.0f || value.match_width_or_height > 1.0f)
-            return false;
+    const sentwin::runtime::ui::UiCanvasData& data() const noexcept { return data_; }
+    bool set_data(const sentwin::runtime::ui::UiCanvasData& value) noexcept {
+        if (!sentwin::runtime::ui::valid_canvas_data(value)) return false;
         data_ = value;
         return true;
     }
@@ -34,5 +26,5 @@ public:
     }
 
 private:
-    nexus::runtime::ui::UiCanvasData data_{};
+    sentwin::runtime::ui::UiCanvasData data_{};
 };

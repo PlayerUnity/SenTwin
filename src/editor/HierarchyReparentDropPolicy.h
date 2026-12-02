@@ -5,22 +5,22 @@
 #include <algorithm>
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class HierarchyReparentDropZone { Above, Onto, Below, RootEnd };
 
-inline std::optional<nexus::scene::GameObjectReparentRequest>
+inline std::optional<sentwin::scene::GameObjectReparentRequest>
 make_hierarchy_reparent_request(
     const GameObjectId& dragged_id,
-    const nexus::scene::GameObjectHierarchyLocation& dragged_location,
+    const sentwin::scene::GameObjectHierarchyLocation& dragged_location,
     const GameObjectId& target_id,
-    const nexus::scene::GameObjectHierarchyLocation& target_location,
+    const sentwin::scene::GameObjectHierarchyLocation& target_location,
     std::size_t target_child_count,
     std::size_t root_count,
     HierarchyReparentDropZone zone,
     bool keep_world_transform = true) {
     if (!dragged_id.valid()) return std::nullopt;
-    nexus::scene::GameObjectReparentRequest request;
+    sentwin::scene::GameObjectReparentRequest request;
     request.object_id = dragged_id;
     request.keep_world_transform = keep_world_transform;
     if (zone == HierarchyReparentDropZone::RootEnd) {
@@ -44,4 +44,4 @@ make_hierarchy_reparent_request(
     return request;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

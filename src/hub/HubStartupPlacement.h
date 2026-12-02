@@ -1,7 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
-namespace nexus::hub {
+namespace sentwin::hub {
 struct StartupPlacement { int x,y,width,height; float scale; };
 inline StartupPlacement startup_placement(int x,int y,int width,int height,float dpi,bool failed) {
     if(!std::isfinite(dpi) || dpi<=0) dpi=1;

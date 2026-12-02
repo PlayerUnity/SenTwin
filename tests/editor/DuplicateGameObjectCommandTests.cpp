@@ -7,7 +7,7 @@
 #include <memory>
 #include <unordered_map>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 std::size_t estimate_memory_bytes(
     const GameObjectSubtreeSnapshot& snapshot) noexcept {
     return sizeof(snapshot) + snapshot.root.name.capacity();
@@ -15,8 +15,8 @@ std::size_t estimate_memory_bytes(
 }
 
 namespace {
-using nexus::scene::ClonedGameObjectSubtreeSnapshot;
-using nexus::scene::GameObjectSubtreeSnapshot;
+using sentwin::scene::ClonedGameObjectSubtreeSnapshot;
+using sentwin::scene::GameObjectSubtreeSnapshot;
 
 GameObjectSubtreeSnapshot snapshot(
     const char* id, const char* name, const GameObjectId& parent = {},
@@ -28,12 +28,12 @@ GameObjectSubtreeSnapshot snapshot(
     result.root.id = result.root_id;
     result.root.parent_id = parent;
     result.root.name = name;
-    result.root.components.emplace_back(nexus::scene::TransformSnapshot{});
+    result.root.components.emplace_back(sentwin::scene::TransformSnapshot{});
     return result;
 }
 
 class SceneResolver final :
-    public nexus::editor::IDuplicateGameObjectCommandTargetResolver {
+    public sentwin::editor::IDuplicateGameObjectCommandTargetResolver {
 public:
     std::optional<GameObjectSubtreeSnapshot> capture_duplicate_source(
         const GameObjectId& id, std::string* error) const override {
@@ -58,22 +58,22 @@ public:
                 }
             if (!exists) break;
         }
-        auto cloned = nexus::scene::clone_subtree_snapshot(
+        auto cloned = sentwin::scene::clone_subtree_snapshot(
             source, std::move(duplicate_name), error);
         if (cloned && corrupt_clone) cloned->snapshot.root.id = {};
         return cloned;
     }
 
-    nexus::editor::EditorCommandResult restore_duplicate_subtree(
+    sentwin::editor::EditorCommandResult restore_duplicate_subtree(
         const GameObjectSubtreeSnapshot& value,
         const GameObjectId& parent_id,
         std::size_t sibling_index) override {
         if (parent_id.valid() && !objects.contains(parent_id))
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "parent missing",
-                nexus::editor::EditorCommandError::TargetMissing);
+                sentwin::editor::EditorCommandError::TargetMissing);
         if (objects.contains(value.root_id))
-            return nexus::editor::EditorCommandResult::failed("duplicate ID");
+            return sentwin::editor::EditorCommandResult::failed("duplicate ID");
         restored_parent = parent_id;
         restored_index = sibling_index;
         objects.emplace(value.root_id, value);
@@ -82,19 +82,19 @@ public:
                 ModelRuntimeReferenceClass::Instance,
                 "instance:" + value.root_id.value(), runtime_resources());
         }
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
-    nexus::editor::EditorCommandResult delete_duplicate_subtree(
+    sentwin::editor::EditorCommandResult delete_duplicate_subtree(
         const GameObjectId& id) override {
         if (!objects.erase(id))
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "target missing",
-                nexus::editor::EditorCommandError::TargetMissing);
+                sentwin::editor::EditorCommandError::TargetMissing);
         runtime_references.remove_owner(
             ModelRuntimeReferenceClass::Instance,
             "instance:" + id.value());
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
     bool duplicate_game_object_exists(
@@ -105,13 +105,13 @@ public:
         return objects.contains(id);
     }
 
-    nexus::editor::DuplicateGameObjectSelectionSnapshot
+    sentwin::editor::DuplicateGameObjectSelectionSnapshot
     capture_duplicate_selection() const override {
         return selection;
     }
 
     void apply_duplicate_selection(
-        const nexus::editor::DuplicateGameObjectSelectionSnapshot& previous,
+        const sentwin::editor::DuplicateGameObjectSelectionSnapshot& previous,
         const GameObjectId& duplicate_root_id,
         bool restore_previous) override {
         if (restore_previous) {
@@ -132,9 +132,9 @@ public:
     void mark_duplicate_scene_modified() override { ++revision; }
 
     static bool has_model(
-        const nexus::scene::GameObjectSubtreeNodeSnapshot& node) {
+        const sentwin::scene::GameObjectSubtreeNodeSnapshot& node) {
         for (const auto& component : node.components)
-            if (std::holds_alternative<nexus::scene::ModelSnapshot>(component))
+            if (std::holds_alternative<sentwin::scene::ModelSnapshot>(component))
                 return true;
         return false;
     }
@@ -150,7 +150,7 @@ public:
     GameObjectId restored_parent;
     std::size_t restored_index = 0;
     bool corrupt_clone = false;
-    nexus::editor::DuplicateGameObjectSelectionSnapshot selection;
+    sentwin::editor::DuplicateGameObjectSelectionSnapshot selection;
     uint64_t revision = 0;
     ModelRuntimeResourceReferenceTracker runtime_references;
 };
@@ -162,7 +162,7 @@ bool check(bool condition, const char* message) {
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     SceneResolver scene;
     const auto parent = snapshot("parent", "Parent");
@@ -335,7 +335,7 @@ int main() {
     SceneResolver model_scene;
     auto model_source = snapshot("model-source", "Imported Model");
     model_source.root.components.emplace_back(
-        nexus::scene::ModelSnapshot{AssetHandle{"model:shared"}});
+        sentwin::scene::ModelSnapshot{AssetHandle{"model:shared"}});
     model_scene.objects.emplace(model_source.root_id, model_source);
     model_scene.runtime_references.set_owner_references(
         ModelRuntimeReferenceClass::Instance,
@@ -373,7 +373,7 @@ int main() {
         model_scene.runtime_references.find({
             ModelRuntimeResourceType::Mesh, "mesh:shared"})
                 .cache_warm_references == 1 &&
-        std::get<nexus::scene::ModelSnapshot>(
+        std::get<sentwin::scene::ModelSnapshot>(
             model_view->snapshot()->root.components[1]).model_ref.uuid ==
             "model:shared",
         "Redo Model duplicate did not restore UUID-backed shared references");

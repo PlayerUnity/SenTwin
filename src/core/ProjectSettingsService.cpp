@@ -10,7 +10,7 @@
 #include <windows.h>
 #endif
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 using Json = nlohmann::json;
@@ -87,6 +87,8 @@ Json serialize(const ProjectSettings& value) {
                 value.import_defaults.generate_missing_tangents},
             {"import_materials", value.import_defaults.import_materials},
             {"import_textures", value.import_defaults.import_textures},
+            {"import_embedded_textures", value.import_defaults.import_embedded_textures},
+            {"import_external_textures", value.import_defaults.import_external_textures},
             {"use_vertex_colors", value.import_defaults.use_vertex_colors},
             {"generate_mesh_chunks",
                 value.import_defaults.generate_mesh_chunks},
@@ -102,8 +104,9 @@ Json serialize(const ProjectSettings& value) {
 ProjectSettings deserialize(const Json& document) {
     ProjectSettings value;
     value.format_version = document.at("format_version").get<uint32_t>();
-    if (value.format_version != ProjectSettings::kFormatVersion)
+    if (value.format_version != 1 && value.format_version != ProjectSettings::kFormatVersion)
         throw std::runtime_error("unsupported ProjectSettings format_version");
+    value.format_version = ProjectSettings::kFormatVersion;
     value.default_scene = path_from_utf8(
         document.value("default_scene", std::string{}));
     const auto& rendering = document.at("rendering");
@@ -129,6 +132,8 @@ ProjectSettings deserialize(const Json& document) {
         importing.at("import_materials").get<bool>();
     value.import_defaults.import_textures =
         importing.at("import_textures").get<bool>();
+    value.import_defaults.import_embedded_textures = importing.value("import_embedded_textures", true);
+    value.import_defaults.import_external_textures = importing.value("import_external_textures", true);
     value.import_defaults.use_vertex_colors = importing.value("use_vertex_colors", false);
     value.import_defaults.generate_mesh_chunks =
         importing.at("generate_mesh_chunks").get<bool>();
@@ -263,4 +268,4 @@ bool ProjectSettingsService::save(
     }
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

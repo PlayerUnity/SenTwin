@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CandidateSceneState.h"
+#include "SceneRestoreNotification.h"
 #include "../editor/PlayModeIdentity.h"
 
 #include <cstdint>
@@ -10,7 +11,7 @@
 
 class Scene;
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 enum class SceneRestorePhase : std::uint8_t {
     Idle,
@@ -31,14 +32,6 @@ enum class SceneRestoreStatus : std::uint8_t {
     InternalError,
 };
 
-struct SceneRestoreNotification {
-    nexus::editor::SceneIdentity scene_identity;
-    nexus::editor::RuntimeEpoch runtime_epoch;
-    nexus::editor::RenderGeneration render_generation;
-    std::uint64_t transform_generation = 0;
-    std::uint64_t material_generation = 0;
-    std::uint64_t residency_generation = 0;
-};
 
 struct SceneRestoreResult {
     SceneRestoreStatus status = SceneRestoreStatus::Success;
@@ -67,7 +60,7 @@ class SceneRestoreTransaction {
 public:
     SceneRestoreTransaction(
         Scene& scene,
-        nexus::editor::PlayIdentityModel& identities,
+        sentwin::editor::PlayIdentityModel& identities,
         SceneRestoreCallbacks callbacks = {});
     ~SceneRestoreTransaction();
 
@@ -91,10 +84,10 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     Scene& scene_;
-    nexus::editor::PlayIdentityModel& identities_;
+    sentwin::editor::PlayIdentityModel& identities_;
     SceneRestoreCallbacks callbacks_;
     SceneRestorePhase phase_ = SceneRestorePhase::Idle;
     SceneRestoreNotification notification_;
 };
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

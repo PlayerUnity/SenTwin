@@ -7,7 +7,7 @@
 #include <initializer_list>
 #include <limits>
 
-using namespace nexus::editor;
+using namespace sentwin::editor;
 namespace {
 void check(bool condition, const char* message) {
     if (!condition) { std::fprintf(stderr, "Picker: %s\n", message); std::exit(1); }

@@ -6,7 +6,7 @@
 #include <optional>
 #include <unordered_map>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 struct PreparedPrefabInstance {
     GameObjectSubtreeSnapshot snapshot;
@@ -23,4 +23,4 @@ public:
         std::string* error = nullptr);
 };
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

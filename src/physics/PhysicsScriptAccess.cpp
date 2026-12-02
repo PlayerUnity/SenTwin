@@ -5,7 +5,7 @@
 #include "../scene/RigidbodyComponent.h"
 #include "../scene/ColliderComponent.h"
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 const PhysicsWorldScope& PhysicsScriptAccess::scope() const noexcept {
     return session_.scope();
@@ -93,4 +93,4 @@ PhysicsResult PhysicsScriptAccess::raycast(const float origin[3],
     return result;
 }
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

@@ -6,12 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <chrono>
 #include <fstream>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 namespace {
 
 using json = nlohmann::json;
@@ -277,9 +278,10 @@ json index_json(const ModelContainerIndex& index) {
                 chunk.payload_ranges.meshlet_primitive)}});
     }
     return {{"modelUuid", index.model_ref.uuid}, {"name", index.name},
-        {"sourcePath", nexus::core::path_to_utf8(index.source_path)},
+        {"sourcePath", sentwin::core::path_to_utf8(index.source_path)},
         {"rootNode", index.root_node},
         {"materialRefs", handles_json(index.material_refs)},
+        {"useImportedMaterials", index.use_imported_materials}, {"materialRemaps", index.material_remaps},
         {"skeletonRef", index.skeleton_ref.uuid},
         {"animationRefs", handles_json(index.animation_refs)},
         {"bounds", bounds_json(index.bounds)},
@@ -297,7 +299,7 @@ bool ModelContainerIndex::validate(
         fail(error, "Model Container identity or root node is invalid");
         return false;
     }
-    if (header.index_version != kModelContainerIndexVersion ||
+    if ((header.index_version != 1 && header.index_version != kModelContainerIndexVersion) ||
         header.node_count != nodes.size() ||
         header.mesh_count != meshes.size() ||
         header.chunk_count != chunks.size()) {
@@ -338,6 +340,7 @@ bool ModelContainerIndex::validate(
 }
 
 bool ModelContainerPackage::validate(std::string* error) const {
+    const auto payload = payload_bytes();
     if (!index.validate(
             kArtifactHeaderSizeV1 + index.header.payload.offset +
                 index.header.payload.size,
@@ -395,6 +398,8 @@ bool build_model_container_index(
     index.source_path = model.source_path;
     index.root_node = model.root_node;
     index.material_refs = model.material_refs;
+    index.use_imported_materials = model.use_imported_materials;
+    index.material_remaps = model.material_remaps;
     index.skeleton_ref = model.skeleton_ref;
     index.animation_refs = model.animation_refs;
     index.bounds = model.bounds;
@@ -492,14 +497,16 @@ bool pack_model_container(
 bool unpack_model_container_meshes(
     const ModelContainerPackage& package,
     std::vector<std::shared_ptr<MeshAsset>>& meshes,
-    std::string* error) {
+    std::string* error, ArtifactLoadStatistics* statistics) {
     if (!package.validate(error)) return false;
     meshes.clear();
+    const auto bytes = package.payload_bytes();
     const auto read_bytes = [&](const ModelContainerRange& range,
         size_t& cursor, void* output, size_t size) {
         if (cursor > range.size || size > range.size - cursor) return false;
         if (size > 0) std::memcpy(output,
-            package.payload.data() + range.offset + cursor, size);
+            bytes.data() + range.offset + cursor, size);
+        if (statistics && size) { statistics->copy_bytes += size; ++statistics->copy_count; }
         cursor += size;
         return true;
     };
@@ -553,11 +560,15 @@ bool unpack_model_container_meshes(
         mesh->lod_indices.resize(source.lod_payload.size / sizeof(uint32_t));
         if (!mesh->geometry.indices.empty()) std::memcpy(
             mesh->geometry.indices.data(),
-            package.payload.data() + source.index_payload.offset,
+            bytes.data() + source.index_payload.offset,
             source.index_payload.size);
         if (!mesh->lod_indices.empty()) std::memcpy(mesh->lod_indices.data(),
-            package.payload.data() + source.lod_payload.offset,
+            bytes.data() + source.lod_payload.offset,
             source.lod_payload.size);
+        if (statistics) {
+            statistics->copy_bytes += source.index_payload.size + source.lod_payload.size;
+            statistics->copy_count += (source.index_payload.size != 0) + (source.lod_payload.size != 0);
+        }
         for (uint32_t offset = 0; offset < source.chunk_count; ++offset) {
             const auto& chunk_source =
                 package.index.chunks[source.first_chunk + offset];
@@ -638,6 +649,8 @@ bool unpack_model_container_model(
     decoded->source_path = package.index.source_path;
     decoded->root_node = package.index.root_node;
     decoded->material_refs = package.index.material_refs;
+    decoded->use_imported_materials = package.index.use_imported_materials;
+    decoded->material_remaps = package.index.material_remaps;
     decoded->skeleton_ref = package.index.skeleton_ref;
     decoded->animation_refs = package.index.animation_refs;
     decoded->bounds = package.index.bounds;
@@ -745,14 +758,17 @@ bool ModelContainerIndexWriter::write(
         fail(error, "Model Container must use the .model extension");
         return false;
     }
-    ModelContainerPackage package = source;
+    // Serialization only reads the validated package. In particular, do not
+    // duplicate its entire owned payload just to write header/metadata/data.
+    const ModelContainerPackage& package = source;
     if (!package.validate(error)) return false;
+    const auto payload = package.payload_bytes();
     const json envelope{{"header", {
         {"indexVersion", package.index.header.index_version},
         {"nodeCount", package.index.header.node_count},
         {"meshCount", package.index.header.mesh_count},
         {"chunkCount", package.index.header.chunk_count},
-        {"payloadSize", package.payload.size()},
+        {"payloadSize", payload.size()},
         {"payloadChecksum", package.index.header.payload.checksum}}},
         {"index", index_json(package.index)}};
     const std::string encoded = envelope.dump();
@@ -780,7 +796,7 @@ bool ModelContainerIndexWriter::write(
     append(uint32_t{0});
     append(kArtifactHeaderSizeV1);
     append(uint64_t{kArtifactHeaderSizeV1 + metadata.size() +
-        package.payload.size()});
+        payload.size()});
     append(uint64_t{kArtifactHeaderSizeV1});
     append(uint64_t{metadata.size()});
     append(uint64_t{0});
@@ -797,8 +813,8 @@ bool ModelContainerIndexWriter::write(
     file.write(reinterpret_cast<const char*>(header.data()), header.size());
     file.write(reinterpret_cast<const char*>(metadata.data()),
         static_cast<std::streamsize>(metadata.size()));
-    file.write(reinterpret_cast<const char*>(package.payload.data()),
-        static_cast<std::streamsize>(package.payload.size()));
+    file.write(reinterpret_cast<const char*>(payload.data()),
+        static_cast<std::streamsize>(payload.size()));
     if (!file) fail(error, "Cannot write Model Container Payload");
     return static_cast<bool>(file);
 }
@@ -806,10 +822,31 @@ bool ModelContainerIndexWriter::write(
 bool ModelContainerIndexReader::read(
     const std::filesystem::path& path,
     ModelContainerIndex& index,
-    std::string* error) {
+    std::string* error,
+    ModelContainerReadStatistics* statistics) {
+    ArtifactFileSnapshot snapshot;
+    if (!acquire_artifact_file_snapshot(path, snapshot, statistics ? &statistics->file : nullptr, error)) return false;
+    return read(snapshot, index, error, statistics);
+}
+
+bool ModelContainerIndexReader::read(const ArtifactFileSnapshot& snapshot,
+    ModelContainerIndex& index, std::string* error, ModelContainerReadStatistics* statistics) {
+    ArtifactIdentity identity;
+    if(!read_artifact_identity(snapshot,identity,error))return false;
+    return parse_metadata(identity,std::span<const uint8_t>(*snapshot.bytes).subspan(
+        size_t(identity.header.metadata_offset),size_t(identity.header.metadata_size)),index,error,statistics);
+}
+
+bool ModelContainerIndexReader::read_metadata_only(const std::filesystem::path& path,
+    ModelContainerIndex& index,uint64_t maximum_metadata_bytes,std::string* error) {
+    ArtifactIdentity identity;std::vector<uint8_t> metadata;
+    if(!read_artifact_identity(path,identity,error,maximum_metadata_bytes,&metadata))return false;
+    return parse_metadata(identity,metadata,index,error);
+}
+
+bool ModelContainerIndexReader::parse_metadata(const ArtifactIdentity& identity,std::span<const uint8_t> bytes,
+    ModelContainerIndex& index,std::string* error,ModelContainerReadStatistics* statistics) {
     try {
-        ArtifactIdentity identity;
-        if (!read_artifact_identity(path, identity, error)) return false;
         if (identity.header.asset_type != AssetType::Model ||
             identity.header.format_version !=
                 kModelContainerArtifactFormatVersion) {
@@ -818,15 +855,11 @@ bool ModelContainerIndexReader::read(
         }
         const uint64_t offset = 0;
         const uint64_t size = identity.header.metadata_size;
-        if (size > kMaxModelContainerMetadataBytes) {
+        if (size > kMaxModelContainerMetadataBytes || bytes.size()!=size) {
             fail(error, "Model Container metadata range is invalid");
             return false;
         }
-        std::vector<uint8_t> bytes(static_cast<size_t>(size));
-        std::ifstream metadata_file(path,std::ios::binary);
-        metadata_file.seekg(static_cast<std::streamoff>(identity.header.metadata_offset));
-        metadata_file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size));
-        if(!metadata_file){fail(error,"Truncated Model Container metadata");return false;}
+        const auto parse_started = std::chrono::steady_clock::now();
         const uint64_t identity_prefix =
             sizeof(uint32_t) + identity.uuid.size() +
             sizeof(uint32_t) + identity.name.size();
@@ -841,7 +874,7 @@ bool ModelContainerIndexReader::read(
         index = {};
         index.model_ref.uuid = value.at("modelUuid").get<std::string>();
         index.name = value.at("name").get<std::string>();
-        index.source_path = nexus::core::path_from_utf8(
+        index.source_path = sentwin::core::path_from_utf8(
             value.value("sourcePath", std::string{}));
         index.root_node = value.at("rootNode").get<uint32_t>();
         const auto read_handles = [](const json& values) {
@@ -852,6 +885,8 @@ bool ModelContainerIndexReader::read(
         };
         index.material_refs = read_handles(value.value(
             "materialRefs", json::array()));
+        index.use_imported_materials = value.value("useImportedMaterials", true);
+        index.material_remaps = value.value("materialRemaps", std::map<std::string, std::string>{});
         index.skeleton_ref.uuid = value.value(
             "skeletonRef", std::string{});
         index.animation_refs = read_handles(value.value(
@@ -935,7 +970,10 @@ bool ModelContainerIndexReader::read(
             index.meshes.size(),
             payload_size > 0 ? kModelContainerPayloadAlignment : 0,
             container_header.value("payloadChecksum", uint32_t{0})};
-        return index.validate(identity.header.file_size, error);
+        const bool valid = index.validate(identity.header.file_size, error);
+        if (statistics) statistics->metadata_parse_milliseconds += std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - parse_started).count();
+        return valid;
     } catch (const std::exception& exception) {
         fail(error, std::string("Cannot read Model Container: ") + exception.what());
         return false;
@@ -961,7 +999,16 @@ bool ModelContainerIndexReader::read(
     if (!acquire_artifact_file_snapshot(
             path, snapshot, &file_metrics, error))
         return false;
-    if (!read(path, package.index, error)) return false;
+    if (!read(snapshot, package, statistics, error)) return false;
+    if (statistics) statistics->file = file_metrics;
+    return true;
+}
+
+bool ModelContainerIndexReader::read(const ArtifactFileSnapshot& snapshot,
+    ModelContainerPackage& package, ModelContainerReadStatistics* statistics, std::string* error) {
+    package = {};
+    if (statistics) *statistics = {};
+    if (!read(snapshot, package.index, error, statistics)) return false;
     const ModelContainerRange& payload_range = package.index.header.payload;
     const uint64_t absolute_payload_offset = payload_range.offset;
     const uint64_t absolute_payload_size = payload_range.size;
@@ -971,52 +1018,16 @@ bool ModelContainerIndexReader::read(
         fail(error, "Model Container Payload range is invalid");
         return false;
     }
-    struct ReadRange { uint64_t begin = 0; uint64_t end = 0; };
-    std::vector<ReadRange> requested;
-    requested.reserve(package.index.meshes.size() * 4);
-    const auto request = [&](const ModelContainerRange& range) {
-        if (!range.empty())
-            requested.push_back({range.offset, range.offset + range.size});
-    };
-    for (const auto& mesh : package.index.meshes) {
-        request(mesh.vertex_payload);
-        request(mesh.index_payload);
-        request(mesh.lod_payload);
-        request(mesh.meshlet_payload);
-    }
-    std::sort(requested.begin(), requested.end(),
-        [](const ReadRange& left, const ReadRange& right) {
-            return left.begin < right.begin;
-        });
-    std::vector<ReadRange> merged;
-    constexpr uint64_t kMergeGapBytes =
-        kModelContainerPayloadAlignment - 1;
-    for (const ReadRange& range : requested) {
-        if (merged.empty() || range.begin > merged.back().end +
-                kMergeGapBytes) {
-            merged.push_back(range);
-        } else {
-            merged.back().end = std::max(merged.back().end, range.end);
-        }
-    }
-    package.payload.resize(static_cast<size_t>(payload_range.size), 0);
-    uint64_t copied_bytes = 0;
-    for (const ReadRange& range : merged) {
-        if (range.end > payload_range.size) {
-            fail(error, "Merged Model Container Payload range is invalid");
-            return false;
-        }
-        const uint64_t size = range.end - range.begin;
-        std::memcpy(package.payload.data() + range.begin,
-            snapshot.bytes->data() + payload_range.offset + range.begin,
-            static_cast<size_t>(size));
-        copied_bytes += size;
-    }
+    // Snapshot acquisition already coalesced the file into one immutable read.
+    // Keep its ownership instead of sorting/copying all per-mesh payload ranges.
+    package.shared_payload = snapshot.bytes;
+    package.shared_payload_offset = payload_range.offset;
     if (statistics) {
-        statistics->file = file_metrics;
-        statistics->payload_range_request_count = requested.size();
-        statistics->merged_payload_read_count = merged.size();
-        statistics->payload_read_bytes = copied_bytes;
+        for (const auto& mesh : package.index.meshes)
+            statistics->payload_range_request_count += !mesh.vertex_payload.empty() +
+                !mesh.index_payload.empty() + !mesh.lod_payload.empty() + !mesh.meshlet_payload.empty();
+        statistics->merged_payload_read_count = payload_range.size != 0;
+        statistics->payload_read_bytes = payload_range.size;
     }
     // Package ranges are payload-relative after the file slice is acquired.
     package.index.header.payload.offset = 0;
@@ -1035,4 +1046,4 @@ bool ModelContainerIndexReader::read(
     return true;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

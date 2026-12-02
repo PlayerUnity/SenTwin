@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class BuildTarget : std::uint8_t { WindowsX64 };
 
@@ -25,7 +25,7 @@ struct BuildSettings {
     BuildTarget target = BuildTarget::WindowsX64;
     std::vector<BuildSceneEntry> scenes; // Build order is vector order.
     std::string startup_scene_uuid;
-    std::string product_name = "Nexus Application";
+    std::string product_name = "SenTwin Application";
     std::uint32_t window_width = 1280;
     std::uint32_t window_height = 720;
     bool operator==(const BuildSettings&) const = default;
@@ -46,4 +46,4 @@ struct BuildSettingsResult {
     [[nodiscard]] bool success() const { return error == BuildSettingsError::None; }
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

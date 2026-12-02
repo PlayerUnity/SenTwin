@@ -12,8 +12,11 @@
 #define NOMINMAX
 #include <windows.h>
 #endif
-#ifdef NEXUS_DEVELOPMENT_BUILD_TYPE
-    const std::string development_build_type = NEXUS_DEVELOPMENT_BUILD_TYPE;
+#ifdef __linux__
+#include <unistd.h>
+#endif
+#ifdef SENTWIN_DEVELOPMENT_BUILD_TYPE
+    const std::string development_build_type = SENTWIN_DEVELOPMENT_BUILD_TYPE;
 #else
     const std::string development_build_type;
 #endif
@@ -22,6 +25,11 @@ namespace {
 
 std::filesystem::path executable_path(
     int argc = 0, char** argv = nullptr) {
+#ifdef __linux__
+    std::error_code error;
+    const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
+    if (!error && executable.is_absolute()) return executable;
+#endif
 #ifdef _WIN32
     std::array<wchar_t, 32768> buffer{};
     const DWORD length = GetModuleFileNameW(
@@ -31,39 +39,39 @@ std::filesystem::path executable_path(
 #endif
     if (argc > 0 && argv != nullptr && argv[0] != nullptr)
         return std::filesystem::absolute(argv[0]);
-    return std::filesystem::absolute("NexusHub.exe");
+    return std::filesystem::absolute("SenTwinHub.exe");
 }
 
 } // namespace
 
 int run_hub(int argc = 0, char** argv = nullptr) {
     const auto executable = executable_path(argc, argv).lexically_normal();
-#ifdef NEXUS_DEVELOPMENT_ROOT
-    const std::filesystem::path development_root = NEXUS_DEVELOPMENT_ROOT;
+#ifdef SENTWIN_DEVELOPMENT_ROOT
+    const std::filesystem::path development_root = SENTWIN_DEVELOPMENT_ROOT;
 #else
     const std::filesystem::path development_root;
 #endif
-#ifdef NEXUS_DEVELOPMENT_SHADER_DIR
+#ifdef SENTWIN_DEVELOPMENT_SHADER_DIR
     const std::filesystem::path development_shader_root =
-        NEXUS_DEVELOPMENT_SHADER_DIR;
+        SENTWIN_DEVELOPMENT_SHADER_DIR;
 #else
     const std::filesystem::path development_shader_root;
 #endif
-#ifdef NEXUS_DEVELOPMENT_EDITOR_EXECUTABLE
+#ifdef SENTWIN_DEVELOPMENT_EDITOR_EXECUTABLE
     const std::filesystem::path development_editor_executable =
-        NEXUS_DEVELOPMENT_EDITOR_EXECUTABLE;
+        SENTWIN_DEVELOPMENT_EDITOR_EXECUTABLE;
 #else
     const std::filesystem::path development_editor_executable;
 #endif
-    nexus::hub::HubApplicationOptions options;
+    sentwin::hub::HubApplicationOptions options;
     options.hub_executable = executable;
-    options.user_data = nexus::core::HubUserDataContext::discover();
+    options.user_data = sentwin::core::HubUserDataContext::discover();
     options.development_root = development_root;
     options.development_shader_root = development_shader_root;
     options.development_editor_executable = development_editor_executable;
     options.development_build_type = development_build_type;
-    nexus::hub::GlfwHubPlatform platform;
-    nexus::hub::HubApplication application(std::move(options), platform);
+    sentwin::hub::GlfwHubPlatform platform;
+    sentwin::hub::HubApplication application(std::move(options), platform);
     return application.run();
 }
 

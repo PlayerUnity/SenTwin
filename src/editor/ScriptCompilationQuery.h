@@ -4,7 +4,7 @@
 
 // Compatibility names. Runtime consumes published assemblies, not the
 // Editor compiler/task service. Existing Editor overrides keep their ABI.
-namespace nexus::editor {
+namespace sentwin::editor {
 using runtime::ScriptCompilationSnapshot;
 using runtime::IScriptCompilationQuery;
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -10,7 +10,7 @@
 
 class Scene;
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 using AssetReferenceType = ComponentAssetReferenceKind;
 
@@ -20,6 +20,7 @@ struct AssetReferenceSlot {
         ComponentPropertyId::MeshRendererMaterialReference;
     std::uint32_t slot_index = 0;
     AssetReferenceType asset_type = AssetReferenceType::Material;
+    std::string stable_slot_id; // Model material slot; never a transient index
 
     bool operator==(const AssetReferenceSlot&) const = default;
 };
@@ -110,8 +111,8 @@ AssetReferenceResult validate_asset_reference(
 AssetReferenceResult validate_asset_reference(
     const AssetReferenceSlot& slot,
     const AssetReferenceValue& value,
-    const nexus::assets::AssetRegistry& source_registry,
-    const nexus::assets::AssetRegistry& artifact_registry);
+    const sentwin::assets::AssetRegistry& source_registry,
+    const sentwin::assets::AssetRegistry& artifact_registry);
 AssetReferenceResult write_asset_reference(
     Scene& scene,
     const GameObjectId& object_id,
@@ -126,4 +127,4 @@ AssetReferenceResult notify_asset_reference_changed(
     std::uint64_t request_generation,
     IAssetReferenceRuntimeAdapter& adapter);
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

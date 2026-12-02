@@ -30,7 +30,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 namespace {
 
 std::mutex factory_mutex;
@@ -669,4 +669,4 @@ bool JoltPhysicsBackend::body_valid(PhysicsBodyHandle handle) const {
     return impl_->system && impl_->lookup(handle) != nullptr;
 }
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

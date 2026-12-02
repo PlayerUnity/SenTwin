@@ -8,7 +8,7 @@
 
 class Scene;
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 enum class ComponentPropertyAccessError : std::uint8_t {
     None,
@@ -63,4 +63,4 @@ bool notify_component_changed(
     const GameObjectId& object_id,
     const ComponentPropertyDescriptor& property);
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

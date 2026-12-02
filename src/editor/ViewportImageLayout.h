@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct ViewportImageLayout {
     float width = 0, height = 0, offset_x = 0, offset_y = 0;
@@ -27,4 +27,4 @@ inline ViewportImageLayout fit_viewport_image(
                            (available_height - height) * .5f};
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

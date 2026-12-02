@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 namespace {
 
@@ -29,6 +29,9 @@ const char* script_callback_name(ScriptLifecycleCallback callback) noexcept {
     case ScriptLifecycleCallback::TriggerStay: return "OnTriggerStay";
     case ScriptLifecycleCallback::TriggerExit: return "OnTriggerExit";
     case ScriptLifecycleCallback::UIButtonClick: return "UIButtonClick";
+    case ScriptLifecycleCallback::UIInputFieldChanged: return "UIInputFieldChanged";
+    case ScriptLifecycleCallback::UIInputFieldEndEdit: return "UIInputFieldEndEdit";
+    case ScriptLifecycleCallback::UIInputFieldSubmit: return "UIInputFieldSubmit";
     }
     return "Unknown";
 }
@@ -126,7 +129,7 @@ RuntimeBehaviorResult CSharpScriptBehaviorFactory::expired() const {
 }
 
 ScriptInstanceResult CSharpScriptBehaviorFactory::create_instance(
-    const nexus::scene::ScriptComponent& component,
+    const sentwin::scene::ScriptComponent& component,
     std::uint64_t module_generation,
     RuntimeBehaviorContext& context) {
     const auto failure = [&](ScriptResultStatus status, std::string text) {
@@ -308,7 +311,7 @@ CSharpScriptModule::CSharpScriptModule(
 
 CSharpScriptRuntime::CSharpScriptRuntime(
     std::string project_uuid,
-    const nexus::runtime::IScriptCompilationQuery& compilation_query,
+    const sentwin::runtime::IScriptCompilationQuery& compilation_query,
     std::shared_ptr<ICSharpScriptHost> host)
     : project_uuid_(std::move(project_uuid)),
       compilation_query_(&compilation_query), host_(std::move(host)),
@@ -480,7 +483,7 @@ RuntimeBehaviorResult CSharpScriptRuntime::synchronize_compilation() {
 }
 
 RuntimeBehaviorResult CSharpScriptRuntime::observe_compilation(
-    const nexus::runtime::ScriptCompilationSnapshot& snapshot,
+    const sentwin::runtime::ScriptCompilationSnapshot& snapshot,
     bool load_in_edit_mode) {
     if (!snapshot.available)
         return snapshot.latest_failed
@@ -544,7 +547,7 @@ RuntimeBehaviorResult CSharpScriptRuntime::observe_compilation(
 }
 
 RuntimeBehaviorResult CSharpScriptRuntime::load_generation(
-    const nexus::runtime::ScriptCompilationSnapshot& snapshot) {
+    const sentwin::runtime::ScriptCompilationSnapshot& snapshot) {
     if (!host_)
         return diagnosed_failure(ScriptDiagnosticCategory::RuntimeMissing,
             "Managed C# Script host is unavailable");
@@ -722,4 +725,4 @@ ScriptStatistics CSharpScriptRuntime::statistics() const noexcept {
     return value;
 }
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

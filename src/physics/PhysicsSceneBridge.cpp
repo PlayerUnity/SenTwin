@@ -1,4 +1,5 @@
 #include "PhysicsSceneBridge.h"
+#include "../core/FrameDiagnostics.h"
 #include "PhysicsSceneBuilder.h"
 
 #include "../core/Log.h"
@@ -12,9 +13,10 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 namespace {
 
 bool safe_decompose(const glm::mat4& matrix, Transform& result) {
@@ -72,11 +74,47 @@ bool near_pose(const PhysicsPose& a, const PhysicsPose& b) {
     return true;
 }
 
+std::array<float,13> query_source(const Scene& scene,const GameObject& object,const ColliderComponent& collider) {
+    std::array<float,13> values{};
+    values[0]=static_cast<float>(collider.type());
+    if(const auto* box=object.component<BoxColliderComponent>())for(int i=0;i<3;++i)values[1+i]=box->size()[i];
+    if(const auto* sphere=object.component<SphereColliderComponent>())values[1]=sphere->radius();
+    for(int i=0;i<3;++i)values[4+i]=collider.center()[i];
+    values[7]=collider.is_trigger();values[8]=collider.enabled();
+    const auto* body=object.component<RigidbodyComponent>();
+    values[9]=!body||body->enabled();values[10]=scene.game_object_active_in_hierarchy(object.id());
+    values[11]=object.layer();values[12]=body?1+static_cast<float>(body->motion_type()):0;
+    return values;
+}
+
 } // namespace
+
+PhysicsSceneStepResult PhysicsSceneBridge::advance_fixed_step(Scene& scene,
+    PhysicsRuntimeSession& session, float fixed_delta, bool measure_simulation) {
+    core::diagnostics::Scope diagnostic_physics(core::diagnostics::Stage::Physics);
+    PhysicsSceneStepResult step;
+    step.phase = PhysicsSceneStepPhase::Reconcile;
+    step.result = reconcile(scene, session);
+    if (!step.success()) return step;
+
+    step.phase = PhysicsSceneStepPhase::Simulation;
+    const auto started = measure_simulation ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
+    step.result = session.fixed_step(session.scope(), session.generation(), fixed_delta);
+    if (measure_simulation)
+        step.simulation_milliseconds = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count();
+    if (!step.success()) return step;
+
+    step.phase = PhysicsSceneStepPhase::WriteBack;
+    step.result = write_back_dynamic(scene, session);
+    if (step.success()) step.phase = PhysicsSceneStepPhase::Complete;
+    return step;
+}
 
 void PhysicsSceneBridge::warn_once(const GameObjectId& id, const char* diagnostic) {
     if (warned_.insert(id).second)
-        NEXUS_WARN("Physics body skipped or limited for GameObjectId '{}': {}",
+        SENTWIN_WARN("Physics body skipped or limited for GameObjectId '{}': {}",
             id.value(), diagnostic);
 }
 
@@ -218,6 +256,14 @@ PhysicsResult PhysicsSceneBridge::reconcile(Scene& scene,
             current->second.world_generation = transform->world_generation();
             }
         }
+    }
+    for(auto& [id,binding]:bodies_) {
+        if(!desired.contains(id))continue;
+        const auto* object=scene.game_object(id);
+        const auto* collider=object->component<BoxColliderComponent>() ?
+            static_cast<const ColliderComponent*>(object->component<BoxColliderComponent>()) :
+            static_cast<const ColliderComponent*>(object->component<SphereColliderComponent>());
+        binding.query_source=query_source(scene,*object,*collider);
     }
     for (auto it = bodies_.begin(); it != bodies_.end();) {
         if (desired.contains(it->first)) { ++it; continue; }
@@ -363,4 +409,24 @@ void PhysicsSceneBridge::clear() noexcept {
     next_collider_id_ = 1;
 }
 
-} // namespace nexus::physics
+bool PhysicsSceneBridge::query_sources_current(const Scene& scene,const PhysicsRuntimeSession& session,
+    std::span<const GameObjectId> ids) const {
+    if(session.world().status()!=PhysicsWorldStatus::Ready)return false;
+    for(const auto& id:ids) {
+        const auto* object=scene.game_object(id);if(!object)return false;
+        const auto* collider=object->component<BoxColliderComponent>() ?
+            static_cast<const ColliderComponent*>(object->component<BoxColliderComponent>()) :
+            static_cast<const ColliderComponent*>(object->component<SphereColliderComponent>());
+        if(!collider)return false;
+        const auto source=query_source(scene,*object,*collider);
+        const auto it=bodies_.find(id);
+        if(!source[8]||!source[9]||!source[10]) { if(it!=bodies_.end())return false; continue; }
+        const auto* transform=object->component<TransformComponent>();
+        if(it==bodies_.end()||!transform||transform->local_dirty()||transform->world_dirty()||
+            !session.world().body_valid(it->second.handle)||it->second.world_generation!=transform->world_generation()||
+            it->second.query_source!=source)return false;
+    }
+    return true;
+}
+
+} // namespace sentwin::physics

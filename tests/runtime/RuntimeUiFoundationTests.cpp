@@ -6,7 +6,7 @@
 #include <limits>
 #include <type_traits>
 
-using namespace nexus::runtime::ui;
+using namespace sentwin::runtime::ui;
 
 namespace {
 bool require(bool condition, const char* message) {
@@ -19,7 +19,7 @@ UiScope authoring(const char* project = "project-A", const char* scene = "scene-
     UiScope result;
     result.project_uuid = project;
     result.scene_identity.value = scene;
-    result.authoring_generation = nexus::runtime::AuthoringScopeGeneration(generation);
+    result.authoring_generation = sentwin::runtime::AuthoringScopeGeneration(generation);
     return result;
 }
 }
@@ -71,8 +71,8 @@ int main() {
         session.accepts(edit), "Authoring UI lifecycle failed");
     const auto authoring_generation = edit.authoring_generation;
     auto play = edit;
-    play.play_session_generation = nexus::runtime::PlaySessionGeneration(10);
-    play.runtime_epoch = nexus::runtime::RuntimeEpoch(20);
+    play.play_session_generation = sentwin::runtime::PlaySessionGeneration(10);
+    play.runtime_epoch = sentwin::runtime::RuntimeEpoch(20);
     auto wrong = play;
     wrong.project_uuid = "project-B";
     passed &= require(session.begin_play(wrong).code == UiSessionResultCode::InvalidScope &&

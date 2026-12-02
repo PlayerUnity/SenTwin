@@ -4,8 +4,8 @@
 #include <limits>
 #include <vector>
 
-using namespace nexus::runtime::ui;
-using namespace nexus::input;
+using namespace sentwin::runtime::ui;
+using namespace sentwin::input;
 
 namespace {
 bool check(bool value, const char* message) {
@@ -129,7 +129,7 @@ int main() {
     source.begin_frame();
     source.set_window_focused(true);
     source.set_mouse_game_view_position({40, 40});
-    source.set_mouse_button(NexusMouseButton::Left, true);
+    source.set_mouse_button(SenTwinMouseButton::Left, true);
     InputRoutingFrameContext context;
     context.play_active = true;
     context.game_view_visible = true;
@@ -146,9 +146,9 @@ int main() {
         "Routed Game View press did not hit the top visual");
     source.begin_frame();
     passed &= check(!press().valid(), "Held mouse button repeated the click");
-    source.set_mouse_button(NexusMouseButton::Left, false);
+    source.set_mouse_button(SenTwinMouseButton::Left, false);
     source.begin_frame();
-    source.set_mouse_button(NexusMouseButton::Left, true);
+    source.set_mouse_button(SenTwinMouseButton::Left, true);
     context.scene_view_visible = true;
     context.scene_camera_captured = true;
     passed &= check(!press().valid(), "Scene camera capture leaked a UI click");

@@ -8,57 +8,57 @@
 namespace {
 
 class RemoveResolver final :
-    public nexus::editor::IRemoveComponentCommandTargetResolver {
+    public sentwin::editor::IRemoveComponentCommandTargetResolver {
 public:
-    nexus::editor::EditorCommandResult capture_component_for_command(
+    sentwin::editor::EditorCommandResult capture_component_for_command(
         const GameObjectId& id,
         ComponentType type,
-        nexus::scene::ComponentSnapshot& snapshot) const override {
+        sentwin::scene::ComponentSnapshot& snapshot) const override {
         if (!objects.contains(id))
-            return nexus::editor::EditorCommandResult::failed(
-                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
+            return sentwin::editor::EditorCommandResult::failed(
+                "object missing", sentwin::editor::EditorCommandStatus::TargetMissing);
         const auto found = components.find(id);
         if (found == components.end() ||
-            nexus::scene::component_type(found->second) != type)
-            return nexus::editor::EditorCommandResult::failed(
+            sentwin::scene::component_type(found->second) != type)
+            return sentwin::editor::EditorCommandResult::failed(
                 "component missing",
-                nexus::editor::EditorCommandStatus::ComponentMissing);
+                sentwin::editor::EditorCommandStatus::ComponentMissing);
         snapshot = found->second;
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
-    nexus::editor::EditorCommandResult remove_component_for_command(
+    sentwin::editor::EditorCommandResult remove_component_for_command(
         const GameObjectId& id,
         ComponentType type) override {
         if (!objects.contains(id))
-            return nexus::editor::EditorCommandResult::failed(
-                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
+            return sentwin::editor::EditorCommandResult::failed(
+                "object missing", sentwin::editor::EditorCommandStatus::TargetMissing);
         if (type == ComponentType::Transform)
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "Transform is required",
-                nexus::editor::EditorCommandStatus::InvalidProperty);
+                sentwin::editor::EditorCommandStatus::InvalidProperty);
         if (components.erase(id) == 0)
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "component missing",
-                nexus::editor::EditorCommandStatus::ComponentMissing);
-        return nexus::editor::EditorCommandResult::ok();
+                sentwin::editor::EditorCommandStatus::ComponentMissing);
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
-    nexus::editor::EditorCommandResult restore_component_for_command(
+    sentwin::editor::EditorCommandResult restore_component_for_command(
         const GameObjectId& id,
-        const nexus::scene::ComponentSnapshot& snapshot) override {
+        const sentwin::scene::ComponentSnapshot& snapshot) override {
         if (!objects.contains(id))
-            return nexus::editor::EditorCommandResult::failed(
-                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
-        if (!nexus::scene::validate_component_snapshot(snapshot).success)
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
+                "object missing", sentwin::editor::EditorCommandStatus::TargetMissing);
+        if (!sentwin::scene::validate_component_snapshot(snapshot).success)
+            return sentwin::editor::EditorCommandResult::failed(
                 "snapshot invalid",
-                nexus::editor::EditorCommandStatus::InvalidSnapshot);
+                sentwin::editor::EditorCommandStatus::InvalidSnapshot);
         if (components.contains(id))
-            return nexus::editor::EditorCommandResult::no_change(
+            return sentwin::editor::EditorCommandResult::no_change(
                 "component already exists");
         components.emplace(id, snapshot);
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
     bool supports_scene_revision() const override { return true; }
@@ -72,7 +72,7 @@ public:
     }
 
     std::unordered_set<GameObjectId> objects;
-    std::unordered_map<GameObjectId, nexus::scene::ComponentSnapshot> components;
+    std::unordered_map<GameObjectId, sentwin::scene::ComponentSnapshot> components;
     uint64_t revision = 1;
     uint64_t next_revision = 2;
 };
@@ -82,21 +82,21 @@ bool require(bool value, const char* message) {
     return value;
 }
 
-std::unique_ptr<nexus::editor::RemoveComponentCommand> command(
+std::unique_ptr<sentwin::editor::RemoveComponentCommand> command(
     const GameObjectId& id,
     ComponentType type = ComponentType::Camera,
     std::string project = "project",
     std::string scene = "scene",
     uint64_t generation = 1) {
-    return std::make_unique<nexus::editor::RemoveComponentCommand>(
+    return std::make_unique<sentwin::editor::RemoveComponentCommand>(
         std::move(project), std::move(scene), generation, id, type);
 }
 
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
-    using namespace nexus::scene;
+    using namespace sentwin::editor;
+    using namespace sentwin::scene;
     bool passed = true;
     RemoveResolver resolver;
     const GameObjectId object = GameObjectId::from_string("camera-owner");

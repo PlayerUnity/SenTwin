@@ -9,7 +9,7 @@
 #include <numeric>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 struct alignas(16) UiPushConstants {
@@ -19,6 +19,14 @@ struct alignas(16) UiPushConstants {
 };
 static_assert(sizeof(UiPushConstants) == 80); // Within Vulkan's guaranteed 128-byte minimum.
 using UiTextPushConstants = UiPushConstants;
+struct alignas(16) WorldUiPushConstants {
+    float vertices[3][4];
+    float color[4];
+    float uv01[4];
+    float uv2[2];
+};
+static_assert(sizeof(WorldUiPushConstants) == 96);
+static_assert(offsetof(WorldUiPushConstants,color) == offsetof(UiPushConstants,color));
 
 std::vector<char> read_shader(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -41,7 +49,7 @@ VkShaderModule create_shader(VkDevice device, const std::vector<char>& bytes) {
         ? module : VK_NULL_HANDLE;
 }
 
-VkRect2D clipped_scissor(nexus::runtime::ui::UiCalculatedRect rect,
+VkRect2D clipped_scissor(sentwin::runtime::ui::UiCalculatedRect rect,
     VkExtent2D extent) noexcept {
     const auto left = std::clamp(std::floor(static_cast<double>(rect.min.x)), 0.0,
         static_cast<double>(extent.width));
@@ -60,7 +68,7 @@ VkRect2D clipped_scissor(nexus::runtime::ui::UiCalculatedRect rect,
 
 bool RuntimeUIRenderPass::initialize(VkPhysicalDevice physical_device, VkDevice device,
     VkRenderPass compatible_load_pass, const std::filesystem::path& shader_root,
-    std::string* error, VkDescriptorSetLayout texture_set_layout) {
+    std::string* error, VkDescriptorSetLayout texture_set_layout, RuntimeUIRenderOptions options) {
     if (ready() || physical_device == VK_NULL_HANDLE || device == VK_NULL_HANDLE ||
         compatible_load_pass == VK_NULL_HANDLE) {
         if (error) *error = "Runtime UI pass requires a valid device and Game View load pass";
@@ -68,7 +76,8 @@ bool RuntimeUIRenderPass::initialize(VkPhysicalDevice physical_device, VkDevice 
     }
     device_ = device;
     physical_device_ = physical_device;
-    const auto vert_bytes = read_shader(shader_root / "runtime_ui_rect.vert.spv");
+    options_ = options;
+    const auto vert_bytes = read_shader(shader_root / (options_.world_space ? "runtime_ui_world.vert.spv" : "runtime_ui_rect.vert.spv"));
     const auto frag_bytes = read_shader(shader_root / "runtime_ui_rect.frag.spv");
     VkShaderModule vert = create_shader(device_, vert_bytes);
     VkShaderModule frag = create_shader(device_, frag_bytes);
@@ -81,7 +90,7 @@ bool RuntimeUIRenderPass::initialize(VkPhysicalDevice physical_device, VkDevice 
     }
     VkPushConstantRange range{};
     range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    range.size = sizeof(UiPushConstants);
+    range.size = options_.world_space ? sizeof(WorldUiPushConstants) : sizeof(UiPushConstants);
     VkPipelineLayoutCreateInfo layout_info{
         VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layout_info.pushConstantRangeCount = 1;
@@ -125,11 +134,12 @@ bool RuntimeUIRenderPass::initialize(VkPhysicalDevice physical_device, VkDevice 
     raster.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo multisample{
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    multisample.rasterizationSamples = options_.samples;
     VkPipelineDepthStencilStateCreateInfo depth{
         VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    depth.depthTestEnable = VK_FALSE;
+    depth.depthTestEnable = options_.world_space ? VK_TRUE : VK_FALSE;
     depth.depthWriteEnable = VK_FALSE;
+    depth.depthCompareOp = options_.depth_compare;
     VkPipelineColorBlendAttachmentState blend_attachment{};
     blend_attachment.blendEnable = VK_TRUE;
     blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
@@ -210,7 +220,7 @@ bool RuntimeUIRenderPass::initialize(VkPhysicalDevice physical_device, VkDevice 
         if (error) *error = "Cannot create UI font sampler";
         cleanup(); return false;
     }
-    range.size = sizeof(UiTextPushConstants);
+    range.size = options_.world_space ? sizeof(WorldUiPushConstants) : sizeof(UiTextPushConstants);
     layout_info.setLayoutCount = 1;
     layout_info.pSetLayouts = &text_set_layout_;
     if (vkCreatePipelineLayout(device_, &layout_info, nullptr,
@@ -218,7 +228,7 @@ bool RuntimeUIRenderPass::initialize(VkPhysicalDevice physical_device, VkDevice 
         if (error) *error = "Cannot create UI text pipeline layout";
         cleanup(); return false;
     }
-    vert = create_shader(device_, read_shader(shader_root / "runtime_ui_text.vert.spv"));
+    vert = create_shader(device_, read_shader(shader_root / (options_.world_space ? "runtime_ui_world.vert.spv" : "runtime_ui_text.vert.spv")));
     frag = create_shader(device_, read_shader(shader_root / "runtime_ui_text.frag.spv"));
     if (!vert || !frag) {
         if (vert) vkDestroyShaderModule(device_, vert, nullptr);
@@ -238,7 +248,7 @@ bool RuntimeUIRenderPass::initialize(VkPhysicalDevice physical_device, VkDevice 
         cleanup(); return false;
     }
     if (texture_set_layout != VK_NULL_HANDLE) {
-        range.size = sizeof(UiPushConstants);
+        range.size = options_.world_space ? sizeof(WorldUiPushConstants) : sizeof(UiPushConstants);
         layout_info.setLayoutCount = 1;
         layout_info.pSetLayouts = &texture_set_layout;
         if (vkCreatePipelineLayout(device_, &layout_info, nullptr,
@@ -246,7 +256,7 @@ bool RuntimeUIRenderPass::initialize(VkPhysicalDevice physical_device, VkDevice 
             if (error) *error = "Cannot create Runtime UI Texture pipeline layout";
             cleanup(); return false;
         }
-        vert = create_shader(device_, read_shader(shader_root / "runtime_ui_texture.vert.spv"));
+        vert = create_shader(device_, read_shader(shader_root / (options_.world_space ? "runtime_ui_world.vert.spv" : "runtime_ui_texture.vert.spv")));
         frag = create_shader(device_, read_shader(shader_root / "runtime_ui_texture.frag.spv"));
         if (!vert || !frag) {
             if (vert) vkDestroyShaderModule(device_, vert, nullptr);
@@ -320,7 +330,7 @@ void RuntimeUIRenderPass::release_page(AtlasPageGpu& page) noexcept {
 }
 
 bool RuntimeUIRenderPass::update_text_page(VkCommandBuffer command_buffer,
-    std::uint32_t frame, const nexus::runtime::ui::FontAtlasPageUpdate& update) {
+    std::uint32_t frame, const sentwin::runtime::ui::FontAtlasPageUpdate& update) {
     if (frame >= kMaxFramesInFlight || update.width == 0 || update.height == 0 ||
         update.pixels.size() != static_cast<std::size_t>(update.width) * update.height)
         return false;
@@ -356,6 +366,7 @@ bool RuntimeUIRenderPass::update_text_page(VkCommandBuffer command_buffer,
         write.pImageInfo = &image_info;
         vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
         page.generation = update.generation;
+        ++resource_statistics_.atlas_page_creations;
     }
     if (page.revision == update.revision) return true;
     StagingGpu staging;
@@ -364,6 +375,7 @@ bool RuntimeUIRenderPass::update_text_page(VkCommandBuffer command_buffer,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             staging.buffer, staging.memory);
+        ++resource_statistics_.staging_buffer_creations;
     } catch (...) {
         if (staging.buffer != VK_NULL_HANDLE)
             vkDestroyBuffer(device_, staging.buffer, nullptr);
@@ -412,15 +424,17 @@ bool RuntimeUIRenderPass::update_text_page(VkCommandBuffer command_buffer,
         1, &to_shader);
     page.shader_read_layout = true;
     page.revision = update.revision;
+    ++resource_statistics_.atlas_uploads;
     return true;
 }
 
 std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
     const VulkanOffscreenRenderTarget& target,
     std::span<const RuntimeUIImageDraw> image_draws,
-    std::span<const nexus::runtime::ui::UiTextGlyphDraw> text_glyphs,
-    const nexus::runtime::ui::RuntimeGlyphAtlas* atlas,
-    std::uint32_t frame_index, std::uint64_t atlas_epoch) {
+    std::span<const sentwin::runtime::ui::UiTextGlyphDraw> text_glyphs,
+    const sentwin::runtime::ui::RuntimeGlyphAtlas* atlas,
+    std::uint32_t frame_index, std::uint64_t atlas_epoch,
+    std::span<const RuntimeUIWorldCanvasDraw> world_canvases) {
     last_image_draws_ = last_text_draws_ = 0;
     if (!ready() || command_buffer == VK_NULL_HANDLE ||
         (image_draws.empty() && text_glyphs.empty()) ||
@@ -453,7 +467,7 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
         }
     }
     struct Item { bool text; std::size_t index; std::int32_t sort; std::uint64_t paint;
-        std::int32_t control; };
+        std::int32_t control; const RuntimeUIWorldCanvasDraw* canvas = nullptr; };
     std::vector<Item> items;
     items.reserve(image_draws.size() + text_glyphs.size());
     for (std::size_t i = 0; i < image_draws.size(); ++i)
@@ -463,8 +477,20 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
     if (atlas && text_pipeline_) for (std::size_t i = 0; i < text_glyphs.size(); ++i)
         items.push_back({true, i, text_glyphs[i].canvas_sort_order,
             text_glyphs[i].paint_order, text_glyphs[i].control_order});
+    if (options_.world_space) {
+        for (auto& item : items) {
+            const auto& id = item.text ? text_glyphs[item.index].canvas_id : image_draws[item.index].command.canvas_id;
+            const auto canvas = std::ranges::find(world_canvases, id, &RuntimeUIWorldCanvasDraw::canvas_id);
+            if (canvas != world_canvases.end()) item.canvas = &*canvas;
+        }
+        std::erase_if(items, [](const Item& item) { return !item.canvas; });
+    }
     std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
         if (a.sort != b.sort) return a.sort < b.sort;
+        if (a.canvas && b.canvas && a.canvas->canvas_id != b.canvas->canvas_id) {
+            if (a.canvas->view_depth != b.canvas->view_depth) return a.canvas->view_depth > b.canvas->view_depth;
+            return a.canvas->canvas_id < b.canvas->canvas_id;
+        }
         if (a.paint != b.paint) return a.paint < b.paint;
         return a.control < b.control;
     });
@@ -480,8 +506,9 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
     vkCmdSetViewport(command_buffer, 0, 1, &viewport);
     std::size_t draws = 0;
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    const RuntimeUIWorldCanvasDraw* current_canvas = nullptr;
     const auto emit = [&](const auto& geometry, VkPipelineLayout layout,
-        nexus::runtime::ui::UiColor color, std::array<float,4> uv) {
+        sentwin::runtime::ui::UiColor color, std::array<float,4> uv) {
         for (std::size_t i=1;i+1<geometry.size();++i) {
             UiPushConstants constants{};
             const std::array indices{std::size_t{0},i,i+1};
@@ -492,18 +519,32 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
             }
             constants.color[0]=color.r; constants.color[1]=color.g; constants.color[2]=color.b; constants.color[3]=color.a;
             constants.viewport[0]=viewport.width; constants.viewport[1]=viewport.height;
-            vkCmdPushConstants(command_buffer,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(constants),&constants);
+            if (current_canvas) {
+                WorldUiPushConstants world{};
+                std::copy_n(constants.color,4,world.color);
+                for (int v=0;v<3;++v) {
+                    const auto position = current_canvas->local_to_clip * glm::vec4(constants.vertices[v][0],constants.vertices[v][1],0,1);
+                    for(int k=0;k<4;++k) world.vertices[v][k]=position[k];
+                    float* uv_target = v==2 ? world.uv2 : world.uv01+v*2;
+                    uv_target[0]=constants.vertices[v][2];uv_target[1]=constants.vertices[v][3];
+                }
+                vkCmdPushConstants(command_buffer,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(world),&world);
+            } else {
+                vkCmdPushConstants(command_buffer,layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(constants),&constants);
+            }
             vkCmdDraw(command_buffer,3,1,0,0); ++draws;
         }
     };
     for (const auto& item : items) {
+        current_canvas = item.canvas;
         const auto clip = item.text ? text_glyphs[item.index].clip_rect :
             image_draws[item.index].command.clip_rect;
-        const auto scissor = clipped_scissor(clip, target.extent());
+        const auto scissor = options_.world_space ? VkRect2D{{0,0},target.extent()} : clipped_scissor(clip, target.extent());
         if (scissor.extent.width == 0 || scissor.extent.height == 0) continue;
         const bool textured = !item.text && texture_pipeline_ != VK_NULL_HANDLE &&
             image_draws[item.index].texture_descriptor != VK_NULL_HANDLE;
-        const VkPipeline desired = item.text ? text_pipeline_ :
+        const bool solid_text = item.text && text_glyphs[item.index].solid;
+        const VkPipeline desired = solid_text ? pipeline_ : item.text ? text_pipeline_ :
             textured ? texture_pipeline_ : pipeline_;
         if (desired != bound_pipeline) {
             vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, desired);
@@ -512,6 +553,13 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
         vkCmdSetScissor(command_buffer, 0, 1, &scissor);
         if (item.text) {
             const auto& glyph = text_glyphs[item.index];
+            if (glyph.solid) {
+                const auto geometry = sentwin::runtime::ui::ui_clipped_quad(
+                    glyph.screen_rect, glyph.transform, glyph.clip_polygon, glyph.clip_rect);
+                emit(geometry, pipeline_layout_, glyph.color, {0,0,1,1});
+                ++last_text_draws_;
+                continue;
+            }
             if (!atlas->valid(glyph.glyph) ||
                 glyph.glyph.page >= text_pages_[frame].size()) continue;
             const auto& page = text_pages_[frame][glyph.glyph.page];
@@ -520,7 +568,7 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
             vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 text_pipeline_layout_, 0, 1, &page.descriptor, 0, nullptr);
             const float inverse = 1.0f / static_cast<float>(atlas->page_size());
-            const auto geometry=nexus::runtime::ui::ui_clipped_quad(glyph.screen_rect,glyph.transform,glyph.clip_polygon,glyph.clip_rect);
+            const auto geometry=sentwin::runtime::ui::ui_clipped_quad(glyph.screen_rect,glyph.transform,glyph.clip_polygon,glyph.clip_rect);
             emit(geometry,text_pipeline_layout_,glyph.color,{glyph.glyph.x*inverse,glyph.glyph.y*inverse,
                 glyph.glyph.metrics.width*inverse,glyph.glyph.metrics.height*inverse});
             ++last_text_draws_;
@@ -532,7 +580,7 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
             vkCmdBindDescriptorSets(command_buffer,
                 VK_PIPELINE_BIND_POINT_GRAPHICS, texture_pipeline_layout_,
                 0, 1, &image_draw.texture_descriptor, 0, nullptr);
-        const auto geometry=nexus::runtime::ui::ui_clipped_quad(command.screen_rect,command.transform,command.clip_polygon,command.clip_rect);
+        const auto geometry=sentwin::runtime::ui::ui_clipped_quad(command.screen_rect,command.transform,command.clip_polygon,command.clip_rect);
         emit(geometry,textured?texture_pipeline_layout_:pipeline_layout_,command.color,{0,0,1,1});
         ++last_image_draws_;
     }
@@ -540,4 +588,4 @@ std::size_t RuntimeUIRenderPass::record(VkCommandBuffer command_buffer,
     return draws;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

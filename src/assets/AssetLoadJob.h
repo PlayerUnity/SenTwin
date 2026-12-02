@@ -2,8 +2,11 @@
 
 #include "CpuAssetCache.h"
 #include "AsyncRequestIdentity.h"
+#include "../core/FrameDiagnosticsTasks.h"
+#include "../core/ResourceWorkAdmission.h"
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <future>
 #include <map>
@@ -12,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class AssetLoadState : uint8_t {
     Queued,
@@ -29,11 +32,21 @@ struct ModelAssetLoadRequest {
     std::string model_uuid;
     std::filesystem::path model_artifact_path;
     std::map<std::string, std::filesystem::path> artifact_paths;
+    // Immutable CPU values resolved by stable UUID; never borrowed editor objects.
+    std::map<std::string, MaterialAsset> user_materials;
+    std::map<std::string, std::filesystem::path> user_material_paths;
     uint64_t registry_generation = 0;
     AsyncRequestIdentity request_identity;
+    std::chrono::steady_clock::time_point queued_at{};
 };
 
 struct ModelAssetLoadResult {
+    // Built once on the worker; the consumer keeps this result const and never
+    // performs a per-Mesh linear search or re-walks topology during publication.
+    std::map<std::string, size_t> mesh_lookup;
+    uint32_t chunk_count = 0, lod_count = 0, meshlet_count = 0;
+    uint64_t vertex_count = 0, index_count = 0;
+    uint64_t retained_payload_bytes = 0; // shared payload aliases, not disjoint process RAM
     CpuAssetCacheKey model_key;
     std::map<std::string, CpuAssetCacheKey> mesh_keys;
     uint64_t registry_generation = 0;
@@ -41,10 +54,14 @@ struct ModelAssetLoadResult {
     std::shared_ptr<ModelAsset> model;
     std::vector<std::shared_ptr<MeshAsset>> meshes;
     std::vector<std::shared_ptr<MaterialAsset>> materials;
+    std::map<std::string,MaterialAsset> source_materials;
     std::vector<std::shared_ptr<TextureAsset>> textures;
     ArtifactLoadStatistics statistics;
+    double queue_wait_milliseconds = 0;
+    std::chrono::steady_clock::time_point ready_at{};
     bool cache_hit = false;
     std::string error;
+    std::vector<std::string> warnings;
 };
 
 struct MeshChunkLoadRequest {
@@ -68,22 +85,31 @@ struct MeshChunkLoadResult {
 
 class AssetLoadTicket {
 public:
+    core::diagnostics::TaskTrace diagnostics;
     AssetLoadState state() const;
     float progress() const;
     void cancel();
     const std::string& asset_uuid() const;
+    uint64_t retained_payload_bytes()const noexcept{return retained_payload_bytes_.load();}
+    uint64_t ready_nanoseconds()const noexcept{return ready_nanoseconds_.load();}
 
 private:
     friend class AssetLoadJob;
+    friend class RegistryVerificationJob;
+    friend class EnvironmentImportJob;
     std::string asset_uuid_;
     std::atomic<AssetLoadState> state_{AssetLoadState::Queued};
     std::atomic<float> progress_{0.0f};
     std::atomic_bool cancel_requested_{false};
+    std::atomic<uint64_t> retained_payload_bytes_{0},ready_nanoseconds_{0};
+    // Immutable after start_model, before the worker is launched.
+    std::shared_ptr<core::ResourceWorkRequest> admission_;
 };
 
 class AssetLoadJob {
 public:
-    AssetLoadJob() = default;
+    explicit AssetLoadJob(std::shared_ptr<core::ResourceWorkAdmission> admission=core::resource_work_admission())
+        : admission_(std::move(admission)) {}
     ~AssetLoadJob();
     AssetLoadJob(const AssetLoadJob&) = delete;
     AssetLoadJob& operator=(const AssetLoadJob&) = delete;
@@ -92,6 +118,10 @@ public:
         CpuAssetCache& asset_cache,
         ModelAssetLoadRequest request,
         std::string* error = nullptr);
+    // Backpressure preserves the original owner's descriptor, without a second
+    // retry queue. The request is moved only after admission succeeds.
+    std::shared_ptr<AssetLoadTicket> start_model_when_admitted(CpuAssetCache&, ModelAssetLoadRequest&,
+        core::ResourceAdmissionError*, std::string* error=nullptr);
     bool result_ready() const;
     std::optional<ModelAssetLoadResult> take_result();
     std::shared_ptr<AssetLoadTicket> ticket() const { return ticket_; }
@@ -104,13 +134,16 @@ private:
         CpuAssetCache* asset_cache,
         std::shared_ptr<AssetLoadTicket> ticket,
         ModelAssetLoadRequest request);
+    static ModelAssetLoadResult prepare_model(CpuAssetCache*, std::shared_ptr<AssetLoadTicket>, ModelAssetLoadRequest);
 
     std::shared_ptr<AssetLoadTicket> ticket_;
     std::future<ModelAssetLoadResult> future_;
+    std::shared_ptr<core::ResourceWorkAdmission> admission_;
 };
 
 class MeshChunkLoadTicket {
 public:
+    core::diagnostics::TaskTrace diagnostics;
     AssetLoadState state() const;
     float progress() const;
     void cancel();
@@ -173,4 +206,4 @@ bool validate_mesh_chunk_load_commit(
     std::string* error = nullptr,
     const AsyncRequestIdentity* current_request_identity = nullptr);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

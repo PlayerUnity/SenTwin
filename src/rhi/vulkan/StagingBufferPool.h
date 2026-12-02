@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 inline constexpr VkDeviceSize kDefaultStagingPoolBudget =
     64ull * 1024ull * 1024ull;
@@ -74,4 +74,4 @@ private:
     StagingBufferPoolStatistics statistics_;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

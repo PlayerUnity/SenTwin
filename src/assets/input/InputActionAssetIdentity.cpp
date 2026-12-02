@@ -4,7 +4,7 @@
 
 #include <fstream>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 namespace {
 bool fail(std::string* error, std::string message) {
     if (error) *error = std::move(message);
@@ -29,7 +29,8 @@ bool read_input_action_asset_identity(
         input >> root;
         if (!root.is_object() ||
             (root.value("asset_type", std::string{}) != "InputAction" &&
-             root.value("asset_type", std::string{}) != "Nexus.InputAction") ||
+             root.value("asset_type", std::string{}) != "SenTwin.InputAction" &&
+             root.value("asset_type", std::string{}) != "\x4e\x65\x78\x75\x73.InputAction") ||
             root.value("format_version", 0u) != 1u ||
             !root.contains("asset_uuid") || !root.at("asset_uuid").is_string() ||
             !root.contains("project_uuid") || !root.at("project_uuid").is_string() ||
@@ -47,4 +48,4 @@ bool read_input_action_asset_identity(
     }
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

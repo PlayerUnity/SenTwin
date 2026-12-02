@@ -11,17 +11,17 @@ struct DuplicateSnapshotStatistics {
 };
 
 void accumulate_statistics(
-    const nexus::scene::GameObjectSubtreeNodeSnapshot& node,
+    const sentwin::scene::GameObjectSubtreeNodeSnapshot& node,
     DuplicateSnapshotStatistics& result) {
     ++result.objects;
     for (const auto& component : node.components) {
         if (const auto* renderer =
-                std::get_if<nexus::scene::MeshRendererSnapshot>(&component)) {
+                std::get_if<sentwin::scene::MeshRendererSnapshot>(&component)) {
             result.resource_references += renderer->mesh_ref.valid() ? 1 : 0;
             result.resource_references +=
                 renderer->material_ref.valid() ? 1 : 0;
         } else if (const auto* model =
-                       std::get_if<nexus::scene::ModelSnapshot>(&component)) {
+                       std::get_if<sentwin::scene::ModelSnapshot>(&component)) {
             result.resource_references += model->model_ref.valid() ? 1 : 0;
         }
     }
@@ -30,7 +30,7 @@ void accumulate_statistics(
 }
 }
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 DuplicateGameObjectCommand::DuplicateGameObjectCommand(
     std::string project_id, std::string scene_id, GameObjectId source_id,
@@ -43,7 +43,7 @@ DuplicateGameObjectCommand::DuplicateGameObjectCommand(
 
 DuplicateGameObjectCommand::DuplicateGameObjectCommand(
     std::string project_id, std::string scene_id,
-    nexus::scene::GameObjectSubtreeSnapshot clipboard_source,
+    sentwin::scene::GameObjectSubtreeSnapshot clipboard_source,
     GameObjectId target_parent_id, std::size_t target_sibling_index)
     : project_id_(std::move(project_id)),
       source_id_(clipboard_source.root_id),
@@ -85,7 +85,7 @@ EditorCommandResult DuplicateGameObjectCommand::execute(
         return EditorCommandResult::failed(
             error.empty() ? "Cannot capture duplicate source subtree" : error,
             EditorCommandError::InvalidSnapshot);
-    auto source_validation = nexus::scene::validate_snapshot(*source);
+    auto source_validation = sentwin::scene::validate_snapshot(*source);
     if (!source_validation.success)
         return EditorCommandResult::failed(
             std::move(source_validation.error),
@@ -110,7 +110,7 @@ EditorCommandResult DuplicateGameObjectCommand::execute(
         return EditorCommandResult::failed(
             error.empty() ? "Cannot clone duplicate source subtree" : error,
             EditorCommandError::InvalidSnapshot);
-    auto clone_validation = nexus::scene::validate_cloned_snapshot(
+    auto clone_validation = sentwin::scene::validate_cloned_snapshot(
         *source, cloned->snapshot, cloned->source_to_duplicate);
     if (!clone_validation.success)
         return EditorCommandResult::failed(
@@ -121,7 +121,7 @@ EditorCommandResult DuplicateGameObjectCommand::execute(
     cloned->snapshot.original_sibling_index = target_sibling_index_;
     cloned->snapshot.root.parent_id = target_parent_id_;
     auto placement_validation =
-        nexus::scene::validate_snapshot(cloned->snapshot);
+        sentwin::scene::validate_snapshot(cloned->snapshot);
     if (!placement_validation.success)
         return EditorCommandResult::failed(
             std::move(placement_validation.error),
@@ -144,7 +144,7 @@ EditorCommandResult DuplicateGameObjectCommand::execute(
         accumulate_statistics(duplicate_snapshot_->root, statistics);
         target->trace_duplicate_command(
             "Execute", duplicate_root_id_,
-            nexus::scene::estimate_memory_bytes(*duplicate_snapshot_),
+            sentwin::scene::estimate_memory_bytes(*duplicate_snapshot_),
             statistics.objects, statistics.resource_references,
             std::chrono::duration<double, std::milli>(
                 EditorCommandClock::now() - started).count());
@@ -177,7 +177,7 @@ EditorCommandResult DuplicateGameObjectCommand::undo(
         accumulate_statistics(duplicate_snapshot_->root, statistics);
         target->trace_duplicate_command(
             "Undo", duplicate_root_id_,
-            nexus::scene::estimate_memory_bytes(*duplicate_snapshot_),
+            sentwin::scene::estimate_memory_bytes(*duplicate_snapshot_),
             statistics.objects, statistics.resource_references,
             std::chrono::duration<double, std::milli>(
                 EditorCommandClock::now() - started).count());
@@ -195,7 +195,7 @@ EditorCommandResult DuplicateGameObjectCommand::redo(
         accumulate_statistics(duplicate_snapshot_->root, statistics);
         target->trace_duplicate_command(
             "Redo", duplicate_root_id_,
-            nexus::scene::estimate_memory_bytes(*duplicate_snapshot_),
+            sentwin::scene::estimate_memory_bytes(*duplicate_snapshot_),
             statistics.objects, statistics.resource_references,
             std::chrono::duration<double, std::milli>(
                 EditorCommandClock::now() - started).count());
@@ -211,11 +211,11 @@ std::size_t DuplicateGameObjectCommand::estimated_memory_bytes()
         duplicate_root_id_.value().capacity() +
         target_parent_id_.value().capacity();
     if (duplicate_snapshot_)
-        bytes += nexus::scene::estimate_memory_bytes(*duplicate_snapshot_);
+        bytes += sentwin::scene::estimate_memory_bytes(*duplicate_snapshot_);
     if (clipboard_source_)
-        bytes += nexus::scene::estimate_memory_bytes(*clipboard_source_);
+        bytes += sentwin::scene::estimate_memory_bytes(*clipboard_source_);
     bytes += source_to_duplicate_.size() *
-        sizeof(nexus::scene::GameObjectIdRemap::value_type);
+        sizeof(sentwin::scene::GameObjectIdRemap::value_type);
     for (const auto& [source, duplicate] : source_to_duplicate_)
         bytes += source.value().capacity() + duplicate.value().capacity();
     if (selection_) {
@@ -259,7 +259,7 @@ EditorCommandResult DuplicateGameObjectCommand::restore_saved_copy(
         return EditorCommandResult::failed(
             "Duplicate GameObject snapshot is unavailable",
             EditorCommandError::InvalidSnapshot);
-    auto validation = nexus::scene::validate_snapshot_for_restore(
+    auto validation = sentwin::scene::validate_snapshot_for_restore(
         *duplicate_snapshot_, [&](const GameObjectId& id) {
             return target->duplicate_game_object_exists(id);
         });
@@ -283,4 +283,4 @@ EditorCommandResult DuplicateGameObjectCommand::restore_saved_copy(
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

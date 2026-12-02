@@ -31,7 +31,7 @@ void acknowledge_textures() {
 }
 
 int main() {
-    using namespace nexus::editor::scene_view;
+    using namespace sentwin::editor::scene_view;
     check(inspector_fraction > .28f && inspector_fraction < .30f, "Captured Inspector proportion");
     check(project_fraction > .53f && project_fraction < .55f, "Captured Project proportion");
     check(hierarchy_fraction > .36f && hierarchy_fraction < .38f, "Captured Hierarchy proportion");

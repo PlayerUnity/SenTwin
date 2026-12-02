@@ -4,51 +4,51 @@
 #include <cstdint>
 
 #if defined(_WIN32)
-#define NEXUS_MANAGED_ABI_CALL __cdecl
+#define SENTWIN_MANAGED_ABI_CALL __cdecl
 #else
-#define NEXUS_MANAGED_ABI_CALL
+#define SENTWIN_MANAGED_ABI_CALL
 #endif
 
 extern "C" {
 
-static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ABI_VERSION = 5;
-static constexpr std::uint32_t NEXUS_MANAGED_BRIDGE_ERROR_CAPACITY = 512;
+static constexpr std::uint32_t SENTWIN_MANAGED_BRIDGE_ABI_VERSION = 9;
+static constexpr std::uint32_t SENTWIN_MANAGED_BRIDGE_ERROR_CAPACITY = 512;
 
-enum NexusManagedBridgeStatus : std::int32_t {
-    NexusManagedBridgeStatus_Success = 0,
-    NexusManagedBridgeStatus_InvalidArgument = 1,
-    NexusManagedBridgeStatus_AbiVersionMismatch = 2,
-    NexusManagedBridgeStatus_StructSizeMismatch = 3,
-    NexusManagedBridgeStatus_InvalidUtf8 = 4,
-    NexusManagedBridgeStatus_InvalidHandle = 5,
-    NexusManagedBridgeStatus_NativeCallbackFailed = 6,
-    NexusManagedBridgeStatus_ManagedException = 7,
-    NexusManagedBridgeStatus_NotSupported = 8,
-    NexusManagedBridgeStatus_InternalError = 9,
+enum SenTwinManagedBridgeStatus : std::int32_t {
+    SenTwinManagedBridgeStatus_Success = 0,
+    SenTwinManagedBridgeStatus_InvalidArgument = 1,
+    SenTwinManagedBridgeStatus_AbiVersionMismatch = 2,
+    SenTwinManagedBridgeStatus_StructSizeMismatch = 3,
+    SenTwinManagedBridgeStatus_InvalidUtf8 = 4,
+    SenTwinManagedBridgeStatus_InvalidHandle = 5,
+    SenTwinManagedBridgeStatus_NativeCallbackFailed = 6,
+    SenTwinManagedBridgeStatus_ManagedException = 7,
+    SenTwinManagedBridgeStatus_NotSupported = 8,
+    SenTwinManagedBridgeStatus_InternalError = 9,
 };
 
-enum NexusManagedLogLevel : std::uint32_t {
-    NexusManagedLogLevel_Trace = 0,
-    NexusManagedLogLevel_Info = 1,
-    NexusManagedLogLevel_Warning = 2,
-    NexusManagedLogLevel_Error = 3,
+enum SenTwinManagedLogLevel : std::uint32_t {
+    SenTwinManagedLogLevel_Trace = 0,
+    SenTwinManagedLogLevel_Info = 1,
+    SenTwinManagedLogLevel_Warning = 2,
+    SenTwinManagedLogLevel_Error = 3,
 };
 
-enum NexusRuntimeMutationKind : std::uint32_t {
-    NexusRuntimeMutationKind_None = 0,
-    NexusRuntimeMutationKind_SetProperty = 1,
-    NexusRuntimeMutationKind_InvokeCommand = 2,
-    NexusRuntimeMutationKind_SetUiProperty = 3,
+enum SenTwinRuntimeMutationKind : std::uint32_t {
+    SenTwinRuntimeMutationKind_None = 0,
+    SenTwinRuntimeMutationKind_SetProperty = 1,
+    SenTwinRuntimeMutationKind_InvokeCommand = 2,
+    SenTwinRuntimeMutationKind_SetUiProperty = 3,
 };
 
-struct NexusUtf8StringView {
+struct SenTwinUtf8StringView {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     const std::uint8_t* Data;
     std::uint64_t Length;
 };
 
-struct NexusNativeHandle {
+struct SenTwinNativeHandle {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::uint64_t Value;
@@ -56,24 +56,24 @@ struct NexusNativeHandle {
     std::uint32_t Reserved;
 };
 
-struct NexusManagedBridgeError {
+struct SenTwinManagedBridgeError {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::int32_t Code;
     std::uint32_t MessageLength;
-    std::uint8_t Message[NEXUS_MANAGED_BRIDGE_ERROR_CAPACITY];
+    std::uint8_t Message[SENTWIN_MANAGED_BRIDGE_ERROR_CAPACITY];
 };
 
-struct NexusRuntimeMutation {
+struct SenTwinRuntimeMutation {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::uint32_t Kind;
     std::uint32_t Reserved;
-    NexusNativeHandle Target;
-    NexusUtf8StringView Payload;
+    SenTwinNativeHandle Target;
+    SenTwinUtf8StringView Payload;
 };
 
-struct NexusManagedTransformSnapshot {
+struct SenTwinManagedTransformSnapshot {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     float PositionX;
@@ -88,7 +88,7 @@ struct NexusManagedTransformSnapshot {
     float ScaleZ;
 };
 
-struct NexusManagedRigidbodySnapshot {
+struct SenTwinManagedRigidbodySnapshot {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::uint64_t PhysicsGeneration;
@@ -99,7 +99,7 @@ struct NexusManagedRigidbodySnapshot {
     float AngularX, AngularY, AngularZ;
 };
 
-struct NexusManagedPhysicsCommand {
+struct SenTwinManagedPhysicsCommand {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::uint64_t PhysicsGeneration;
@@ -110,7 +110,7 @@ struct NexusManagedPhysicsCommand {
     std::uint32_t Flag;
 };
 
-struct NexusManagedRaycastQuery {
+struct SenTwinManagedRaycastQuery {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::uint64_t PhysicsGeneration;
@@ -121,12 +121,12 @@ struct NexusManagedRaycastQuery {
     std::uint32_t QueryTriggerInteraction;
 };
 
-struct NexusManagedRaycastHit {
+struct SenTwinManagedRaycastHit {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::uint64_t PhysicsGeneration;
     std::uint64_t ColliderId;
-    NexusUtf8StringView GameObjectId;
+    SenTwinUtf8StringView GameObjectId;
     float PointX, PointY, PointZ;
     float NormalX, NormalY, NormalZ;
     float Distance;
@@ -134,12 +134,12 @@ struct NexusManagedRaycastHit {
     std::uint32_t IsTrigger;
 };
 
-struct NexusManagedContactSnapshot {
+struct SenTwinManagedContactSnapshot {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::uint64_t PhysicsGeneration;
-    NexusUtf8StringView GameObjectA;
-    NexusUtf8StringView GameObjectB;
+    SenTwinUtf8StringView GameObjectA;
+    SenTwinUtf8StringView GameObjectB;
     std::uint64_t ColliderA;
     std::uint64_t ColliderB;
     float PointX, PointY, PointZ;
@@ -148,18 +148,18 @@ struct NexusManagedContactSnapshot {
     std::uint32_t IsTrigger;
 };
 
-struct NexusManagedUiClickSnapshot {
+struct SenTwinManagedUiClickSnapshot {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
-    NexusUtf8StringView TargetGameObjectId;
+    SenTwinUtf8StringView TargetGameObjectId;
     std::uint64_t FrameSequence;
 };
 
-enum NexusInputActionSnapshotFlags : std::uint32_t {
-    NexusInputActionSnapshotFlag_GameViewFocused = 1u << 0,
+enum SenTwinInputActionSnapshotFlags : std::uint32_t {
+    SenTwinInputActionSnapshotFlag_GameViewFocused = 1u << 0,
 };
 
-struct NexusInputActionStateSnapshot {
+struct SenTwinInputActionStateSnapshot {
     std::uint32_t RuntimeIndex;
     std::uint8_t ValueType;
     std::uint8_t RuntimeState;
@@ -171,7 +171,7 @@ struct NexusInputActionStateSnapshot {
     float ValueY;
 };
 
-struct NexusInputActionSnapshotView {
+struct SenTwinInputActionSnapshotView {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
     std::uint64_t ProjectUuidHash;
@@ -179,115 +179,183 @@ struct NexusInputActionSnapshotView {
     std::uint64_t InputGeneration;
     std::uint64_t FrameSequence;
     std::uint64_t ActionAssetGeneration;
-    const NexusInputActionStateSnapshot* States;
+    const SenTwinInputActionStateSnapshot* States;
     std::uint32_t StateCount;
     std::uint32_t Flags;
     float LegacyMoveX;
     float LegacyMoveY;
 };
 
-using NexusManagedLogCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeHandle* bridge_handle,
+using SenTwinManagedLogCallback = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeHandle* bridge_handle,
     std::uint32_t level,
-    const NexusUtf8StringView* message,
-    NexusManagedBridgeError* error);
-using NexusValidateObjectCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeHandle* bridge_handle,
-    const NexusNativeHandle* object_handle,
-    NexusManagedBridgeError* error);
-using NexusSubmitRuntimeMutationCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeHandle* bridge_handle,
-    const NexusRuntimeMutation* mutation,
-    NexusManagedBridgeError* error);
-using NexusReadLocalTransformCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeHandle* bridge_handle,
-    const NexusNativeHandle* object_handle,
-    NexusManagedTransformSnapshot* transform,
-    NexusManagedBridgeError* error);
-using NexusReadRigidbodyCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeHandle*, const NexusNativeHandle*,
-    NexusManagedRigidbodySnapshot*, NexusManagedBridgeError*);
-using NexusSubmitPhysicsCommandCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeHandle*, const NexusNativeHandle*,
-    const NexusManagedPhysicsCommand*, NexusManagedBridgeError*);
-using NexusPhysicsRaycastCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeHandle*, const NexusManagedRaycastQuery*,
-    NexusManagedRaycastHit*, NexusManagedBridgeError*);
-using NexusValidatePhysicsObjectCallback = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeHandle*, const NexusUtf8StringView*,
-    std::uint64_t, std::uint64_t, NexusManagedBridgeError*);
+    const SenTwinUtf8StringView* message,
+    SenTwinManagedBridgeError* error);
+using SenTwinValidateObjectCallback = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeHandle* bridge_handle,
+    const SenTwinNativeHandle* object_handle,
+    SenTwinManagedBridgeError* error);
+using SenTwinSubmitRuntimeMutationCallback = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeHandle* bridge_handle,
+    const SenTwinRuntimeMutation* mutation,
+    SenTwinManagedBridgeError* error);
+using SenTwinReadLocalTransformCallback = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeHandle* bridge_handle,
+    const SenTwinNativeHandle* object_handle,
+    SenTwinManagedTransformSnapshot* transform,
+    SenTwinManagedBridgeError* error);
+using SenTwinReadRigidbodyCallback = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeHandle*, const SenTwinNativeHandle*,
+    SenTwinManagedRigidbodySnapshot*, SenTwinManagedBridgeError*);
+using SenTwinSubmitPhysicsCommandCallback = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeHandle*, const SenTwinNativeHandle*,
+    const SenTwinManagedPhysicsCommand*, SenTwinManagedBridgeError*);
+using SenTwinPhysicsRaycastCallback = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeHandle*, const SenTwinManagedRaycastQuery*,
+    SenTwinManagedRaycastHit*, SenTwinManagedBridgeError*);
+using SenTwinValidatePhysicsObjectCallback = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeHandle*, const SenTwinUtf8StringView*,
+    std::uint64_t, std::uint64_t, SenTwinManagedBridgeError*);
 
-struct NexusNativeCallbackTable {
-    std::uint32_t Size;
-    std::uint32_t AbiVersion;
-    NexusNativeHandle BridgeHandle;
-    NexusManagedLogCallback Log;
-    NexusValidateObjectCallback ValidateObject;
-    NexusSubmitRuntimeMutationCallback SubmitRuntimeMutation;
-    NexusReadLocalTransformCallback ReadLocalTransform;
-    NexusReadRigidbodyCallback ReadRigidbody;
-    NexusSubmitPhysicsCommandCallback SubmitPhysicsCommand;
-    NexusPhysicsRaycastCallback PhysicsRaycast;
-    NexusValidatePhysicsObjectCallback ValidatePhysicsObject;
+// Owned, bounded UTF-8 identity; no pointer escapes a callback. Inputs/outputs
+// contain only scalars, never GLM, Scene or Component addresses.
+struct SenTwinCameraToken {
+    std::uint64_t SceneLifetime, PlaySession, RuntimeEpoch;
+    std::uint8_t ObjectId[128];
+};
+struct SenTwinCoordinateRequest {
+    std::uint32_t Size, AbiVersion, Operation, Reserved;
+    SenTwinCameraToken Camera;
+    float X, Y, Z, Depth;
+    float DX, DY, DZ, PlaneOffset;
+    float NX, NY, NZ, Padding;
+};
+struct SenTwinCoordinateResponse {
+    std::uint32_t Size, AbiVersion, Status, Flags;
+    SenTwinCameraToken Camera;
+    float X, Y, Z, Depth;
+    float DX, DY, DZ, Distance;
+    float Width, Height;
 };
 
-using NexusManagedProbeUtf8Fn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusUtf8StringView* value,
-    NexusManagedBridgeError* error);
-using NexusManagedProbeExceptionFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    NexusManagedBridgeError* error);
-using NexusManagedBridgeShutdownFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    NexusManagedBridgeError* error);
-using NexusManagedLoadModuleFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusUtf8StringView* assembly_path,
+struct SenTwinLocalLightRequest;
+struct SenTwinLocalLightResponse;
+struct SenTwinSceneSwitchRequest {
+    std::uint32_t Size, AbiVersion, Operation, Reserved;
+    std::uint64_t RequestId;
+    SenTwinUtf8StringView TargetUuid;
+};
+struct SenTwinSceneSwitchResponse {
+    std::uint32_t Size, AbiVersion, Phase, Code, Flags, Reserved;
+    std::uint64_t RequestId, CandidateObjectCount;
+    double CandidateBuildMilliseconds, CommitMilliseconds, FirstValidFrameMilliseconds;
+    std::uint8_t TargetUuid[128], ActiveUuid[128], Message[512];
+};
+struct SenTwinNativeCallbackTable {
+    std::uint32_t Size;
+    std::uint32_t AbiVersion;
+    SenTwinNativeHandle BridgeHandle;
+    SenTwinManagedLogCallback Log;
+    SenTwinValidateObjectCallback ValidateObject;
+    SenTwinSubmitRuntimeMutationCallback SubmitRuntimeMutation;
+    SenTwinReadLocalTransformCallback ReadLocalTransform;
+    SenTwinReadRigidbodyCallback ReadRigidbody;
+    SenTwinSubmitPhysicsCommandCallback SubmitPhysicsCommand;
+    SenTwinPhysicsRaycastCallback PhysicsRaycast;
+    SenTwinValidatePhysicsObjectCallback ValidatePhysicsObject;
+    std::int32_t (SENTWIN_MANAGED_ABI_CALL* ReadInputField)(const SenTwinNativeHandle*,const SenTwinNativeHandle*,
+        const SenTwinUtf8StringView*,std::uint64_t*,std::uint8_t*,std::uint64_t,std::uint64_t*,SenTwinManagedBridgeError*);
+    std::int32_t (SENTWIN_MANAGED_ABI_CALL* CoordinateQuery)(const SenTwinNativeHandle*, const SenTwinNativeHandle*,
+        const SenTwinCoordinateRequest*, SenTwinCoordinateResponse*, SenTwinManagedBridgeError*);
+    std::int32_t (SENTWIN_MANAGED_ABI_CALL* LocalLightQuery)(const SenTwinNativeHandle*, const SenTwinNativeHandle*,
+        const struct SenTwinLocalLightRequest*, struct SenTwinLocalLightResponse*, SenTwinManagedBridgeError*);
+    std::int32_t (SENTWIN_MANAGED_ABI_CALL* SceneSwitch)(const SenTwinNativeHandle*, const SenTwinNativeHandle*,
+        const SenTwinSceneSwitchRequest*, SenTwinSceneSwitchResponse*, SenTwinManagedBridgeError*);
+};
+
+enum SenTwinLocalLightOperation : std::uint32_t {
+    SenTwinLocalLight_Bind = 0, SenTwinLocalLight_Read = 1,
+    SenTwinLocalLight_Color = 2, SenTwinLocalLight_Intensity = 3, SenTwinLocalLight_Range = 4,
+    SenTwinLocalLight_Angles = 5, SenTwinLocalLight_Inner = 6, SenTwinLocalLight_Outer = 7,
+    // Additive ABI8 opcodes; layouts unchanged. ShadowRead packs configuration
+    // into R/G/B/Intensity/Range = cast/strength/depthBias/normalBias/resolution.
+    SenTwinLocalLight_ShadowRead = 8, SenTwinLocalLight_CastShadows = 9,
+    SenTwinLocalLight_ShadowStrength = 10, SenTwinLocalLight_ShadowBias = 11,
+    SenTwinLocalLight_ShadowNormalBias = 12, SenTwinLocalLight_ShadowResolution = 13,
+};
+struct SenTwinLocalLightToken {
+    std::uint64_t SceneScope, PlaySession, RuntimeEpoch, ComponentIdentity;
+    std::uint32_t Kind, Reserved; // Kind 0 Point, 1 Spot; not ComponentType ordinal.
+    std::uint8_t ObjectId[128];
+};
+struct SenTwinLocalLightRequest {
+    std::uint32_t Size, AbiVersion, Operation, Reserved;
+    SenTwinLocalLightToken Token;
+    float X, Y, Z, W;
+};
+struct SenTwinLocalLightResponse {
+    std::uint32_t Size, AbiVersion, Reserved0, Reserved1;
+    SenTwinLocalLightToken Token;
+    float R, G, B, Intensity, Range, Inner, Outer, Padding;
+};
+
+using SenTwinManagedProbeUtf8Fn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinUtf8StringView* value,
+    SenTwinManagedBridgeError* error);
+using SenTwinManagedProbeExceptionFn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    SenTwinManagedBridgeError* error);
+using SenTwinManagedBridgeShutdownFn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    SenTwinManagedBridgeError* error);
+using SenTwinManagedLoadModuleFn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinUtf8StringView* assembly_path,
     std::uint64_t generation,
-    NexusManagedBridgeError* error);
-using NexusManagedCreateInstanceFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusUtf8StringView* type_id,
-    const NexusUtf8StringView* game_object_id,
+    SenTwinManagedBridgeError* error);
+using SenTwinManagedCreateInstanceFn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinUtf8StringView* type_id,
+    const SenTwinUtf8StringView* game_object_id,
     std::uint64_t runtime_handle,
     std::uint64_t play_session,
     std::uint32_t object_generation,
     std::uint64_t module_generation,
     std::uint64_t* instance_handle,
-    NexusManagedBridgeError* error);
-using NexusManagedInvokeFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
+    SenTwinManagedBridgeError* error);
+using SenTwinManagedInvokeFn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
     std::uint64_t instance_handle,
     std::uint64_t module_generation,
     std::uint32_t callback,
     float delta_time,
     float fixed_delta_time,
     std::uint64_t tick,
-    const NexusInputActionSnapshotView* input,
-    const NexusManagedContactSnapshot* contact,
-    const NexusManagedUiClickSnapshot* ui_click,
-    NexusManagedBridgeError* error);
-using NexusManagedReleaseInstanceFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
+    const SenTwinInputActionSnapshotView* input,
+    const SenTwinManagedContactSnapshot* contact,
+    const SenTwinManagedUiClickSnapshot* ui_click,
+    SenTwinManagedBridgeError* error);
+using SenTwinManagedReleaseInstanceFn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
     std::uint64_t instance_handle,
     std::uint64_t module_generation,
-    NexusManagedBridgeError* error);
-using NexusManagedUnloadModuleFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
+    SenTwinManagedBridgeError* error);
+using SenTwinManagedUnloadModuleFn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
     std::uint64_t module_generation,
     std::uint32_t* load_context_collected,
-    NexusManagedBridgeError* error);
+    SenTwinManagedBridgeError* error);
 
-struct NexusManagedExportTable {
+struct SenTwinManagedExportTable {
     std::uint32_t Size;
     std::uint32_t AbiVersion;
-    NexusManagedProbeUtf8Fn ProbeUtf8;
-    NexusManagedProbeExceptionFn ProbeException;
-    NexusManagedBridgeShutdownFn Shutdown;
-    NexusManagedLoadModuleFn LoadModule;
-    NexusManagedCreateInstanceFn CreateInstance;
-    NexusManagedInvokeFn Invoke;
-    NexusManagedReleaseInstanceFn ReleaseInstance;
-    NexusManagedUnloadModuleFn UnloadModule;
+    SenTwinManagedProbeUtf8Fn ProbeUtf8;
+    SenTwinManagedProbeExceptionFn ProbeException;
+    SenTwinManagedBridgeShutdownFn Shutdown;
+    SenTwinManagedLoadModuleFn LoadModule;
+    SenTwinManagedCreateInstanceFn CreateInstance;
+    SenTwinManagedInvokeFn Invoke;
+    SenTwinManagedReleaseInstanceFn ReleaseInstance;
+    SenTwinManagedUnloadModuleFn UnloadModule;
 };
 
-using NexusManagedBridgeInitializeFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
-    const NexusNativeCallbackTable* callbacks,
-    NexusManagedExportTable* exports,
-    NexusManagedBridgeError* error);
+using SenTwinManagedBridgeInitializeFn = std::int32_t (SENTWIN_MANAGED_ABI_CALL*)(
+    const SenTwinNativeCallbackTable* callbacks,
+    SenTwinManagedExportTable* exports,
+    SenTwinManagedBridgeError* error);
 
 } // extern "C"
 
@@ -298,7 +366,7 @@ using NexusManagedBridgeInitializeFn = std::int32_t (NEXUS_MANAGED_ABI_CALL*)(
 #include <string>
 #include <string_view>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 class ICSharpScriptHost;
 
@@ -307,11 +375,11 @@ using NativeManagedLogHandler = std::function<void(
 void set_native_managed_log_handler(NativeManagedLogHandler handler);
 
 struct NativeManagedBridgeResult {
-    std::int32_t status = NexusManagedBridgeStatus_Success;
+    std::int32_t status = SenTwinManagedBridgeStatus_Success;
     std::string diagnostic;
 
     bool success() const noexcept {
-        return status == NexusManagedBridgeStatus_Success;
+        return status == SenTwinManagedBridgeStatus_Success;
     }
 };
 
@@ -323,9 +391,9 @@ public:
     NativeManagedBridge& operator=(const NativeManagedBridge&) = delete;
 
     NativeManagedBridgeResult initialize(
-        NexusManagedBridgeInitializeFn initialize,
+        SenTwinManagedBridgeInitializeFn initialize,
         std::uint32_t requested_abi_version =
-            NEXUS_MANAGED_BRIDGE_ABI_VERSION) noexcept;
+            SENTWIN_MANAGED_BRIDGE_ABI_VERSION) noexcept;
     NativeManagedBridgeResult probe_utf8(std::string_view value) noexcept;
     NativeManagedBridgeResult probe_exception() noexcept;
     NativeManagedBridgeResult shutdown() noexcept;
@@ -342,6 +410,6 @@ private:
 bool native_managed_bridge_layout_is_valid() noexcept;
 const char* native_managed_bridge_status_name(std::int32_t status) noexcept;
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime
 
 #endif

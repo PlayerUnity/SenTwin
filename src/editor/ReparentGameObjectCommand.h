@@ -6,7 +6,7 @@
 
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct ReparentGameObjectTransformState {
     std::optional<Transform> local;
@@ -18,24 +18,24 @@ struct ReparentGameObjectTransformState {
 class IReparentGameObjectCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
 public:
-    virtual std::optional<nexus::scene::GameObjectHierarchyLocation>
+    virtual std::optional<sentwin::scene::GameObjectHierarchyLocation>
         query_reparent_location(const GameObjectId& id) const = 0;
     virtual std::optional<ReparentGameObjectTransformState>
         query_reparent_transform(const GameObjectId& id) const = 0;
-    virtual std::optional<nexus::scene::GameObjectReparentPlan>
+    virtual std::optional<sentwin::scene::GameObjectReparentPlan>
         can_reparent_game_object(
-            const nexus::scene::GameObjectReparentRequest& request) = 0;
+            const sentwin::scene::GameObjectReparentRequest& request) = 0;
     virtual EditorCommandResult reparent_game_object_for_command(
-        const nexus::scene::GameObjectReparentRequest& request) = 0;
+        const sentwin::scene::GameObjectReparentRequest& request) = 0;
     virtual EditorCommandResult restore_reparent_state_for_command(
         const GameObjectId& id,
-        const nexus::scene::GameObjectHierarchyLocation& location,
+        const sentwin::scene::GameObjectHierarchyLocation& location,
         const std::optional<Transform>& local_transform) = 0;
     virtual void trace_reparent_command(
         const char* phase,
         const GameObjectId& object_id,
-        const nexus::scene::GameObjectHierarchyLocation& before,
-        const nexus::scene::GameObjectHierarchyLocation& after,
+        const sentwin::scene::GameObjectHierarchyLocation& before,
+        const sentwin::scene::GameObjectHierarchyLocation& after,
         bool keep_world_transform,
         double elapsed_milliseconds) const {}
 };
@@ -46,7 +46,7 @@ public:
         std::string project_uuid,
         std::string scene_id,
         uint64_t scene_generation,
-        nexus::scene::GameObjectReparentRequest request,
+        sentwin::scene::GameObjectReparentRequest request,
         EditorCommandClock::time_point timestamp = EditorCommandClock::now());
 
     const EditorCommandMetadata& metadata() const noexcept override {
@@ -67,15 +67,15 @@ private:
         EditorCommandContext& context) const;
     EditorCommandResult restore(
         EditorCommandContext& context,
-        const nexus::scene::GameObjectHierarchyLocation& location,
+        const sentwin::scene::GameObjectHierarchyLocation& location,
         const std::optional<Transform>& local_transform);
 
     EditorCommandMetadata metadata_;
     std::string project_uuid_;
     uint64_t scene_generation_ = 0;
-    nexus::scene::GameObjectReparentRequest request_;
-    std::optional<nexus::scene::GameObjectHierarchyLocation> before_location_;
-    std::optional<nexus::scene::GameObjectHierarchyLocation> after_location_;
+    sentwin::scene::GameObjectReparentRequest request_;
+    std::optional<sentwin::scene::GameObjectHierarchyLocation> before_location_;
+    std::optional<sentwin::scene::GameObjectHierarchyLocation> after_location_;
     std::optional<Transform> before_local_;
     std::optional<Transform> after_local_;
     glm::mat4 before_world_{1.0f};
@@ -86,4 +86,4 @@ private:
     uint64_t after_world_generation_ = 0;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <string>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 struct HubUserDataContext {
     std::filesystem::path root;
@@ -24,4 +24,4 @@ struct HubUserDataContext {
         std::string* error = nullptr) const;
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

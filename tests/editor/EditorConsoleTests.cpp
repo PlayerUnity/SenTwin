@@ -21,7 +21,7 @@ EditorLogMessage message(EditorLogLevel level, std::string text) {
 
 int main() {
     bool passed = true;
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     auto feedback = script_compilation_feedback(ScriptCompileJobState::Compiling, false, false, true, false, false, 0, 0);
     passed &= require(feedback.busy && !feedback.retry_play && std::string(feedback.label) == "C# compiling", "Compile status precedence failed");
     feedback = script_compilation_feedback(ScriptCompileJobState::Publishing, true, false, false, false, false, 0, 0);

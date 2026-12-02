@@ -4,7 +4,7 @@
 #include <map>
 #include <functional>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 std::pair<float,float> fit_texture_preview_thumbnail(uint32_t width,uint32_t height,float box) noexcept;
 struct TexturePreviewLocation {
     std::filesystem::path artifact_path, source_path;
@@ -12,13 +12,14 @@ struct TexturePreviewLocation {
     assets::ColorSpace color_space = assets::ColorSpace::Srgb;
 };
 struct TexturePreviewMetadata final : IAssetPreviewCpuPayload {
+    std::string asset_name;
     uint32_t source_width = 0, source_height = 0, mip_count = 1, selected_mip = 0;
     assets::ColorSpace color_space = assets::ColorSpace::Linear;
     assets::TextureUsage usage = assets::TextureUsage::Unknown;
     assets::PixelFormat source_format = assets::PixelFormat::Unknown;
     bool source_fallback = false, hdr_tone_mapped = false;
     float exposure = 1.0f; // HDR: Reinhard(exposure * radiance), then sRGB encoding.
-    size_t estimated_bytes() const noexcept override { return sizeof(*this); }
+    size_t estimated_bytes() const noexcept override { return sizeof(*this)+asset_name.capacity(); }
 };
 class TexturePreviewProvider final : public IAssetPreviewProvider {
 public:

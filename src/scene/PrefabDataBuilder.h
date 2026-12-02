@@ -7,7 +7,7 @@
 
 class Scene;
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 enum class PrefabDataBuildStatus : std::uint8_t {
     Success,
@@ -38,4 +38,4 @@ public:
         AssetHandle prefab_asset_uuid);
 };
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

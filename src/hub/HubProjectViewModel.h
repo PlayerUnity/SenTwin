@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class HubProjectValidationState : uint8_t {
     Unchecked,
@@ -39,4 +39,4 @@ public:
         const std::vector<core::RecentProjectEntry>& entries);
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

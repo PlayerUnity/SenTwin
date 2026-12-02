@@ -1,4 +1,5 @@
 #include "PlatformShell.h"
+#include "../platform/LinuxDesktop.h"
 
 #include <utility>
 
@@ -8,7 +9,7 @@
 #include <shellapi.h>
 #endif
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 PlatformShellResult failure(PlatformShellError error, std::string message,
@@ -25,6 +26,11 @@ PlatformShellResult default_open(const std::filesystem::path& path) {
     return failure(PlatformShellError::OpenFailed,
         "Windows could not open the file with its configured application",
         path, std::to_string(result));
+#elif defined(__linux__)
+    std::string error;
+    if (platform::linux_desktop::open(path, &error))
+        return {PlatformShellError::None, {}, path, {}, true};
+    return failure(PlatformShellError::OpenFailed, "Cannot open file with xdg-open", path, error);
 #else
     return failure(PlatformShellError::PlatformUnsupported,
         "Opening files is not implemented on this platform", path);
@@ -56,6 +62,8 @@ PlatformShellResult PlatformShell::reveal(const std::filesystem::path& path) con
         nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL));
     if (result > 32) return {PlatformShellError::None, {}, path, {}, true};
     return failure(PlatformShellError::OpenFailed, "Cannot reveal file in Explorer", path, std::to_string(result));
+#elif defined(__linux__)
+    return default_open(std::filesystem::is_directory(path) ? path : path.parent_path());
 #else
     return failure(PlatformShellError::PlatformUnsupported, "Reveal is not implemented on this platform", path);
 #endif
@@ -76,4 +84,4 @@ PlatformShellResult PlatformShell::open_file(
     return open_(file);
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

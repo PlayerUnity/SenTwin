@@ -5,7 +5,7 @@
 #include <chrono>
 #include <fstream>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 std::filesystem::path normalized_absolute(const std::filesystem::path& path) {
@@ -30,7 +30,7 @@ bool ensure_writable(const std::filesystem::path& path, std::string* error) {
         if (error) *error = "Cannot create Hub directory: " + path.string();
         return false;
     }
-    const auto probe = path / ".nexus-hub-write-probe.tmp";
+    const auto probe = path / ".sentwin-hub-write-probe.tmp";
     std::ofstream stream(probe, std::ios::binary | std::ios::trunc);
     if (!stream) {
         if (error) *error = "Hub directory is not writable: " + path.string();
@@ -152,4 +152,4 @@ bool HubRuntimeContext::ensure_writable_directories(std::string* error) const {
         ensure_writable(hub_logs_root, error);
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

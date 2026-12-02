@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 enum class UiVisibilityReason : std::uint8_t {
     Inactive, DisabledGraphic, MissingRect, NoCanvas, DisabledLayout,
     InvalidLayout, Transparent, Clipped, EmptyText, FontUnavailable, Count

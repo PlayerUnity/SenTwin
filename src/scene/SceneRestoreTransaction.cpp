@@ -9,7 +9,7 @@
 #include <exception>
 #include <utility>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 namespace {
 
@@ -26,6 +26,7 @@ struct SceneRestoreTransaction::Impl {
     GameObjectContainer old_game_objects;
     CameraObject old_camera;
     LightObject old_light;
+    ViewDisplaySettings old_display;
     std::vector<std::unique_ptr<ModelInstance>> old_model_instances;
     std::vector<Scene::PendingModelInstance> old_pending_models;
     std::vector<Scene::MissingModelInstance> old_missing_models;
@@ -41,6 +42,7 @@ struct SceneRestoreTransaction::Impl {
     std::uint64_t old_content_generation = 0;
     std::uint64_t old_camera_generation = 0;
     std::uint64_t old_lighting_generation = 0;
+    std::uint64_t old_local_lighting_generation = 0;
     std::uint64_t old_mesh_renderer_generation = 0;
     std::uint64_t old_material_binding_generation = 0;
     std::uint64_t old_lifetime_generation = 0;
@@ -59,7 +61,7 @@ struct SceneRestoreTransaction::Impl {
 
 SceneRestoreTransaction::SceneRestoreTransaction(
     Scene& scene,
-    nexus::editor::PlayIdentityModel& identities,
+    sentwin::editor::PlayIdentityModel& identities,
     SceneRestoreCallbacks callbacks)
     : impl_(std::make_unique<Impl>()),
       scene_(scene),
@@ -121,10 +123,12 @@ SceneRestoreResult SceneRestoreTransaction::commit() {
         swap(scene_.pending_parent_bindings_, impl_->old_parent_bindings);
         swap(scene_.game_camera_, impl_->old_camera);
         swap(scene_.directional_light_, impl_->old_light);
+        swap(scene_.display_settings_, impl_->old_display);
         swap(scene_.render_data_cache_, impl_->old_render_data);
         impl_->old_content_generation = scene_.content_generation_;
         impl_->old_camera_generation = scene_.camera_generation_;
         impl_->old_lighting_generation = scene_.lighting_generation_;
+        impl_->old_local_lighting_generation = scene_.local_lighting_generation_;
         impl_->old_mesh_renderer_generation = scene_.mesh_renderer_generation_;
         impl_->old_material_binding_generation = scene_.material_binding_generation_;
         impl_->old_lifetime_generation = scene_.lifetime_generation_;
@@ -143,6 +147,7 @@ SceneRestoreResult SceneRestoreTransaction::commit() {
         swap(scene_.game_objects_, impl_->candidate.game_objects);
         scene_.game_camera_ = scene_.create_default_game_camera();
         scene_.directional_light_ = {};
+        scene_.display_settings_ = impl_->candidate.configuration.display_settings;
         scene_.game_camera_.game_object_id =
             impl_->candidate.configuration.active_camera_id;
         scene_.directional_light_.game_object_id =
@@ -158,6 +163,7 @@ SceneRestoreResult SceneRestoreTransaction::commit() {
         ++scene_.content_generation_;
         ++scene_.camera_generation_;
         ++scene_.lighting_generation_;
+        ++scene_.local_lighting_generation_;
         ++scene_.mesh_renderer_generation_;
         ++scene_.material_binding_generation_;
         scene_.render_data_cache_dirty_ = true;
@@ -207,10 +213,12 @@ SceneRestoreResult SceneRestoreTransaction::rollback() noexcept {
     swap(scene_.pending_parent_bindings_, impl_->old_parent_bindings);
     swap(scene_.game_camera_, impl_->old_camera);
     swap(scene_.directional_light_, impl_->old_light);
+    swap(scene_.display_settings_, impl_->old_display);
     swap(scene_.render_data_cache_, impl_->old_render_data);
     scene_.content_generation_ = impl_->old_content_generation;
     scene_.camera_generation_ = impl_->old_camera_generation;
     scene_.lighting_generation_ = impl_->old_lighting_generation;
+    scene_.local_lighting_generation_ = impl_->old_local_lighting_generation;
     scene_.mesh_renderer_generation_ = impl_->old_mesh_renderer_generation;
     scene_.material_binding_generation_ = impl_->old_material_binding_generation;
     scene_.lifetime_generation_ = impl_->old_lifetime_generation;
@@ -284,4 +292,4 @@ SceneRestoreResult SceneRestoreTransaction::finalize() {
     return {};
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

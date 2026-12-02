@@ -1,7 +1,7 @@
 #pragma once
 #include <imgui.h>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 // Immutable logical-pixel specification. Scale once when drawing; timings do not scale.
 struct HubThemeMetrics {
     float startup_dialog_width = 520;
@@ -31,7 +31,7 @@ struct HubThemeMetrics {
     float surface_rounding = 5, button_rounding = 5, input_rounding = 2;
     float scrollbar_width = 8, scrollbar_rounding = 2, scrollbar_min_grab = 30;
     float hover_seconds = 0.17f, selection_seconds = 0.21f, page_fade_seconds = 0.18f;
-    // Minimum, never fixed height: Nexus has additional creation fields.
+    // Minimum, never fixed height: SenTwin has additional creation fields.
     ImVec2 create_dialog_min{620, 460}, install_dialog_min{520, 420}, error_dialog_min{420, 180};
     ImVec2 dialog_padding{28, 26}, window_min{960, 640};
     float dialog_footer_gap = 20;
@@ -100,4 +100,4 @@ private:
     static float dpi_scale_;
     static bool dark_;
 };
-} // namespace nexus::hub
+} // namespace sentwin::hub

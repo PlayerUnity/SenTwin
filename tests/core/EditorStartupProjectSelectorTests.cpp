@@ -26,13 +26,13 @@ std::filesystem::path make_project(
     const char* uuid) {
     const auto directory = root / name;
     std::filesystem::create_directories(directory);
-    nexus::core::ProjectDescriptor descriptor;
+    sentwin::core::ProjectDescriptor descriptor;
     descriptor.engine_version = "0.1.0";
     descriptor.project_name = name;
     descriptor.project_uuid = uuid;
     const auto file = directory / (std::string(name) + ".project");
     std::string error;
-    require(nexus::core::ProjectDescriptorSerializer::save(
+    require(sentwin::core::ProjectDescriptorSerializer::save(
                 file, descriptor, &error),
             "Cannot create Project selection fixture");
     return file;
@@ -40,9 +40,9 @@ std::filesystem::path make_project(
 }
 
 int main() {
-    using namespace nexus::core;
+    using namespace sentwin::core;
     const auto root = std::filesystem::temp_directory_path() /
-        "NexusStartupProjectSelectorTests";
+        "SenTwinStartupProjectSelectorTests";
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
     const auto explicit_project = make_project(root, "Explicit",

@@ -1,6 +1,10 @@
 #pragma once
 
 #include "VulkanHiZPyramid.h"
+#include "../../core/GpuPassDiagnostics.h"
+#include "InstanceBufferUpdateCache.h"
+#include "IndexedCommandPreparation.h"
+#include "BatchSplitDiagnostics.h"
 #include "VulkanTextureSystem.h"
 #include "VulkanVisibilitySystem.h"
 #include "../../VulkanCommon.h"
@@ -15,6 +19,7 @@
 #include <functional>
 #include <filesystem>
 #include <optional>
+#include <memory>
 #include <string>
 #include <cstdint>
 #include <unordered_map>
@@ -49,7 +54,19 @@ struct OcclusionPushConstants {
     glm::vec4 camera_position;
 };
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
+
+inline VulkanMaterialTextureDemand model_texture_demand(const ModelInstanceMaterial& material) {
+    VulkanMaterialTextureDemand result;
+    result.emissive_factor={material.emissive,1};
+    result.normal_scale=material.normal_scale;result.occlusion_strength=material.occlusion_strength;
+    result.texture_refs={material.base_color_texture_ref,material.normal_texture_ref,material.metallic_texture_ref,
+        material.roughness_texture_ref,material.occlusion_texture_ref,material.emissive_texture_ref};
+    const std::array<ModelInstanceTextureUv,6> uv{material.base_color_uv,material.normal_uv,material.metallic_uv,
+        material.roughness_uv,material.occlusion_uv,material.emissive_uv};
+    for(size_t i=0;i<uv.size();++i){result.texcoord_sets[i]=uv[i].texcoord_set;result.uv_transforms[i]=uv[i].transform;}
+    return result;
+}
 
 inline constexpr uint32_t kMaximumGpuInstances = 65536;
 inline constexpr uint32_t kMaximumMeshletDrawCommands = 262144;
@@ -138,6 +155,15 @@ evaluate_large_model_draw_guard(
     return {};
 }
 
+// Uses the guard's existing candidate count, not another scan of all chunks.
+// Late range failures still run the conservative preparation path.
+constexpr bool needs_meshlet_cull_preparation(bool resources_available,
+    size_t batch_count, uint32_t meshlet_batches, bool forced_indexed,
+    bool diagnostic_keep_empty = false) {
+    return resources_available && batch_count != 0 &&
+        (diagnostic_keep_empty || (!forced_indexed && meshlet_batches != 0));
+}
+
 struct ChunkDrawItemKey {
     GameObjectId game_object_id;
     uintptr_t node_identity = 0;
@@ -218,8 +244,8 @@ struct ChunkIndexedBatchKey {
     uint32_t index_page = 0;
     size_t lod = 0;
     std::string material_uuid;
-    nexus::assets::AlphaMode alpha_mode =
-        nexus::assets::AlphaMode::Opaque;
+    sentwin::assets::AlphaMode alpha_mode =
+        sentwin::assets::AlphaMode::Opaque;
 
     bool operator==(const ChunkIndexedBatchKey&) const = default;
 };
@@ -252,8 +278,8 @@ struct ChunkGeometryInstanceBatchKey {
     uintptr_t pipeline = 0;
     std::string material_uuid;
     std::array<std::string, 6> texture_uuids;
-    nexus::assets::AlphaMode alpha_mode =
-        nexus::assets::AlphaMode::Opaque;
+    sentwin::assets::AlphaMode alpha_mode =
+        sentwin::assets::AlphaMode::Opaque;
 
     bool operator==(
         const ChunkGeometryInstanceBatchKey&) const = default;
@@ -308,9 +334,14 @@ struct VulkanModelDrawPassInput {
     VkViewport viewport{};
     VkRect2D scissor{};
     std::function<void(const ModelInstance*)> mark_first_frame;
+    std::function<void(sentwin::core::diagnostics::GpuPass, bool, bool)> gpu_pass;
+    bool diagnostic_disable_meshlet = false;
+    bool diagnostic_keep_empty_cull = false;
+    uint64_t material_publication_generation = 0;
 };
 
 struct VulkanModelDrawPassResult {
+    bool gpu_work_recorded = false;
     uint32_t draw_calls = 0;
     uint32_t visible_chunks = 0;
     uint32_t indexed_fallback_draws = 0;
@@ -333,7 +364,7 @@ public:
           const std::filesystem::path& shader_root,
           bool multi_draw_indirect_enabled,
         bool draw_indirect_count_enabled,
-        bool draw_indirect_count_uses_khr);
+        bool draw_indirect_count_uses_khr,uint32_t queue_family=UINT32_MAX);
     void cleanup();
     void recreate_frame_resources(size_t frame_count);
     void update_hi_z_descriptors();
@@ -345,7 +376,7 @@ public:
         uint32_t image_index,
         bool scene_view) const;
 
-    void begin_frame();
+    void begin_frame(uint32_t image_index = UINT32_MAX);
     void record_primitive_draw(
         std::string mesh_uuid,
         bool scene_view);
@@ -401,12 +432,12 @@ private:
         }
     };
     struct ChunkInstanceBatch {
-        std::shared_ptr<nexus::rhi::vulkan::GpuMesh> mesh;
+        std::shared_ptr<sentwin::rhi::vulkan::GpuMesh> mesh;
         size_t chunk = 0;
         size_t lod = 0;
         std::string material_uuid;
-        nexus::assets::AlphaMode alpha_mode =
-            nexus::assets::AlphaMode::Opaque;
+        sentwin::assets::AlphaMode alpha_mode =
+            sentwin::assets::AlphaMode::Opaque;
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkDescriptorSet texture_descriptor = VK_NULL_HANDLE;
         VkBuffer vertex_buffer = VK_NULL_HANDLE;
@@ -416,18 +447,41 @@ private:
         uint32_t meshlet_count = 0;
         GpuInstanceData instance_template{};
         std::vector<GpuInstanceData> instances;
+        std::vector<uint64_t> instance_revisions;
         std::vector<ChunkDrawItemKey> draw_item_keys;
         uint32_t occlusion_first_command = 0;
         uint32_t occlusion_command_count = 0;
         uint32_t gpu_instance_first = 0;
         bool gpu_instances_written = false;
         bool force_indexed_fallback = false;
+        size_t indexed_group = 0;
+        // Allocated only when diagnostics is enabled at static build time.
+        std::unique_ptr<std::array<std::string, 6>> diagnostic_textures;
+    };
+    struct IndexedFallbackBatch {
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkDescriptorSet texture_descriptor = VK_NULL_HANDLE;
+        VkBuffer vertex_buffer = VK_NULL_HANDLE, index_buffer = VK_NULL_HANDLE;
+        GpuPageId vertex_page, index_page;
+        size_t lod = 0;
+        std::string material_uuid;
+        sentwin::assets::AlphaMode alpha_mode = sentwin::assets::AlphaMode::Opaque;
+        std::string mesh_uuid;
+        uint32_t diagnostic_raster_variant = 0;
+        bool guard_seen = false, guard_current_seen = false;
     };
     struct DrawBatchLayoutCache {
         uint64_t key = 0;
         uint64_t model_transform_generation = 0;
         std::vector<size_t> draw_to_batch;
+        std::vector<size_t> draw_to_instance;
         std::vector<ChunkInstanceBatch> batches;
+        std::vector<IndexedFallbackBatch> indexed_groups;
+        std::vector<VkDescriptorSet> material_descriptors;
+        IndexedCommandPreparation indexed_commands;
+        BatchSplitSnapshot geometry_splits, indexed_splits;
+        bool geometry_splits_valid = false, indexed_splits_valid = false;
+        uint64_t last_split_trace_frame = 0;
         bool valid = false;
     };
     struct GpuCullReadbackBatch {
@@ -475,6 +529,8 @@ private:
     std::vector<VkBuffer> instance_buffers_;
     std::vector<VkDeviceMemory> instance_buffer_memories_;
     std::vector<void*> instance_buffers_mapped_;
+    InstanceBufferUpdateCache instance_updates_;
+    MappedIndirectCommandUpdates indirect_updates_;
     std::vector<VkBuffer> indirect_buffers_;
     std::vector<VkDeviceMemory> indirect_buffer_memories_;
     std::vector<void*> indirect_buffers_mapped_;
@@ -500,6 +556,7 @@ private:
     VkPipeline occlusion_pipeline_ = VK_NULL_HANDLE;
     VkQueryPool cull_timestamp_query_pool_ = VK_NULL_HANDLE;
     float timestamp_period_nanoseconds_ = 1.0f;
+    unsigned timestamp_bits_=0;
     std::vector<bool> scene_cull_timestamp_pending_;
     std::vector<bool> game_cull_timestamp_pending_;
     std::vector<bool> scene_previous_hi_z_enabled_;
@@ -518,4 +575,4 @@ private:
     DrawBatchLayoutCache game_draw_batch_cache_;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

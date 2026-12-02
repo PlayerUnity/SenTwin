@@ -4,14 +4,26 @@
 
 #include <algorithm>
 
+VKAPI_ATTR VkBool32 VKAPI_CALL VulkanContext::validation_callback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+    VkDebugUtilsMessageTypeFlagsEXT type, const VkDebugUtilsMessengerCallbackDataEXT* data, void* user) {
+    const auto* category = (type & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) ? "Validation" :
+        (type & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT) ? "Performance" : "Loader";
+    if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+        if (type & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) ++static_cast<VulkanContext*>(user)->validation_errors_;
+        SENTWIN_ERROR("Vulkan {}: {}", category, data->pMessage);
+    } else SENTWIN_WARN("Vulkan {}: {}", category, data->pMessage);
+    return VK_FALSE;
+}
+
 void VulkanContext::init(GLFWwindow* window, const char* application_name) {
+    validation_errors_.store(0); validation_enabled_ = false;
     window_ = window;
     application_name_ = application_name;
 
     create_instance();
     create_surface();
 
-    NEXUS_INFO("Vulkan instance created successfully");
+    SENTWIN_INFO("Vulkan instance created successfully");
     print_available_gpus();
     pick_physical_device();
     create_logical_device();
@@ -30,6 +42,11 @@ void VulkanContext::cleanup() {
         surface_ = VK_NULL_HANDLE;
     }
 
+    if (validation_messenger_ != VK_NULL_HANDLE && instance_ != VK_NULL_HANDLE) {
+        const auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
+        if (destroy) destroy(instance_, validation_messenger_, nullptr);
+        validation_messenger_ = VK_NULL_HANDLE;
+    }
     if (instance_ != VK_NULL_HANDLE) {
         vkDestroyInstance(instance_, nullptr);
         instance_ = VK_NULL_HANDLE;
@@ -54,9 +71,9 @@ void VulkanContext::create_instance() {
         throw std::runtime_error("GLFW did not provide Vulkan instance extensions");
     }
 
-    NEXUS_INFO("GLFW required Vulkan extensions:");
+    SENTWIN_INFO("GLFW required Vulkan extensions:");
     for (uint32_t i = 0; i < glfw_extension_count; ++i) {
-        NEXUS_INFO("  {}", glfw_extensions[i]);
+        SENTWIN_INFO("  {}", glfw_extensions[i]);
     }
 
     std::vector<const char*> enabled_layers;
@@ -64,38 +81,50 @@ void VulkanContext::create_instance() {
 
 #ifndef NDEBUG
     if (is_validation_layer_available(kValidationLayer)) {
-        enabled_layers.push_back(kValidationLayer);
-        NEXUS_INFO("Validation layer enabled: {}", kValidationLayer);
+        enabled_layers.push_back(kValidationLayer); validation_enabled_ = true;
+        SENTWIN_INFO("Validation layer enabled: {}", kValidationLayer);
     } else {
-        NEXUS_WARN("Validation layer not found, continuing without it");
+        SENTWIN_WARN("Validation layer not found, continuing without it");
     }
 #endif
 
+    std::vector<const char*> extensions(glfw_extensions, glfw_extensions + glfw_extension_count);
+    if (validation_enabled_) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    VkDebugUtilsMessengerCreateInfoEXT debug{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    debug.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
+    debug.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    debug.pfnUserCallback = validation_callback; debug.pUserData = this;
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = application_name_;
     app_info.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
-    app_info.pEngineName = "Nexus Engine";
+    app_info.pEngineName = "SenTwin";
     app_info.engineVersion = VK_MAKE_VERSION(0, 1, 0);
     app_info.apiVersion = VK_API_VERSION_1_2;
 
     VkInstanceCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     create_info.pApplicationInfo = &app_info;
-    create_info.enabledExtensionCount = glfw_extension_count;
-    create_info.ppEnabledExtensionNames = glfw_extensions;
+    create_info.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
+    create_info.ppEnabledExtensionNames = extensions.data();
+    if (validation_enabled_) create_info.pNext = &debug;
     create_info.enabledLayerCount = static_cast<uint32_t>(enabled_layers.size());
     create_info.ppEnabledLayerNames = enabled_layers.data();
 
     check_vk(vkCreateInstance(&create_info, nullptr, &instance_),
         "Failed to create Vulkan instance");
+    if (validation_enabled_) {
+        const auto create = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
+        if (!create) throw std::runtime_error("Validation debug messenger unavailable");
+        check_vk(create(instance_, &debug, nullptr, &validation_messenger_), "Cannot create validation debug messenger");
+    }
 }
 
 void VulkanContext::create_surface() {
     check_vk(glfwCreateWindowSurface(instance_, window_, nullptr, &surface_),
         "Failed to create Vulkan surface");
 
-    NEXUS_INFO("Vulkan surface created successfully");
+    SENTWIN_INFO("Vulkan surface created successfully");
 }
  
 void VulkanContext::print_available_gpus() {
@@ -104,7 +133,7 @@ void VulkanContext::print_available_gpus() {
         "Failed to enumerate Vulkan physical devices");
 
     if (device_count == 0) {
-        NEXUS_WARN("No Vulkan capable GPU found");
+        SENTWIN_WARN("No Vulkan capable GPU found");
         return;
     }
 
@@ -112,7 +141,7 @@ void VulkanContext::print_available_gpus() {
     check_vk(vkEnumeratePhysicalDevices(instance_, &device_count, devices.data()),
         "Failed to read Vulkan physical devices");
 
-    NEXUS_INFO("Available Vulkan devices: {}", device_count);
+    SENTWIN_INFO("Available Vulkan devices: {}", device_count);
 
     for (uint32_t i = 0; i < device_count; ++i) {
         VkPhysicalDeviceProperties properties{};
@@ -121,23 +150,23 @@ void VulkanContext::print_available_gpus() {
         VkPhysicalDeviceFeatures features{};
         vkGetPhysicalDeviceFeatures(devices[i], &features);
 
-        NEXUS_INFO("[{}] {}", i, properties.deviceName);
-        NEXUS_INFO("  Type: {}", device_type_to_string(properties.deviceType));
-        NEXUS_INFO("  Vendor ID: 0x{:x}", properties.vendorID);
-        NEXUS_INFO("  Device ID: 0x{:x}", properties.deviceID);
-        NEXUS_INFO("  Vulkan API: {}", vk_version_to_string(properties.apiVersion));
-        NEXUS_INFO("  Driver Version: {}", properties.driverVersion);
-        NEXUS_INFO("  Max 2D Texture Size: {}", properties.limits.maxImageDimension2D);
-        NEXUS_INFO("  Geometry Shader: {}", features.geometryShader ? "yes" : "no");
-        NEXUS_INFO("  Tessellation Shader: {}", features.tessellationShader ? "yes" : "no");
-        NEXUS_INFO("  Sampler Anisotropy: {}", features.samplerAnisotropy ? "yes" : "no");
+        SENTWIN_INFO("[{}] {}", i, properties.deviceName);
+        SENTWIN_INFO("  Type: {}", device_type_to_string(properties.deviceType));
+        SENTWIN_INFO("  Vendor ID: 0x{:x}", properties.vendorID);
+        SENTWIN_INFO("  Device ID: 0x{:x}", properties.deviceID);
+        SENTWIN_INFO("  Vulkan API: {}", vk_version_to_string(properties.apiVersion));
+        SENTWIN_INFO("  Driver Version: {}", properties.driverVersion);
+        SENTWIN_INFO("  Max 2D Texture Size: {}", properties.limits.maxImageDimension2D);
+        SENTWIN_INFO("  Geometry Shader: {}", features.geometryShader ? "yes" : "no");
+        SENTWIN_INFO("  Tessellation Shader: {}", features.tessellationShader ? "yes" : "no");
+        SENTWIN_INFO("  Sampler Anisotropy: {}", features.samplerAnisotropy ? "yes" : "no");
 
         QueueFamilyIndices indices = find_queue_families(devices[i]);
-        NEXUS_INFO("  Graphics Queue Family: {}",
+        SENTWIN_INFO("  Graphics Queue Family: {}",
             indices.graphics_family.has_value()
                 ? std::to_string(indices.graphics_family.value())
                 : "not found");
-        NEXUS_INFO("  Present Queue Family: {}",
+        SENTWIN_INFO("  Present Queue Family: {}",
             indices.present_family.has_value()
                 ? std::to_string(indices.present_family.value())
                 : "not found");
@@ -284,9 +313,9 @@ void VulkanContext::pick_physical_device() {
 
     QueueFamilyIndices indices = find_queue_families(physical_device_);
 
-    NEXUS_INFO("Selected GPU: {}", properties.deviceName);
-    NEXUS_INFO("Selected Graphics Queue Family: {}", indices.graphics_family.value());
-    NEXUS_INFO("Selected Present Queue Family: {}", indices.present_family.value());
+    SENTWIN_INFO("Selected GPU: {}", properties.deviceName);
+    SENTWIN_INFO("Selected Graphics Queue Family: {}", indices.graphics_family.value());
+    SENTWIN_INFO("Selected Present Queue Family: {}", indices.present_family.value());
 }
 
 void VulkanContext::create_logical_device() {
@@ -316,14 +345,16 @@ void VulkanContext::create_logical_device() {
     vkGetPhysicalDeviceFeatures(
         physical_device_, &available_device_features);
     const auto multi_draw_indirect =
-        nexus::rhi::vulkan::resolve_multi_draw_indirect_capability(
+        sentwin::rhi::vulkan::resolve_multi_draw_indirect_capability(
             available_device_features.multiDrawIndirect == VK_TRUE,
             true);
     multi_draw_indirect_supported_ = multi_draw_indirect.supported;
     multi_draw_indirect_enabled_ = multi_draw_indirect.enabled;
 
     VkPhysicalDeviceFeatures device_features{};
-    device_features.samplerAnisotropy = VK_TRUE;
+    // Software Vulkan and some integrated devices do not support anisotropy.
+    // Texture samplers already fall back to ordinary filtering on these devices.
+    device_features.samplerAnisotropy = available_device_features.samplerAnisotropy;
     device_features.multiDrawIndirect =
         multi_draw_indirect_enabled_ ? VK_TRUE : VK_FALSE;
     VkPhysicalDeviceProperties device_properties{};
@@ -363,7 +394,7 @@ void VulkanContext::create_logical_device() {
             vulkan12_features.timelineSemaphore == VK_TRUE;
     }
     const auto draw_indirect_count =
-        nexus::rhi::vulkan::resolve_draw_indirect_count_capability(
+        sentwin::rhi::vulkan::resolve_draw_indirect_count_capability(
             vulkan_12 &&
                 vulkan12_features.drawIndirectCount == VK_TRUE,
             draw_indirect_count_extension,
@@ -403,23 +434,23 @@ void VulkanContext::create_logical_device() {
     vkGetDeviceQueue(device_, indices.graphics_family.value(), 0, &graphics_queue_);
     vkGetDeviceQueue(device_, indices.present_family.value(), 0, &present_queue_);
 
-    NEXUS_INFO("Logical device created successfully");
-    NEXUS_INFO("Graphics queue acquired");
-    NEXUS_INFO(
+    SENTWIN_INFO("Logical device created successfully");
+    SENTWIN_INFO("Graphics queue acquired");
+    SENTWIN_INFO(
         "Timeline Semaphore: {}",
         timeline_semaphore_enabled_ ? "enabled" : "Fence fallback");
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "MultiDrawIndirect: supported={}, enabled={}",
         multi_draw_indirect_supported_,
         multi_draw_indirect_enabled_);
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "DrawIndirectCount: supported={}, enabled={}, source={}",
         draw_indirect_count_supported_,
         draw_indirect_count_enabled_,
         vulkan_12 ? "Vulkan 1.2" :
             (draw_indirect_count_extension
                 ? "VK_KHR_draw_indirect_count" : "none"));
-    NEXUS_INFO("Present queue acquired");
+    SENTWIN_INFO("Present queue acquired");
 }
 
 bool VulkanContext::is_validation_layer_available(const char* layer_name) const {

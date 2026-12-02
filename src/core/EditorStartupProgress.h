@@ -5,7 +5,7 @@
 #include <string>
 #include <nlohmann/json.hpp>
 
-namespace nexus::core::startup {
+namespace sentwin::core::startup {
 struct Status {
     std::string token, project, state = "initializing", stage = "Starting Editor", detail;
     uint64_t pid = 0;
@@ -55,4 +55,4 @@ inline bool matches(const Status& value, const std::string& token,
 struct ExitGuard {
     ~ExitGuard() { report("Startup failed", "failed", "Editor exited before initialization completed; see Editor log."); }
 };
-} // namespace nexus::core::startup
+} // namespace sentwin::core::startup

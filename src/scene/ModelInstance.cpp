@@ -28,11 +28,11 @@ bool bounds_equal(const Aabb& left, const Aabb& right) {
 }
 
 ModelInstanceTextureUv runtime_texture_uv(
-    const nexus::assets::MaterialTextureBinding& binding) {
+    const sentwin::assets::MaterialTextureBinding& binding) {
     if (binding.texcoord_set > 1) {
-        NEXUS_WARN(
+        SENTWIN_WARN(
             "Material texture uuid='{}' requests UV{}; "
-            "Nexus currently supports UV0/UV1 and will use UV0",
+            "SenTwin currently supports UV0/UV1 and will use UV0",
             binding.texture_ref.uuid,
             binding.texcoord_set);
     }
@@ -43,6 +43,84 @@ ModelInstanceTextureUv runtime_texture_uv(
 }
 
 } // namespace
+
+ModelInstanceMaterial resolve_model_material(const sentwin::assets::MaterialAsset& source) {
+    ModelInstanceMaterial runtime_material{
+        source.base_color,
+        source.metallic,
+        source.roughness,
+        source.alpha_mode,
+        source.alpha_cutoff,
+        source.double_sided,
+        source.use_vertex_colors
+    };
+    runtime_material.emissive=source.emissive;
+    runtime_material.normal_scale=source.normal_scale;
+    runtime_material.occlusion_strength=source.occlusion_strength;
+    if (const auto* binding = source.texture(
+            sentwin::assets::MaterialTextureSemantic::BaseColor)) {
+        runtime_material.base_color_texture_ref = binding->texture_ref;
+        runtime_material.base_color_uv =
+            runtime_texture_uv(*binding);
+    }
+    if (const auto* binding = source.texture(
+            sentwin::assets::MaterialTextureSemantic::Normal)) {
+        runtime_material.normal_texture_ref = binding->texture_ref;
+        runtime_material.normal_uv =
+            runtime_texture_uv(*binding);
+    } else if (const auto* binding = source.texture(
+            sentwin::assets::MaterialTextureSemantic::Height)) {
+        runtime_material.normal_texture_ref = binding->texture_ref;
+        runtime_material.normal_uv =
+            runtime_texture_uv(*binding);
+    }
+    if (const auto* binding = source.texture(
+            sentwin::assets::MaterialTextureSemantic::
+                MetallicRoughness)) {
+        runtime_material.metallic_texture_ref =
+            binding->texture_ref;
+        runtime_material.roughness_texture_ref =
+            binding->texture_ref;
+        runtime_material.metallic_uv =
+            runtime_texture_uv(*binding);
+        runtime_material.roughness_uv =
+            runtime_texture_uv(*binding);
+        runtime_material.packed_metallic_roughness = true;
+    } else {
+        const auto* metallic = source.texture(
+            sentwin::assets::MaterialTextureSemantic::Metallic);
+        const auto* roughness = source.texture(
+            sentwin::assets::MaterialTextureSemantic::Roughness);
+        if (metallic)
+            runtime_material.metallic_texture_ref =
+                metallic->texture_ref;
+        if (metallic)
+            runtime_material.metallic_uv =
+                runtime_texture_uv(*metallic);
+        if (roughness)
+            runtime_material.roughness_texture_ref =
+                roughness->texture_ref;
+        if (roughness)
+            runtime_material.roughness_uv =
+                runtime_texture_uv(*roughness);
+    }
+    if (const auto* binding = source.texture(
+            sentwin::assets::MaterialTextureSemantic::Occlusion)) {
+        runtime_material.occlusion_texture_ref =
+            binding->texture_ref;
+        runtime_material.occlusion_uv =
+            runtime_texture_uv(*binding);
+    }
+    if (const auto* binding = source.texture(
+            sentwin::assets::MaterialTextureSemantic::Emissive)) {
+        runtime_material.emissive_texture_ref =
+            binding->texture_ref;
+        runtime_material.emissive_uv =
+            runtime_texture_uv(*binding);
+    }
+
+    return runtime_material;
+}
 
 std::unique_ptr<ModelInstance> ModelInstance::create(
     ModelInstanceCreateInfo create_info,
@@ -59,6 +137,8 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
 
     auto instance = std::unique_ptr<ModelInstance>(new ModelInstance());
     instance->model_ref_ = create_info.model->handle;
+    instance->material_remaps_ = create_info.model->material_remaps;
+    instance->source_materials_ = std::move(create_info.source_materials);
     instance->name_ = create_info.model->name;
     instance->active_ = create_info.active;
     instance->game_object_id_ = std::move(
@@ -71,7 +151,7 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
     instance->root_node_ = create_info.model->root_node;
     instance->nodes_.reserve(create_info.model->nodes.size());
 
-    for (const nexus::assets::ModelNode& source_node : create_info.model->nodes) {
+    for (const sentwin::assets::ModelNode& source_node : create_info.model->nodes) {
         ModelInstanceNode node;
         node.name = source_node.name;
         node.parent_index = source_node.parent_index;
@@ -82,93 +162,54 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
         node.source_node_path = source_node.source_node_path;
         node.meshes.reserve(source_node.mesh_refs.size());
         for (const AssetHandle& mesh_ref : source_node.mesh_refs) {
-            const auto gpu_mesh = create_info.gpu_meshes.find(mesh_ref.uuid);
-            if (gpu_mesh == create_info.gpu_meshes.end() || !gpu_mesh->second) {
+            const auto mesh = create_info.meshes.find(mesh_ref.uuid);
+            if (mesh == create_info.meshes.end() || !mesh->second.metadata ||
+                mesh->second.mesh_ref != mesh_ref || mesh->second.metadata->handle != mesh_ref) {
                 set_error(error,
-                    "ModelInstance cannot resolve GpuMesh UUID '" + mesh_ref.uuid +
+                    "ModelInstance cannot resolve Mesh metadata UUID '" + mesh_ref.uuid +
                     "' used by node '" + source_node.name + "'");
                 return nullptr;
             }
-            node.meshes.push_back({mesh_ref, gpu_mesh->second});
+            node.meshes.push_back(mesh->second);
         }
         instance->nodes_.push_back(std::move(node));
     }
 
-    for (const std::shared_ptr<nexus::assets::MaterialAsset>& material :
+    for (const std::shared_ptr<sentwin::assets::MaterialAsset>& material :
         create_info.materials) {
         if (material && material->handle.valid()) {
-            ModelInstanceMaterial runtime_material{
-                material->base_color,
-                material->metallic,
-                material->roughness,
-                material->alpha_mode,
-                material->alpha_cutoff,
-                material->double_sided,
-                material->use_vertex_colors
-            };
-            if (const auto* binding = material->texture(
-                    nexus::assets::MaterialTextureSemantic::BaseColor)) {
-                runtime_material.base_color_texture_ref = binding->texture_ref;
-                runtime_material.base_color_uv =
-                    runtime_texture_uv(*binding);
-            }
-            if (const auto* binding = material->texture(
-                    nexus::assets::MaterialTextureSemantic::Normal)) {
-                runtime_material.normal_texture_ref = binding->texture_ref;
-                runtime_material.normal_uv =
-                    runtime_texture_uv(*binding);
-            } else if (const auto* binding = material->texture(
-                    nexus::assets::MaterialTextureSemantic::Height)) {
-                runtime_material.normal_texture_ref = binding->texture_ref;
-                runtime_material.normal_uv =
-                    runtime_texture_uv(*binding);
-            }
-            if (const auto* binding = material->texture(
-                    nexus::assets::MaterialTextureSemantic::
-                        MetallicRoughness)) {
-                runtime_material.metallic_texture_ref =
-                    binding->texture_ref;
-                runtime_material.roughness_texture_ref =
-                    binding->texture_ref;
-                runtime_material.metallic_uv =
-                    runtime_texture_uv(*binding);
-                runtime_material.roughness_uv =
-                    runtime_texture_uv(*binding);
-                runtime_material.packed_metallic_roughness = true;
-            } else {
-                const auto* metallic = material->texture(
-                    nexus::assets::MaterialTextureSemantic::Metallic);
-                const auto* roughness = material->texture(
-                    nexus::assets::MaterialTextureSemantic::Roughness);
-                if (metallic)
-                    runtime_material.metallic_texture_ref =
-                        metallic->texture_ref;
-                if (metallic)
-                    runtime_material.metallic_uv =
-                        runtime_texture_uv(*metallic);
-                if (roughness)
-                    runtime_material.roughness_texture_ref =
-                        roughness->texture_ref;
-                if (roughness)
-                    runtime_material.roughness_uv =
-                        runtime_texture_uv(*roughness);
-            }
-            if (const auto* binding = material->texture(
-                    nexus::assets::MaterialTextureSemantic::Occlusion)) {
-                runtime_material.occlusion_texture_ref =
-                    binding->texture_ref;
-                runtime_material.occlusion_uv =
-                    runtime_texture_uv(*binding);
-            }
-            if (const auto* binding = material->texture(
-                    nexus::assets::MaterialTextureSemantic::Emissive)) {
-                runtime_material.emissive_texture_ref =
-                    binding->texture_ref;
-                runtime_material.emissive_uv =
-                    runtime_texture_uv(*binding);
-            }
+            auto runtime_material = resolve_model_material(*material);
             instance->materials_[material->handle.uuid] =
                 std::move(runtime_material);
+        }
+    }
+    // Build stable slots once, before UI or rendering consumes them. A missing
+    // guard/ambiguous source is visible but not a writable slot.
+    std::map<std::string,size_t> identities;
+    for(uint32_t n=0;n<instance->nodes_.size();++n) {
+        const auto& node=instance->nodes_[n];
+        for(const auto& mesh:node.meshes) {
+            for(uint32_t sub=0;sub<mesh.metadata->submeshes.size();++sub) {
+                const auto& range=mesh.metadata->submeshes[sub];
+                const auto source=instance->source_materials_.find(range.material_ref.uuid);
+                ModelMaterialSlot slot;
+                slot.node_path=node.source_node_path;slot.mesh_uuid=mesh.mesh_ref.uuid;
+                slot.node_index=n;slot.submesh_index=sub;slot.source_material=range.material_ref;
+                if(source!=instance->source_materials_.end()) {
+                    slot.source_name=source->second.name;
+                    slot.id=model_material_slot_id(instance->model_ref_.uuid,slot.node_path,slot.mesh_uuid,
+                        mesh.content_version,range.first_index,range.index_count,range.base_vertex,
+                        model_material_source_guard(source->second));
+                }
+                slot.bindable=!slot.id.empty();
+                const size_t index=instance->material_slots_.size();
+                if(slot.bindable) {
+                    const auto [it,inserted]=identities.emplace(slot.id,index);
+                    if(!inserted) {slot.bindable=false;instance->material_slots_[it->second].bindable=false;}
+                }
+                instance->material_slot_lookup_.emplace(std::make_tuple(n,slot.mesh_uuid,sub),index);
+                instance->material_slots_.push_back(std::move(slot));
+            }
         }
     }
     instance->textures_ = std::move(create_info.textures);
@@ -176,11 +217,11 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
     for (const ModelInstanceNode& node : instance->nodes_) {
         for (const ModelInstanceMeshBinding& mesh_binding :
              node.meshes) {
-            if (!mesh_binding.gpu_mesh ||
-                mesh_binding.gpu_mesh->texcoord_set_count() >= 2)
+            if (!mesh_binding.metadata ||
+                mesh_binding.metadata->texcoord_set_count >= 2)
                 continue;
             for (const auto& submesh :
-                 mesh_binding.gpu_mesh->submeshes()) {
+                 mesh_binding.metadata->submeshes) {
                 const auto found = instance->materials_.find(
                     submesh.material_ref.uuid);
                 if (found == instance->materials_.end())
@@ -201,59 +242,36 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
                     (material.emissive_texture_ref.valid() &&
                      material.emissive_uv.texcoord_set == 1);
                 const std::string warning_key =
-                    mesh_binding.gpu_mesh->source_handle().uuid +
+                    mesh_binding.mesh_ref.uuid +
                     "|" + submesh.material_ref.uuid;
                 if (needs_uv1 &&
                     missing_uv_warnings.insert(
                         warning_key).second) {
-                    NEXUS_WARN(
+                    SENTWIN_WARN(
                         "Missing Material UV Set: mesh='{}' "
                         "material='{}' requests UV1 but the Mesh "
                         "does not provide it; UV0 fallback is used",
-                        mesh_binding.gpu_mesh->name(),
+                        mesh_binding.metadata->name,
                         submesh.material_ref.uuid);
                 }
             }
         }
     }
     std::vector<InitialCoverageChunk> initial_chunks;
-    for (const auto& [mesh_uuid, gpu_mesh] :
-         create_info.gpu_meshes) {
-        if (!gpu_mesh) continue;
-        const auto& chunks = gpu_mesh->chunks();
+    for (const auto& [mesh_uuid, binding] : create_info.meshes) {
+        if (!binding.metadata) continue;
+        const auto& chunks = binding.metadata->chunks;
         for (size_t chunk_index = 0;
              chunk_index < chunks.size();
              ++chunk_index) {
-            uint32_t lowest_lod = 0;
-            for (const auto& lod : chunks[chunk_index].lods)
-                lowest_lod = std::max(lowest_lod, lod.level);
             initial_chunks.push_back({
                 mesh_uuid,
                 static_cast<uint32_t>(chunk_index),
-                lowest_lod,
+                chunks[chunk_index].lowest_lod,
                 true});
         }
     }
     instance->initial_coverage_.configure(initial_chunks);
-    for (const auto& [mesh_uuid, gpu_mesh] :
-         create_info.gpu_meshes) {
-        if (!gpu_mesh) continue;
-        for (size_t chunk_index = 0;
-             chunk_index < gpu_mesh->chunks().size();
-             ++chunk_index) {
-            if (!gpu_mesh->chunk_resident(chunk_index)) continue;
-            const auto& chunk = gpu_mesh->chunks()[chunk_index];
-            uint32_t lowest_lod = 0;
-            for (const auto& lod : chunk.lods)
-                lowest_lod = std::max(lowest_lod, lod.level);
-            instance->initial_coverage_.mark_resident(
-                mesh_uuid,
-                static_cast<uint32_t>(chunk_index),
-                instance->initial_coverage_.mode() ==
-                        InitialCoverageMode::CompleteLod0
-                    ? 0u : lowest_lod);
-        }
-    }
     instance->update_world_transforms();
     return instance;
 }
@@ -270,7 +288,7 @@ std::unique_ptr<ModelInstance> ModelInstance::clone(std::string name) const {
 }
 
 bool ModelInstance::update_world_transforms() {
-    nexus::core::diagnostics::Scope profile(nexus::core::diagnostics::Stage::TransformBounds);
+    sentwin::core::diagnostics::Scope profile(sentwin::core::diagnostics::Stage::TransformBounds);
     last_updated_nodes_.clear();
     if (root_node_ >= nodes_.size()) return false;
     const glm::mat4 instance_matrix = transform_.matrix();
@@ -284,7 +302,7 @@ bool ModelInstance::update_world_transforms() {
             bool parent_changed) -> bool {
             if (node_index >= nodes_.size()) return false;
             ModelInstanceNode& node = nodes_[node_index];
-            nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelTransformVisit);
+            sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelTransformVisit);
             const bool local_changed = !matrix_equal(
                 node.local_transform, node.cached_local_transform);
             if (local_changed) {
@@ -299,7 +317,7 @@ bool ModelInstance::update_world_transforms() {
                 local_changed ||
                 !matrix_equal(node.world_transform, world);
             if (world_changed) {
-                nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelWorldRecompute);
+                sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelWorldRecompute);
                 node.world_transform = world;
                 ++node.world_transform_generation;
                 node.bounds_dirty = true;
@@ -318,7 +336,7 @@ bool ModelInstance::update_world_transforms() {
             const Aabb previous_hierarchy =
                 node.hierarchy_world_bounds;
             if (node.bounds_dirty || world_changed) {
-                nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelBoundsRecompute);
+                sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelBoundsRecompute);
                 node.world_bounds = node.local_bounds.transformed(
                     node.world_transform);
             }
@@ -353,7 +371,7 @@ bool ModelInstance::update_world_transforms() {
              node_index < nodes_.size();
              ++node_index) {
             ModelInstanceNode& node = nodes_[node_index];
-            nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelTransformVisit);
+            sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelTransformVisit);
             const bool dirty = node.transform_dirty ||
                 node.world_transform_dirty || node.bounds_dirty ||
                 !matrix_equal(
@@ -420,13 +438,88 @@ bool ModelInstance::update_world_transforms() {
 const ModelInstanceMaterial& ModelInstance::material(
     const AssetHandle& material_ref) const {
     static const ModelInstanceMaterial default_material{};
+    static const ModelInstanceMaterial missing_material=[] {ModelInstanceMaterial m;m.base_color={1,0,1,1};m.roughness=1;return m;}();
     const auto found = materials_.find(material_ref.uuid);
-    return found == materials_.end() ? default_material : found->second;
+    return found == materials_.end() ? (material_ref.valid()?missing_material:default_material) : found->second;
+}
+
+bool ModelInstance::publish_material(const std::string& uuid,const sentwin::assets::MaterialAsset& source) {
+    bool changed=false;
+    for(auto& [slot,value]:materials_) {
+        const auto object=object_material_overrides_.find(slot);
+        if(object!=object_material_overrides_.end()) {
+            if(object->second==uuid) {
+                const auto resolved=resolve_model_material(source);
+                if(value!=resolved){value=resolved;changed=true;}
+            }
+            continue;
+        }
+        const auto remap=material_remaps_.find(slot);
+        if((remap==material_remaps_.end()?slot:remap->second)!=uuid)continue;
+        const auto resolved=resolve_model_material(source);
+        if(value!=resolved){value=resolved;changed=true;}
+    }
+    if(changed)++material_generation_;
+    return changed;
+}
+
+const ModelMaterialSlot* ModelInstance::material_slot(const std::string& id) const {
+    if(id.empty())return nullptr;
+    for(const auto& slot:material_slots_)if(slot.bindable&&slot.id==id)return &slot;
+    return nullptr;
+}
+
+const sentwin::assets::MaterialAsset* ModelInstance::source_material(const std::string& id) const {
+    const auto* slot=material_slot(id);if(!slot)return nullptr;
+    const auto found=source_materials_.find(slot->source_material.uuid);
+    return found==source_materials_.end()?nullptr:&found->second;
+}
+
+bool ModelInstance::set_material_overrides(const ModelMaterialOverrides& values) {
+    if(object_material_overrides_==values)return false;
+    for(const auto& [id,uuid]:object_material_overrides_)materials_.erase(id);
+    object_material_overrides_=values;
+    for(const auto& [id,uuid]:values)if(material_slot(id))materials_[id]=ModelInstanceMaterial{};
+    ++material_generation_;
+    return true;
+}
+
+const ModelInstanceMaterial& ModelInstance::material(uint32_t node,const std::string& mesh,uint32_t submesh,
+    const AssetHandle& fallback) const {
+    const auto it=material_slot_lookup_.find(std::tuple{node,std::string_view(mesh),submesh});
+    if(it!=material_slot_lookup_.end()) {
+        const auto& slot=material_slots_[it->second];
+        if(slot.bindable&&object_material_overrides_.contains(slot.id)) {
+            const auto resolved=materials_.find(slot.id);
+            if(resolved!=materials_.end())return resolved->second;
+        }
+    }
+    return material(fallback);
+}
+
+void ModelInstance::append_material_texture_references(std::vector<ModelRuntimeResourceKey>& resources) const {
+    for(const auto& [id,m]:materials_) {
+        const AssetHandle* textures[]{&m.base_color_texture_ref,&m.normal_texture_ref,&m.metallic_texture_ref,
+            &m.roughness_texture_ref,&m.occlusion_texture_ref,&m.emissive_texture_ref};
+        for(const auto* texture:textures)if(texture->valid())
+            resources.push_back({ModelRuntimeResourceType::Texture,texture->uuid});
+    }
+}
+
+const std::string& ModelInstance::material_source_uuid(uint32_t node,const std::string& mesh,uint32_t submesh,
+    const AssetHandle& fallback) const {
+    const auto it=material_slot_lookup_.find(std::tuple{node,std::string_view(mesh),submesh});
+    if(it!=material_slot_lookup_.end()) {
+        const auto& slot=material_slots_[it->second];
+        const auto value=object_material_overrides_.find(slot.id);
+        if(slot.bindable&&value!=object_material_overrides_.end())return value->second;
+    }
+    return material_source_uuid(fallback);
 }
 
 uint64_t ModelInstance::visibility_material_signature() const {
-    namespace fd = nexus::core::diagnostics;
-    if (visibility_material_version_ == resource_binding_version_) {
+    namespace fd = sentwin::core::diagnostics;
+    if (visibility_material_version_ == resource_binding_version_ && visibility_material_generation_==material_generation_) {
         fd::count(fd::Counter::VisibilityMaterialReuse);
         return visibility_material_signature_;
     }
@@ -469,6 +562,7 @@ uint64_t ModelInstance::visibility_material_signature() const {
             signature,
             material.double_sided ? 1 : 0);
         hash_combine(signature, material.use_vertex_colors ? 1 : 0);
+        for(float value:{material.emissive.r,material.emissive.g,material.emissive.b})hash_combine(signature,std::hash<float>{}(value));
         hash_combine(
             signature,
             material.packed_metallic_roughness
@@ -517,5 +611,6 @@ uint64_t ModelInstance::visibility_material_signature() const {
     }
     visibility_material_signature_ = signature;
     visibility_material_version_ = resource_binding_version_;
+    visibility_material_generation_=material_generation_;
     return signature;
 }

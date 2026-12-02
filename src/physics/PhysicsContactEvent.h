@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 enum class PhysicsContactEventType : std::uint8_t {
     CollisionEnter, CollisionStay, CollisionExit,
@@ -44,4 +44,4 @@ struct PhysicsContactSamples {
     std::uint32_t dropped = 0;
 };
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

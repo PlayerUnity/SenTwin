@@ -11,27 +11,27 @@
 namespace {
 
 class CreateResolver final :
-    public nexus::editor::ICreateGameObjectCommandTargetResolver {
+    public sentwin::editor::ICreateGameObjectCommandTargetResolver {
 public:
-    nexus::editor::EditorCommandResult restore_game_object(
+    sentwin::editor::EditorCommandResult restore_game_object(
         const GameObjectSnapshot& snapshot) override {
         if (objects.contains(snapshot.id))
-            return nexus::editor::EditorCommandResult::failed("duplicate ID");
+            return sentwin::editor::EditorCommandResult::failed("duplicate ID");
         if (snapshot.parent_id.valid() && !objects.contains(snapshot.parent_id))
-            return nexus::editor::EditorCommandResult::failed("missing parent");
+            return sentwin::editor::EditorCommandResult::failed("missing parent");
         objects.emplace(snapshot.id, snapshot);
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
-    nexus::editor::EditorCommandResult remove_created_game_object(
+    sentwin::editor::EditorCommandResult remove_created_game_object(
         const GameObjectId& id,
         GameObjectSnapshot& removed) override {
         const auto found = objects.find(id);
         if (found == objects.end())
-            return nexus::editor::EditorCommandResult::failed("missing object");
+            return sentwin::editor::EditorCommandResult::failed("missing object");
         removed = found->second;
         objects.erase(found);
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
     bool game_object_exists(const GameObjectId& id) const override {
@@ -75,30 +75,30 @@ GameObjectSnapshot snapshot(
         result.model = ModelComponentSnapshot{
             AssetHandle{"model-artifact-uuid"}};
     if (kind == GameObjectSnapshotKind::UICanvas)
-        result.ui_canvas = nexus::runtime::ui::UiCanvasData{};
+        result.ui_canvas = sentwin::runtime::ui::UiCanvasData{};
     if (kind == GameObjectSnapshotKind::UIEmpty)
-        result.ui_rect = nexus::runtime::ui::UiRectData{};
+        result.ui_rect = sentwin::runtime::ui::UiRectData{};
     if (kind == GameObjectSnapshotKind::UIImage) {
-        result.ui_rect = nexus::runtime::ui::UiRectData{};
-        result.ui_image = nexus::runtime::ui::UiImageData{};
+        result.ui_rect = sentwin::runtime::ui::UiRectData{};
+        result.ui_image = sentwin::runtime::ui::UiImageData{};
         result.ui_image->texture_ref.uuid = "missing-texture";
     }
     if (kind == GameObjectSnapshotKind::UIText) {
-        result.ui_rect = nexus::runtime::ui::UiRectData{};
-        result.ui_text = nexus::runtime::ui::UiTextData{};
+        result.ui_rect = sentwin::runtime::ui::UiRectData{};
+        result.ui_text = sentwin::runtime::ui::UiTextData{};
         result.ui_text->font_ref.uuid = "missing-font";
     }
     if (kind == GameObjectSnapshotKind::UIButton) {
-        result.ui_rect = nexus::runtime::ui::UiRectData{};
-        result.ui_image = nexus::runtime::ui::UiImageData{};
-        result.ui_button = nexus::runtime::ui::UiButtonData{};
+        result.ui_rect = sentwin::runtime::ui::UiRectData{};
+        result.ui_image = sentwin::runtime::ui::UiImageData{};
+        result.ui_button = sentwin::runtime::ui::UiButtonData{};
         auto child = GameObjectSnapshot{};
         child.id = GameObjectId::from_string("button-text-stable");
         child.parent_id = result.id;
         child.name = "Text";
         child.kind = GameObjectSnapshotKind::UIText;
-        child.ui_rect = nexus::runtime::ui::UiRectData{};
-        child.ui_text = nexus::runtime::ui::UiTextData{};
+        child.ui_rect = sentwin::runtime::ui::UiRectData{};
+        child.ui_text = sentwin::runtime::ui::UiTextData{};
         result.children.push_back(std::move(child));
     }
     return result;
@@ -107,7 +107,7 @@ GameObjectSnapshot snapshot(
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     CreateResolver resolver;
     GameObjectSnapshot parent = snapshot(

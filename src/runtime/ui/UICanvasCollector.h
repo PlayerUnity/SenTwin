@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 struct UICanvasEntry {
     GameObjectId game_object_id;
@@ -31,4 +31,4 @@ inline std::vector<UICanvasEntry> collect_active_canvases(const Scene& scene) {
     return result;
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

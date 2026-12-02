@@ -9,12 +9,14 @@
 #include <limits>
 #include <unordered_map>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 RuntimeFontSources runtime_font_sources(const RuntimeResourcePaths& context) {
     RuntimeFontSources result{context.font_root / "Inter-Regular.otf", {}};
     const auto bundled_cjk = context.font_root / "NotoSansSC-Regular.otf";
+    const auto bundled_source_han = context.font_root / "SourceHanSansSC-Medium.otf";
     if (std::filesystem::is_regular_file(bundled_cjk)) result.cjk_fallback = bundled_cjk;
+    else if (std::filesystem::is_regular_file(bundled_source_han)) result.cjk_fallback = bundled_source_han;
     else result.cjk_fallback = context.development_cjk_fallback;
     return result;
 }
@@ -308,4 +310,4 @@ std::size_t RuntimeGlyphAtlas::cpu_bytes() const {
 }
 std::uint64_t RuntimeGlyphAtlas::cache_hits() const { return impl_->hits; }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

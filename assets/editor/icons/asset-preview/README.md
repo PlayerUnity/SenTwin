@@ -15,7 +15,7 @@ GPU texture cache, or extra packaging entry. Ready asset previews remain unchang
 
 The audit performed on 2026-09-12 found no per-icon author, upstream source, or redistribution record for `python/Infernux/resources/icons/` in Infernux's `docs/assets/VENDOR_ASSETS.md` or `docs/assets/vendor-licenses/`. Project previously used text placeholders; original vector icons now replace those placeholders without importing that artwork.
 
-Any future file added here must also be recorded in `docs/third-party-assets.md` with its source, license, attribution requirements, original checksum, and Nexus target path.
+Any future file added here must also be recorded in `docs/third-party-assets.md` with its source, license, attribution requirements, original checksum, and SenTwin target path.
 # Project resource mapping
 
 No Infernux runtime artwork is approved for copying by the current provenance

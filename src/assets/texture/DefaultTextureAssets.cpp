@@ -2,7 +2,7 @@
 
 #include <array>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 namespace {
 
 struct DefaultTextureDescription {
@@ -39,6 +39,8 @@ DefaultTextureDescription description(DefaultTextureKind kind) {
         return {"texture:default-emissive", "Default Emissive",
             TextureUsage::Emissive, ColorSpace::Srgb,
             {0, 0, 0, 255}};
+    case DefaultTextureKind::EnvironmentCube:
+        return {"texture:default-environment-cube","Default Environment Cube",TextureUsage::Data,ColorSpace::Linear,{0,0,0,255}};
     }
     return {};
 }
@@ -65,7 +67,12 @@ std::shared_ptr<TextureAsset> create_default_texture_asset(
     for (uint8_t channel : value.pixel)
         texture->data.push_back(static_cast<std::byte>(channel));
     texture->mip_levels.push_back({1, 1, 1, 0, 0, 0, 4});
+    if(kind==DefaultTextureKind::EnvironmentCube) {
+        texture->dimension=TextureDimension::TextureCube;texture->array_layers=6;
+        texture->data.clear();texture->mip_levels.clear();
+        for(uint32_t face=0;face<6;++face){for(auto c:value.pixel)texture->data.push_back(static_cast<std::byte>(c));texture->mip_levels.push_back({1,1,1,face,0,face*4,4});}
+    }
     return texture;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

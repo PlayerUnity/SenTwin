@@ -1,4 +1,5 @@
 #include "ArtifactHeader.h"
+#include "../RegistryDiagnostics.h"
 
 #include <algorithm>
 #include <cstring>
@@ -6,6 +7,8 @@
 #include <limits>
 #include <mutex>
 #include <sstream>
+#include <span>
+#include <atomic>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -13,8 +16,9 @@
 
 namespace {
 
-using nexus::assets::ArtifactFileSnapshot;
+using sentwin::assets::ArtifactFileSnapshot;
 
+struct FileReadGate { std::mutex mutex; std::atomic<uint64_t> generation{0}; };
 struct CachedArtifactFile {
     uint64_t size = 0;
     std::filesystem::file_time_type write_time{};
@@ -22,10 +26,12 @@ struct CachedArtifactFile {
     uint64_t last_access = 0;
     std::array<uint8_t, 32> content_hash{};
     std::unordered_set<std::string> verified_ranges;
+    std::shared_ptr<FileReadGate> gate;
 };
 
 std::mutex artifact_file_cache_mutex;
 std::unordered_map<std::string, CachedArtifactFile> artifact_file_cache;
+std::unordered_map<std::string, std::weak_ptr<FileReadGate>> artifact_read_gates;
 uint64_t artifact_file_cache_access = 0;
 uint64_t artifact_file_cache_bytes = 0;
 constexpr uint64_t kArtifactFileCacheBudget = 256ull * 1024 * 1024;
@@ -47,6 +53,7 @@ void trim_artifact_file_cache(const std::string& protected_key) {
             break;
         artifact_file_cache_bytes -= oldest->second.bytes->size();
         oldest->second.bytes.reset();
+        oldest->second.gate.reset();
     }
 }
 
@@ -67,7 +74,7 @@ void set_error(std::string* error, const std::string& message) {
 
 template <typename Integer>
 bool read_little_endian(
-    const std::vector<uint8_t>& bytes,
+    std::span<const uint8_t> bytes,
     size_t& offset,
     Integer& value) {
     static_assert(std::is_unsigned_v<Integer>);
@@ -81,7 +88,7 @@ bool read_little_endian(
 }
 
 bool read_string(
-    const std::vector<uint8_t>& bytes,
+    std::span<const uint8_t> bytes,
     size_t& offset,
     std::string& value,
     std::string* error) {
@@ -102,13 +109,28 @@ bool read_string(
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool acquire_artifact_file_snapshot(
     const std::filesystem::path& path,
     ArtifactFileSnapshot& snapshot,
     ArtifactFileReadMetrics* metrics,
     std::string* error) {
+    const std::string key = cache_path_key(path);
+    const auto wait_started = std::chrono::steady_clock::now();
+    std::shared_ptr<FileReadGate> gate;
+    {
+        std::scoped_lock lock(artifact_file_cache_mutex);
+        if (artifact_read_gates.size() > 1024)
+            std::erase_if(artifact_read_gates, [](const auto& value) { return value.second.expired(); });
+        auto& weak = artifact_read_gates[key];
+        gate = weak.lock();
+        if (!gate) { gate = std::make_shared<FileReadGate>(); weak = gate; }
+    }
+    std::unique_lock read_lock(gate->mutex);
+    if (metrics) metrics->lock_wait_milliseconds += std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-wait_started).count();
+    const uint64_t generation = gate->generation.load();
     std::error_code filesystem_error;
     const uint64_t size = std::filesystem::file_size(path, filesystem_error);
     if (filesystem_error) {
@@ -130,7 +152,6 @@ bool acquire_artifact_file_snapshot(
         return false;
     }
 
-    const std::string key = cache_path_key(path);
     {
         std::scoped_lock lock(artifact_file_cache_mutex);
         auto found = artifact_file_cache.find(key);
@@ -143,13 +164,17 @@ bool acquire_artifact_file_snapshot(
                 snapshot = {
                     path, size, write_time,
                     found->second.content_hash, found->second.bytes};
+                snapshot.generation = std::shared_ptr<const std::atomic<uint64_t>>(gate, &gate->generation);
+                snapshot.observed_generation = generation;
                 if (metrics) metrics->cache_hit = true;
+                diagnostics::count(diagnostics::Work::SnapshotCacheHits);
                 return true;
             }
         }
     }
 
     const auto started_at = std::chrono::steady_clock::now();
+    diagnostics::count(diagnostics::Work::FileOpenAttempts);
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         set_error(error, "Cannot open Artifact file");
@@ -161,6 +186,8 @@ bool acquire_artifact_file_snapshot(
         file.read(
             reinterpret_cast<char*>(bytes->data()),
             static_cast<std::streamsize>(bytes->size()));
+        diagnostics::count(diagnostics::Work::ArtifactReadCalls);
+        diagnostics::count(diagnostics::Work::ArtifactReadBytes,static_cast<uint64_t>(file.gcount()));
     }
     if ((!bytes->empty() &&
          file.gcount() != static_cast<std::streamsize>(bytes->size())) ||
@@ -183,8 +210,16 @@ bool acquire_artifact_file_snapshot(
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started_at).count();
     }
+    const auto final_size = std::filesystem::file_size(path, filesystem_error);
+    const auto final_time = std::filesystem::last_write_time(path, filesystem_error);
+    if (filesystem_error || final_size != size || final_time != write_time) {
+        set_error(error, "Artifact changed or was deleted during read"); return false;
+    }
     {
         std::scoped_lock lock(artifact_file_cache_mutex);
+        if (gate->generation.load() != generation) {
+            set_error(error, "Artifact read was invalidated"); return false;
+        }
         auto& entry = artifact_file_cache[key];
         if (entry.size != size || entry.write_time != write_time)
             entry.verified_ranges.clear();
@@ -193,6 +228,7 @@ bool acquire_artifact_file_snapshot(
         entry.size = size;
         entry.write_time = write_time;
         entry.bytes = bytes;
+        entry.gate = gate;
         entry.content_hash = content_hash;
         entry.last_access = ++artifact_file_cache_access;
         artifact_file_cache_bytes += bytes->size();
@@ -200,6 +236,8 @@ bool acquire_artifact_file_snapshot(
     }
     snapshot = {
         path, size, write_time, content_hash, std::move(bytes)};
+    snapshot.generation = std::shared_ptr<const std::atomic<uint64_t>>(gate, &gate->generation);
+    snapshot.observed_generation = generation;
     return true;
 }
 
@@ -214,6 +252,7 @@ bool artifact_range_checksum_cached(
         found->second.size == snapshot.file_size &&
         found->second.write_time == snapshot.last_write_time &&
         found->second.content_hash == snapshot.content_hash &&
+        found->second.bytes == snapshot.bytes &&
         found->second.verified_ranges.contains(
             range_key(offset, size, checksum));
 }
@@ -224,7 +263,9 @@ void cache_artifact_range_checksum(
     uint64_t size,
     uint32_t checksum) {
     std::scoped_lock lock(artifact_file_cache_mutex);
-    auto& entry = artifact_file_cache[cache_path_key(snapshot.path)];
+    const auto found = artifact_file_cache.find(cache_path_key(snapshot.path));
+    if (found == artifact_file_cache.end() || found->second.bytes != snapshot.bytes) return;
+    auto& entry = found->second;
     if (entry.size != snapshot.file_size ||
         entry.write_time != snapshot.last_write_time ||
         entry.content_hash != snapshot.content_hash) {
@@ -239,7 +280,10 @@ void cache_artifact_range_checksum(
 void invalidate_artifact_file_cache(
     const std::filesystem::path& path) {
     std::scoped_lock lock(artifact_file_cache_mutex);
-    const auto found = artifact_file_cache.find(cache_path_key(path));
+    const auto key = cache_path_key(path);
+    if (const auto gate = artifact_read_gates.find(key); gate != artifact_read_gates.end())
+        if (auto active = gate->second.lock()) ++active->generation;
+    const auto found = artifact_file_cache.find(key);
     if (found == artifact_file_cache.end())
         return;
     if (found->second.bytes)
@@ -261,8 +305,7 @@ bool read_artifact_identity(
         set_error(error, "Artifact file is smaller than the v1 header");
         return false;
     }
-    std::vector<uint8_t> header_bytes(
-        all_bytes.begin(), all_bytes.begin() + kArtifactHeaderSizeV1);
+    const auto header_bytes = std::span<const uint8_t>(all_bytes).first(kArtifactHeaderSizeV1);
     if (!std::equal(kArtifactMagic.begin(), kArtifactMagic.end(),
                     header_bytes.begin())) {
         set_error(error, "Artifact magic is invalid");
@@ -341,10 +384,8 @@ bool read_artifact_identity(
             "Artifact type does not match its file extension");
         return false;
     }
-    std::vector<uint8_t> metadata(
-        all_bytes.begin() + identity.header.metadata_offset,
-        all_bytes.begin() + identity.header.metadata_offset +
-            identity.header.metadata_size);
+    const auto metadata = std::span<const uint8_t>(all_bytes).subspan(
+        static_cast<size_t>(identity.header.metadata_offset), static_cast<size_t>(identity.header.metadata_size));
     offset = 0;
     if (!read_string(metadata, offset, identity.uuid, error) ||
         !read_string(metadata, offset, identity.name, error))
@@ -363,7 +404,10 @@ bool read_artifact_identity(
 bool read_artifact_identity(
     const std::filesystem::path& path,
     ArtifactIdentity& identity,
-    std::string* error) {
+    std::string* error, uint64_t maximum_metadata_bytes,
+    std::vector<uint8_t>* metadata_output) {
+    diagnostics::count(diagnostics::Work::IdentityRequests);
+    diagnostics::count(diagnostics::Work::FilesystemProbes);
     std::error_code filesystem_error;
     const uint64_t actual_file_size =
         std::filesystem::file_size(path, filesystem_error);
@@ -376,6 +420,7 @@ bool read_artifact_identity(
         set_error(error, "Artifact file is smaller than the v1 header");
         return false;
     }
+    diagnostics::count(diagnostics::Work::FileOpenAttempts);
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         set_error(error, "Cannot open Artifact file");
@@ -384,6 +429,8 @@ bool read_artifact_identity(
     std::vector<uint8_t> header_bytes(kArtifactHeaderSizeV1);
     file.read(reinterpret_cast<char*>(header_bytes.data()),
         static_cast<std::streamsize>(header_bytes.size()));
+    diagnostics::count(diagnostics::Work::ArtifactReadCalls);
+    diagnostics::count(diagnostics::Work::ArtifactReadBytes,static_cast<uint64_t>(file.gcount()));
     if (file.gcount() != static_cast<std::streamsize>(
             header_bytes.size()) ||
         !std::equal(kArtifactMagic.begin(), kArtifactMagic.end(),
@@ -454,6 +501,9 @@ bool read_artifact_identity(
             "Artifact type does not match its file extension");
         return false;
     }
+    if(identity.header.metadata_size>maximum_metadata_bytes) {
+        set_error(error,"PreviewBudget: Artifact metadata exceeds preparation admission limit");return false;
+    }
     std::vector<uint8_t> metadata(
         static_cast<size_t>(identity.header.metadata_size));
     file.clear();
@@ -462,6 +512,8 @@ bool read_artifact_identity(
     if (!metadata.empty()) {
         file.read(reinterpret_cast<char*>(metadata.data()),
             static_cast<std::streamsize>(metadata.size()));
+        diagnostics::count(diagnostics::Work::ArtifactReadCalls);
+        diagnostics::count(diagnostics::Work::ArtifactReadBytes,static_cast<uint64_t>(file.gcount()));
     }
     if ((!metadata.empty() &&
          file.gcount() != static_cast<std::streamsize>(metadata.size())) ||
@@ -478,6 +530,7 @@ bool read_artifact_identity(
         set_error(error, "Artifact UUID or name is invalid");
         return false;
     }
+    if(metadata_output)*metadata_output=std::move(metadata);
     return true;
 }
 
@@ -489,6 +542,7 @@ uint16_t artifact_asset_type_code(AssetType type) {
     case AssetType::Texture: return 4;
     case AssetType::Skeleton: return 5;
     case AssetType::Animation: return 6;
+    case AssetType::Environment: return 7;
     default: return 0;
     }
 }
@@ -501,8 +555,9 @@ AssetType asset_type_from_artifact_code(uint16_t code) {
     case 4: return AssetType::Texture;
     case 5: return AssetType::Skeleton;
     case 6: return AssetType::Animation;
+    case 7: return AssetType::Environment;
     default: return AssetType::Unknown;
     }
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

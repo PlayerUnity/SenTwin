@@ -5,7 +5,7 @@
 
 #include <string>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class EditorStartupValidationError : uint8_t {
     None,
@@ -36,4 +36,4 @@ public:
         std::string_view editor_version);
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

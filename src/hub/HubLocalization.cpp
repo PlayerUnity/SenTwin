@@ -2,7 +2,7 @@
 
 #include <array>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 using Catalog = std::array<std::string_view, HubLocalizationCatalog::text_count()>;
 
@@ -275,4 +275,4 @@ bool HubLocalizationCatalog::complete(HubLanguage language) {
     }
     return true;
 }
-} // namespace nexus::hub
+} // namespace sentwin::hub

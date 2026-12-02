@@ -1,0 +1,36 @@
+set(_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+if(CMAKE_INSTALL_COMPONENT STREQUAL "Hub")
+    set(_component_root "${_root}/Hub")
+    set(_executable "${_component_root}/SenTwinHub")
+elseif(CMAKE_INSTALL_COMPONENT STREQUAL "Editor")
+    set(_component_root "${_root}/Editors/@PROJECT_VERSION@")
+    set(_executable "${_component_root}/SenTwinEditor")
+else()
+    return()
+endif()
+if(DEFINED ENV{SENTWIN_COMPILER_PREFIX})
+    # Resolve these before scanning the installed executable: otherwise ldconfig
+    # could select Kylin's older system libstdc++ instead of the build toolchain's.
+    foreach(_name libstdc++.so.6 libgcc_s.so.1)
+        set(_library "$ENV{SENTWIN_COMPILER_PREFIX}/lib/${_name}")
+        if(EXISTS "${_library}")
+            get_filename_component(_real "${_library}" REALPATH)
+            file(INSTALL "${_real}" DESTINATION "${_component_root}/lib" TYPE FILE RENAME "${_name}")
+        endif()
+    endforeach()
+endif()
+file(GET_RUNTIME_DEPENDENCIES EXECUTABLES "${_executable}"
+    RESOLVED_DEPENDENCIES_VAR _resolved UNRESOLVED_DEPENDENCIES_VAR _unresolved
+    PRE_EXCLUDE_REGEXES
+        "^ld-linux.*" "^lib(c|m|pthread|dl|rt|resolv|util)\\.so.*"
+        "^lib(GL|GLX|GLdispatch|OpenGL|EGL|vulkan|drm|gbm|X.*|xcb.*|wayland.*|xkbcommon.*)\\.so.*")
+if(_unresolved)
+    message(FATAL_ERROR "Unresolved Linux runtime dependencies: ${_unresolved}")
+endif()
+foreach(_library IN LISTS _resolved)
+    # Resolve symlinks but keep the SONAME filename. Hub ZIP installation rejects
+    # links, and each portable component must be self-contained.
+    get_filename_component(_name "${_library}" NAME)
+    get_filename_component(_real "${_library}" REALPATH)
+    file(INSTALL "${_real}" DESTINATION "${_component_root}/lib" TYPE FILE RENAME "${_name}")
+endforeach()

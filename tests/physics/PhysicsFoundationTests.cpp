@@ -6,7 +6,7 @@
 #include <iostream>
 #include <memory>
 
-using namespace nexus::physics;
+using namespace sentwin::physics;
 
 namespace {
 
@@ -16,7 +16,7 @@ void require(bool condition, const char* message) {
 
 PhysicsWorldScope scope(const char* project, std::uint64_t play) {
     return {project, {"scene-document"},
-        nexus::runtime::PlaySessionGeneration(play), nexus::runtime::RuntimeEpoch(play)};
+        sentwin::runtime::PlaySessionGeneration(play), sentwin::runtime::RuntimeEpoch(play)};
 }
 
 PhysicsBodyDescriptor box() { return {}; }

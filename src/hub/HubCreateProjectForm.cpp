@@ -4,7 +4,7 @@
 #include "../core/Utf8Path.h"
 #include <algorithm>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 HubCreateProjectFormGeometry draw_create_project_form(const HubUiFrame& frame,
     HubUiActions& actions, char* name, size_t capacity, HubLanguage language) {
     const auto& data = frame.create_project;
@@ -129,4 +129,4 @@ HubCreateProjectFormGeometry draw_create_project_form(const HubUiFrame& frame,
     ImGui::PopStyleVar(); ImGui::PopFont();
     return geometry;
 }
-} // namespace nexus::hub
+} // namespace sentwin::hub

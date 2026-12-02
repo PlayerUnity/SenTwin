@@ -12,44 +12,44 @@ bool require(bool value, const char* message) {
     return value;
 }
 
-struct Mutation final : nexus::runtime::IRuntimeMutation {
-    nexus::runtime::RuntimeBehaviorResult apply(
-        const nexus::runtime::RuntimeMutationRequest&) override { return {}; }
+struct Mutation final : sentwin::runtime::IRuntimeMutation {
+    sentwin::runtime::RuntimeBehaviorResult apply(
+        const sentwin::runtime::RuntimeMutationRequest&) override { return {}; }
 };
 
-struct RecordingBehavior final : nexus::runtime::IRuntimeBehavior {
+struct RecordingBehavior final : sentwin::runtime::IRuntimeBehavior {
     std::vector<std::string> calls;
     bool fail_update = false;
-    nexus::runtime::RuntimeBehaviorResult on_awake(
-        nexus::runtime::RuntimeBehaviorContext&) override { calls.push_back("awake"); return {}; }
-    nexus::runtime::RuntimeBehaviorResult on_enable(
-        nexus::runtime::RuntimeBehaviorContext&) override { calls.push_back("enable"); return {}; }
-    nexus::runtime::RuntimeBehaviorResult on_start(
-        nexus::runtime::RuntimeBehaviorContext&) override { calls.push_back("start"); return {}; }
-    nexus::runtime::RuntimeBehaviorResult on_fixed_update(
-        nexus::runtime::RuntimeBehaviorContext&) override { calls.push_back("fixed"); return {}; }
-    nexus::runtime::RuntimeBehaviorResult on_update(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_awake(
+        sentwin::runtime::RuntimeBehaviorContext&) override { calls.push_back("awake"); return {}; }
+    sentwin::runtime::RuntimeBehaviorResult on_enable(
+        sentwin::runtime::RuntimeBehaviorContext&) override { calls.push_back("enable"); return {}; }
+    sentwin::runtime::RuntimeBehaviorResult on_start(
+        sentwin::runtime::RuntimeBehaviorContext&) override { calls.push_back("start"); return {}; }
+    sentwin::runtime::RuntimeBehaviorResult on_fixed_update(
+        sentwin::runtime::RuntimeBehaviorContext&) override { calls.push_back("fixed"); return {}; }
+    sentwin::runtime::RuntimeBehaviorResult on_update(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         calls.push_back("update");
         if (fail_update) throw std::runtime_error("isolated failure");
         return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_late_update(
-        nexus::runtime::RuntimeBehaviorContext&) override { calls.push_back("late"); return {}; }
-    nexus::runtime::RuntimeBehaviorResult on_disable(
-        nexus::runtime::RuntimeBehaviorContext&) override { calls.push_back("disable"); return {}; }
-    nexus::runtime::RuntimeBehaviorResult on_destroy(
-        nexus::runtime::RuntimeBehaviorContext&) override { calls.push_back("destroy"); return {}; }
+    sentwin::runtime::RuntimeBehaviorResult on_late_update(
+        sentwin::runtime::RuntimeBehaviorContext&) override { calls.push_back("late"); return {}; }
+    sentwin::runtime::RuntimeBehaviorResult on_disable(
+        sentwin::runtime::RuntimeBehaviorContext&) override { calls.push_back("disable"); return {}; }
+    sentwin::runtime::RuntimeBehaviorResult on_destroy(
+        sentwin::runtime::RuntimeBehaviorContext&) override { calls.push_back("destroy"); return {}; }
 };
 }
 
 int main() {
-    using namespace nexus::runtime;
+    using namespace sentwin::runtime;
     bool passed = true;
     Mutation mutation;
     RuntimeBehaviorContext context{
-        "project", {"scene"}, nexus::runtime::PlaySessionGeneration{2},
-        nexus::runtime::RuntimeEpoch{3}, GameObjectId::generate(),
+        "project", {"scene"}, sentwin::runtime::PlaySessionGeneration{2},
+        sentwin::runtime::RuntimeEpoch{3}, GameObjectId::generate(),
         1.0f / 60.0f, 1.0f / 50.0f, {}, &mutation};
 
     RecordingBehavior behavior;

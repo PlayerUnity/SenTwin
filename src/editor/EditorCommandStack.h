@@ -8,7 +8,7 @@
 #include <memory>
 #include <string>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class EditorEditSession;
 
@@ -105,4 +105,4 @@ private:
     std::uint64_t state_generation_ = 1;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

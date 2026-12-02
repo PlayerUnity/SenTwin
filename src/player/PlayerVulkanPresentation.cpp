@@ -3,7 +3,7 @@
 
 // Compiled only into the standalone host. Scene/Shadow/UI render into the
 // existing Game target; this pass presents it without an ImGui dependency.
-void VulkanRenderer::create_player_present_resources() {
+void VulkanRenderer::create_player_present_resources(const sentwin::rhi::vulkan::ViewDisplaySource& source) {
     const auto device = context_->device();
     VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -15,10 +15,9 @@ void VulkanRenderer::create_player_present_resources() {
     check_vk(vkCreateDescriptorPool(device, &pool, nullptr, &player_present_pool_), "Player presentation pool failed");
     VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     alloc.descriptorPool = player_present_pool_; alloc.descriptorSetCount = 1; alloc.pSetLayouts = &player_present_layout_;
-    check_vk(vkAllocateDescriptorSets(device, &alloc, &player_present_set_), "Player presentation descriptor failed");
-    VkDescriptorImageInfo image{game_render_target_.sampler(), game_render_target_.color_image_view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    check_vk(vkAllocateDescriptorSets(device, &alloc, &player_present_binding_.set), "Player presentation descriptor failed");
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = player_present_set_; write.descriptorCount = 1; write.descriptorType = binding.descriptorType; write.pImageInfo = &image;
+    write.dstSet = player_present_binding_.set; write.descriptorCount = 1; write.descriptorType = binding.descriptorType; write.pImageInfo = &source.image;
     vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
     VkPipelineLayoutCreateInfo pipelineLayout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pipelineLayout.setLayoutCount = 1; pipelineLayout.pSetLayouts = &player_present_layout_;
@@ -57,6 +56,7 @@ void VulkanRenderer::create_player_present_resources() {
         check_vk(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &player_present_pipeline_), "Player presentation pipeline failed");
     } catch (...) { if (frag) vkDestroyShaderModule(device, frag, nullptr); vkDestroyShaderModule(device, vert, nullptr); throw; }
     vkDestroyShaderModule(device, frag, nullptr); vkDestroyShaderModule(device, vert, nullptr);
+    player_present_binding_.source = source;
 }
 
 void VulkanRenderer::cleanup_player_present_resources() {
@@ -66,19 +66,29 @@ void VulkanRenderer::cleanup_player_present_resources() {
     if (player_present_pool_) vkDestroyDescriptorPool(device, player_present_pool_, nullptr);
     if (player_present_layout_) vkDestroyDescriptorSetLayout(device, player_present_layout_, nullptr);
     player_present_pipeline_ = VK_NULL_HANDLE; player_present_pipeline_layout_ = VK_NULL_HANDLE;
-    player_present_pool_ = VK_NULL_HANDLE; player_present_layout_ = VK_NULL_HANDLE; player_present_set_ = VK_NULL_HANDLE;
+    player_present_pool_ = VK_NULL_HANDLE; player_present_layout_ = VK_NULL_HANDLE; player_present_binding_ = {};
 }
 
-void VulkanRenderer::record_player_present_pass(VkCommandBuffer command, uint32_t index) {
+bool VulkanRenderer::record_player_present_pass(VkCommandBuffer command, uint32_t index,
+    const sentwin::rhi::vulkan::RecordedViewDisplay& output) {
     const std::array<VkClearValue, 2> clear{{{{0, 0, 0, 1}}, {.depthStencil = {1, 0}}}};
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass = swapchain_->render_pass(); pass.framebuffer = swapchain_->framebuffers().at(index);
     pass.renderArea.extent = swapchain_->extent(); pass.clearValueCount = 2; pass.pClearValues = clear.data();
     vkCmdBeginRenderPass(command, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    const VkViewport viewport{0, 0, float(pass.renderArea.extent.width), float(pass.renderArea.extent.height), 0, 1};
-    vkCmdSetViewport(command, 0, 1, &viewport); vkCmdSetScissor(command, 0, 1, &pass.renderArea);
-    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, player_present_pipeline_);
-    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, player_present_pipeline_layout_, 0, 1, &player_present_set_, 0, nullptr);
-    vkCmdDraw(command, 3, 1, 0, 0);
+    // Binding an image is not evidence of a producer. If the Game render
+    // was skipped or replaced, leave the intended black swapchain clear.
+    const bool sampled = player_present_binding_.samples(output);
+    if (sampled) {
+        const VkViewport viewport{0, 0, float(pass.renderArea.extent.width), float(pass.renderArea.extent.height), 0, 1};
+        vkCmdSetViewport(command, 0, 1, &viewport); vkCmdSetScissor(command, 0, 1, &pass.renderArea);
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, player_present_pipeline_);
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, player_present_pipeline_layout_,
+            0, 1, &player_present_binding_.set, 0, nullptr);
+        // Samples display-linear RGB via the sRGB view. The sRGB backbuffer
+        // encodes on store; the Shader must not tone map or encode again.
+        vkCmdDraw(command, 3, 1, 0, 0);
+    }
     vkCmdEndRenderPass(command);
+    return sampled;
 }

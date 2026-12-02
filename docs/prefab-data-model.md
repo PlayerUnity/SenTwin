@@ -47,7 +47,7 @@ the UUID; malformed files produce scan issues. The Project panel displays a
 Prefab type placeholder (`[P]`); Project drag instantiation uses the existing command workflow.
 
 Infernux informed the versioned envelope, prefab-local IDs, and separate
-instance linkage. Nexus intentionally avoids its name-path Override identity:
+instance linkage. SenTwin intentionally avoids its name-path Override identity:
 renaming a node must not change the node's identity. Prefab instance links and
 supported overrides persist in `.scene` and participate in Scene Undo and Play
 restore. Apply, nested Prefabs, variants and structural overrides remain outside

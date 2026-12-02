@@ -5,7 +5,7 @@
 #include <array>
 #include <exception>
 
-namespace nexus::rhi::vulkan::preview {
+namespace sentwin::rhi::vulkan::preview {
 
 std::uint32_t normalize_preview_size(std::uint32_t requested) noexcept {
     if (requested == 0 || requested > 512) return 0;
@@ -15,4 +15,4 @@ std::uint32_t normalize_preview_size(std::uint32_t requested) noexcept {
     return 512;
 }
 
-} // namespace nexus::rhi::vulkan::preview
+} // namespace sentwin::rhi::vulkan::preview

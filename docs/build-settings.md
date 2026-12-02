@@ -52,7 +52,7 @@ Scene 文档通过现有资源 sidecar 机制生成 `<SceneFile>.meta` 并获得
 
 ## 自动验证
 
-`NexusBuildSettingsServiceTests` 覆盖中文项目/路径/产品名称、保存加载与顺序、Scene sidecar 身份、改名移动后的 UUID 恢复、重复 UUID、无效 StartupScene、缺失/错误资源类型、非法尺寸/路径/UTF-8、旧/未来格式、损坏文件不覆盖、原子替换失败清理及项目隔离。
+`SenTwinBuildSettingsServiceTests` 覆盖中文项目/路径/产品名称、保存加载与顺序、Scene sidecar 身份、改名移动后的 UUID 恢复、重复 UUID、无效 StartupScene、缺失/错误资源类型、非法尺寸/路径/UTF-8、旧/未来格式、损坏文件不覆盖、原子替换失败清理及项目隔离。
 
 ## Build Settings 窗口
 
@@ -67,4 +67,4 @@ Scene 文档通过现有资源 sidecar 机制生成 `<SceneFile>.meta` 并获得
 - Build & Run 仅消费本次通过校验并原子发布的输出；失败、取消及 Project/Generation 过期结果不会启动旧 Player。项目关闭/切换会取消并拒绝旧结果。背景任务与 Console 展示摘要，详细路径写 Trace。UI 不同步复制项目或等待脚本编译；尚无系统目录选择器，路径需手动填写。
 - 不调用 Scene Undo/Redo 或推进 Scene Revision。唯一必要的 Scene 操作是为 Untitled 执行用户确认的保存。
 
-`NexusBuildSettingsWindowTests` 覆盖默认窗口不落盘、Untitled 拒绝、重复项、排序/Startup、启禁用、移动/改名/删除、行移除不删文件、保存失败回滚、关闭/重开、项目切换与损坏文件保护。自动测试不代替真实菜单、系统 Save As 窗口和列表点击的手动验收。
+`SenTwinBuildSettingsWindowTests` 覆盖默认窗口不落盘、Untitled 拒绝、重复项、排序/Startup、启禁用、移动/改名/删除、行移除不删文件、保存失败回滚、关闭/重开、项目切换与损坏文件保护。自动测试不代替真实菜单、系统 Save As 窗口和列表点击的手动验收。

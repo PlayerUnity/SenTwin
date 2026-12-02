@@ -12,7 +12,7 @@
 #include <windows.h>
 #endif
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 std::filesystem::path normalized_absolute(const std::filesystem::path& path) {
@@ -266,4 +266,4 @@ void RecentProjectsStore::normalize_sort_and_limit() {
     if (entries_.size() > maximum_count_) entries_.resize(maximum_count_);
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

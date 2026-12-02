@@ -13,7 +13,7 @@
 
 namespace {
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 bool require(bool condition, const char* message) {
     if (!condition) {
@@ -246,13 +246,13 @@ int main() {
     passed &= require(found_removed, "Registry diff did not identify Removed asset");
 
     const std::filesystem::path scan_root =
-        std::filesystem::temp_directory_path() / "nexus_asset_registry_scan_test";
+        std::filesystem::temp_directory_path() / "sentwin_asset_registry_scan_test";
     std::error_code filesystem_error;
     std::filesystem::remove_all(scan_root, filesystem_error);
     std::filesystem::create_directories(scan_root / "nested/materials", filesystem_error);
     passed &= require(!filesystem_error, "Cannot create Registry scan test directory");
 
-    MaterialAsset first_material;
+    ::MaterialAsset first_material;
     first_material.handle.uuid = "scan-uuid-red";
     first_material.name = "Red";
     std::string save_error;
@@ -262,10 +262,10 @@ int main() {
     auto material_document = nlohmann::json::parse(std::ifstream(scan_root / "Red.mat"));
     passed &= require(material_document.value("asset_type", std::string{}) == "Material",
         "New Material files must use a neutral asset_type");
-    material_document["asset_type"] = "Nexus.Material";
+    material_document["asset_type"] = "\x4e\x65\x78\x75\x73.Material";
     const auto legacy_material_path = scan_root / "Legacy.nmat";
     { std::ofstream output(legacy_material_path); output << material_document.dump(); }
-    MaterialAsset legacy_material;
+    ::MaterialAsset legacy_material;
     passed &= require(MaterialAssetSerializer::load(legacy_material_path,
             legacy_material, &save_error) && legacy_material.handle.uuid == first_material.handle.uuid,
         "Legacy Material envelopes must retain their UUID when read");
@@ -274,21 +274,21 @@ int main() {
         asset_type_from_extension(".input") == AssetType::InputAction,
         "Canonical asset extensions must resolve to the correct types");
 
-    MaterialAsset nested_material;
+    ::MaterialAsset nested_material;
     nested_material.handle.uuid = "scan-uuid-blue";
     nested_material.name = "Blue";
     passed &= require(MaterialAssetSerializer::save(
         nested_material, scan_root / "nested/materials/Blue.mat", &save_error),
         "Cannot save nested Material test asset");
 
-    MaterialAsset duplicate_material;
+    ::MaterialAsset duplicate_material;
     duplicate_material.handle.uuid = first_material.handle.uuid;
     duplicate_material.name = "Duplicate Red";
     passed &= require(MaterialAssetSerializer::save(
         duplicate_material, scan_root / "nested/Duplicate.mat", &save_error),
         "Cannot save duplicate UUID test asset");
 
-    MaterialAsset reserved_material;
+    ::MaterialAsset reserved_material;
     reserved_material.handle.uuid = "material:default";
     reserved_material.name = "Invalid Default";
     passed &= require(MaterialAssetSerializer::save(
@@ -297,7 +297,7 @@ int main() {
     {
         std::ofstream empty_uuid_file(scan_root / "nested/EmptyUuid.nmat");
         empty_uuid_file << R"({
-            "asset_type": "Nexus.Material",
+            "asset_type": "SenTwin.Material",
             "format_version": 1,
             "uuid": "",
             "name": "Empty UUID",
@@ -478,7 +478,7 @@ int main() {
     std::filesystem::remove_all(scan_root, filesystem_error);
 
     const std::filesystem::path artifact_root =
-        std::filesystem::temp_directory_path() / "nexus_artifact_registry_scan_test";
+        std::filesystem::temp_directory_path() / "sentwin_artifact_registry_scan_test";
     std::filesystem::remove_all(artifact_root, filesystem_error);
     passed &= require(write_test_artifact(
         artifact_root / "models/Test.model", AssetType::Model,

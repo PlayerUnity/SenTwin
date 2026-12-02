@@ -9,7 +9,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 namespace {
 bool fail(std::string* error, const std::string& message) {
     if (error) *error = message;
@@ -30,7 +30,8 @@ bool read_prefab_asset_identity(const std::filesystem::path& path,
         nlohmann::json root;
         file >> root;
         if (!root.is_object() ||
-            (root.at("asset_type") != "Prefab" && root.at("asset_type") != "Nexus.Prefab") ||
+            (root.at("asset_type") != "Prefab" && root.at("asset_type") != "SenTwin.Prefab" &&
+             root.at("asset_type") != "\x4e\x65\x78\x75\x73.Prefab") ||
             !root.at("format_version").is_number_unsigned() ||
             root.at("format_version").get<std::uint32_t>() != 1 ||
             !root.at("asset_uuid").is_string() ||
@@ -95,4 +96,4 @@ bool read_prefab_asset_identity(const std::filesystem::path& path,
     }
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

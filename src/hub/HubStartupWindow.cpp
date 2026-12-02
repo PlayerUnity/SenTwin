@@ -1,14 +1,21 @@
 #include "HubStartupWindow.h"
 #include "HubTheme.h"
 #include "HubStartupPlacement.h"
+#ifdef __linux__
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+#endif
 #ifdef _WIN32
+#include "EditorStartupMonitor.h"
 #define NOMINMAX
 #include <windows.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 std::wstring wide(const std::string& s) {
     const int count = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -31,13 +38,75 @@ const char* stage_text(const std::string& stage, bool zh) {
 }
 }
 struct HubStartupWindow::Impl {
+    struct View {
+        bool starting = false, failed = false, zh = true, dark = true;
+        std::string project, stage, detail;
+        std::shared_ptr<const EditorStartupWatch> watch;
+        bool operator==(const View&) const = default;
+    };
+    std::filesystem::path font; // configured on the Hub thread before worker launch
+    std::mutex mutex;
+    View submitted;
+    std::atomic_bool available{true}, dismissed{false};
+    HANDLE wake = nullptr;
+    std::jthread worker;
+
+    // Only the splash thread touches Win32 windows and GDI+ objects.
     HWND window = nullptr;
     ULONG_PTR token = 0;
     std::unique_ptr<Gdiplus::PrivateFontCollection> fonts;
     std::unique_ptr<Gdiplus::Image> logo;
     std::wstring project, stage, detail;
-    bool failed = false, zh = true, dark = true, dismissed = false;
+    bool failed = false, zh = true, dark = true;
     float scale = 1;
+    std::shared_ptr<const EditorStartupWatch> watch;
+
+    bool start() noexcept {
+        if (worker.joinable()) return available.load();
+        if (!available.load()) return false;
+        wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!wake) { available.store(false); return false; }
+        try { worker = std::jthread([this](std::stop_token stop) { run(stop); }); }
+        catch (...) { CloseHandle(wake); wake = nullptr; available.store(false); }
+        return available.load();
+    }
+
+    void post(View view) {
+        std::lock_guard lock(mutex);
+        if (submitted == view) return;
+        submitted = std::move(view);
+        SetEvent(wake);
+    }
+
+    void shutdown() noexcept {
+        if (worker.joinable()) {
+            worker.request_stop();
+            SetEvent(wake);
+            worker.join();
+        }
+        if (wake) { CloseHandle(wake); wake = nullptr; }
+        submitted = {};
+        dismissed.store(false);
+        available.store(true);
+    }
+
+    void close_window() noexcept {
+        if (window) { KillTimer(window, 1); DestroyWindow(window); window = nullptr; }
+    }
+
+    bool observe_ready() {
+        if (failed || !watch) return false;
+        const auto snapshot = watch->snapshot();
+        if (!snapshot.status) return false;
+        if (snapshot.status->state == "ready") {
+            close_window();
+            return true;
+        }
+        if (snapshot.status->state == "initializing")
+            stage = wide(stage_text(snapshot.status->stage, zh));
+        return false;
+    }
+
     static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (msg == WM_NCCREATE) {
@@ -46,7 +115,11 @@ struct HubStartupWindow::Impl {
         }
         if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
         if (msg == WM_ERASEBKGND) return 1;
-        if (msg == WM_TIMER) { InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+        if (msg == WM_TIMER && wp == 1) {
+            try { if (!self->observe_ready()) InvalidateRect(hwnd, nullptr, FALSE); }
+            catch (...) { InvalidateRect(hwnd, nullptr, FALSE); }
+            return 0;
+        }
         if (msg == WM_PAINT) { self->paint(hwnd); return 0; }
         if (msg == WM_CLOSE) { if (self->failed) self->dismissed = true; return 0; }
         if (msg == WM_LBUTTONUP && self->failed) {
@@ -58,6 +131,69 @@ struct HubStartupWindow::Impl {
         if (msg == WM_KEYDOWN && wp == VK_ESCAPE && self->failed) { self->dismissed = true; return 0; }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+
+    bool apply(const View& view) {
+        if (!view.starting && !view.failed) { close_window(); watch.reset(); return true; }
+        const bool resize = window && failed != view.failed;
+        failed = view.failed; zh = view.zh; dark = view.dark;
+        project = wide(view.project); stage = wide(stage_text(view.stage, zh));
+        detail = wide(view.detail); watch = view.watch;
+        // This also rejects a cached Hub frame for a launch already ready.
+        if (view.starting && observe_ready()) return true;
+        if (!window) {
+            WNDCLASSW cls{}; cls.lpfnWndProc = proc; cls.hInstance = GetModuleHandleW(nullptr);
+            cls.lpszClassName = L"HubStartupSplash"; cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
+            cls.style = CS_DROPSHADOW;
+            RegisterClassW(&cls);
+            window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.lpszClassName,
+                L"启动编辑器 / Starting Editor", WS_POPUP, 0, 0, 1, 1,
+                nullptr, nullptr, cls.hInstance, this);
+            if (!window || !SetTimer(window, 1, 30, nullptr)) return false;
+        }
+        if (resize || !IsWindowVisible(window)) {
+            RECT work{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+            const auto p = startup_placement(work.left, work.top, work.right-work.left,
+                work.bottom-work.top, GetDpiForSystem()/96.f, failed);
+            scale = p.scale;
+            if (!SetWindowPos(window, HWND_TOPMOST, p.x, p.y, p.width, p.height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW)) return false;
+        }
+        InvalidateRect(window, nullptr, FALSE);
+        return true;
+    }
+
+    void run(std::stop_token stop) noexcept {
+        Gdiplus::GdiplusStartupInput input;
+        try {
+            if (Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok) {
+                fonts = std::make_unique<Gdiplus::PrivateFontCollection>();
+                fonts->AddFontFile(font.c_str());
+                logo.reset(Gdiplus::Image::FromFile((font.parent_path().parent_path()/"icons/hub-brand.png").c_str()));
+                bool quit = false;
+                while (!stop.stop_requested() && !quit) {
+                    const auto result = MsgWaitForMultipleObjectsEx(1, &wake, INFINITE,
+                        QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    if (stop.stop_requested() || result == WAIT_FAILED) break;
+                    if (result == WAIT_OBJECT_0) {
+                        View view;
+                        { std::lock_guard lock(mutex); view = submitted; }
+                        if (!apply(view)) break;
+                    }
+                    // Animation cannot starve updated state or shutdown.
+                    MSG message;
+                    for (int i = 0; i < 32 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++i) {
+                        if (message.message == WM_QUIT) { quit = true; break; }
+                        TranslateMessage(&message); DispatchMessageW(&message);
+                    }
+                }
+            }
+        } catch (...) {}
+        close_window();
+        watch.reset(); logo.reset(); fonts.reset();
+        if (token) Gdiplus::GdiplusShutdown(token);
+        available.store(false);
+    }
+
     void paint(HWND hwnd) {
         PAINTSTRUCT ps{}; HDC dc = BeginPaint(hwnd, &ps);
         RECT client{}; GetClientRect(hwnd, &client);
@@ -106,52 +242,21 @@ struct HubStartupWindow::Impl {
         EndPaint(hwnd,&ps);
     }
 };
-HubStartupWindow::HubStartupWindow() : impl_(std::make_unique<Impl>()) {
-    Gdiplus::GdiplusStartupInput input;
-    Gdiplus::GdiplusStartup(&impl_->token,&input,nullptr);
-}
-HubStartupWindow::~HubStartupWindow() {
-    close(); impl_->logo.reset();
-    // PrivateFontCollection must be destroyed before shutting down GDI+.
-    const auto token=impl_->token; impl_.reset(); if(token) Gdiplus::GdiplusShutdown(token);
-}
+HubStartupWindow::HubStartupWindow() : impl_(std::make_unique<Impl>()) {}
+HubStartupWindow::~HubStartupWindow() { close(); }
 void HubStartupWindow::configure(const std::filesystem::path& font) {
-    if(!impl_->token)return;
-    impl_->fonts=std::make_unique<Gdiplus::PrivateFontCollection>();
-    impl_->fonts->AddFontFile(font.c_str());
-    impl_->logo.reset(Gdiplus::Image::FromFile((font.parent_path().parent_path()/"icons/hub-brand.png").c_str()));
+    impl_->font = font;
 }
 bool HubStartupWindow::update(bool starting, bool failed, const std::string& project,
-    const std::string& stage, const std::string& detail, bool zh, bool dark) {
-    if (!starting && !failed) { close(); return true; }
-    if(!impl_->token)return false;
-    auto& s=*impl_;
-    const bool resize=s.window && s.failed!=failed;
-    const auto new_stage=wide(stage_text(stage,zh));
-    const bool changed=s.stage!=new_stage || s.failed!=failed || s.dark!=dark || s.project!=wide(project);
-    s.failed=failed;s.zh=zh;s.dark=dark;s.project=wide(project);s.stage=new_stage;s.detail=wide(detail);
-    if(!s.window) {
-        WNDCLASSW cls{};cls.lpfnWndProc=Impl::proc;cls.hInstance=GetModuleHandleW(nullptr);
-        cls.lpszClassName=L"HubStartupSplash";cls.hCursor=LoadCursor(nullptr,IDC_ARROW);cls.style=CS_DROPSHADOW;
-        RegisterClassW(&cls);
-        s.window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,cls.lpszClassName,L"启动编辑器 / Starting Editor",
-            WS_POPUP,0,0,1,1,nullptr,nullptr,cls.hInstance,&s);
-        if(!s.window) return false;
-        SetTimer(s.window,1,30,nullptr);
-    }
-    if(changed || resize || !IsWindowVisible(s.window)) {
-        RECT work{};SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
-        const auto p=startup_placement(work.left,work.top,work.right-work.left,work.bottom-work.top,GetDpiForSystem()/96.f,failed);
-        s.scale=p.scale;
-        // Screen work area, not Hub client coordinates, and no owner HWND.
-        if(resize || !IsWindowVisible(s.window)) SetWindowPos(s.window,HWND_TOPMOST,
-            p.x,p.y,p.width,p.height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-        InvalidateRect(s.window,nullptr,FALSE);
-    }
+    const std::string& stage, const std::string& detail, bool zh, bool dark,
+    std::shared_ptr<const EditorStartupWatch> watch) {
+    if (!starting && !failed && !impl_->worker.joinable()) return true;
+    if (!impl_->start()) return false;
+    impl_->post({starting, failed, zh, dark, project, stage, detail, std::move(watch)});
     return true;
 }
-bool HubStartupWindow::take_dismiss(){bool value=impl_->dismissed;impl_->dismissed=false;return value;}
-void HubStartupWindow::close(){if(impl_->window){KillTimer(impl_->window,1);DestroyWindow(impl_->window);impl_->window=nullptr;}}
+bool HubStartupWindow::take_dismiss(){return impl_->dismissed.exchange(false);}
+void HubStartupWindow::close(){impl_->shutdown();}
 bool load_hub_brand(const std::filesystem::path& path,int& width,int& height,std::vector<unsigned char>& rgba) {
     ULONG_PTR token=0;Gdiplus::GdiplusStartupInput input;
     if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok)return false;
@@ -172,14 +277,26 @@ bool load_hub_brand(const std::filesystem::path& path,int& width,int& height,std
 }
 }
 #else
-namespace nexus::hub {
+namespace sentwin::hub {
 struct HubStartupWindow::Impl {};
 HubStartupWindow::HubStartupWindow():impl_(std::make_unique<Impl>()){}
 HubStartupWindow::~HubStartupWindow()=default;
 void HubStartupWindow::configure(const std::filesystem::path&){}
-bool HubStartupWindow::update(bool,bool,const std::string&,const std::string&,const std::string&,bool,bool){return false;}
+bool HubStartupWindow::update(bool,bool,const std::string&,const std::string&,const std::string&,bool,bool,std::shared_ptr<const EditorStartupWatch>){return false;}
 bool HubStartupWindow::take_dismiss(){return false;}
 void HubStartupWindow::close(){}
-bool load_hub_brand(const std::filesystem::path&,int&,int&,std::vector<unsigned char>&){return false;}
+bool load_hub_brand(const std::filesystem::path& path,int& width,int& height,std::vector<unsigned char>& rgba){
+#ifdef __linux__
+    int channels = 0;
+    auto* pixels = stbi_load(path.c_str(), &width, &height, &channels, 4);
+    if (!pixels) return false;
+    const bool valid = width > 0 && height > 0 && width <= 4096 && height <= 4096;
+    if (valid) rgba.assign(pixels, pixels + size_t(width) * height * 4);
+    stbi_image_free(pixels);
+    return valid;
+#else
+    return false;
+#endif
+}
 }
 #endif

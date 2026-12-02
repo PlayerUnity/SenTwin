@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace nexus::input {
+namespace sentwin::input {
 
 enum class InputActionSnapshotFlag : std::uint8_t {
     Pressed = 1u << 0,
@@ -47,6 +47,9 @@ struct InputActionSnapshot {
     InputVector2 move_axis{};
     std::uint64_t sequence = 0;
     std::uint64_t source_frame_sequence = 0;
+    // Derived once from the existing routed pointer; not another input source.
+    InputVector2 pointer_screen_position{}, pointer_screen_extent{};
+    bool pointer_screen_valid = false;
 
     [[nodiscard]] const InputActionStateSnapshot* find_by_uuid(
         std::string_view action_uuid) const noexcept;
@@ -80,4 +83,4 @@ void build_input_action_snapshot_into(
     const InputActionRuntime& runtime,
     bool game_view_focused = true);
 
-} // namespace nexus::input
+} // namespace sentwin::input

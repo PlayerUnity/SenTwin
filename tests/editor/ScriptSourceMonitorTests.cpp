@@ -1,10 +1,11 @@
 #include "editor/ScriptSourceMonitor.h"
+#include "runtime/NativeManagedBridge.h"
 #include "editor/ScriptPlayGate.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <iostream>
 #include <thread>
-using namespace nexus::editor;
+using namespace sentwin::editor;
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 int main() {
@@ -60,7 +61,7 @@ int main() {
     std::ofstream(output / "ProjectScripts.pdb") << "pdb";
     const auto core = root / "ScriptCore.dll"; std::ofstream(core) << "api";
     nlohmann::json manifest = {
-        {"formatVersion", 2}, {"scriptApiVersion", 5}, {"projectUuid", "project"}, {"generation", 1},
+        {"formatVersion", 2}, {"scriptApiVersion", SENTWIN_MANAGED_BRIDGE_ABI_VERSION}, {"projectUuid", "project"}, {"generation", 1},
         {"assemblySha256", script_file_sha256(output / "ProjectScripts.dll")},
         {"pdbSha256", script_file_sha256(output / "ProjectScripts.pdb")},
         {"scriptCoreSha256", script_file_sha256(core)}};
@@ -74,7 +75,7 @@ int main() {
     check(!script_manifest_current(root, manifest_path, core, current, error, "other-project"), "Foreign project manifest accepted");
     ScriptCompilationSnapshot snapshot; snapshot.available = true; snapshot.project_uuid = "project";
     snapshot.compile_generation = 1; snapshot.manifest_path = manifest_path;
-    nexus::core::ProjectContext project; project.project_uuid = "project"; project.project_root = root; project.assets_root = root / "Assets";
+    sentwin::core::ProjectContext project; project.project_uuid = "project"; project.project_root = root; project.assets_root = root / "Assets";
     ScriptSourceMonitor monitor; monitor.configure(project, core);
     const auto pump = [&] {
         std::vector<ProjectAssetEvent> changes;

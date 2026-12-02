@@ -4,6 +4,7 @@
 #include "AssetGridLayout.h"
 
 #include <algorithm>
+#include <string>
 
 namespace EditorTheme {
 
@@ -64,6 +65,8 @@ ImVec2 size(float width, float height);
 ImVec4 color(ColorToken token);
 // Component sections are structural headers, not selected object rows.
 bool section_header(const char* label, ImGuiTreeNodeFlags flags = 0);
+void draw_missing_asset_warning(const char* asset_type, const std::string& uuid,
+    const char* fallback);
 const char* asset_icon(const char* extension, bool directory);
 
 } // namespace EditorTheme

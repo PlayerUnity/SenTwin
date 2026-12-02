@@ -5,7 +5,7 @@
 #include <functional>
 #include <string>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class HubShellError : uint8_t {
     None,
@@ -56,4 +56,4 @@ private:
 
 const char* hub_shell_error_name(HubShellError error);
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

@@ -1,4 +1,9 @@
 #include "EditorProjectPanel.h"
+#include "../platform/LinuxDesktop.h"
+#include "preview/MaterialPreviewProfile.h"
+#include "preview/InspectorAssetPreviewPolicy.h"
+#include "preview/PreviewStatusText.h"
+#include "../scene/Scene.h"
 #include "ModelAssetDropRegistry.h"
 #include "HierarchyObjectDrag.h"
 #include "../core/ProjectSettingsService.h"
@@ -98,15 +103,7 @@ bool path_is_inside_root(
     return true;
 }
 
-bool is_model_source(const std::filesystem::path& path) {
-    std::string extension = path.extension().string();
-    std::transform(extension.begin(), extension.end(), extension.begin(),
-        [](unsigned char character) {
-            return static_cast<char>(std::tolower(character));
-        });
-    return extension == ".fbx" || extension == ".obj" ||
-        extension == ".gltf" || extension == ".glb";
-}
+using sentwin::editor::is_model_source;
 
 std::string event_result_key(const std::filesystem::path& path) {
     std::string result = path.lexically_normal().generic_string();
@@ -120,7 +117,7 @@ std::string event_result_key(const std::filesystem::path& path) {
     return result;
 }
 
-std::optional<std::filesystem::path> choose_model_source_file() {
+std::optional<std::filesystem::path> choose_model_source_file(bool texture = false) {
 #ifdef _WIN32
     std::array<wchar_t, 32768> path_buffer{};
     OPENFILENAMEW dialog{};
@@ -131,12 +128,16 @@ std::optional<std::filesystem::path> choose_model_source_file() {
         L"Model Files (*.fbx;*.obj;*.gltf;*.glb)\0"
         L"*.fbx;*.obj;*.gltf;*.glb\0"
         L"All Files (*.*)\0*.*\0";
+    if (texture) dialog.lpstrFilter = L"Texture Files\0*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.hdr;*.ppm\0All Files\0*.*\0";
     dialog.nFilterIndex = 1;
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
         OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (GetOpenFileNameW(&dialog) == TRUE) {
         return std::filesystem::path(path_buffer.data());
     }
+#elif defined(__linux__)
+    return sentwin::platform::linux_desktop::choose_file(texture ? "Import Texture" : "Import Model", false, false, {},
+        texture ? "Textures | *.png *.jpg *.jpeg *.tga *.bmp *.hdr *.ppm" : "Models | *.fbx *.obj *.gltf *.glb");
 #endif
     return std::nullopt;
 }
@@ -150,7 +151,7 @@ void EditorProjectPanel::set_asset_manager(AssetManager* asset_manager) {
         return;
     if (std::ranges::any_of(
             asset_manager_->asset_registry().entries(), [](const auto& entry) {
-                return entry.type == nexus::assets::AssetType::CSharpScript &&
+                return entry.type == sentwin::assets::AssetType::CSharpScript &&
                     !entry.missing;
             })) {
         script_compilation_service_->request_compile();
@@ -160,15 +161,23 @@ void EditorProjectPanel::set_asset_manager(AssetManager* asset_manager) {
 void EditorProjectPanel::set_asset_preview_bridge(
     AssetPreviewQuery query,
     AssetPreviewTextureResolver texture_resolver,
-    std::uint64_t project_lifecycle_operation_token, AssetPreviewQuery cached_query) {
+    std::uint64_t project_lifecycle_operation_token, AssetPreviewQuery cached_query,AssetPreviewRetry retry) {
     asset_preview_query_ = std::move(query);
     asset_preview_cached_query_ = std::move(cached_query);
+    asset_preview_retry_=std::move(retry);
     asset_preview_texture_resolver_ = std::move(texture_resolver);
     preview_project_lifecycle_token_ = project_lifecycle_operation_token;
 }
 
 void EditorProjectPanel::set_project_context(
-    const nexus::core::ProjectContext& context) {
+    const sentwin::core::ProjectContext& context) {
+    environment_imports_.reset();
+    registry_notification_seen_=0;
+    pending_material_create_directory_.reset();
+    cancel_material_preview();
+    preserve_material_drafts_on_forced_close();
+    material_edits_.clear();material_draft_paths_.clear();material_texture_drag_.reset();material_load_error_.clear();material_close_requested_=false;
+    last_material_creation_={};
     ++model_drag_generation_;
     if (file_operation_cancel_) file_operation_cancel_->store(true);
     ++project_file_generation_;
@@ -180,6 +189,8 @@ void EditorProjectPanel::set_project_context(
     pending_prefab_creation_commits_.clear();
     completed_prefab_creations_.clear();
     project_context_ = context;
+    model_settings_source_.clear();
+    model_settings_open_ = false;
     project_closing_ = false;
     closing_script_task_.reset();
     root_path_ = context.assets_root;
@@ -197,7 +208,7 @@ void EditorProjectPanel::set_project_context(
     selected_asset_path_.clear();
     selected_material_.reset();
     const auto project_settings =
-        nexus::core::ProjectSettingsService::load(context).settings;
+        sentwin::core::ProjectSettingsService::load(context).settings;
     import_settings_.preserve_node_hierarchy =
         project_settings.import_defaults.preserve_node_hierarchy;
     import_settings_.generate_missing_normals =
@@ -208,6 +219,8 @@ void EditorProjectPanel::set_project_context(
         project_settings.import_defaults.import_materials;
     import_settings_.import_textures =
         project_settings.import_defaults.import_textures;
+    import_settings_.import_embedded_textures = project_settings.import_defaults.import_embedded_textures;
+    import_settings_.import_external_textures = project_settings.import_defaults.import_external_textures;
     import_settings_.use_vertex_colors = project_settings.import_defaults.use_vertex_colors;
     import_settings_.generate_mesh_chunks =
         project_settings.import_defaults.generate_mesh_chunks;
@@ -222,11 +235,11 @@ void EditorProjectPanel::set_project_context(
 }
 
 void EditorProjectPanel::set_script_compilation_context(
-    const nexus::core::EditorRuntimeContext& editor_context,
+    const sentwin::core::EditorRuntimeContext& editor_context,
     std::uint64_t project_generation) {
     script_compilation_service_->configure(
         editor_context, project_context_, project_generation,
-        [this](const nexus::editor::ScriptCompileResult& result,
+        [this](const sentwin::editor::ScriptCompileResult& result,
                std::string* error) {
             return asset_manager_ &&
                 asset_manager_->apply_script_compilation_completed(
@@ -235,7 +248,7 @@ void EditorProjectPanel::set_script_compilation_context(
         });
     if (asset_manager_ && std::ranges::any_of(
             asset_manager_->asset_registry().entries(), [](const auto& entry) {
-                return entry.type == nexus::assets::AssetType::CSharpScript &&
+                return entry.type == sentwin::assets::AssetType::CSharpScript &&
                     !entry.missing;
             })) {
         script_compilation_service_->request_compile();
@@ -244,18 +257,18 @@ void EditorProjectPanel::set_script_compilation_context(
 
 void EditorProjectPanel::detach_script_compilation_service_after_close(
     bool success, std::string diagnostic) {
-    nexus::editor::EditorTaskViewModel task;
+    sentwin::editor::EditorTaskViewModel task;
     // EditorProjectLifecycle may already have destroyed the project-owned
     // service. begin_project_close() captured its last task view beforehand.
     if (closing_script_task_)
         task = std::move(*closing_script_task_);
     else {
         task.task_id = "project:script-compilation";
-        task.task_type = nexus::editor::EditorTaskType::ScriptCompilation;
+        task.task_type = sentwin::editor::EditorTaskType::ScriptCompilation;
         task.display_name = "Project C# Scripts (closing)";
     }
-    task.state = success ? nexus::editor::EditorTaskState::Cancelled
-                         : nexus::editor::EditorTaskState::Failed;
+    task.state = success ? sentwin::editor::EditorTaskState::Cancelled
+                         : sentwin::editor::EditorTaskState::Failed;
     task.progress = 1.0f;
     task.error = std::move(diagnostic);
     task.can_cancel = false;
@@ -264,6 +277,12 @@ void EditorProjectPanel::detach_script_compilation_service_after_close(
 }
 
 void EditorProjectPanel::begin_project_close() {
+    environment_imports_.cancel();
+    if(project_closing_)return;
+    cancel_material_preview();material_texture_drag_.reset();
+    preserve_material_drafts_on_forced_close();
+    if(material_edits_.pending_values().empty())material_edits_.clear();
+    pending_material_create_directory_.reset();
     batch_delete_candidates_.clear(); batch_delete_queue_.clear();
     script_source_monitor_.close(); script_play_check_started_ = false;
     if (file_operation_cancel_) file_operation_cancel_->store(true);
@@ -274,7 +293,7 @@ void EditorProjectPanel::begin_project_close() {
     external_file_drops_.clear(); pending_external_imports_.clear();
     create_folder_parent_.clear(); pending_folder_create_ = false;
     for (auto& [path, result] : pending_prefab_creation_commits_) {
-        result.status = nexus::assets::PrefabCreationStatus::PartialSuccess;
+        result.status = sentwin::assets::PrefabCreationStatus::PartialSuccess;
         result.user_error =
             "Prefab 已保存，但项目正在关闭，资产注册尚未提交。";
         result.diagnostic =
@@ -326,7 +345,7 @@ bool EditorProjectPanel::clean_project_cache(
         return false;
     }
 
-    nexus::assets::PersistentArtifactRegistry registry;
+    sentwin::assets::PersistentArtifactRegistry registry;
     const std::filesystem::path registry_path =
         project_context_.artifact_registry_path();
     std::string registry_error;
@@ -358,7 +377,7 @@ bool EditorProjectPanel::clean_project_cache(
     directory_cache_.request_full_rebuild();
     if (removed_bytes) *removed_bytes = bytes;
     if (removed_entries) *removed_entries = entries;
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "Project cache cleaned: entries={}, bytes={}, Temp='{}', "
         "unusedArtifacts={}",
         entries, bytes, temp_root.string(), artifacts);
@@ -384,13 +403,16 @@ void EditorProjectPanel::restore_session_directory(
 }
 
 bool EditorProjectPanel::draw() {
+    if(asset_manager_&&!project_closing_)environment_imports_.pump(*asset_manager_,preview_project_lifecycle_token_);
     ensure_assets_directory();
+    process_pending_material_creation();
+    if(!ImGui::GetDragDropPayload())material_texture_drag_.reset();
     bool refreshed = false;
     refreshed |= poll_file_operation();
     directory_cache_.update();
 
     ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::project_style().background);
-    const bool panel_visible = ImGui::Begin(nexus::editor::i18n::window("Project"));
+    const bool panel_visible = ImGui::Begin(sentwin::editor::i18n::window("Project"));
     ImGui::PopStyleColor();
     asset_preview_ui_stats_ = {};
     ++preview_frame_;
@@ -411,6 +433,8 @@ bool EditorProjectPanel::draw() {
     advance_batch_delete();
     const bool project_busy = import_busy || delete_busy || project_closing_ || file_operation_busy() || !batch_delete_queue_.empty();
     if (file_operation_busy()) ImGui::TextDisabled("Project file operation in progress...");
+    if(!last_material_creation_.success())
+        ImGui::TextWrapped("%s: %s",sentwin::editor::i18n::text("Material creation failed"),last_material_creation_.diagnostic.c_str());
     if (!panel_visible) {
         external_file_drops_.clear();
         rename_candidate_path_.clear(); rename_identity_.reset(); rename_focus_requested_ = false;
@@ -426,7 +450,7 @@ bool EditorProjectPanel::draw() {
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, project_style.selection);
     ImGui::PushStyleColor(ImGuiCol_Text, project_style.text);
     const auto relative_directory = state_.current_directory.lexically_relative(root_path_);
-    const auto path_label = std::string(nexus::editor::i18n::text("Path: ")) + nexus::core::path_to_utf8(
+    const auto path_label = std::string(sentwin::editor::i18n::text("Path: ")) + sentwin::core::path_to_utf8(
         relative_directory == "." ? root_path_.filename() : relative_directory);
     const float search_width=std::min(EditorTheme::px(EditorTheme::metrics().search_width),
         std::max(EditorTheme::px(80),ImGui::GetContentRegionAvail().x*.45f));
@@ -442,11 +466,11 @@ bool EditorProjectPanel::draw() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path_label.c_str());
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(),search_x));
     ImGui::SetNextItemWidth(search_width);
-    if(ImGui::InputTextWithHint("##ProjectSearch",nexus::editor::i18n::text("Search files..."),
+    if(ImGui::InputTextWithHint("##ProjectSearch",sentwin::editor::i18n::text("Search files..."),
         search_buffer_.data(),search_buffer_.size())) {
         state_.search_text=search_buffer_.data(); asset_interactions_.reset();
     }
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s",nexus::editor::i18n::text("Search names in the current folder"));
+    if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s",sentwin::editor::i18n::text("Search names in the current folder"));
     draw_model_import_progress();
     draw_model_delete_progress();
     ImGui::Separator();
@@ -460,7 +484,7 @@ bool EditorProjectPanel::draw() {
     ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, project_style.tree_indent);
     ImGui::PushStyleColor(ImGuiCol_ChildBg,EditorTheme::color(EditorTheme::ColorToken::Raised));
     ImGui::BeginChild("ProjectFolders", ImVec2(tree_width, body_height), false);
-    const auto root_name = nexus::core::path_to_utf8(root_path_.filename());
+    const auto root_name = sentwin::core::path_to_utf8(root_path_.filename());
     ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
     const bool root_open = ImGui::TreeNodeEx(root_name.c_str(),
         ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth |
@@ -536,15 +560,16 @@ bool EditorProjectPanel::draw() {
     int thumbnail=static_cast<int>(state_.thumbnail_size);
     if(ImGui::SliderInt("##ProjectThumbnailSize",&thumbnail,16,128,"")) state_.thumbnail_size=project_thumbnail_size(thumbnail);
     if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s: %u px (Ctrl + Wheel)",
-        nexus::editor::i18n::text("Thumbnail size"),state_.thumbnail_size);
+        sentwin::editor::i18n::text("Thumbnail size"),state_.thumbnail_size);
     ImGui::PopStyleColor(6);
     draw_delete_confirmation();
     draw_batch_delete_confirmation();
     draw_rename_popup();
     draw_create_script_popup();
     draw_create_folder_popup();
+    draw_model_import_settings();
     if (!external_file_drops_.empty()) {
-        NEXUS_WARN("外部文件拖入被拒绝：请拖到 Project 中的文件夹或资产网格空白区域（项目不能正在关闭或执行资产任务）");
+        SENTWIN_WARN("外部文件拖入被拒绝：请拖到 Project 中的文件夹或资产网格空白区域（项目不能正在关闭或执行资产任务）");
         external_file_drops_.clear();
     }
 
@@ -555,7 +580,7 @@ bool EditorProjectPanel::draw() {
     ImGui::End();
     if ((preview_frame_ % 120u) == 0u &&
         asset_preview_ui_stats_.visible_asset_count > 0) {
-        NEXUS_TRACE(
+        SENTWIN_TRACE(
             "AssetPreview UI VisibleAssetCount={} PreviewRequested={} "
             "PreviewCacheHit={} PreviewReady={} PreviewFailed={}",
             asset_preview_ui_stats_.visible_asset_count,
@@ -565,10 +590,10 @@ bool EditorProjectPanel::draw() {
             asset_preview_ui_stats_.preview_failed);
     }
     if ((preview_frame_ % 120u) == 0u)
-        NEXUS_TRACE("Project DirectoryListRebuildCount={} DirectoryListCacheHit={}",
+        SENTWIN_TRACE("Project DirectoryListRebuildCount={} DirectoryListCacheHit={}",
             display_list_.rebuild_count, display_list_.cache_hit_count);
     if ((preview_frame_ % 120u) == 0u)
-        NEXUS_TRACE("Project Grid TotalAssetCount={} VisibleCellCount={} GridBuildMs={:.3f}",
+        SENTWIN_TRACE("Project Grid TotalAssetCount={} VisibleCellCount={} GridBuildMs={:.3f}",
             grid_total_asset_count_, grid_visible_cell_count_, grid_build_ms_);
     return refreshed;
 }
@@ -589,7 +614,7 @@ const std::filesystem::path& EditorProjectPanel::selected_asset_path() const {
     return selected_asset_path_;
 }
 
-std::optional<nexus::editor::preview::AssetPreviewRequest>
+std::optional<sentwin::editor::preview::AssetPreviewRequest>
 EditorProjectPanel::selected_asset_preview_request(
     std::uint32_t width,
     std::uint32_t height,
@@ -599,34 +624,158 @@ EditorProjectPanel::selected_asset_preview_request(
         selected_asset_path_, width, height, preview_settings_generation);
     if (request) {
         request->priority =
-            nexus::editor::preview::AssetPreviewPriority::Inspector;
+            sentwin::editor::preview::AssetPreviewPriority::Inspector;
         request->realtime = request->key.preview_type ==
-            nexus::editor::preview::AssetPreviewType::Model;
+            sentwin::editor::preview::AssetPreviewType::Model;
     }
     return request;
 }
 
-std::optional<nexus::editor::preview::AssetPreviewQueryResult>
+std::optional<sentwin::editor::preview::AssetPreviewQueryResult>
 EditorProjectPanel::query_asset_preview(
-    nexus::editor::preview::AssetPreviewRequest request) const {
+    sentwin::editor::preview::AssetPreviewRequest request) const {
     if (!asset_preview_query_ || project_closing_) return std::nullopt;
     return asset_preview_query_(std::move(request));
 }
 
 std::uint64_t EditorProjectPanel::resolve_asset_preview_texture(
-    nexus::editor::preview::AssetPreviewHandle handle) const {
+    sentwin::editor::preview::AssetPreviewHandle handle) const {
     return asset_preview_texture_resolver_
         ? asset_preview_texture_resolver_(handle) : 0;
 }
 
-std::optional<nexus::editor::preview::AssetPreviewRequest>
+std::optional<sentwin::editor::preview::AssetPreviewRequest>
 EditorProjectPanel::texture_preview_request(const std::string& uuid, std::uint32_t extent) const {
     if (!asset_manager_ || project_closing_) return std::nullopt;
+    if(const auto* artifact=asset_manager_->artifact_registry().find_by_uuid(uuid);
+        artifact && artifact->type==sentwin::assets::AssetType::Texture && !artifact->missing) {
+        sentwin::editor::preview::AssetPreviewRequest request;
+        request.key={project_context_.project_uuid,uuid,asset_manager_->artifact_registry_generation(),
+            sentwin::editor::preview::AssetPreviewType::Texture,extent,extent,1,
+            static_cast<uint64_t>(artifact->last_write_time.time_since_epoch().count())^artifact->file_size};
+        request.asset_type=sentwin::assets::AssetType::Texture;request.request_generation=1;
+        request.project_lifecycle_operation_token=preview_project_lifecycle_token_;
+        request.resolved_input_path=project_context_.artifact_root()/artifact->relative_path;
+        request.priority=sentwin::editor::preview::AssetPreviewPriority::Inspector;return request;
+    }
     const auto* entry = asset_manager_->asset_registry().find_by_uuid(uuid);
-    if (!entry || entry->missing || entry->type != nexus::assets::AssetType::Texture) return std::nullopt;
+    if (!entry || entry->missing || entry->type != sentwin::assets::AssetType::Texture) return std::nullopt;
     auto request = build_asset_preview_request(root_path_ / entry->relative_path, extent, extent, 1);
-    if (request) request->priority = nexus::editor::preview::AssetPreviewPriority::Inspector;
+    if (request) request->priority = sentwin::editor::preview::AssetPreviewPriority::Inspector;
     return request;
+}
+
+std::vector<sentwin::editor::MaterialTextureChoice> EditorProjectPanel::material_texture_choices() const {
+    std::map<std::string,sentwin::editor::MaterialTextureChoice> choices;
+    if(!asset_manager_ || project_closing_)return {};
+    const auto add=[&](const auto& entries,bool runtime) {
+        for(const auto& entry:entries) {
+            if(entry.type!=sentwin::assets::AssetType::Texture)continue;
+            const auto path=(runtime?project_context_.artifact_root():root_path_)/entry.relative_path;
+            choices[entry.handle.uuid]={entry.handle.uuid,sentwin::core::path_to_utf8(entry.relative_path.filename()),
+                sentwin::core::path_to_utf8(path),project_context_.project_uuid,preview_project_lifecycle_token_,entry.type,
+                entry.missing,runtime,texture_preview_request(entry.handle.uuid,64)};
+        }
+    };
+    add(asset_manager_->asset_registry().entries(),false);add(asset_manager_->artifact_registry().entries(),true);
+    std::vector<sentwin::editor::MaterialTextureChoice> result;
+    for(auto& [id,value]:choices)result.push_back(std::move(value));
+    return result;
+}
+
+std::optional<std::filesystem::path> EditorProjectPanel::material_source_path(const std::string& id) const {
+    if(!asset_manager_||project_closing_)return {};
+    const auto* entry=asset_manager_->asset_registry().find_by_uuid(id);
+    if(!entry||entry->missing||entry->type!=sentwin::assets::AssetType::Material)return {};
+    return (project_context_.assets_root/entry->relative_path).lexically_normal();
+}
+
+void EditorProjectPanel::material_source_deleted(std::string id) {
+    if(!material_edits_.source_version(id))return;
+    if(selected_material_&&selected_material_->handle.uuid==id)cancel_material_preview();
+    material_edits_.source_conflict(id,"Material source was removed; its draft cannot recreate the asset");
+    material_edits_.forget_history(id);
+}
+
+bool EditorProjectPanel::reconcile_material_source(const std::string& id,std::string* error) {
+    const auto path=material_source_path(id);
+    if(!path||!path_is_inside_root(project_context_.assets_root,*path)) {
+        material_source_deleted(id);
+        if(error)*error="Material is no longer registered as an editable source";
+        return false;
+    }
+    const bool selected=selected_material_&&selected_material_->handle.uuid==id;
+    MaterialAsset disk;std::string bytes,diagnostic;
+    const auto* expected=material_edits_.source_version(id);
+    if(!MaterialAssetSerializer::load_edit_source(*path,disk,bytes,&diagnostic)||disk.handle.uuid!=id) {
+        const auto status=asset_manager_->material_status(id).state;
+        if(expected&&(status==sentwin::assets::MaterialResourceState::ParseFailed || disk.handle.valid())) {
+            if(selected)cancel_material_preview();
+            material_edits_.source_conflict(id,"Material changed to an unreadable or different source: "+diagnostic);
+            if(const auto* draft=material_edits_.find(id)) {
+                asset_manager_->register_material_asset(draft->committed);
+                if(selected)selected_material_=draft->committed;
+            }
+        }
+        if(diagnostic.empty())diagnostic="Material source UUID changed";
+        // The Registry owns Missing/Parse Failed. A failed source check is
+        // never permission to publish a draft over a different disk identity.
+        if(error)*error=diagnostic;
+        return false;
+    }
+    if(expected && *expected!=bytes) {
+        if(selected)cancel_material_preview();
+        diagnostic="Material was changed outside this edit session; the old history cannot overwrite it";
+        material_edits_.source_conflict(id,diagnostic);
+        asset_manager_->register_material_asset(disk);
+        if(selected){selected_material_=disk;material_load_error_.clear();}
+        if(!material_edits_.find(id)) {
+            material_edits_.remember_source(id,bytes);
+            SENTWIN_INFO("Material '{}' changed on disk; invalidated its previous content history",id);
+        }
+        if(error)*error=diagnostic;
+        return false;
+    }
+    if(!expected&&!material_edits_.remember_source(id,bytes)) {
+        if(error)*error="Material source cannot be retained within the history budget";
+        return false;
+    }
+    if(const auto* draft=material_edits_.find(id)) {
+        if(draft->source_conflict){
+            asset_manager_->register_material_asset(disk);
+            if(selected)selected_material_=std::move(disk);
+            if(error)*error=draft->error;return false;
+        }
+        // A delayed notification of our own prior write can publish disk data
+        // before we see it. Restore only a draft whose exact anchor still holds.
+        asset_manager_->register_material_asset(draft->value);
+        if(selected)selected_material_=draft->value;
+    } else if(selected)selected_material_=std::move(disk);
+    return true;
+}
+
+bool EditorProjectPanel::reload_conflicted_material(const std::string& id,Scene* scene,std::string* error) {
+    const auto* draft=material_edits_.find(id);
+    if(!draft||!draft->source_conflict) {if(error)*error="Material conflict no longer exists";return false;}
+    const auto path=material_source_path(id);
+    MaterialAsset disk;std::string bytes,diagnostic;
+    if(!path||!path_is_inside_root(project_context_.assets_root,*path)||
+        !MaterialAssetSerializer::load_edit_source(*path,disk,bytes,&diagnostic)||disk.handle.uuid!=id) {
+        if(error)*error="Cannot reload the same Material UUID from disk. "+diagnostic;
+        return false;
+    }
+    if(!material_edits_.reload_source(id,bytes)) {
+        if(error)*error="Cannot reload the Material while an edit is active or its source exceeds the history budget";
+        return false;
+    }
+    selected_asset_path_=*path;selected_material_=std::move(disk);
+    ++material_selection_token_;material_load_error_.clear();material_draft_paths_.erase(id);
+    const auto shared=asset_manager_->register_material_asset(*selected_material_);
+    if(scene)sentwin::editor::synchronize_asset_material_display(*scene,*selected_material_,shared);
+    // The source was written externally. Reuse the original Registry/preview
+    // notification without writing it back, so dependency state is refreshed.
+    submit_asset_event({ProjectAssetEventType::Modified,*path,{},id});
+    return true;
 }
 
 bool EditorProjectPanel::save_selected_material(std::string* error) {
@@ -636,10 +785,25 @@ bool EditorProjectPanel::save_selected_material(std::string* error) {
         }
         return false;
     }
-
-    if (!MaterialAssetSerializer::save(
-            *selected_material_, selected_asset_path_, error))
+    const auto id=selected_material_->handle.uuid;
+    const auto path=material_source_path(id);
+    const auto* version=material_edits_.source_version(id);
+    if(!path||!version||!path_is_inside_root(project_context_.assets_root,*path)) {
+        if(error)*error="No verified Material source version to save";
         return false;
+    }
+    selected_asset_path_=*path;
+    std::string updated;
+    const auto result=MaterialAssetSerializer::save_edit_source(*selected_material_,*path,*version,
+        material_edits_.source_version_limit(id),updated);
+    if(!result.success()) {
+        if(result.status==MaterialAssetSerializer::SaveStatus::ExternalConflict)material_edits_.source_conflict(id,result.diagnostic);
+        if(error)*error=result.diagnostic;
+        return false;
+    }
+    material_edits_.note_saved_value(*selected_material_);
+    if(updated==*version)return true;
+    (void)material_edits_.remember_source(id,updated); // save used the same retained-budget limit
     submit_asset_event({
         ProjectAssetEventType::Modified,
         selected_asset_path_,
@@ -648,11 +812,177 @@ bool EditorProjectPanel::save_selected_material(std::string* error) {
     return true;
 }
 
+sentwin::editor::MaterialAssetEditCoordinator::HistoryState EditorProjectPanel::selected_material_history() const {
+    if(project_closing_||!selected_material_)return {};
+    const auto history=material_edits_.history(selected_material_->handle.uuid);
+    if(!material_load_error_.empty()||!material_edits_.source_version(selected_material_->handle.uuid))return {history.revision};
+    return history;
+}
+bool EditorProjectPanel::selected_material_conflicted() const {
+    const auto* draft=selected_material_?material_edits_.find(selected_material_->handle.uuid):nullptr;
+    return draft&&draft->source_conflict;
+}
+
+bool EditorProjectPanel::selected_material_pending() const {
+    if(!selected_material_)return false;
+    const auto* draft=material_edits_.find(selected_material_->handle.uuid);
+    return draft && (draft->before_pending || !draft->error.empty() || !MaterialAssetSerializer::same_content(draft->value,draft->before));
+}
+std::string EditorProjectPanel::selected_material_save_error() const {
+    if (!selected_material_) return {};
+    const auto* found = material_edits_.find(selected_material_->handle.uuid);
+    return found ? found->error : std::string{};
+}
+sentwin::assets::MaterialResourceStatus EditorProjectPanel::selected_material_status() const {
+    using S=sentwin::assets::MaterialResourceState;
+    if(project_closing_)return {S::Unbound,{}};
+    if(!selected_material_&&sentwin::assets::asset_type_from_extension(selected_asset_path_.extension().string())!=sentwin::assets::AssetType::Material)return {};
+    auto status=asset_manager_&&selected_material_?asset_manager_->material_status(selected_material_->handle.uuid):sentwin::assets::MaterialResourceStatus{};
+    if(!material_load_error_.empty())return {status.state==S::MaterialMissing?S::MaterialMissing:S::ParseFailed,material_load_error_,selected_material_.has_value()};
+    return status;
+}
+bool EditorProjectPanel::request_material_close() {
+    if(project_closing_)return true;
+    cancel_material_preview(); // unfinished fields cancel; failed commits remain owned
+    if(!material_edits_.has_pending())return true;
+    material_close_requested_=true;return false;
+}
+void EditorProjectPanel::preserve_material_drafts_on_forced_close() {
+    const auto values=material_edits_.pending_values();if(values.empty())return;
+    std::filesystem::path folder;std::string error;
+    if(sentwin::editor::save_material_draft_recovery(project_context_,values,folder,error)) {
+        SENTWIN_WARN("Forced Material teardown: {} draft(s) recovered outside Assets at '{}' (original UUIDs; not auto-imported)",values.size(),sentwin::core::path_to_utf8(folder));
+        material_edits_.clear();material_draft_paths_.clear();
+    } else SENTWIN_ERROR("Material recovery failed at '{}': {}. Pending source files were not overwritten",sentwin::core::path_to_utf8(folder),error);
+}
+bool EditorProjectPanel::draw_material_close_prompt() {
+    using sentwin::editor::i18n::text;
+    if(material_close_requested_){ImGui::OpenPopup("Pending Material Changes");material_close_requested_=false;}
+    if(!ImGui::BeginPopupModal("Pending Material Changes",nullptr,ImGuiWindowFlags_AlwaysAutoResize))return false;
+    ImGui::TextWrapped("%s",text("Material saves are pending. Review and retry, or explicitly discard before closing."));
+    const auto pending=material_edits_.pending_values();
+    for(const auto& value:pending)ImGui::Text("%s (%s)",value.name.c_str(),value.handle.uuid.c_str());
+    if(ImGui::Button(text("Review Material"))) {
+        if(!pending.empty()&&asset_manager_&&!project_closing_) {
+            const auto& id=pending.front().handle.uuid;
+            auto path=asset_manager_->reference_source_path(id);
+            if(!path)if(const auto found=material_draft_paths_.find(id);found!=material_draft_paths_.end())path=found->second;
+            if(path)select_material(*path);
+        }
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    bool resume=false;
+    if(ImGui::Button(text("Discard Material Changes"))) {
+        for(const auto& before:material_edits_.discard_pending()) {
+            if(!asset_manager_||project_closing_)continue;
+            const auto* entry=asset_manager_->asset_registry().find_by_uuid(before.handle.uuid);
+            if(!entry||entry->missing)continue; // do not resurrect deleted identities
+            MaterialAsset value=before,disk;
+            if(MaterialAssetSerializer::load(project_context_.assets_root/entry->relative_path,disk)&&disk.handle==before.handle)value=std::move(disk);
+            asset_manager_->register_material_asset(value);
+            if(selected_material_&&selected_material_->handle==value.handle)selected_material_=value;
+        }
+        material_draft_paths_.clear();resume=true;ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();if(ImGui::Button(text("Cancel")))ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();return resume;
+}
+void EditorProjectPanel::cancel_material_preview() {
+    if(project_closing_)return;
+    ++material_selection_token_;
+    if(const auto before=material_edits_.cancel_active()) {
+        if(asset_manager_&&asset_manager_->project_context().project_uuid==project_context_.project_uuid) {
+            const auto* entry=asset_manager_->asset_registry().find_by_uuid(before->handle.uuid);
+            if(entry && !entry->missing)asset_manager_->register_material_asset(*before);
+        }
+        if(selected_material_ && selected_material_->handle.uuid==before->handle.uuid)selected_material_=*before;
+    }
+}
+
+bool EditorProjectPanel::apply_inspector_material_edit(const sentwin::editor::AssetInspectorMaterialEdit& edit,
+    Scene* scene,bool editable,std::string* error) {
+    if(project_closing_||!asset_manager_||asset_manager_->project_context().project_uuid!=project_context_.project_uuid) {
+        if(error)*error="Material Project scope is closed or unavailable";return false;
+    }
+    if(edit.cancel && edit.identity.project_uuid==project_context_.project_uuid && edit.project_token==preview_project_lifecycle_token_ &&
+        edit.selection_token==material_selection_token_) {
+        if(const auto* draft=material_edits_.find(edit.value.handle.uuid);draft && draft->active &&
+            (!edit.cancel_control || edit.cancel_control==draft->control)) {
+            cancel_material_preview();
+            if(scene && selected_material_ && selected_material_->handle.uuid==edit.value.handle.uuid)
+                if(const auto shared=asset_manager_?asset_manager_->loaded_material_asset(edit.value.handle.uuid):nullptr)
+                    sentwin::editor::synchronize_asset_material_display(*scene,*shared,shared);
+        }
+        return true;
+    }
+    if(edit.cancel)return true;
+    using Action=sentwin::editor::MaterialHistoryAction;
+    const bool reload=edit.history_action==Action::ReloadDisk;
+    const bool replay=edit.history_action==Action::Undo||edit.history_action==Action::Redo;
+    const bool command=reload||replay||edit.explicit_save;
+    const auto request=selected_asset_preview_request(1,1,sentwin::editor::preview::InspectorPreviewSettingsGeneration);
+    const auto key=request?std::optional{request->key}:std::nullopt;
+    const auto path=selected_asset_path();
+    const bool identity=command?sentwin::editor::asset_material_history_current(edit,project_context_.project_uuid,
+        preview_project_lifecycle_token_,material_selection_token_,path,selected_material_asset(),editable):
+        edit.selection_token==material_selection_token_&&sentwin::editor::asset_material_edit_current(edit,project_context_.project_uuid,
+        preview_project_lifecycle_token_,path,selected_material_asset(),key,editable);
+    if(inspector_source()!=InspectorSelectionSource::ProjectAsset||!identity||(!reload&&!material_load_error_.empty())) {
+        if(error)*error="Asset selection, Project/Asset generation or edit permission has expired";
+        return false;
+    }
+    const auto id=selected_material_->handle.uuid;
+    if(material_source_path(id)!=path.lexically_normal()) {
+        if(error)*error="Selected Material does not match its current registered source";
+        return false;
+    }
+    if(reload) {
+        if(edit.history_revision!=material_edits_.history(id).revision){if(error)*error="Material reload confirmation expired";return false;}
+        return reload_conflicted_material(id,scene,error);
+    }
+    if((replay||!material_edits_.source_version(id)) && !reconcile_material_source(id,error))return false;
+    if(edit.changed && !replay && edit.value.textures!=selected_material_->textures) {
+        const auto choices=material_texture_choices();
+        for(const auto& binding:edit.value.textures) {
+            const auto old=std::find_if(selected_material_->textures.begin(),selected_material_->textures.end(),[&](const auto& b){return b.semantic==binding.semantic&&b.texture_ref==binding.texture_ref;});
+            if(old!=selected_material_->textures.end())continue;
+            const auto choice=std::find_if(choices.begin(),choices.end(),[&](const auto& c){return c.uuid==binding.texture_ref.uuid;});
+            const auto* value=choice==choices.end()?nullptr:&*choice;
+            const auto query=value && value->preview?query_asset_preview(*value->preview):std::nullopt;
+            const auto status=sentwin::editor::material_texture_status(project_context_.project_uuid,preview_project_lifecycle_token_,binding.semantic,value,query);
+            if(!status.assignable()){if(error)*error=status.diagnostic;return false;}
+        }
+    }
+    std::string diagnostic;
+    const bool success=material_edits_.apply(edit,*selected_material_,[&](bool rename,std::string& failure){
+        return rename?rename_selected_material_file(&failure):save_selected_material(&failure);},diagnostic);
+    if(material_edits_.find(selected_material_->handle.uuid))material_draft_paths_[selected_material_->handle.uuid]=selected_asset_path_;
+    else material_draft_paths_.erase(selected_material_->handle.uuid);
+    if(!success && error)*error=diagnostic;
+    if(selected_material_conflicted()) {
+        // Keep the rejected author value only in recovery state. Reconcile
+        // the displayed/shared value from the new source rather than the draft.
+        if(!reconcile_material_source(id)) {
+            if(const auto* draft=material_edits_.find(id);draft&&MaterialAssetSerializer::same_content(*selected_material_,draft->value)) {
+                selected_material_=draft->committed;
+                if(material_source_path(id))asset_manager_->register_material_asset(*selected_material_);
+            }
+        }
+    } else if(success||material_edits_.find(id)) {
+        const auto shared=asset_manager_->register_material_asset(*selected_material_);
+        if(scene)sentwin::editor::synchronize_asset_material_display(*scene,*selected_material_,shared);
+    }
+    return success;
+}
+
 bool EditorProjectPanel::rename_selected_material_file(std::string* error) {
     if (!selected_material_ || selected_asset_path_.empty()) {
         if (error) *error = "No Material asset is selected";
         return false;
     }
+    if(asset_manager_&&!project_closing_)
+        if(const auto current_path=asset_manager_->reference_source_path(selected_material_->handle.uuid))selected_asset_path_=*current_path;
     const std::string filename = sanitized_asset_filename(selected_material_->name);
     if (filename.empty()) {
         if (error) *error = "Material name cannot produce an empty file name";
@@ -660,24 +990,43 @@ bool EditorProjectPanel::rename_selected_material_file(std::string* error) {
     }
     const std::filesystem::path destination =
         selected_asset_path_.parent_path() /
-        (filename + std::string(MaterialAssetSerializer::kFileExtension));
+        sentwin::core::path_from_utf8(filename + std::string(MaterialAssetSerializer::kFileExtension));
     if (destination == selected_asset_path_) {
-        return true;
+        return save_selected_material(error);
     }
     std::error_code filesystem_error;
-    if (std::filesystem::exists(destination, filesystem_error)) {
+    auto sidecar=destination;sidecar+=".meta";
+    if (std::filesystem::exists(destination, filesystem_error) || std::filesystem::exists(sidecar,filesystem_error)) {
         if (error) *error = "A file already exists at '" + destination.string() + "'";
         return false;
     }
-    if (!MaterialAssetSerializer::save(*selected_material_, selected_asset_path_, error)) {
+    if (!save_selected_material(error)) return false;
+    const auto source=selected_asset_path_;
+    const auto moved=sentwin::editor::perform_project_file_operation(
+        {project_context_,source,destination,sentwin::editor::ProjectFileOperation::Move,{}});
+    if (!moved.success) {
+        if (error) *error = "Cannot rename Material file: " + moved.error;
         return false;
     }
-    std::filesystem::rename(selected_asset_path_, destination, filesystem_error);
-    if (filesystem_error) {
-        if (error) *error = "Cannot rename Material file: " + filesystem_error.message();
+    if(asset_manager_ && !asset_manager_->apply_project_asset_moved(source,destination,error)) {
+        const auto rollback=sentwin::editor::perform_project_file_operation(
+            {project_context_,destination,source,sentwin::editor::ProjectFileOperation::Move,{}});
+        std::string registry_error;
+        if(rollback.success) {
+            // A failed move commit may already have updated its path index.
+            // Restore that index from the file that actually survived.
+            if(!asset_manager_->apply_project_asset_created_or_modified(source,&registry_error) && error)
+                *error+="; Registry rollback failed: "+registry_error;
+        } else {
+            if(error)*error+="; rename rollback failed: "+rollback.error;
+            (void)asset_manager_->apply_project_asset_created_or_modified(destination,&registry_error);
+            directory_cache_.move(source,destination);
+            selected_asset_path_=destination;
+            submit_asset_event({ProjectAssetEventType::Moved,source,destination,selected_material_->handle.uuid});
+        }
         return false;
     }
-    NEXUS_INFO("Material file renamed: '{}' -> '{}' ({})",
+    SENTWIN_INFO("Material file renamed: '{}' -> '{}' ({})",
         selected_asset_path_.string(), destination.string(), selected_material_->handle.uuid);
     directory_cache_.move(selected_asset_path_, destination);
     submit_asset_event({
@@ -699,9 +1048,9 @@ bool EditorProjectPanel::load_material(
 std::vector<std::filesystem::path> EditorProjectPanel::material_asset_paths() const {
     std::vector<std::filesystem::path> paths;
     if (asset_manager_) {
-        for (const nexus::assets::AssetRegistryEntry& entry :
+        for (const sentwin::assets::AssetRegistryEntry& entry :
              asset_manager_->asset_registry().entries()) {
-            if (entry.type == nexus::assets::AssetType::Material) {
+            if (entry.type == sentwin::assets::AssetType::Material) {
                 paths.push_back(root_path_ / entry.relative_path);
             }
         }
@@ -743,7 +1092,7 @@ std::vector<std::filesystem::path> EditorProjectPanel::model_asset_paths() const
         std::set<std::filesystem::path> unique_paths;
         for (const auto& entry :
              asset_manager_->artifact_registry().entries()) {
-            if (entry.type != nexus::assets::AssetType::Model ||
+            if (entry.type != sentwin::assets::AssetType::Model ||
                 entry.missing) {
                 continue;
             }
@@ -796,11 +1145,13 @@ bool EditorProjectPanel::take_scene_create_request() {
 }
 
 void EditorProjectPanel::clear_selection() {
+    cancel_material_preview();
     missing_selected_asset_path_.clear();
     asset_interactions_.clear(state_);
     selected_asset_identities_by_path_.clear();
     selected_asset_path_.clear();
     selected_material_.reset();
+    material_load_error_.clear();
 }
 
 void EditorProjectPanel::record_asset_selection(const std::filesystem::path& path, bool additive) {
@@ -815,6 +1166,7 @@ void EditorProjectPanel::record_asset_selection(const std::filesystem::path& pat
         }
     }
     if (auto id = ProjectPanelState::identity(root_path_, path, uuid)) {
+        if(state_.primary_asset!=id)cancel_material_preview();
         if (!additive) selected_asset_identities_by_path_.clear();
         selected_asset_identities_by_path_[path.lexically_normal().generic_string()] = *id;
         state_.select(std::move(*id), additive);
@@ -832,6 +1184,7 @@ void EditorProjectPanel::remove_deleted_asset_selection(const std::filesystem::p
             it = selected_asset_identities_by_path_.erase(it);
         } else ++it;
     }
+    if(state_.primary_asset!=old_primary)cancel_material_preview();
     if (!state_.primary_asset) {
         selected_asset_path_.clear(); selected_material_.reset();
         if (old_primary && was_asset_inspector) {
@@ -869,17 +1222,17 @@ void EditorProjectPanel::notify_asset_created(
     submit_asset_event({ProjectAssetEventType::Created, path});
 }
 
-nexus::assets::PrefabCreationResult EditorProjectPanel::create_prefab_asset(
+sentwin::assets::PrefabCreationResult EditorProjectPanel::create_prefab_asset(
     const Scene& scene,
     const GameObjectId& root_id,
     const std::filesystem::path& target_path,
     std::optional<AssetHandle> prefab_asset_uuid) {
-    auto result = nexus::assets::PrefabCreationService::create(
+    auto result = sentwin::assets::PrefabCreationService::create(
         project_context_, scene, root_id, target_path,
         std::move(prefab_asset_uuid));
-    result = nexus::editor::PrefabCreationProjectUpdater::enqueue_created(
+    result = sentwin::editor::PrefabCreationProjectUpdater::enqueue_created(
         std::move(result), asset_event_queue_);
-    if (result.status == nexus::assets::PrefabCreationStatus::RegistryPending) {
+    if (result.status == sentwin::assets::PrefabCreationStatus::RegistryPending) {
         pending_prefab_creation_commits_[event_result_key(result.final_path)] = result;
     } else if (result.file_saved()) {
         completed_prefab_creations_.push_back(result);
@@ -887,7 +1240,7 @@ nexus::assets::PrefabCreationResult EditorProjectPanel::create_prefab_asset(
     return result;
 }
 
-std::vector<nexus::assets::PrefabCreationResult>
+std::vector<sentwin::assets::PrefabCreationResult>
 EditorProjectPanel::take_prefab_creation_results() {
     auto results = std::move(completed_prefab_creations_);
     completed_prefab_creations_.clear();
@@ -896,6 +1249,7 @@ EditorProjectPanel::take_prefab_creation_results() {
 
 void EditorProjectPanel::select_asset(const std::filesystem::path& path) {
     if (!path_is_inside_root(root_path_, path)) return;
+    if(path!=selected_asset_path_){cancel_material_preview();selected_material_.reset();material_load_error_.clear();}
     state_.navigate(path.parent_path());
     record_asset_selection(path);
     selected_asset_path_ = path;
@@ -928,7 +1282,7 @@ void EditorProjectPanel::ensure_assets_directory() {
     std::filesystem::create_directories(root_path_ / "shaders", error);
 
     if (error) {
-        NEXUS_ERROR("Failed to create assets directory '{}': {}",
+        SENTWIN_ERROR("Failed to create assets directory '{}': {}",
             root_path_.string(),
             error.message());
     }
@@ -941,15 +1295,15 @@ bool EditorProjectPanel::start_file_operation(const std::filesystem::path& sourc
     const std::filesystem::path& destination, bool remove) {
     if (project_closing_ || model_import_job_.busy() || model_delete_job_.busy() || file_operation_busy()) return false;
     if (file_mutation_guard_ && !file_mutation_guard_(source)) return false;
-    nexus::editor::ProjectFileOperationRequest request;
+    sentwin::editor::ProjectFileOperationRequest request;
     request.project = project_context_; request.source = source; request.destination = destination;
-    request.operation = remove ? nexus::editor::ProjectFileOperation::Remove : nexus::editor::ProjectFileOperation::Move;
+    request.operation = remove ? sentwin::editor::ProjectFileOperation::Remove : sentwin::editor::ProjectFileOperation::Move;
     request.cancelled = file_operation_cancel_ = std::make_shared<std::atomic_bool>(false);
     file_operation_generation_ = project_file_generation_;
     try {
-        file_operation_ = std::async(std::launch::async, [request] { return nexus::editor::perform_project_file_operation(request); });
+        file_operation_ = std::async(std::launch::async, [request] { return sentwin::editor::perform_project_file_operation(request); });
     } catch (const std::exception& error) {
-        NEXUS_ERROR("Cannot queue Project file operation: {}", error.what());
+        SENTWIN_ERROR("Cannot queue Project file operation: {}", error.what());
         return false;
     }
     return true;
@@ -957,25 +1311,25 @@ bool EditorProjectPanel::start_file_operation(const std::filesystem::path& sourc
 
 bool EditorProjectPanel::poll_file_operation() {
     if (!file_operation_.valid() || file_operation_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-    nexus::editor::ProjectFileOperationResult result;
+    sentwin::editor::ProjectFileOperationResult result;
     try { result = file_operation_.get(); }
     catch (const std::exception& error) {
-        NEXUS_ERROR("Project file operation worker failed: {}", error.what());
+        SENTWIN_ERROR("Project file operation worker failed: {}", error.what());
         batch_delete_queue_.clear();
         return false;
     }
-    if (!nexus::editor::project_file_result_current(file_operation_generation_, project_file_generation_, project_closing_)) return false;
+    if (!sentwin::editor::project_file_result_current(file_operation_generation_, project_file_generation_, project_closing_)) return false;
     if (!result.success) {
         if(!batch_delete_queue_.empty()) {
-            NEXUS_WARN("Batch delete stopped; {} remaining items were not removed",batch_delete_queue_.size());
+            SENTWIN_WARN("Batch delete stopped; {} remaining items were not removed",batch_delete_queue_.size());
             batch_delete_queue_.clear();
         }
-        if (!result.cancelled) NEXUS_ERROR("Project file operation failed: {}", result.error);
+        if (!result.cancelled) SENTWIN_ERROR("Project file operation failed: {}", result.error);
         return false;
     }
-    const bool removed = result.operation == nexus::editor::ProjectFileOperation::Remove;
+    const bool removed = result.operation == sentwin::editor::ProjectFileOperation::Remove;
     const auto remap = [&](const auto& path) {
-        return nexus::editor::project_file_remapped_path(result.source, result.destination, path, result.directory);
+        return sentwin::editor::project_file_remapped_path(result.source, result.destination, path, result.directory);
     };
     for (const auto& [source, deletion] : result.model_deletions) {
         if (asset_manager_) asset_manager_->apply_model_delete_result(source, deletion);
@@ -988,24 +1342,24 @@ bool EditorProjectPanel::poll_file_operation() {
     if (removed) {
         directory_cache_.remove(result.source);
         remove_deleted_asset_selection(result.source);
-        if (state_.current_directory == result.source || nexus::editor::project_asset_descendant(result.source, state_.current_directory))
+        if (state_.current_directory == result.source || sentwin::editor::project_asset_descendant(result.source, state_.current_directory))
             state_.current_directory = result.source.parent_path();
         for (auto& directory : state_.navigation_history)
-            if (directory == result.source || nexus::editor::project_asset_descendant(result.source, directory))
+            if (directory == result.source || sentwin::editor::project_asset_descendant(result.source, directory))
                 directory = result.source.parent_path();
-        if (cut_asset_path_ == result.source || nexus::editor::project_asset_descendant(result.source, cut_asset_path_)) cut_asset_path_.clear();
-        NEXUS_WARN("Project asset removed; recoverable data retained at '{}' (not Scene Undo)",
-            nexus::core::path_to_utf8(result.recovery_path));
+        if (cut_asset_path_ == result.source || sentwin::editor::project_asset_descendant(result.source, cut_asset_path_)) cut_asset_path_.clear();
+        SENTWIN_WARN("Project asset removed; recoverable data retained at '{}' (not Scene Undo)",
+            sentwin::core::path_to_utf8(result.recovery_path));
     } else {
         if (result.directory) submit_asset_event({ProjectAssetEventType::Moved, result.source, result.destination});
         directory_cache_.move(result.source, result.destination);
-        if (state_.current_directory == result.source || nexus::editor::project_asset_descendant(result.source, state_.current_directory))
+        if (state_.current_directory == result.source || sentwin::editor::project_asset_descendant(result.source, state_.current_directory))
             state_.current_directory = remap(state_.current_directory);
         if (result.directory)
             for (auto& directory : state_.navigation_history)
-                if (directory == result.source || nexus::editor::project_asset_descendant(result.source, directory)) directory = remap(directory);
+                if (directory == result.source || sentwin::editor::project_asset_descendant(result.source, directory)) directory = remap(directory);
         cut_asset_path_.clear();
-        NEXUS_INFO("Project asset moved: '{}' -> '{}'", nexus::core::path_to_utf8(result.source), nexus::core::path_to_utf8(result.destination));
+        SENTWIN_INFO("Project asset moved: '{}' -> '{}'", sentwin::core::path_to_utf8(result.source), sentwin::core::path_to_utf8(result.destination));
     }
     context_item_path_.clear();
     return true;
@@ -1013,40 +1367,151 @@ bool EditorProjectPanel::poll_file_operation() {
 
 void EditorProjectPanel::open_project_entry(const std::filesystem::path& path, bool directory) {
     if (directory) { state_.navigate(path); return; }
-    const auto type = nexus::assets::asset_type_from_extension(path.extension().string());
-    if (type == nexus::assets::AssetType::Scene) pending_scene_open_ = path;
-    else if (type == nexus::assets::AssetType::InputAction) pending_input_actions_open_ = path;
-    else if (type == nexus::assets::AssetType::Material) select_material(path);
+    const auto type = sentwin::assets::asset_type_from_extension(path.extension().string());
+    if (type == sentwin::assets::AssetType::Scene) pending_scene_open_ = path;
+    else if (type == sentwin::assets::AssetType::InputAction) pending_input_actions_open_ = path;
+    else if (type == sentwin::assets::AssetType::Material) select_material(path);
     else {
         const auto result = platform_shell_.open_file(path.lexically_normal());
-        if (!result.success) NEXUS_ERROR("Cannot open Project file: {}", result.message);
+        if (!result.success) SENTWIN_ERROR("Cannot open Project file: {}", result.message);
     }
 }
 
 void EditorProjectPanel::request_folder_rename(const std::filesystem::path& path) {
     folder_rename_path_ = path;
-    std::snprintf(folder_rename_name_.data(), folder_rename_name_.size(), "%s", nexus::core::path_to_utf8(path.filename()).c_str());
+    std::snprintf(folder_rename_name_.data(), folder_rename_name_.size(), "%s", sentwin::core::path_to_utf8(path.filename()).c_str());
 }
 
 void EditorProjectPanel::draw_common_file_actions(const std::filesystem::path& path, bool directory, bool mutate,bool delete_action) {
     const bool busy = project_closing_ || file_operation_busy() || model_import_job_.busy() || model_delete_job_.busy() || !batch_delete_queue_.empty();
-    if (ImGui::MenuItem(nexus::editor::i18n::text("Open"))) open_project_entry(path, directory);
-    if (ImGui::MenuItem(nexus::editor::i18n::text("Show in Explorer"))) {
+    if (ImGui::MenuItem(sentwin::editor::i18n::text("Open"))) open_project_entry(path, directory);
+    if (ImGui::MenuItem(sentwin::editor::i18n::text("Show in Explorer"))) {
         const auto result = platform_shell_.reveal(path.lexically_normal());
-        if (!result.success) NEXUS_ERROR("Cannot reveal Project path: {}", result.message);
+        if (!result.success) SENTWIN_ERROR("Cannot reveal Project path: {}", result.message);
     }
-    if (ImGui::MenuItem(nexus::editor::i18n::text("Copy Path")))
-        ImGui::SetClipboardText(nexus::core::path_to_utf8(path.lexically_relative(project_context_.project_root)).c_str());
-    if (ImGui::MenuItem(nexus::editor::i18n::text("Copy Absolute Path")))
-        ImGui::SetClipboardText(nexus::core::path_to_utf8(path).c_str());
+    if (ImGui::MenuItem(sentwin::editor::i18n::text("Copy Path")))
+        ImGui::SetClipboardText(sentwin::core::path_to_utf8(path.lexically_relative(project_context_.project_root)).c_str());
+    if (ImGui::MenuItem(sentwin::editor::i18n::text("Copy Absolute Path")))
+        ImGui::SetClipboardText(sentwin::core::path_to_utf8(path).c_str());
     ImGui::Separator();
     const bool writable_target = mutate && !busy && path != root_path_;
-    if (ImGui::MenuItem(nexus::editor::i18n::text("Cut"), nullptr, false, writable_target)) cut_asset_path_ = path;
-    if (directory && ImGui::MenuItem(nexus::editor::i18n::text("Paste"), nullptr, false, !busy && !cut_asset_path_.empty())) {
+    if (ImGui::MenuItem(sentwin::editor::i18n::text("Cut"), nullptr, false, writable_target)) cut_asset_path_ = path;
+    if (directory && ImGui::MenuItem(sentwin::editor::i18n::text("Paste"), nullptr, false, !busy && !cut_asset_path_.empty())) {
         pending_move_source_ = cut_asset_path_; pending_move_directory_ = path;
     }
-    if (directory && ImGui::MenuItem(nexus::editor::i18n::text("Rename"), "F2", false, writable_target)) request_folder_rename(path);
-    if (directory && delete_action && ImGui::MenuItem(nexus::editor::i18n::text("Delete"), "Delete", false, writable_target)) delete_candidate_path_ = path;
+    if (directory && ImGui::MenuItem(sentwin::editor::i18n::text("Rename"), "F2", false, writable_target)) request_folder_rename(path);
+    if (directory && delete_action && ImGui::MenuItem(sentwin::editor::i18n::text("Delete"), "Delete", false, writable_target)) delete_candidate_path_ = path;
+}
+
+void EditorProjectPanel::draw_model_import_settings() {
+    if (model_settings_future_.valid() && model_settings_future_.wait_for(std::chrono::seconds(0)) ==
+            std::future_status::ready) {
+        try {
+            model_settings_meta_ = model_settings_future_.get();
+            if (model_settings_meta_.import_settings) model_settings_edit_ = *model_settings_meta_.import_settings;
+        } catch (const std::exception& error) { model_settings_error_ = error.what(); }
+    }
+    if (model_settings_open_) { ImGui::OpenPopup("Model Import Settings"); model_settings_open_ = false; }
+    ImGui::SetNextWindowSize(ImVec2(730, 620), ImGuiCond_FirstUseEver);
+    if (!ImGui::BeginPopupModal("Model Import Settings", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    if (project_closing_ || !sentwin::assets::model_source_is_in_assets(root_path_, model_settings_source_)) {
+        ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
+    }
+    ImGui::TextWrapped("%s", sentwin::core::path_to_utf8(model_settings_source_).c_str());
+    const bool loading = model_settings_future_.valid();
+    if (loading) ImGui::TextUnformatted("Reading saved settings...");
+    if (!model_settings_error_.empty()) ImGui::TextWrapped("Error: %s", model_settings_error_.c_str());
+    ImGui::BeginDisabled(loading || !model_settings_error_.empty());
+    ImGui::BeginChild("ImportSettingsBody", ImVec2(0, -42), ImGuiChildFlags_None);
+    auto& settings = model_settings_edit_;
+    if (!model_settings_meta_.import_settings)
+        ImGui::TextWrapped("Legacy/no saved settings: project defaults are proposed. Apply performs a full reimport; UUIDs are retained.");
+    if (ImGui::CollapsingHeader("Geometry and hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
+        settings.preserve_node_hierarchy = true;
+        ImGui::BeginDisabled();
+        ImGui::Checkbox("Preserve source hierarchy and node names", &settings.preserve_node_hierarchy);
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("Hierarchy flattening is not supported; source hierarchy is always preserved.");
+        ImGui::Checkbox("Generate missing normals", &settings.generate_missing_normals);
+        ImGui::Checkbox("Generate missing tangents", &settings.generate_missing_tangents);
+        ImGui::Checkbox("Use vertex colors", &settings.use_vertex_colors);
+        ImGui::InputFloat("Unit scale (0 = source)", &settings.source_unit_scale);
+        ImGui::Checkbox("Generate LODs", &settings.generate_lods);
+        int lods = static_cast<int>(settings.lod_count);
+        if (ImGui::SliderInt("LOD count", &lods, 1, 8)) settings.lod_count = static_cast<uint32_t>(lods);
+        ImGui::TextWrapped("Source nodes remain model nodes, not independent scene objects. Existing business node paths are retained.");
+    }
+    if (ImGui::CollapsingHeader("Material display and UUID overrides", ImGuiTreeNodeFlags_DefaultOpen)) {
+        int mode = settings.import_materials ? 1 : 0;
+        if (ImGui::Combo("Display", &mode, "Default material\0Source materials\0")) settings.import_materials = mode == 1;
+        ImGui::TextWrapped("Default display retains imported source materials, texture references and dependencies. Explicit UUID overrides take priority. Missing overrides fall back without deleting the mapping.");
+        std::vector<sentwin::assets::AssetRegistryEntry> choices;
+        if (asset_manager_) {
+            choices = asset_manager_->asset_registry().entries();
+            const auto artifacts = asset_manager_->artifact_registry().entries();
+            choices.insert(choices.end(), artifacts.begin(), artifacts.end());
+        }
+        for (const auto& source : model_settings_meta_.material_artifact_uuids) {
+            ImGui::PushID(source.c_str());
+            const auto selected = settings.material_remaps.find(source);
+            const std::string label = selected == settings.material_remaps.end() ? "Use display policy" : selected->second;
+            ImGui::TextUnformatted(source.c_str());
+            if (ImGui::BeginCombo("Override", label.c_str())) {
+                if (ImGui::Selectable("Use display policy")) settings.material_remaps.erase(source);
+                for (const auto& choice : choices) {
+                    if (choice.type != sentwin::assets::AssetType::Material || choice.missing || choice.handle.uuid == source) continue;
+                    const auto item = sentwin::core::path_to_utf8(choice.relative_path) + " [" + choice.handle.uuid + "]";
+                    if (ImGui::Selectable(item.c_str())) settings.material_remaps[source] = choice.handle.uuid;
+                }
+                ImGui::EndCombo();
+            }
+            const auto current = settings.material_remaps.find(source);
+            if (current != settings.material_remaps.end() &&
+                std::none_of(choices.begin(), choices.end(), [&](const auto& c) {
+                    return c.handle.uuid == settings.material_remaps.at(source) && !c.missing;
+                })) ImGui::TextDisabled("Missing override UUID; mapping retained.");
+            ImGui::PopID();
+        }
+        ImGui::TextDisabled("Custom .mat uses Shader-supported fields; material edits update existing instances without reimport.");
+    }
+    if (ImGui::CollapsingHeader("Textures and explicit relocation", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Checkbox("Process textures", &settings.import_textures);
+        ImGui::Checkbox("Embedded textures", &settings.import_embedded_textures);
+        ImGui::Checkbox("External textures", &settings.import_external_textures);
+        ImGui::TextWrapped("Disabled processing retains source references. Relocation is explicit; choosing a file does not move or modify it. Status below records file existence at the last successful import, not decode success. Decode diagnostics appear in Console.");
+        for (const auto& texture : model_settings_meta_.texture_sources) {
+            ImGui::PushID(texture.reference.c_str());
+            ImGui::TextWrapped("%s [%s, %s]", texture.reference.c_str(), texture.embedded ? "embedded" : "external",
+                texture.missing ? "missing" : (texture.enabled ? "source found" : "not processed"));
+            if (!texture.embedded) {
+                const auto replacement = settings.texture_relocations.find(texture.reference);
+                ImGui::TextWrapped("%s", replacement == settings.texture_relocations.end()
+                    ? sentwin::core::path_to_utf8(texture.resolved_path).c_str() : replacement->second.c_str());
+                if (ImGui::Button("Locate...")) {
+                    if (const auto file = choose_model_source_file(true))
+                        settings.texture_relocations[texture.reference] = sentwin::core::path_to_utf8(*file);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Clear relocation")) settings.texture_relocations.erase(texture.reference);
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    std::string validation;
+    const bool valid = settings.validate(&validation) && !project_closing_ && !model_import_job_.busy() &&
+        !file_operation_busy() && sentwin::assets::model_source_is_in_assets(root_path_, model_settings_source_);
+    ImGui::BeginDisabled(!valid);
+    if (ImGui::Button("Apply and Reimport")) {
+        import_model_asset_from_path(model_settings_source_, {}, &settings);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+    if (!validation.empty()) ImGui::TextWrapped("%s", validation.c_str());
+    ImGui::EndPopup();
 }
 
 void EditorProjectPanel::draw_context_menu() {
@@ -1065,48 +1530,66 @@ void EditorProjectPanel::draw_context_menu() {
     draw_common_file_actions(target, true, !context_item_path_.empty());
     ImGui::Separator();
     ImGui::BeginDisabled(project_busy);
-    if (ImGui::BeginMenu(nexus::editor::i18n::text("Create"))) {
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Folder")))
+    if (ImGui::BeginMenu(sentwin::editor::i18n::text("Create"))) {
+        if (ImGui::MenuItem(sentwin::editor::i18n::text("Folder")))
             request_create_folder(state_.current_directory);
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Scene"))) {
+        if (ImGui::MenuItem(sentwin::editor::i18n::text("Scene"))) {
             pending_scene_create_ = true;
         }
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Material"))) {
-            create_material_asset();
+        if (ImGui::MenuItem(sentwin::editor::i18n::text("Material"))) {
+            std::error_code ec;
+            pending_material_create_directory_ = std::filesystem::is_directory(target,ec)
+                ? target : target.parent_path();
         }
-        if (ImGui::MenuItem(nexus::editor::i18n::text("C# Script"))) {
+        if (ImGui::MenuItem(sentwin::editor::i18n::text("C# Script"))) {
             create_csharp_script_asset();
         }
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Input Actions"))) {
+        if (ImGui::MenuItem(sentwin::editor::i18n::text("Input Actions"))) {
             create_input_action_asset();
         }
         ImGui::EndMenu();
     }
     ImGui::Separator();
-    if (ImGui::MenuItem(nexus::editor::i18n::text("Import Model..."))) {
+    if (ImGui::MenuItem(sentwin::editor::i18n::text("Import Model..."))) {
         import_model_asset();
     }
-    if (ImGui::BeginMenu(nexus::editor::i18n::text("Model Import Options"))) {
+    if (ImGui::BeginMenu(sentwin::editor::i18n::text("Model Import Options"))) {
+        auto defaults = sentwin::core::ProjectSettingsService::load(project_context_);
+        auto option = [&](const char* label, bool& value, bool sentwin::core::ProjectImportDefaults::* field) {
+            bool edited = value;
+            if (!ImGui::Checkbox(label, &edited)) return;
+            defaults.settings.import_defaults.*field = edited;
+            std::string error;
+            if (defaults.status != sentwin::core::ProjectSettingsLoadStatus::DamagedUsingDefaults &&
+                sentwin::core::ProjectSettingsService::save(project_context_, defaults.settings, &error)) value = edited;
+            else SENTWIN_ERROR("Cannot save import defaults: {}", error);
+        };
+        ImGui::TextDisabled("Source hierarchy is always preserved (flattening unsupported).");
+        option("Use source materials (off: default display)", import_settings_.import_materials, &sentwin::core::ProjectImportDefaults::import_materials);
+        option("Process textures", import_settings_.import_textures, &sentwin::core::ProjectImportDefaults::import_textures);
+        option("Embedded textures", import_settings_.import_embedded_textures, &sentwin::core::ProjectImportDefaults::import_embedded_textures);
+        option("External textures", import_settings_.import_external_textures, &sentwin::core::ProjectImportDefaults::import_external_textures);
+        ImGui::TextWrapped("Defaults apply to new models. Existing models retain their saved settings.");
         bool use_colors = import_settings_.use_vertex_colors;
-        if (ImGui::Checkbox(nexus::editor::i18n::text("Use Vertex Colors"), &use_colors)) {
-            auto loaded = nexus::core::ProjectSettingsService::load(project_context_);
+        if (ImGui::Checkbox(sentwin::editor::i18n::text("Use Vertex Colors"), &use_colors)) {
+            auto loaded = sentwin::core::ProjectSettingsService::load(project_context_);
             loaded.settings.import_defaults.use_vertex_colors = use_colors;
             std::string error;
-            if (loaded.status == nexus::core::ProjectSettingsLoadStatus::DamagedUsingDefaults) {
-                NEXUS_ERROR("Cannot change model import settings: {}", loaded.warning);
-            } else if (nexus::core::ProjectSettingsService::save(project_context_, loaded.settings, &error)) {
+            if (loaded.status == sentwin::core::ProjectSettingsLoadStatus::DamagedUsingDefaults) {
+                SENTWIN_ERROR("Cannot change model import settings: {}", loaded.warning);
+            } else if (sentwin::core::ProjectSettingsService::save(project_context_, loaded.settings, &error)) {
                 import_settings_.use_vertex_colors = use_colors;
             } else {
-                NEXUS_ERROR("Cannot save model import settings: {}", error);
+                SENTWIN_ERROR("Cannot save model import settings: {}", error);
             }
         }
-        ImGui::TextDisabled("%s", nexus::editor::i18n::text("Applies on import/reimport; source colors are retained."));
+        ImGui::TextDisabled("%s", sentwin::editor::i18n::text("Applies on import/reimport; source colors are retained."));
         ImGui::EndMenu();
     }
-    if (ImGui::MenuItem(nexus::editor::i18n::text("Clean Unused Artifacts"))) {
+    if (ImGui::MenuItem(sentwin::editor::i18n::text("Clean Unused Artifacts"))) {
         clean_unused_artifacts();
     }
-    if (ImGui::MenuItem(nexus::editor::i18n::text("Refresh"))) {
+    if (ImGui::MenuItem(sentwin::editor::i18n::text("Refresh"))) {
         if (asset_manager_) {
             asset_manager_->reload_material_assets();
             notify_refreshed_csharp_changes();
@@ -1140,17 +1623,17 @@ void EditorProjectPanel::consume_external_file_drop(const std::filesystem::path&
             ++it; continue;
         }
         if (directory.empty()) {
-            NEXUS_WARN("外部模型不能拖到普通文件或导航项上，请选择文件夹或网格空白");
+            SENTWIN_WARN("外部模型不能拖到普通文件或导航项上，请选择文件夹或网格空白");
             it=external_file_drops_.erase(it); continue;
         }
         for (const auto& path : it->paths) {
             if (!is_model_source(path)) {
-                NEXUS_WARN("外部拖入当前仅支持模型文件，不支持文件夹或其他文件：{}",
-                    nexus::core::path_to_utf8(path));
+                SENTWIN_WARN("外部拖入当前仅支持模型文件，不支持文件夹或其他文件：{}",
+                    sentwin::core::path_to_utf8(path));
                 continue;
             }
             if (pending_external_imports_.size()>=64) {
-                NEXUS_WARN("模型导入队列已满，剩余文件未添加"); break;
+                SENTWIN_WARN("模型导入队列已满，剩余文件未添加"); break;
             }
             pending_external_imports_.emplace_back(path,directory);
         }
@@ -1166,21 +1649,21 @@ void EditorProjectPanel::request_create_folder(const std::filesystem::path& pare
 
 void EditorProjectPanel::draw_create_folder_popup() {
     if (create_folder_parent_.empty()) return;
-    const auto title=std::string(nexus::editor::i18n::text("New Folder"))+"###CreateProjectFolder";
+    const auto title=std::string(sentwin::editor::i18n::text("New Folder"))+"###CreateProjectFolder";
     ImGui::OpenPopup(title.c_str());
     if (!ImGui::BeginPopupModal(title.c_str(),nullptr,ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextWrapped("%s",nexus::core::path_to_utf8(create_folder_parent_).c_str());
+    ImGui::TextWrapped("%s",sentwin::core::path_to_utf8(create_folder_parent_).c_str());
     if (create_folder_focus_) { ImGui::SetKeyboardFocusHere(); create_folder_focus_=false; }
     const bool enter=ImGui::InputText("##FolderName",create_folder_name_.data(),create_folder_name_.size(),
         ImGuiInputTextFlags_EnterReturnsTrue);
     if (!create_folder_error_.empty()) ImGui::TextWrapped("%s",create_folder_error_.c_str());
-    if (ImGui::Button(nexus::editor::i18n::text("Create")) || enter) {
-        if (nexus::editor::valid_project_folder_name(create_folder_name_.data())) {
+    if (ImGui::Button(sentwin::editor::i18n::text("Create")) || enter) {
+        if (sentwin::editor::valid_project_folder_name(create_folder_name_.data())) {
             pending_folder_create_=true; ImGui::CloseCurrentPopup();
         } else create_folder_error_="文件夹名称无效，不能包含路径分隔符、保留名称或尾部空格/句点";
     }
     ImGui::SameLine();
-    if (ImGui::Button(nexus::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (ImGui::Button(sentwin::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         create_folder_parent_.clear(); ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
@@ -1196,10 +1679,10 @@ void EditorProjectPanel::request_selection_delete() {
         if(wanted.contains({id.kind,id.value})) paths.emplace_back(path);
     }
     if(paths.size()!=wanted.size()) {
-        NEXUS_WARN("Selection changed; refresh and select the assets again before deleting"); return;
+        SENTWIN_WARN("Selection changed; refresh and select the assets again before deleting"); return;
     }
     const auto roots=project_delete_roots(root_path_,std::move(paths));
-    if(!roots) { NEXUS_WARN("Delete rejected: selection contains invalid paths or protected Assets root"); return; }
+    if(!roots) { SENTWIN_WARN("Delete rejected: selection contains invalid paths or protected Assets root"); return; }
     batch_delete_candidates_=*roots;
     batch_delete_generation_=project_file_generation_;
 }
@@ -1209,7 +1692,7 @@ void EditorProjectPanel::advance_batch_delete() {
     if(batch_delete_queue_.empty()||file_operation_busy()||model_import_job_.busy()||model_delete_job_.busy()) return;
     const auto path=batch_delete_queue_.front();
     if(!start_file_operation(path,{},true)) {
-        NEXUS_WARN("Batch delete stopped before '{}'; {} items unchanged",nexus::core::path_to_utf8(path),batch_delete_queue_.size());
+        SENTWIN_WARN("Batch delete stopped before '{}'; {} items unchanged",sentwin::core::path_to_utf8(path),batch_delete_queue_.size());
         batch_delete_queue_.clear(); return;
     }
     batch_delete_queue_.pop_front();
@@ -1218,23 +1701,23 @@ void EditorProjectPanel::advance_batch_delete() {
 void EditorProjectPanel::draw_batch_delete_confirmation() {
     if(batch_delete_candidates_.empty()) return;
     if(batch_delete_generation_!=project_file_generation_||project_closing_) {batch_delete_candidates_.clear();return;}
-    const auto title=std::string(nexus::editor::i18n::text("Delete selected assets?"))+"###ProjectBatchDelete";
+    const auto title=std::string(sentwin::editor::i18n::text("Delete selected assets?"))+"###ProjectBatchDelete";
     ImGui::OpenPopup(title.c_str());
     ImGui::SetNextWindowSize(ImVec2(EditorTheme::px(460),0),ImGuiCond_Appearing);
     if(ImGui::BeginPopupModal(title.c_str(),nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("%zu %s",batch_delete_candidates_.size(),nexus::editor::i18n::text("selected items"));
+        ImGui::Text("%zu %s",batch_delete_candidates_.size(),sentwin::editor::i18n::text("selected items"));
         ImGui::BeginChild("DeleteTargets",ImVec2(0,std::min(EditorTheme::px(180),ImGui::GetTextLineHeightWithSpacing()*batch_delete_candidates_.size()+8)),true);
-        for(const auto& path:batch_delete_candidates_) ImGui::TextUnformatted(nexus::core::path_to_utf8(path.lexically_relative(root_path_)).c_str());
+        for(const auto& path:batch_delete_candidates_) ImGui::TextUnformatted(sentwin::core::path_to_utf8(path.lexically_relative(root_path_)).c_str());
         ImGui::EndChild();
-        ImGui::TextWrapped("%s",nexus::editor::i18n::text("Files move to Library/DeletedAssets for recovery. This is not Scene Undo. References may become Missing."));
-        ImGui::TextWrapped("%s",nexus::editor::i18n::text("Processed in order. On failure, completed removals stay recoverable and remaining items are untouched."));
-        if(ImGui::Button(nexus::editor::i18n::text("Delete"))) {
+        ImGui::TextWrapped("%s",sentwin::editor::i18n::text("Files move to Library/DeletedAssets for recovery. This is not Scene Undo. References may become Missing."));
+        ImGui::TextWrapped("%s",sentwin::editor::i18n::text("Processed in order. On failure, completed removals stay recoverable and remaining items are untouched."));
+        if(ImGui::Button(sentwin::editor::i18n::text("Delete"))) {
             batch_delete_queue_.clear();
             batch_delete_queue_.insert(batch_delete_queue_.end(),batch_delete_candidates_.begin(),batch_delete_candidates_.end());
             batch_delete_candidates_.clear(); ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if(ImGui::Button(nexus::editor::i18n::text("Cancel"))||ImGui::IsKeyPressed(ImGuiKey_Escape,false)) {
+        if(ImGui::Button(sentwin::editor::i18n::text("Cancel"))||ImGui::IsKeyPressed(ImGuiKey_Escape,false)) {
             batch_delete_candidates_.clear(); ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1249,14 +1732,14 @@ void EditorProjectPanel::draw_delete_confirmation() {
         delete_preview_error_.clear();
         return;
     }
-    const auto delete_title = std::string(nexus::editor::i18n::text("Delete Project Asset?")) + "###DeleteProjectAsset";
+    const auto delete_title = std::string(sentwin::editor::i18n::text("Delete Project Asset?")) + "###DeleteProjectAsset";
     ImGui::OpenPopup(delete_title.c_str());
     ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize()*30.0f, 0),
         ImVec2(ImGui::GetFontSize()*44.0f, std::numeric_limits<float>::max()));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f,0.5f));
     if (ImGui::BeginPopupModal(
             delete_title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Delete '%s'?", nexus::core::path_to_utf8(delete_candidate_path_.filename()).c_str());
+        ImGui::Text("Delete '%s'?", sentwin::core::path_to_utf8(delete_candidate_path_.filename()).c_str());
         if (is_model_source(delete_candidate_path_)) {
             ImGui::TextDisabled(
                 "The source, .meta, and non-shared generated Artifacts "
@@ -1264,7 +1747,7 @@ void EditorProjectPanel::draw_delete_confirmation() {
             ImGui::TextDisabled(
                 "Scene references will become Missing Model references.");
             if (!delete_preview_ready_) {
-                nexus::assets::ModelAssetDeletionService service;
+                sentwin::assets::ModelAssetDeletionService service;
                 delete_preview_ = {};
                 delete_preview_error_.clear();
                 delete_preview_success_ = service.analyze(
@@ -1291,12 +1774,12 @@ void EditorProjectPanel::draw_delete_confirmation() {
                     delete_preview_error_.c_str());
             }
         } else {
-            ImGui::TextWrapped("%s", nexus::editor::i18n::text("Files move to Library/DeletedAssets for recovery. This is not Scene Undo. References may become Missing."));
+            ImGui::TextWrapped("%s", sentwin::editor::i18n::text("Files move to Library/DeletedAssets for recovery. This is not Scene Undo. References may become Missing."));
         }
         const bool can_delete =
             !is_model_source(delete_candidate_path_) || delete_preview_success_;
         ImGui::BeginDisabled(!can_delete);
-        if (ImGui::Button(nexus::editor::i18n::text("Delete"))) {
+        if (ImGui::Button(sentwin::editor::i18n::text("Delete"))) {
             delete_click_time_ = std::chrono::steady_clock::now();
             pending_delete_path_ = delete_candidate_path_;
             pending_delete_model_uuid_ =
@@ -1318,7 +1801,7 @@ void EditorProjectPanel::draw_delete_confirmation() {
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(nexus::editor::i18n::text("Cancel"))) {
+        if (ImGui::Button(sentwin::editor::i18n::text("Cancel"))) {
             delete_candidate_path_.clear();
             delete_preview_ready_ = false;
             delete_preview_success_ = false;
@@ -1332,24 +1815,24 @@ void EditorProjectPanel::draw_delete_confirmation() {
 
 void EditorProjectPanel::draw_rename_popup() {
     if (!folder_rename_path_.empty()) {
-        const auto title = std::string(nexus::editor::i18n::text("Rename Folder")) + "###RenameProjectFolder";
+        const auto title = std::string(sentwin::editor::i18n::text("Rename Folder")) + "###RenameProjectFolder";
         ImGui::OpenPopup(title.c_str());
         ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize()*30.0f, 0),
             ImVec2(ImGui::GetFontSize()*44.0f, std::numeric_limits<float>::max()));
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f,0.5f));
         if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextWrapped("%s", nexus::core::path_to_utf8(folder_rename_path_).c_str());
+            ImGui::TextWrapped("%s", sentwin::core::path_to_utf8(folder_rename_path_).c_str());
             ImGui::InputText("##FolderRenameName", folder_rename_name_.data(), folder_rename_name_.size());
-            const bool valid = nexus::editor::valid_project_folder_name(folder_rename_name_.data());
+            const bool valid = sentwin::editor::valid_project_folder_name(folder_rename_name_.data());
             if (!valid) ImGui::TextDisabled("Invalid folder name.");
             ImGui::BeginDisabled(!valid);
-            if (ImGui::Button(nexus::editor::i18n::text("Rename"))) {
+            if (ImGui::Button(sentwin::editor::i18n::text("Rename"))) {
                 pending_rename_source_ = folder_rename_path_;
-                pending_rename_destination_ = folder_rename_path_.parent_path() / nexus::core::path_from_utf8(folder_rename_name_.data());
+                pending_rename_destination_ = folder_rename_path_.parent_path() / sentwin::core::path_from_utf8(folder_rename_name_.data());
                 folder_rename_path_.clear(); ImGui::CloseCurrentPopup();
             }
             ImGui::EndDisabled(); ImGui::SameLine();
-            if (ImGui::Button(nexus::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            if (ImGui::Button(sentwin::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
                 folder_rename_path_.clear(); ImGui::CloseCurrentPopup();
             }
             ImGui::EndPopup();
@@ -1368,10 +1851,10 @@ void EditorProjectPanel::draw_rename_popup() {
 std::optional<std::filesystem::path> EditorProjectPanel::resolve_model_drag(
     const void* data, size_t size) const {
     if(!asset_manager_ || project_closing_) return {};
-    auto drag=nexus::editor::read_model_asset_drag(data,size,
+    auto drag=sentwin::editor::read_model_asset_drag(data,size,
         project_context_.project_uuid,model_drag_generation_,model_drag_scene_generation_);
     if(!drag) return {};
-    const auto path=nexus::editor::resolve_model_drop_source(drag->source.data(),
+    const auto path=sentwin::editor::resolve_model_drop_source(drag->source.data(),
         asset_manager_->persistent_artifact_registry().entries(),project_context_.assets_root);
     return path && is_model_source(*path)?path:std::nullopt;
 }
@@ -1406,8 +1889,8 @@ void EditorProjectPanel::accept_material_drop(
         }
     }
     if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
-            nexus::editor::kHierarchyObjectDragPayload, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
-        const auto drag=nexus::editor::decode_hierarchy_drag(payload->Data,payload->DataSize,hierarchy_drag_scope_);
+            sentwin::editor::kHierarchyObjectDragPayload, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+        const auto drag=sentwin::editor::decode_hierarchy_drag(payload->Data,payload->DataSize,hierarchy_drag_scope_);
         std::error_code error;
         const bool is_directory =
             std::filesystem::is_directory(destination_directory, error) && !error;
@@ -1419,7 +1902,7 @@ void EditorProjectPanel::accept_material_drop(
                 std::filesystem::perms::group_write |
                 std::filesystem::perms::others_write)) !=
                 std::filesystem::perms::none;
-        auto validation = nexus::editor::validate_project_prefab_drop_target(
+        auto validation = sentwin::editor::validate_project_prefab_drop_target(
             root_path_, destination_directory, is_directory, writable);
         if(!drag || drag->roots.size()!=1)validation={false,"Prefab 保存只接受当前 Scene 的一个有效对象根"};
         if (validation.allowed &&
@@ -1432,16 +1915,16 @@ void EditorProjectPanel::accept_material_drop(
             ImGui::SetTooltip("%s", validation.reason.c_str());
         } else {
             ImGui::SetTooltip("创建 Prefab 到：%s",
-                nexus::core::path_to_utf8(destination_directory).c_str());
+                sentwin::core::path_to_utf8(destination_directory).c_str());
         }
-        if (nexus::editor::should_dispatch_project_prefab_drop(
+        if (sentwin::editor::should_dispatch_project_prefab_drop(
                 payload->IsDelivery(), validation.allowed,
                 ImGui::GetFrameCount(), game_object_prefab_drop_frame_)) {
             game_object_prefab_drop_frame_ = ImGui::GetFrameCount();
             const auto result = game_object_prefab_drop_handler_(
                 drag->roots.front(), destination_directory);
             if (!result.success && !result.message.empty())
-                NEXUS_ERROR("Create Prefab from Project drop failed: {}",
+                SENTWIN_ERROR("Create Prefab from Project drop failed: {}",
                     result.message);
         }
     }
@@ -1451,7 +1934,7 @@ void EditorProjectPanel::accept_material_drop(
 void EditorProjectPanel::reject_game_object_prefab_drop(const char* reason) {
     if (!ImGui::BeginDragDropTarget()) return;
     if (ImGui::AcceptDragDropPayload(
-            nexus::editor::kHierarchyObjectDragPayload, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+            sentwin::editor::kHierarchyObjectDragPayload, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
         ImGui::SetTooltip("%s", reason);
     }
@@ -1480,7 +1963,7 @@ bool EditorProjectPanel::process_pending_file_operations() {
     }
     if (pending_folder_create_) {
         pending_folder_create_ = false;
-        const auto created = nexus::editor::create_project_folder(root_path_,
+        const auto created = sentwin::editor::create_project_folder(root_path_,
             create_folder_parent_,create_folder_name_.data(),create_folder_error_);
         if (!created.empty()) {
             directory_cache_.insert(created);
@@ -1507,8 +1990,8 @@ bool EditorProjectPanel::process_pending_file_operations() {
             renamed = move_model_asset(source, destination, &move_error);
             if (renamed) {
                 directory_cache_.move(
-                    nexus::assets::model_meta_path(source),
-                    nexus::assets::model_meta_path(destination));
+                    sentwin::assets::model_meta_path(source),
+                    sentwin::assets::model_meta_path(destination));
             }
         } else if (!source.empty()) {
             std::error_code filesystem_error;
@@ -1529,12 +2012,12 @@ bool EditorProjectPanel::process_pending_file_operations() {
                 source,
                 destination});
             selected_asset_path_ = destination;
-            NEXUS_INFO(
+            SENTWIN_INFO(
                 "Project asset renamed: '{}' -> '{}'",
                 source.string(), destination.string());
             changed = true;
         } else if (!move_error.empty()) {
-            NEXUS_ERROR("Cannot rename Project Asset: {}", move_error);
+            SENTWIN_ERROR("Cannot rename Project Asset: {}", move_error);
         }
     }
     if (!pending_move_source_.empty() && !pending_move_directory_.empty()) {
@@ -1547,11 +2030,11 @@ bool EditorProjectPanel::process_pending_file_operations() {
             !path_is_inside_root(root_path_, pending_move_directory_.empty()
                 ? destination.parent_path()
                 : pending_move_directory_)) {
-            NEXUS_ERROR("Cannot move a Project asset outside the asset root");
+            SENTWIN_ERROR("Cannot move a Project asset outside the asset root");
         } else if (source != destination) {
             std::error_code error;
             if (std::filesystem::exists(destination, error)) {
-                NEXUS_ERROR("Cannot move Project asset: destination already exists '{}'",
+                SENTWIN_ERROR("Cannot move Project asset: destination already exists '{}'",
                     destination.string());
             } else {
                 std::string model_move_error;
@@ -1560,7 +2043,7 @@ bool EditorProjectPanel::process_pending_file_operations() {
                     move_succeeded = move_model_asset(
                         source, destination, &model_move_error);
                     if (!move_succeeded) {
-                        NEXUS_ERROR(
+                        SENTWIN_ERROR(
                             "Cannot move Model Asset '{}' to '{}': {}",
                             source.string(), destination.string(),
                             model_move_error);
@@ -1570,20 +2053,20 @@ bool EditorProjectPanel::process_pending_file_operations() {
                     move_succeeded = !error;
                 }
                 if (error) {
-                    NEXUS_ERROR("Cannot move Project asset '{}' to '{}': {}",
+                    SENTWIN_ERROR("Cannot move Project asset '{}' to '{}': {}",
                         source.string(), destination.string(), error.message());
                 } else if (move_succeeded) {
                     directory_cache_.move(source, destination);
                     if (is_model_source(source)) {
                         directory_cache_.move(
-                            nexus::assets::model_meta_path(source),
-                            nexus::assets::model_meta_path(destination));
+                            sentwin::assets::model_meta_path(source),
+                            sentwin::assets::model_meta_path(destination));
                     }
                     submit_asset_event({
                         ProjectAssetEventType::Moved,
                         source,
                         destination});
-                    NEXUS_INFO("Project asset moved: '{}' -> '{}'",
+                    SENTWIN_INFO("Project asset moved: '{}' -> '{}'",
                         source.string(), destination.string());
                     changed = true;
                 }
@@ -1596,7 +2079,7 @@ bool EditorProjectPanel::process_pending_file_operations() {
         pending_delete_path_.clear();
         std::error_code error;
         if (!path_is_inside_root(root_path_, path)) {
-            NEXUS_ERROR("Cannot delete a file outside the Project asset root: '{}'",
+            SENTWIN_ERROR("Cannot delete a file outside the Project asset root: '{}'",
                 path.string());
         } else if (is_model_source(path)) {
             bool runtime_detach_queued = false;
@@ -1605,7 +2088,7 @@ bool EditorProjectPanel::process_pending_file_operations() {
             if (!pending_delete_model_uuid_.empty()) {
                 deleted_model_uuids_.push_back(pending_delete_model_uuid_);
                 runtime_detach_queued = true;
-                NEXUS_INFO(
+                SENTWIN_INFO(
                     "Model runtime detach queued before asset deletion: "
                     "'{}' uuid='{}'",
                     path.string(),
@@ -1628,8 +2111,9 @@ bool EditorProjectPanel::process_pending_file_operations() {
             delete_cleanup_queued_ = 0;
             delete_cleanup_queued_bytes_ = 0;
             std::string deletion_error;
-            if (!model_delete_job_.start(std::move(request), &deletion_error)) {
-                NEXUS_ERROR(
+            if (!model_delete_job_.start(std::move(request), &deletion_error,
+                    {sentwin::core::diagnostics::diagnostic_identity(project_context_.project_uuid.c_str()),0,preview_project_lifecycle_token_,project_file_generation_})) {
+                SENTWIN_ERROR(
                     "Cannot queue Model Asset delete '{}': {}",
                     path.string(),
                     deletion_error);
@@ -1640,7 +2124,7 @@ bool EditorProjectPanel::process_pending_file_operations() {
                 delete_ui_error_ = deletion_error;
             } else {
                 active_delete_source_ = path;
-                NEXUS_INFO("Model delete queued: '{}'", path.string());
+                SENTWIN_INFO("Model delete queued: '{}'", path.string());
                 remove_deleted_asset_selection(path);
             }
         } else if (std::filesystem::remove(path, error)) {
@@ -1659,9 +2143,9 @@ bool EditorProjectPanel::process_pending_file_operations() {
                     ? ProjectAssetEventType::MetaDeleted
                     : ProjectAssetEventType::Deleted,
                 path, {}, deleted_uuid});
-            if (nexus::assets::asset_type_from_extension(
+            if (sentwin::assets::asset_type_from_extension(
                     path.extension().string()) ==
-                nexus::assets::AssetType::CSharpScript) {
+                sentwin::assets::AssetType::CSharpScript) {
                 const std::filesystem::path meta = path.string() + ".meta";
                 std::error_code meta_error;
                 if (std::filesystem::remove(meta, meta_error)) {
@@ -1669,54 +2153,53 @@ bool EditorProjectPanel::process_pending_file_operations() {
                     submit_asset_event({ProjectAssetEventType::MetaDeleted,
                         meta, {}, deleted_uuid});
                 } else if (meta_error) {
-                    NEXUS_WARN("C# Script source deleted but metadata removal failed '{}': {}",
+                    SENTWIN_WARN("C# Script source deleted but metadata removal failed '{}': {}",
                         meta.string(), meta_error.message());
                 }
             }
-            NEXUS_WARN("Project asset deleted permanently: '{}'", path.string());
+            SENTWIN_WARN("Project asset deleted permanently: '{}'", path.string());
             changed = true;
         } else {
-            NEXUS_ERROR("Cannot delete Project asset '{}': {}",
+            SENTWIN_ERROR("Cannot delete Project asset '{}': {}",
                 path.string(), error ? error.message() : "file was not found");
         }
     }
     return changed;
 }
 
-void EditorProjectPanel::create_material_asset() {
-    const std::filesystem::path materials_path = state_.current_directory.empty() ? root_path_ : state_.current_directory;
-    std::error_code directory_error;
-    std::filesystem::create_directories(materials_path, directory_error);
-    if (directory_error) {
-        NEXUS_ERROR("Failed to create material directory '{}': {}",
-            materials_path.string(),
-            directory_error.message());
-        return;
+sentwin::editor::MaterialCreationResult EditorProjectPanel::create_material_asset(const std::filesystem::path& directory,const ::MaterialAsset* initial) {
+    using namespace sentwin::editor;
+    if(project_closing_ || !asset_manager_)
+        return {MaterialCreationStatus::InvalidProject,{},directory,{},"Project is closing or unavailable"};
+    auto result=create_material_asset_file(project_context_,directory,nullptr,initial);
+    if(!result.success())return result;
+    if(!asset_manager_->apply_project_asset_created_or_modified(result.path,&result.diagnostic)) {
+        result.status=MaterialCreationStatus::RegistryFailed;
+        // Registration rejects duplicates before mutation. Only remove the
+        // newly published file whose UUID we own; never touch another target.
+        MaterialAsset check;
+        if(MaterialAssetSerializer::load(result.path,check) && check.handle.uuid==result.asset->handle.uuid) {
+            std::error_code ec;std::filesystem::remove(result.path,ec);
+            if(ec)result.diagnostic+="; file rollback failed: "+ec.message();
+        }
+        return result;
     }
-
-    std::filesystem::path asset_path = materials_path / "Material.mat";
-    for (int suffix = 1; std::filesystem::exists(asset_path); ++suffix) {
-        asset_path = materials_path / ("Material " + std::to_string(suffix) + ".mat");
-    }
-
-    MaterialAsset asset{};
-    asset.handle.uuid = generate_asset_uuid();
-    asset.name = asset_path.stem().string();
-
-    std::string save_error;
-    if (!MaterialAssetSerializer::save(asset, asset_path, &save_error)) {
-        NEXUS_ERROR("Failed to create Material asset '{}': {}", asset_path.string(), save_error);
-        return;
-    }
-
-    NEXUS_INFO("Material asset created: '{}' ({})", asset_path.string(), asset.handle.uuid);
-    directory_cache_.insert(asset_path);
+    directory_cache_.insert(result.path);
+    state_.navigate(result.path.parent_path());
     submit_asset_event({
         ProjectAssetEventType::Created,
-        asset_path,
+        result.path,
         {},
-        asset.handle.uuid});
-    select_material(asset_path);
+        result.asset->handle.uuid});
+    select_material(result.path);
+    return result;
+}
+void EditorProjectPanel::process_pending_material_creation() {
+    if(!pending_material_create_directory_)return;
+    const auto directory=std::exchange(pending_material_create_directory_,std::nullopt);
+    last_material_creation_=create_material_asset(*directory);
+    if(!last_material_creation_.success())
+        SENTWIN_ERROR("Material creation failed: {}",last_material_creation_.diagnostic);
 }
 
 void EditorProjectPanel::create_csharp_script_asset() {
@@ -1731,36 +2214,38 @@ void EditorProjectPanel::create_csharp_script_asset() {
 
 void EditorProjectPanel::draw_create_script_popup() {
     if (create_script_requested_) {
-        ImGui::OpenPopup(nexus::editor::i18n::text("Create C# Script###CreateScript"));
+        ImGui::OpenPopup(sentwin::editor::i18n::text("Create C# Script###CreateScript"));
         create_script_requested_ = false;
     }
-    if (!ImGui::BeginPopupModal(nexus::editor::i18n::text("Create C# Script###CreateScript"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!ImGui::BeginPopupModal(sentwin::editor::i18n::text("Create C# Script###CreateScript"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     if (project_closing_ || create_script_directory_.empty() ||
         !path_is_inside_root(root_path_, create_script_directory_)) {
         ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return;
     }
-    ImGui::TextUnformatted(nexus::editor::i18n::text("Script name (without .cs)"));
+    ImGui::TextUnformatted(sentwin::editor::i18n::text("Script name (without .cs)"));
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 28.0f);
     const bool enter = ImGui::InputText("##ScriptName", create_script_name_.data(),
         create_script_name_.size(), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
     const std::string name = create_script_name_.data();
-    auto validation = nexus::editor::script_creation_name_error(name);
+    auto validation = sentwin::editor::script_creation_name_error(name);
     std::error_code check_error;
     const auto target = create_script_directory_ / (name + ".cs");
-    if (validation.empty() && !nexus::editor::project_asset_descendant(root_path_, target))
+    auto target_meta = target;
+    target_meta += ".meta";
+    if (validation.empty() && !sentwin::editor::project_asset_descendant(root_path_, target))
         validation = "Script destination must be inside Assets.";
     if (validation.empty() && (std::filesystem::exists(target, check_error) ||
-        std::filesystem::exists(std::filesystem::path(target.wstring() + L".meta"), check_error)))
+        std::filesystem::exists(target_meta, check_error)))
         validation = "A script or its metadata already exists with this name.";
     if (check_error) validation = check_error.message();
-    if (!validation.empty()) ImGui::TextWrapped("%s", nexus::editor::i18n::text(validation.c_str()));
+    if (!validation.empty()) ImGui::TextWrapped("%s", sentwin::editor::i18n::text(validation.c_str()));
     if (!create_script_error_.empty()) ImGui::TextWrapped("%s", create_script_error_.c_str());
     ImGui::BeginDisabled(!validation.empty());
-    const bool create = ImGui::Button(nexus::editor::i18n::text("Create")) || (enter && validation.empty());
+    const bool create = ImGui::Button(sentwin::editor::i18n::text("Create")) || (enter && validation.empty());
     ImGui::EndDisabled();
     ImGui::SameLine();
-    const bool cancel = ImGui::Button(nexus::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+    const bool cancel = ImGui::Button(sentwin::editor::i18n::text("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape);
     if (cancel) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
     if (!create) { ImGui::EndPopup(); return; }
     // Capture the directory when opening: navigation/selection cannot retarget creation.
@@ -1772,7 +2257,7 @@ void EditorProjectPanel::draw_create_script_popup() {
     std::filesystem::create_directories(directory, filesystem_error);
     if (filesystem_error) {
         create_script_error_ = filesystem_error.message();
-        NEXUS_ERROR("Failed to create Script directory '{}': {}",
+        SENTWIN_ERROR("Failed to create Script directory '{}': {}",
             directory.string(), filesystem_error.message());
         return;
     }
@@ -1784,13 +2269,13 @@ void EditorProjectPanel::draw_create_script_popup() {
     const std::filesystem::path temporary = directory / (class_name + "." + generate_asset_uuid() + ".tmp");
     {
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        output << nexus::editor::script_creation_source(class_name, type_id);
+        output << sentwin::editor::script_creation_source(class_name, type_id);
         output.flush();
         output.close();
         if (!output) {
             create_script_error_ = "Failed to write C# Script. Check directory permissions.";
             std::filesystem::remove(temporary, filesystem_error);
-            NEXUS_ERROR("Failed to write C# Script '{}'.", asset_path.string());
+            SENTWIN_ERROR("Failed to write C# Script '{}'.", asset_path.string());
             return;
         }
     }
@@ -1799,12 +2284,12 @@ void EditorProjectPanel::draw_create_script_popup() {
         create_script_error_ = filesystem_error.message();
         std::error_code cleanup_error;
         std::filesystem::remove(temporary, cleanup_error);
-        NEXUS_ERROR("Failed to publish C# Script '{}': {}",
+        SENTWIN_ERROR("Failed to publish C# Script '{}': {}",
             asset_path.string(), filesystem_error.message());
         return;
     }
 
-    NEXUS_INFO("C# Script created: '{}' TypeId='{}'",
+    SENTWIN_INFO("C# Script created: '{}' TypeId='{}'",
         asset_path.string(), type_id);
     directory_cache_.insert(directory);
     directory_cache_.insert(asset_path);
@@ -1824,7 +2309,7 @@ void EditorProjectPanel::create_input_action_asset() {
     std::error_code filesystem_error;
     std::filesystem::create_directories(directory, filesystem_error);
     if (filesystem_error) {
-        NEXUS_ERROR("Failed to create Input Action directory '{}': {}",
+        SENTWIN_ERROR("Failed to create Input Action directory '{}': {}",
             directory.string(), filesystem_error.message());
         return;
     }
@@ -1836,10 +2321,10 @@ void EditorProjectPanel::create_input_action_asset() {
             ("Default Input Actions " + std::to_string(suffix) + ".input");
     }
 
-    auto created = nexus::editor::InputActionAssetCreationService::create_default(
+    auto created = sentwin::editor::InputActionAssetCreationService::create_default(
         project_context_, asset_path, asset_event_queue_);
     if (!created.status.success()) {
-        NEXUS_ERROR("Failed to create Input Action Asset '{}': {} ({})",
+        SENTWIN_ERROR("Failed to create Input Action Asset '{}': {} ({})",
             asset_path.string(), created.status.message,
             created.status.diagnostic);
         return;
@@ -1848,7 +2333,7 @@ void EditorProjectPanel::create_input_action_asset() {
     directory_cache_.insert(directory);
     directory_cache_.insert(asset_path);
     select_asset(asset_path);
-    NEXUS_INFO("Input Action Asset created: '{}' ({})",
+    SENTWIN_INFO("Input Action Asset created: '{}' ({})",
         asset_path.string(), created.asset_uuid);
 }
 
@@ -1858,7 +2343,7 @@ void EditorProjectPanel::notify_refreshed_csharp_changes() {
     for (const auto& change : asset_manager_->last_asset_registry_changes()) {
         const auto script = [](const auto& entry) {
             return entry && entry->type ==
-                nexus::assets::AssetType::CSharpScript;
+                sentwin::assets::AssetType::CSharpScript;
         };
         if (script(change.previous) || script(change.current)) {
             changed = true;
@@ -1879,29 +2364,40 @@ void EditorProjectPanel::import_model_asset(const std::filesystem::path& directo
 }
 
 void EditorProjectPanel::import_model_asset_from_path(
-    const std::filesystem::path& source, const std::filesystem::path& directory) {
+    const std::filesystem::path& source, const std::filesystem::path& directory,
+    const sentwin::assets::MeshImportSettings* settings) {
     if (project_closing_) return;
     if (!is_model_source(source)) {
-        NEXUS_ERROR("Unsupported model format: '{}'", source.string());
+        SENTWIN_ERROR("Unsupported model format: '{}'", source.string());
         return;
     }
     if (model_import_job_.busy() || file_operation_busy()) {
-        NEXUS_WARN(
+        SENTWIN_WARN(
             "Model import already active: '{}'",
             active_import_source_.string());
         return;
     }
-    nexus::assets::ModelImportRequest request;
+    sentwin::assets::ModelImportRequest request;
     request.source_path = source;
-    request.settings = import_settings_;
+    request.settings = settings ? *settings : import_settings_;
+    request.use_saved_settings = settings == nullptr;
+    if (asset_manager_) {
+        for (const auto& entry : asset_manager_->asset_registry().entries())
+            if (entry.type == sentwin::assets::AssetType::Material)
+                request.material_override_paths.emplace(entry.handle.uuid, root_path_ / entry.relative_path);
+        for (const auto& entry : asset_manager_->artifact_registry().entries())
+            if (entry.type == sentwin::assets::AssetType::Material)
+                request.material_override_paths.emplace(entry.handle.uuid, project_context_.artifact_root() / entry.relative_path);
+    }
     request.asset_root = root_path_;
     request.destination_directory = directory.empty() ? state_.current_directory : directory;
     request.artifact_root = project_context_.artifact_root();
     request.artifact_registry_path =
         project_context_.artifact_registry_path();
     std::string start_error;
-    if (!model_import_job_.start(std::move(request), &start_error)) {
-        NEXUS_ERROR(
+    if (!model_import_job_.start(std::move(request), &start_error,
+            {sentwin::core::diagnostics::diagnostic_identity(project_context_.project_uuid.c_str()),0,preview_project_lifecycle_token_,project_file_generation_})) {
+        SENTWIN_ERROR(
             "Cannot queue Model import '{}': {}",
             source.string(), start_error);
         return;
@@ -1913,7 +2409,7 @@ void EditorProjectPanel::import_model_asset_from_path(
         normalized.starts_with(asset_root + "/");
     import_started_at_ = std::chrono::steady_clock::now();
     last_import_status_.clear();
-    NEXUS_INFO("Model import queued: '{}'", source.string());
+    SENTWIN_INFO("Model import queued: '{}'", source.string());
 }
 
 bool EditorProjectPanel::poll_model_import_job() {
@@ -1960,7 +2456,7 @@ void EditorProjectPanel::draw_model_import_progress() {
         }
     }
     ImGui::TextDisabled(
-        "%s", nexus::core::path_to_utf8(active_import_source_.filename()).c_str());
+        "%s", sentwin::core::path_to_utf8(active_import_source_.filename()).c_str());
 }
 
 void EditorProjectPanel::draw_model_delete_progress() {
@@ -2016,7 +2512,8 @@ void EditorProjectPanel::retry_failed_model_delete() {
     request.artifact_root = project_context_.artifact_root();
     request.registry_path = project_context_.artifact_registry_path();
     std::string error;
-    if (!model_delete_job_.start(std::move(request), &error)) {
+    if (!model_delete_job_.start(std::move(request), &error,
+            {sentwin::core::diagnostics::diagnostic_identity(project_context_.project_uuid.c_str()),0,preview_project_lifecycle_token_,project_file_generation_})) {
         delete_ui_error_ = error;
         return;
     }
@@ -2027,15 +2524,15 @@ void EditorProjectPanel::retry_failed_model_delete() {
 
 void EditorProjectPanel::rebuild_registries() {
     if (!asset_manager_) return;
-    asset_manager_->reload_material_assets();
+    asset_manager_->request_registry_verification(true);
     directory_cache_.request_full_rebuild();
     registry_refresh_started_at_ = std::chrono::steady_clock::now();
-    NEXUS_INFO("Registry rebuild requested after failed Model deletion");
+    SENTWIN_INFO("Registry rebuild requested after failed Model deletion");
 }
 
-std::vector<nexus::editor::EditorTaskViewModel>
+std::vector<sentwin::editor::EditorTaskViewModel>
 EditorProjectPanel::background_tasks() const {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     const auto now = std::chrono::steady_clock::now();
     std::vector<EditorTaskViewModel> tasks;
     if (script_source_monitor_.checking() && !project_closing_)
@@ -2059,7 +2556,7 @@ EditorProjectPanel::background_tasks() const {
             active_import_reimport_ ? EditorTaskType::ModelReimport
                                     : EditorTaskType::ModelImport,
             {},
-            nexus::core::path_to_utf8(active_import_source_.filename()),
+            sentwin::core::path_to_utf8(active_import_source_.filename()),
             view_state,
             progress,
             import_started_at_ == std::chrono::steady_clock::time_point{}
@@ -2106,12 +2603,12 @@ EditorProjectPanel::background_tasks() const {
     return tasks;
 }
 
-nexus::editor::ScriptCompilationSnapshot
+sentwin::editor::ScriptCompilationSnapshot
 EditorProjectPanel::script_compilation_snapshot() const {
     return script_compilation_service_->script_compilation_snapshot();
 }
 
-nexus::editor::ScriptCompileJobState
+sentwin::editor::ScriptCompileJobState
 EditorProjectPanel::script_compile_state() const {
     return script_compilation_service_->state();
 }
@@ -2141,31 +2638,31 @@ void EditorProjectPanel::update_script_refresh(bool window_focused, bool playing
 bool EditorProjectPanel::scripts_ready_for_play(std::string& diagnostic) {
     const auto snapshot = script_compilation_snapshot();
     const auto state = script_compile_state();
-    const auto readiness = nexus::editor::script_play_readiness(state, snapshot.latest_failed,
+    const auto readiness = sentwin::editor::script_play_readiness(state, snapshot.latest_failed,
         asset_event_queue_.pending_count() != 0, script_source_monitor_.current(snapshot));
-    if (readiness == nexus::editor::ScriptPlayReadiness::Failed) {
+    if (readiness == sentwin::editor::ScriptPlayReadiness::Failed) {
         diagnostic = "C# 编译失败，不能使用旧 DLL 进入 Play。请修复脚本并等待编译完成。"; return false;
     }
-    if (readiness == nexus::editor::ScriptPlayReadiness::Compiling) {
+    if (readiness == sentwin::editor::ScriptPlayReadiness::Compiling) {
         diagnostic = "脚本检测、编译或发布尚未完成，请稍后再次点击 Play。"; return false;
     }
     if (!script_play_check_started_) {
         script_source_monitor_.request_check(); script_play_check_started_ = true;
         diagnostic = "正在后台核对脚本源码与 DLL，请检查完成后再次点击 Play。"; return false;
     }
-    if (readiness != nexus::editor::ScriptPlayReadiness::Ready) {
+    if (readiness != sentwin::editor::ScriptPlayReadiness::Ready) {
         diagnostic = "脚本一致性检查尚未通过，请等待自动编译完成后重试。 " + script_source_monitor_.error(); return false;
     }
     script_play_check_started_ = false;
     return true;
 }
 
-nexus::editor::ScriptCompilationFeedback EditorProjectPanel::script_feedback() const {
+sentwin::editor::ScriptCompilationFeedback EditorProjectPanel::script_feedback() const {
     const auto snapshot = script_compilation_snapshot();
     std::size_t errors = 0, warnings = 0;
     for (const auto& diagnostic : script_compile_diagnostics())
         diagnostic.severity == "Warning" ? ++warnings : ++errors;
-    auto result = nexus::editor::script_compilation_feedback(script_compile_state(),
+    auto result = sentwin::editor::script_compilation_feedback(script_compile_state(),
         script_compilation_service_->waiting_for_stop(), script_source_monitor_.checking(),
         script_play_check_started_, script_source_monitor_.current(snapshot), snapshot.latest_failed, errors, warnings);
     const auto task = script_compilation_service_->task_view();
@@ -2176,17 +2673,17 @@ nexus::editor::ScriptCompilationFeedback EditorProjectPanel::script_feedback() c
     return result;
 }
 
-const std::vector<nexus::editor::ScriptCompileDiagnostic>&
+const std::vector<sentwin::editor::ScriptCompileDiagnostic>&
 EditorProjectPanel::script_compile_diagnostics() const {
     return script_compilation_service_->diagnostics();
 }
 
-const nexus::assets::AssetRegistry*
+const sentwin::assets::AssetRegistry*
 EditorProjectPanel::asset_registry() const {
     return asset_manager_ ? &asset_manager_->asset_registry() : nullptr;
 }
 
-nexus::core::PlatformShellResult EditorProjectPanel::open_script_source(
+sentwin::core::PlatformShellResult EditorProjectPanel::open_script_source(
     const std::string& asset_uuid,
     const std::filesystem::path& diagnostic_path) const {
     std::filesystem::path path = diagnostic_path;
@@ -2212,28 +2709,28 @@ void EditorProjectPanel::cancel_background_task(
 
 void EditorProjectPanel::locate_asset(const std::string& asset_uuid) {
     if (!asset_manager_ || asset_uuid.empty()) return;
-    const nexus::assets::AssetRegistryEntry* entry =
+    const sentwin::assets::AssetRegistryEntry* entry =
         asset_manager_->asset_registry().find_by_uuid(asset_uuid);
     if (!entry || entry->missing) {
-        NEXUS_WARN("Cannot locate Project Asset uuid='{}'", asset_uuid);
+        SENTWIN_WARN("Cannot locate Project Asset uuid='{}'", asset_uuid);
         return;
     }
     selected_asset_path_ = root_path_ / entry->relative_path;
     selected_material_.reset();
     state_.navigate(selected_asset_path_.parent_path());
     record_asset_selection(selected_asset_path_);
-    if (entry->type == nexus::assets::AssetType::Material)
+    if (entry->type == sentwin::assets::AssetType::Material)
         select_material(selected_asset_path_);
 }
 
 void EditorProjectPanel::finish_model_import(
     ModelImportJobResult background_result) {
-    nexus::assets::ModelImportServiceResult& result =
+    sentwin::assets::ModelImportServiceResult& result =
         background_result.import;
     if (!result.project_source_path.empty() &&
         !path_is_inside_root(root_path_,result.project_source_path)) {
-        NEXUS_WARN("Discarding Model import result from another Project: {}",
-            nexus::core::path_to_utf8(result.project_source_path));
+        SENTWIN_WARN("Discarding Model import result from another Project: {}",
+            sentwin::core::path_to_utf8(result.project_source_path));
         return;
     }
     if (background_result.skipped_unchanged) {
@@ -2241,26 +2738,26 @@ void EditorProjectPanel::finish_model_import(
         selected_asset_path_ = result.project_source_path;
         selected_material_.reset();
         record_asset_selection(selected_asset_path_);
-        NEXUS_INFO(
+        SENTWIN_INFO(
             "Model Reimport skipped: '{}' is up to date ({})",
             result.project_source_path.string(),
             background_result.error);
         return;
     }
-    for (const nexus::assets::ImportMessage& message :
+    for (const sentwin::assets::ImportMessage& message :
          result.import_result.messages) {
-        if (message.severity == nexus::assets::ImportSeverity::Error) {
-            NEXUS_ERROR("{}: {}", message.code, message.message);
-        } else if (message.severity == nexus::assets::ImportSeverity::Warning) {
-            NEXUS_WARN("{}: {}", message.code, message.message);
+        if (message.severity == sentwin::assets::ImportSeverity::Error) {
+            SENTWIN_ERROR("{}: {}", message.code, message.message);
+        } else if (message.severity == sentwin::assets::ImportSeverity::Warning) {
+            SENTWIN_WARN("{}: {}", message.code, message.message);
         } else {
-            NEXUS_INFO("{}: {}", message.code, message.message);
+            SENTWIN_INFO("{}: {}", message.code, message.message);
         }
     }
     if (background_result.canceled) {
         last_import_status_ = "Canceled";
         directory_cache_.request_full_rebuild();
-        NEXUS_WARN(
+        SENTWIN_WARN(
             "Model import canceled: '{}'",
             active_import_source_.string());
         return;
@@ -2268,9 +2765,9 @@ void EditorProjectPanel::finish_model_import(
     if (!background_result.success) {
         last_import_status_ = "Failed";
         directory_cache_.request_full_rebuild();
-        NEXUS_ERROR(
+        SENTWIN_ERROR(
             "Model import failed: '{}': {}",
-            nexus::core::path_to_utf8(active_import_source_),
+            sentwin::core::path_to_utf8(active_import_source_),
             background_result.error.empty()
                 ? "Unknown import error"
                 : background_result.error);
@@ -2280,7 +2777,7 @@ void EditorProjectPanel::finish_model_import(
     const auto& statistics = result.import_result.statistics;
     const double service_milliseconds =
         background_result.import_service_milliseconds;
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "Model Import Baseline [CPU]: source='{}' size={} bytes, "
         "nodes={}, meshes={}, submeshes={}, vertices={}, indices={}, "
         "materials={}, textures={}, chunks={}, lods={}, meshlets={}, "
@@ -2301,23 +2798,23 @@ void EditorProjectPanel::finish_model_import(
         statistics.parse_milliseconds,
         statistics.convert_milliseconds,
         service_milliseconds);
-    const nexus::assets::ModelImportCommitResult& commit_result =
+    const sentwin::assets::ModelImportCommitResult& commit_result =
         background_result.commit;
     if (background_result.dependencies_only) {
-        NEXUS_INFO(
-            "Incremental Model Reimport: Mesh and Model Artifacts reused; "
-            "Material/Texture outputs refreshed");
+        SENTWIN_INFO(
+            "Model Reimport publication: Mesh and Model Artifacts reused; "
+            "Material/Texture outputs refreshed (conversion still runs)");
     }
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "Model .meta committed: '{}' source_uuid='{}'",
-        nexus::assets::model_meta_path(
+        sentwin::assets::model_meta_path(
             result.project_source_path).string(),
         commit_result.source_meta.source_uuid);
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "Model import transaction committed: {} Artifacts; persistent "
         "Registry updated",
         commit_result.artifact_count);
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "Model Import Baseline [Artifact]: count={}, size={} bytes, "
         "Write={:.2f} ms, LightweightVerify={:.2f} ms, Publish={:.2f} ms, "
         "Registry={:.2f} ms, TransactionTotal={:.2f} ms, "
@@ -2343,7 +2840,7 @@ void EditorProjectPanel::finish_model_import(
         {},
         commit_result.source_meta.source_uuid});
     last_import_status_ = "Completed";
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "Model imported: '{}' ({} meshes, {} materials, {} nodes)",
         result.project_source_path.string(),
         result.import_result.meshes.size(),
@@ -2362,7 +2859,7 @@ void EditorProjectPanel::finish_model_delete(
         submit_asset_event({
             ProjectAssetEventType::DeleteFailed,
             path});
-        NEXUS_ERROR(
+        SENTWIN_ERROR(
             "Cannot delete Model Asset '{}': {}",
             path.string(),
             pending_delete_commits_[event_result_key(path)].error.empty()
@@ -2394,9 +2891,50 @@ void EditorProjectPanel::finish_model_delete(
 bool EditorProjectPanel::process_asset_events() {
     bool changed = false;
     const auto record_processed = [this](const ProjectAssetEvent& event) {
+        if(asset_manager_ && material_edits_.source_version(event.guid_hint) &&
+            sentwin::assets::asset_type_from_extension(event.path.extension().string())==sentwin::assets::AssetType::Material &&
+            path_is_inside_root(project_context_.assets_root,event.path)) {
+            if(event.type==ProjectAssetEventType::Deleted) {
+                const auto current=material_source_path(event.guid_hint);
+                if(!current||*current==event.path.lexically_normal())material_source_deleted(event.guid_hint);
+            }
+            else if(event.type==ProjectAssetEventType::Created||event.type==ProjectAssetEventType::Modified||event.type==ProjectAssetEventType::Moved) {
+                std::string diagnostic;
+                const bool ok=reconcile_material_source(event.guid_hint,&diagnostic);
+                if(selected_material_&&selected_material_->handle.uuid==event.guid_hint) {
+                    const auto state=asset_manager_->material_status(event.guid_hint).state;
+                    if(state==sentwin::assets::MaterialResourceState::ParseFailed&&!ok)material_load_error_=diagnostic;
+                    else if(ok)material_load_error_.clear();
+                }
+            }
+        }
         processed_asset_events_.push_back(event);
         script_compilation_service_->notify_asset_event(event);
     };
+    if(asset_manager_ && registry_notification_seen_!=asset_manager_->registry_maintenance_status().notification_generation) {
+        registry_notification_seen_=asset_manager_->registry_maintenance_status().notification_generation;
+        const auto publish=[&](const auto& change,const auto& root,bool source) {
+            ProjectAssetEvent event;event.guid_hint=change.uuid();event.sequence=registry_notification_seen_;
+            event.path=root/(change.previous?change.previous->relative_path:change.current->relative_path);
+            using Change=sentwin::assets::AssetRegistryChangeType;
+            event.type=change.type==Change::Added?ProjectAssetEventType::Created:
+                change.type==Change::Removed?ProjectAssetEventType::Deleted:
+                change.type==Change::Moved?ProjectAssetEventType::Moved:ProjectAssetEventType::Modified;
+            if(change.current && change.current->missing)event.type=ProjectAssetEventType::Deleted;
+            if(change.type==Change::Moved)event.destination=root/change.current->relative_path;
+            if(source) {
+                if(change.type==Change::Removed)directory_cache_.remove(event.path);
+                else if(change.type==Change::Moved)directory_cache_.move(event.path,event.destination);
+                else directory_cache_.insert(event.path);
+                directory_cache_.notify_content_changed(event.path.parent_path());
+            }
+            // Already committed by AssetManager: notify original consumers,
+            // never feed this back through Registry mutations or disk writes.
+            record_processed(event);changed=true;
+        };
+        for(const auto& change:asset_manager_->last_asset_registry_changes())publish(change,project_context_.assets_root,true);
+        for(const auto& change:asset_manager_->last_artifact_registry_changes())publish(change,project_context_.artifact_root(),false);
+    }
     for (ProjectAssetEvent& event :
          asset_event_queue_.drain_ready(
              32, std::chrono::milliseconds(2))) {
@@ -2412,10 +2950,10 @@ bool EditorProjectPanel::process_asset_events() {
                 const auto pending = pending_prefab_creation_commits_.find(
                     event_result_key(event.path));
                 if (pending != pending_prefab_creation_commits_.end()) {
-                    auto result = nexus::editor::PrefabCreationProjectUpdater::commit_created(
+                    auto result = sentwin::editor::PrefabCreationProjectUpdater::commit_created(
                         std::move(pending->second), event, asset_manager_, directory_cache_);
-                    if (result.status == nexus::assets::PrefabCreationStatus::RegistryCommitFailed) {
-                        NEXUS_WARN("Prefab saved but Registry commit failed: path='{}' {}",
+                    if (result.status == sentwin::assets::PrefabCreationStatus::RegistryCommitFailed) {
+                        SENTWIN_WARN("Prefab saved but Registry commit failed: path='{}' {}",
                             result.final_path.string(), result.diagnostic);
                     } else {
                         refresh_asset_selection_identity(event.path);
@@ -2435,9 +2973,11 @@ bool EditorProjectPanel::process_asset_events() {
                 !asset_manager_->
                     apply_project_asset_created_or_modified(
                         event.path, &error)) {
-                NEXUS_WARN(
-                    "Project Asset event commit failed: path='{}' {}",
-                    event.path.string(), error);
+                const auto* known=asset_manager_->asset_registry().find_by_path(event.path.lexically_relative(root_path_));
+                if(known&&known->type==sentwin::assets::AssetType::Material&&
+                    asset_manager_->material_status(known->handle.uuid).state==sentwin::assets::MaterialResourceState::ParseFailed)
+                    SENTWIN_TRACE("Material event rejected: uuid='{}' {}",known->handle.uuid,error); // summary emitted on state transition
+                else SENTWIN_WARN("Project Asset event commit failed: path='{}' {}",event.path.string(),error);
             }
             refresh_asset_selection_identity(event.path);
             changed = true;
@@ -2451,6 +2991,11 @@ bool EditorProjectPanel::process_asset_events() {
             std::error_code filesystem_error;
             if (std::filesystem::exists(
                     event.path, filesystem_error)) {
+                // A queued deletion observed for this UUID is still an
+                // incarnation boundary if the pathname was recreated before
+                // draining. An already-confirmed same-UUID move is different.
+                if(material_source_path(event.guid_hint)==event.path.lexically_normal())
+                    material_source_deleted(event.guid_hint);
                 directory_cache_.insert(event.path);
                 if (asset_manager_)
                     asset_manager_->
@@ -2497,7 +3042,7 @@ bool EditorProjectPanel::process_asset_events() {
             if (asset_manager_ && !std::filesystem::is_directory(event.destination) &&
                 !asset_manager_->apply_project_asset_moved(
                     event.path, event.destination, &error)) {
-                NEXUS_WARN(
+                SENTWIN_WARN(
                     "Project Asset move event commit failed: '{}' -> "
                     "'{}': {}",
                     event.path.string(),
@@ -2514,7 +3059,7 @@ bool EditorProjectPanel::process_asset_events() {
                 directory_cache_.remove(event.path);
                 directory_cache_.mark_dirty(
                     event.path.parent_path());
-                NEXUS_WARN(
+                SENTWIN_WARN(
                     "Project Asset metadata missing after grace: '{}'",
                     event.path.string());
                 if (asset_manager_) {
@@ -2539,13 +3084,13 @@ bool EditorProjectPanel::process_asset_events() {
             if (asset_manager_ &&
                 !asset_manager_->apply_model_import_completed(
                     found->second, &error)) {
-                NEXUS_ERROR(
+                SENTWIN_ERROR(
                     "Model import Registry commit failed: '{}': {}",
                     event.path.string(), error);
             }
             directory_cache_.insert(event.path);
             directory_cache_.insert(
-                nexus::assets::model_meta_path(event.path));
+                sentwin::assets::model_meta_path(event.path));
             directory_cache_.notify_content_changed(event.path.parent_path());
             refresh_asset_selection_identity(event.path);
             directory_cache_.mark_dirty(event.path.parent_path());
@@ -2570,7 +3115,7 @@ bool EditorProjectPanel::process_asset_events() {
                     event.path, found->second.deletion);
             }
             const ModelDeleteJobResult& delete_result = found->second;
-            NEXUS_WARN(
+            SENTWIN_WARN(
                 "Model Delete Summary: source_uuid='{}' model_uuid='{}' "
                 "artifacts={} runtimeDetach={:.2f} ms "
                 "fileDelete={:.2f} ms registryCommit={:.2f} ms "
@@ -2583,7 +3128,7 @@ bool EditorProjectPanel::process_asset_events() {
                 delete_result.deletion.registry_commit_milliseconds,
                 delete_cleanup_queued_,
                 delete_cleanup_queued_bytes_);
-            NEXUS_INFO(
+            SENTWIN_INFO(
                 "MODEL_DELETE_PERF DeleteClickToRuntimeDetach={:.3f} ms "
                 "RuntimeDetachToSceneClean={:.3f} ms "
                 "FileDeleteJobMs={:.3f} RegistryCommitMs={:.3f} "
@@ -2597,7 +3142,7 @@ bool EditorProjectPanel::process_asset_events() {
                 delete_result.deletion.model_artifact_uuid);
             directory_cache_.remove(event.path);
             directory_cache_.remove(
-                nexus::assets::model_meta_path(event.path));
+                sentwin::assets::model_meta_path(event.path));
             directory_cache_.mark_dirty(event.path.parent_path());
             pending_delete_commits_.erase(found);
             remove_deleted_asset_selection(event.path);
@@ -2620,31 +3165,30 @@ bool EditorProjectPanel::process_asset_events() {
         }
         }
     }
-    if (changed) reload_selected_material();
     return changed;
 }
 
 void EditorProjectPanel::clean_unused_artifacts() {
-    nexus::assets::PersistentArtifactRegistry registry;
+    sentwin::assets::PersistentArtifactRegistry registry;
     const std::filesystem::path registry_path =
         project_context_.artifact_registry_path();
     std::string error;
     if (!registry.load(registry_path, &error) ||
         !registry.repair_from_disk(
             root_path_, project_context_.artifact_root(), &error)) {
-        NEXUS_ERROR("Cannot inspect unused Artifacts: {}", error);
+        SENTWIN_ERROR("Cannot inspect unused Artifacts: {}", error);
         return;
     }
     std::vector<std::filesystem::path> removed_paths;
     const size_t removed = registry.clean_unused(
         project_context_.artifact_root(), &removed_paths);
     if (!registry.save(registry_path, &error)) {
-        NEXUS_ERROR("Cannot save cleaned Artifact Registry: {}", error);
+        SENTWIN_ERROR("Cannot save cleaned Artifact Registry: {}", error);
         return;
     }
     for (const auto& path : removed_paths)
-        NEXUS_INFO("Unused Artifact removed: '{}'", path.string());
-    NEXUS_INFO("Clean Unused Artifacts completed: {} entries removed",
+        SENTWIN_INFO("Unused Artifact removed: '{}'", path.string());
+    SENTWIN_INFO("Clean Unused Artifacts completed: {} entries removed",
         removed);
     if (asset_manager_) asset_manager_->reload_material_assets();
 }
@@ -2659,17 +3203,17 @@ bool EditorProjectPanel::move_model_asset(
         return false;
     }
     const std::filesystem::path old_meta =
-        nexus::assets::model_meta_path(source);
+        sentwin::assets::model_meta_path(source);
     const std::filesystem::path new_meta =
-        nexus::assets::model_meta_path(destination);
+        sentwin::assets::model_meta_path(destination);
     const std::filesystem::path old_dependency_root =
-        nexus::assets::project_model_texture_dependency_root(
+        sentwin::assets::project_model_texture_dependency_root(
             source);
     const std::filesystem::path new_dependency_root =
-        nexus::assets::project_model_texture_dependency_root(
+        sentwin::assets::project_model_texture_dependency_root(
             destination);
-    nexus::assets::ModelSourceMeta meta;
-    if (!nexus::assets::load_model_source_meta(old_meta, meta, error))
+    sentwin::assets::ModelSourceMeta meta;
+    if (!sentwin::assets::load_model_source_meta(old_meta, meta, error))
         return false;
     std::error_code filesystem_error;
     if (std::filesystem::exists(destination, filesystem_error) ||
@@ -2720,7 +3264,7 @@ bool EditorProjectPanel::move_model_asset(
     }
 
     const std::filesystem::path previous_source_path = meta.source_path;
-    const std::vector<nexus::assets::ModelDependencyHash>
+    const std::vector<sentwin::assets::ModelDependencyHash>
         previous_dependencies = meta.dependencies;
     meta.source_path = destination.lexically_normal();
     if (dependency_root_moved) {
@@ -2742,10 +3286,10 @@ bool EditorProjectPanel::move_model_asset(
         }
     }
     std::string update_error;
-    nexus::assets::PersistentArtifactRegistry registry;
+    sentwin::assets::PersistentArtifactRegistry registry;
     const std::filesystem::path registry_path =
         project_context_.artifact_registry_path();
-    if (!nexus::assets::save_model_source_meta(
+    if (!sentwin::assets::save_model_source_meta(
             meta, new_meta, &update_error) ||
         !registry.load(registry_path, &update_error)) {
         goto rollback;
@@ -2753,7 +3297,7 @@ bool EditorProjectPanel::move_model_asset(
     registry.update_source_path(meta.source_uuid, destination);
     if (!registry.save(registry_path, &update_error))
         goto rollback;
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "Model Asset moved with .meta: '{}' -> '{}' source_uuid='{}'",
         source.string(), destination.string(), meta.source_uuid);
     return true;
@@ -2761,7 +3305,7 @@ bool EditorProjectPanel::move_model_asset(
 rollback:
     meta.source_path = previous_source_path;
     meta.dependencies = previous_dependencies;
-    nexus::assets::save_model_source_meta(meta, new_meta, nullptr);
+    sentwin::assets::save_model_source_meta(meta, new_meta, nullptr);
     if (dependency_root_moved) {
         filesystem_error.clear();
         std::filesystem::rename(
@@ -2778,18 +3322,39 @@ rollback:
 
 void EditorProjectPanel::select_material(const std::filesystem::path& path, bool additive, bool update_selection) {
     MaterialAsset asset{};
-    std::string load_error;
-    if (!MaterialAssetSerializer::load(path, asset, &load_error)) {
-        NEXUS_ERROR("Failed to load Material asset '{}': {}", path.string(), load_error);
-        if (update_selection) clear_selection();
-        else { selected_material_.reset(); selected_asset_path_ = path; }
+    std::string load_error,version;
+    if (!MaterialAssetSerializer::load_edit_source(path, asset, version, &load_error)) {
+        cancel_material_preview();material_load_error_=load_error;
+        selected_material_.reset();selected_asset_path_=path;
+        if(asset_manager_&&!project_closing_) {
+            const auto* entry=asset_manager_->asset_registry().find_by_path(path.lexically_relative(root_path_));
+            if(entry) {
+                if(const auto* draft=material_edits_.find(entry->handle.uuid);draft&&!draft->source_conflict)selected_material_=draft->value;
+                else if(const auto cached=asset_manager_->loaded_material_asset(entry->handle.uuid))selected_material_=*cached;
+            }
+        }
+        if(!selected_material_)for(const auto& [id,known_path]:material_draft_paths_)
+            if(known_path==path)if(const auto* draft=material_edits_.find(id);draft&&!draft->source_conflict){selected_material_=draft->value;break;}
+        if(update_selection)record_asset_selection(path,additive);
+        SENTWIN_TRACE("Material selection parse failed '{}': {}",path.string(),load_error);
         return;
     }
-
+    material_load_error_.clear();
     selected_asset_path_ = path;
-    selected_material_ = std::move(asset);
+    if(!selected_material_ || selected_material_->handle.uuid!=asset.handle.uuid)cancel_material_preview();
+    const auto id=asset.handle.uuid;
+    const auto* expected=material_edits_.source_version(id);
+    if(expected&&*expected!=version) {
+        cancel_material_preview();
+        material_edits_.source_conflict(id,"Material was changed outside this edit session; the old history cannot overwrite it");
+        if(asset_manager_ && material_source_path(id)==path.lexically_normal())asset_manager_->register_material_asset(asset);
+        expected=material_edits_.source_version(id);
+    }
+    if(!expected)material_edits_.remember_source(id,version);
     if (update_selection) record_asset_selection(path, additive);
-    NEXUS_INFO("Material asset selected: '{}'", path.string());
+    if(const auto* pending=material_edits_.find(id);pending&&!pending->source_conflict)asset=pending->value;
+    selected_material_ = std::move(asset);
+    SENTWIN_INFO("Material asset selected: '{}'", path.string());
 }
 
 void EditorProjectPanel::reload_selected_material() {
@@ -2807,6 +3372,7 @@ void EditorProjectPanel::reload_selected_material() {
         const auto moved_path = asset_manager_->asset_registry().relative_path_for_uuid(
             selected_material_->handle.uuid);
         if (!moved_path) {
+            material_source_deleted(selected_material_->handle.uuid);
             clear_selection();
             return;
         }
@@ -2815,6 +3381,7 @@ void EditorProjectPanel::reload_selected_material() {
 
     std::error_code error;
     if (!std::filesystem::exists(selected_asset_path_, error) || error) {
+        if(!error)material_source_deleted(selected_material_->handle.uuid);
         clear_selection();
         return;
     }
@@ -2840,7 +3407,7 @@ void EditorProjectPanel::draw_directory_tree(const std::filesystem::path& path) 
             flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
         if (entry.path == state_.current_directory) flags |= ImGuiTreeNodeFlags_Selected;
         const bool open = ImGui::TreeNodeEx(entry.path.string().c_str(), flags,
-            "%s", nexus::core::path_to_utf8(entry.path.filename()).c_str());
+            "%s", sentwin::core::path_to_utf8(entry.path.filename()).c_str());
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) state_.navigate(entry.path);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup)) {
             context_item_path_ = entry.path;
@@ -2905,7 +3472,7 @@ void EditorProjectPanel::draw_asset_grid() {
     ImGui::Dummy(ImVec2(static_cast<float>(asset_grid_layout_.cell_width),
         static_cast<float>(asset_grid_layout_.total_content_height)));
     grid_build_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-build_start).count();
-    if (items.empty()) ImGui::TextDisabled("%s",nexus::editor::i18n::text(state_.search_text.empty()?"Empty folder":"No matching files"));
+    if (items.empty()) ImGui::TextDisabled("%s",sentwin::editor::i18n::text(state_.search_text.empty()?"Empty folder":"No matching files"));
     if (!hovered_cell && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
         !ImGui::IsAnyItemActive()) clear_selection();
 }
@@ -2918,11 +3485,12 @@ void EditorProjectPanel::synchronize_asset_selection(std::span<const ProjectDire
     for (const auto& entry : entries)
         if (std::find(state_.selected_assets.begin(),state_.selected_assets.end(),entry.identity) != state_.selected_assets.end())
             selected_asset_identities_by_path_[entry.path.lexically_normal().generic_string()] = entry.identity;
-    if (!state_.primary_asset) { selected_asset_path_.clear(); selected_material_.reset(); return; }
+    if (!state_.primary_asset) { if(selected_material_)cancel_material_preview();selected_asset_path_.clear();selected_material_.reset();return; }
     auto primary = std::find_if(entries.begin(),entries.end(),[this](const auto& entry) { return entry.identity == state_.primary_asset; });
     std::filesystem::path path;
     if (primary != entries.end()) {
         if (primary->directory) {
+            if(selected_material_)cancel_material_preview();
             selected_asset_path_.clear(); selected_material_.reset();
             state_.inspector_source = InspectorSelectionSource::GameObject;
             return;
@@ -2932,8 +3500,9 @@ void EditorProjectPanel::synchronize_asset_selection(std::span<const ProjectDire
         for (const auto& [candidate,id] : selected_asset_identities_by_path_)
             if (id == state_.primary_asset) { path = candidate; break; }
     }
-    if (path.empty()) { selected_asset_path_.clear(); selected_material_.reset(); return; }
+    if (path.empty()) { if(selected_material_)cancel_material_preview();selected_asset_path_.clear();selected_material_.reset();return; }
     if (path == selected_asset_path_ && selected_material_) return;
+    if(selected_material_)cancel_material_preview();
     selected_asset_path_ = path; selected_material_.reset();
     if (path.extension() == MaterialAssetSerializer::kFileExtension ||
         path.extension() == ".nmat" || path.extension() == ".nmaterial") select_material(path,false,false);
@@ -2950,57 +3519,64 @@ void EditorProjectPanel::draw_entry(
     const bool is_prefab = path.extension() == ".prefab" || path.extension() == ".nprefab";
     const bool is_input_actions = path.extension() == ".input" || path.extension() == ".ninput";
     const bool is_script =
-        nexus::assets::asset_type_from_extension(path.extension().string()) ==
-        nexus::assets::AssetType::CSharpScript;
+        sentwin::assets::asset_type_from_extension(path.extension().string()) ==
+        sentwin::assets::AssetType::CSharpScript;
     const bool is_texture =
-        nexus::assets::asset_type_from_extension(path.extension().string()) ==
-        nexus::assets::AssetType::Texture;
+        sentwin::assets::asset_type_from_extension(path.extension().string()) ==
+        sentwin::assets::AssetType::Texture;
     const auto& layout = asset_grid_layout_;
     const bool selected = std::find(state_.selected_assets.begin(), state_.selected_assets.end(),
         entry.identity) != state_.selected_assets.end();
     AssetCellInput cell;
     cell.list_view=state_.thumbnail_size<=24;
     cell.name = name;
-    cell.display_name = entry.directory ? name : nexus::core::path_to_utf8(entry.path.stem());
-    cell.relative_path = nexus::core::path_to_utf8(path.lexically_relative(project_context_.project_root));
+    cell.display_name = entry.directory ? name : sentwin::core::path_to_utf8(entry.path.stem());
+    cell.relative_path = sentwin::core::path_to_utf8(path.lexically_relative(project_context_.project_root));
     cell.selected = selected;
     cell.renaming = !rename_candidate_path_.empty() && rename_identity_ == entry.identity;
-    using nexus::core::EditorAssetIcon;
+    using sentwin::core::EditorAssetIcon;
     cell.icon = entry.directory ? EditorAssetIcon::Folder :
-        nexus::core::editor_asset_icon_for_extension(nexus::core::path_to_utf8(path.extension()));
-    cell.placeholder = nexus::core::editor_asset_icon(cell.icon).placeholder;
+        sentwin::core::editor_asset_icon_for_extension(sentwin::core::path_to_utf8(path.extension()));
+    cell.placeholder = sentwin::core::editor_asset_icon(cell.icon).placeholder;
     if (cell.icon == EditorAssetIcon::Shader) {
-        const auto ext = nexus::core::path_to_utf8(path.extension());
+        const auto ext = sentwin::core::path_to_utf8(path.extension());
         if (ext == ".vert") cell.icon_image = "shader_vert";
         else if (ext == ".hlsl") cell.icon_image = "shader_hlsl";
         else if (ext == ".frag") cell.icon_image = "shader_frag";
     }
-    if (!entry.directory && nexus::assets::asset_type_from_extension(path.extension().string()) == nexus::assets::AssetType::Texture)
-        cell.placeholder = nexus::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
+    if (!entry.directory && sentwin::assets::asset_type_from_extension(path.extension().string()) == sentwin::assets::AssetType::Texture)
+        cell.placeholder = sentwin::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
     cell.state = entry.directory ? "Directory" :
         is_prefab ? "Prefab" : "Preview not requested";
     if (!entry.directory && !project_closing_ && asset_preview_query_) {
         const auto extent = asset_cell_preview_extent(layout.thumbnail_size);
         if (auto request = build_asset_preview_request(path,extent,extent,1)) {
-            if (request->key.preview_type == nexus::editor::preview::AssetPreviewType::Texture) cell.placeholder = nexus::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
+            if (request->key.preview_type == sentwin::editor::preview::AssetPreviewType::Texture) cell.placeholder = sentwin::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
             // draw_entry is only called after virtual-range and rectangle clipping.
+            request->consumer_id=sentwin::editor::preview::project_preview_consumer;
+            request->priority=sentwin::editor::preview::AssetPreviewPriority::ProjectVisible;
             const auto cached = query_visible_asset_cell_preview(true,request,asset_preview_query_)
-                .value_or(nexus::editor::preview::AssetPreviewQueryResult{});
+                .value_or(sentwin::editor::preview::AssetPreviewQueryResult{});
             ++asset_preview_ui_stats_.visible_asset_count;
             ++asset_preview_ui_stats_.preview_requested;
-            if (cached.state == nexus::editor::preview::AssetPreviewState::Ready) ++asset_preview_ui_stats_.preview_ready;
+            if (cached.state == sentwin::editor::preview::AssetPreviewState::Ready) ++asset_preview_ui_stats_.preview_ready;
             if (cached.handle.valid()) ++asset_preview_ui_stats_.preview_cache_hit;
-            if (cached.state == nexus::editor::preview::AssetPreviewState::Failed) ++asset_preview_ui_stats_.preview_failed;
-            cell.state = nexus::editor::preview::asset_preview_state_name(cached.state);
-            cell.failed = cached.state == nexus::editor::preview::AssetPreviewState::Failed;
-            using PreviewState = nexus::editor::preview::AssetPreviewState;
+            if (cached.state == sentwin::editor::preview::AssetPreviewState::Failed) ++asset_preview_ui_stats_.preview_failed;
+            cell.state = sentwin::editor::preview::preview_status_text(cached);
+            cell.failed = cached.state == sentwin::editor::preview::AssetPreviewState::Failed;
+            using PreviewState = sentwin::editor::preview::AssetPreviewState;
             if (cached.state == PreviewState::Queued || cached.state == PreviewState::Preparing ||
-                cached.state == PreviewState::ReadyForGpu || cached.state == PreviewState::Rendering)
-                cell.placeholder = nexus::core::editor_asset_icon(EditorAssetIcon::Loading).placeholder;
+                cached.state == PreviewState::ReadyForGpu || cached.state == PreviewState::Rendering || cached.state==PreviewState::Waiting)
+                cell.placeholder = sentwin::core::editor_asset_icon(EditorAssetIcon::Loading).placeholder;
             else if (cached.state == PreviewState::Cancelled) cell.placeholder = "Cancelled";
             else if (cached.state == PreviewState::Stale) cell.placeholder = "Stale";
-            if (cell.failed) { cell.placeholder = nexus::core::editor_asset_icon(EditorAssetIcon::Error).placeholder; cell.state += ": " + cached.error.user_message; }
-            if ((cached.state == nexus::editor::preview::AssetPreviewState::Ready || cached.showing_stale_preview) && asset_preview_texture_resolver_)
+            if (cell.failed)cell.placeholder = sentwin::core::editor_asset_icon(EditorAssetIcon::Error).placeholder;
+            if(cached.error.type!=sentwin::editor::preview::AssetPreviewErrorType::None) {
+                cell.state+="\n";cell.state+=sentwin::editor::preview::preview_reason_text(cached.error);
+                cell.state+="\n";cell.state+=sentwin::editor::preview::preview_recovery_text(cached.error.recovery);
+                if(!cached.error.trace_detail.empty()){cell.state+="\n";cell.state+=cached.error.trace_detail;}
+            }
+            if ((cached.state == sentwin::editor::preview::AssetPreviewState::Ready || cached.showing_stale_preview) && asset_preview_texture_resolver_)
                 cell.texture = static_cast<ImTextureID>(asset_preview_texture_resolver_(cached.handle));
             cell.image_width = float(cached.gpu_publication.width ? cached.gpu_publication.width : request->key.width);
             cell.image_height = float(cached.gpu_publication.height ? cached.gpu_publication.height : request->key.height);
@@ -3013,11 +3589,11 @@ void EditorProjectPanel::draw_entry(
             if ((previous!=texture_chain_trace_signatures_.end() && previous->second!=signature) ||
                 (previous==texture_chain_trace_signatures_.end() && texture_chain_trace_signatures_.size()<512)) {
                 texture_chain_trace_signatures_[trace_key]=signature;
-                NEXUS_TRACE("Project AssetCell Preview Type={} Project={} Asset={} ArtifactGeneration={} RequestGeneration={} "
+                SENTWIN_TRACE("Project AssetCell Preview Type={} Project={} Asset={} ArtifactGeneration={} RequestGeneration={} "
                     "State={} Size={}x{} Ticket={} Timeline={} GpuComplete={} Published={} Handle={} ImGuiTexture={} DrawImage={} Path={}",
-                    nexus::editor::preview::asset_preview_type_name(request->key.preview_type),request->key.project_uuid,
+                    sentwin::editor::preview::asset_preview_type_name(request->key.preview_type),request->key.project_uuid,
                     request->key.asset_uuid,request->key.artifact_generation,cached.generation,
-                    nexus::editor::preview::asset_preview_state_name(cached.state),cell.image_width,cell.image_height,
+                    sentwin::editor::preview::asset_preview_state_name(cached.state),cell.image_width,cell.image_height,
                     cached.gpu_publication.ticket_id,cached.gpu_publication.timeline_target,cached.gpu_publication.upload_complete,
                     cached.gpu_publication.published,cached.handle.id,cell.texture,cell.texture!=0,cell.relative_path);
             }
@@ -3052,7 +3628,7 @@ void EditorProjectPanel::draw_entry(
     if (is_script && open == ProjectAssetInteractionController::OpenAction::Asset) {
         const auto result = platform_shell_.open_file(path.lexically_normal());
         if (!result.success) {
-            NEXUS_ERROR("Cannot open C# Script '{}': {}{}{}",
+            SENTWIN_ERROR("Cannot open C# Script '{}': {}{}{}",
                 path.string(), result.message,
                 result.underlying_error.empty() ? "" : " (",
                 result.underlying_error.empty() ? "" : result.underlying_error + ")");
@@ -3071,33 +3647,56 @@ void EditorProjectPanel::draw_entry(
         rename_identity_ = entry.identity; rename_candidate_path_ = path;
         rename_focus_requested_ = true; rename_begin_frame_ = ImGui::GetFrameCount();
         std::snprintf(rename_buffer_.data(), rename_buffer_.size(), "%s",
-            nexus::core::path_to_utf8(path.stem()).c_str());
+            sentwin::core::path_to_utf8(path.stem()).c_str());
     };
     if (state_.primary_asset == entry.identity && rename_candidate_path_.empty() &&
         ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
         !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2) && permission(Operation::Rename,true).allowed)
         begin_rename();
     if (ImGui::BeginPopupContextItem("AssetContextMenu")) {
+        if(!entry.directory && asset_preview_retry_ && asset_preview_query_)
+            if(auto request=build_asset_preview_request(path,asset_cell_preview_extent(layout.thumbnail_size),asset_cell_preview_extent(layout.thumbnail_size),1)) {
+                const auto status=asset_preview_query_(*request);
+                const auto label=std::string(sentwin::editor::i18n::text("Retry Preview"))+"###RetryAssetPreview";
+                if(ImGui::MenuItem(label.c_str(),nullptr,false,sentwin::editor::preview::preview_request_retryable(status)))
+                    asset_preview_retry_(*request,status.generation);
+            }
         // Also covers keyboard/context-popup activation without a mouse press.
         const auto old_primary = state_.primary_asset;
         asset_interactions_.context_target(state_,entries,entry.identity);
         if (old_primary != state_.primary_asset) synchronize_asset_selection(entries);
         draw_common_file_actions(path, entry.directory, state_.selected_assets.size() == 1,false);
         const auto reimport = permission(Operation::Reimport,is_model);
+        if (is_model && ImGui::MenuItem("Model Import Settings...", nullptr, false,
+                reimport.allowed && !model_settings_future_.valid())) {
+            model_settings_source_ = path;
+            model_settings_edit_ = import_settings_;
+            model_settings_meta_ = {};
+            model_settings_error_.clear();
+            model_settings_open_ = true;
+            try { model_settings_future_ = std::async(std::launch::async, [path] {
+                sentwin::assets::ModelSourceMeta meta;
+                std::string error;
+                if (std::filesystem::exists(sentwin::assets::model_meta_path(path)) &&
+                    !sentwin::assets::load_model_source_meta(sentwin::assets::model_meta_path(path), meta, &error))
+                    throw std::runtime_error(error);
+                return meta;
+            }); } catch (const std::exception& error) { model_settings_error_ = error.what(); }
+        }
         const auto rename = permission(Operation::Rename,true);
         const bool can_delete=!project_busy && !state_.selected_assets.empty();
-        if (is_model && ImGui::MenuItem(nexus::editor::i18n::text("Reimport"),nullptr,false,reimport.allowed)) {
+        if (is_model && ImGui::MenuItem(sentwin::editor::i18n::text("Reimport"),nullptr,false,reimport.allowed)) {
             import_model_asset_from_path(path);
         }
-        if (!entry.directory && ImGui::MenuItem(nexus::editor::i18n::text("Rename"),"F2",false,rename.allowed)) begin_rename();
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Delete"),"Delete",false,can_delete)) {
+        if (!entry.directory && ImGui::MenuItem(sentwin::editor::i18n::text("Rename"),"F2",false,rename.allowed)) begin_rename();
+        if (ImGui::MenuItem(sentwin::editor::i18n::text("Delete"),"Delete",false,can_delete)) {
             request_selection_delete();
         }
-        if (state_.selected_assets.size() > 1) ImGui::TextDisabled("%s",nexus::editor::i18n::text("Rename and drag require a single item."));
+        if (state_.selected_assets.size() > 1) ImGui::TextDisabled("%s",sentwin::editor::i18n::text("Rename and drag require a single item."));
         else if (project_busy) ImGui::TextDisabled("Project is busy or closing.");
         else if (entry.directory) {
-            if (ImGui::MenuItem(nexus::editor::i18n::text("New Folder"))) request_create_folder(path);
-            if (ImGui::MenuItem(nexus::editor::i18n::text("Import Model..."))) import_model_asset(path);
+            if (ImGui::MenuItem(sentwin::editor::i18n::text("New Folder"))) request_create_folder(path);
+            if (ImGui::MenuItem(sentwin::editor::i18n::text("Import Model..."))) import_model_asset(path);
         }
         ImGui::EndPopup();
     }
@@ -3119,7 +3718,7 @@ void EditorProjectPanel::draw_entry(
     if (!ImGui::IsPopupOpen("AssetContextMenu") && rename_candidate_path_.empty() && drag.allowed && ImGui::BeginDragDropSource()) {
         if (is_model && asset_manager_) {
             const auto uuid=asset_manager_->model_artifact_uuid_for_source(path);
-            auto model_drag=uuid ? nexus::editor::make_model_asset_drag(
+            auto model_drag=uuid ? sentwin::editor::make_model_asset_drag(
                 project_context_.project_uuid,model_drag_generation_,*uuid) : std::nullopt;
             if(model_drag) model_drag->scene_generation=model_drag_scene_generation_;
             // Keep the drag-start identity. A later frame/project/Scene must
@@ -3127,7 +3726,12 @@ void EditorProjectPanel::draw_entry(
             if(model_drag) ImGui::SetDragDropPayload(kModelDragPayload,&*model_drag,sizeof(*model_drag),ImGuiCond_Once);
             else ImGui::TextDisabled("Model import is not ready; no Model Artifact UUID");
         } else {
-            const std::string path_text = nexus::core::path_to_utf8(path);
+            const std::string path_text = sentwin::core::path_to_utf8(path);
+            if(is_texture && (!ImGui::GetDragDropPayload() || !material_texture_drag_)) {
+                const auto choices=material_texture_choices();
+                const auto choice=std::find_if(choices.begin(),choices.end(),[&](const auto& c){return c.path==sentwin::core::path_to_utf8(path);});
+                if(choice!=choices.end())material_texture_drag_=sentwin::editor::MaterialTextureDrag{choice->uuid,path_text,project_context_.project_uuid,preview_project_lifecycle_token_,GImGui->DragDropPayload.SourceId};
+            }
             ImGui::SetDragDropPayload(is_material ? kMaterialDragPayload : kProjectAssetDragPayload,
                 path_text.c_str(),path_text.size()+1);
         }
@@ -3151,16 +3755,16 @@ void EditorProjectPanel::draw_entry(
         const bool enter = ImGui::InputText("##InlineAssetRename",rename_buffer_.data(),rename_buffer_.size(),
             ImGuiInputTextFlags_EnterReturnsTrue);
         if (is_script && ImGui::IsItemActive())
-            ImGui::SetTooltip("%s", nexus::editor::i18n::text("Renaming the file keeps its C# class name and stable identity. Rename the class with your IDE."));
+            ImGui::SetTooltip("%s", sentwin::editor::i18n::text("Renaming the file keeps its C# class name and stable identity. Rename the class with your IDE."));
         const bool escape = (ImGui::IsItemActive() || ImGui::IsItemDeactivated()) && ImGui::IsKeyPressed(ImGuiKey_Escape);
         const bool finish = enter || (ImGui::IsItemDeactivated() && !rename_focus_requested_ &&
             ImGui::GetFrameCount() > rename_begin_frame_ + 1);
         if (escape || finish) {
             const auto value = sanitized_asset_filename(rename_buffer_.data());
-            if (ProjectAssetInteractionController::commits_rename(nexus::core::path_to_utf8(path.stem()), value, escape)) {
+            if (ProjectAssetInteractionController::commits_rename(sentwin::core::path_to_utf8(path.stem()), value, escape)) {
                 pending_rename_source_ = path;
-                pending_rename_destination_ = path.parent_path() / nexus::core::path_from_utf8(
-                    value + nexus::core::path_to_utf8(path.extension()));
+                pending_rename_destination_ = path.parent_path() / sentwin::core::path_from_utf8(
+                    value + sentwin::core::path_to_utf8(path.extension()));
             }
             rename_candidate_path_.clear(); rename_identity_.reset(); rename_focus_requested_ = false;
         }
@@ -3169,7 +3773,7 @@ void EditorProjectPanel::draw_entry(
     ImGui::PopID(); ImGui::PopID();
 }
 
-std::optional<nexus::editor::preview::AssetPreviewQueryResult>
+std::optional<sentwin::editor::preview::AssetPreviewQueryResult>
 EditorProjectPanel::query_visible_texture_preview(
     const std::filesystem::path& path,
     bool visible) {
@@ -3178,32 +3782,33 @@ EditorProjectPanel::query_visible_texture_preview(
 
     auto request = build_asset_preview_request(path, 64, 64, 1);
     if (!request) {
-        if(nexus::assets::asset_type_from_extension(path.extension().string())!=nexus::assets::AssetType::Texture)
+        if(sentwin::assets::asset_type_from_extension(path.extension().string())!=sentwin::assets::AssetType::Texture)
             return std::nullopt;
-        nexus::editor::preview::AssetPreviewQueryResult failure;
-        failure.state=nexus::editor::preview::AssetPreviewState::Failed;
-        failure.error={nexus::editor::preview::AssetPreviewErrorType::AssetMissing,
+        sentwin::editor::preview::AssetPreviewQueryResult failure;
+        failure.state=sentwin::editor::preview::AssetPreviewState::Failed;
+        failure.error={sentwin::editor::preview::AssetPreviewErrorType::AssetMissing,
             "Texture UUID is not registered. Refresh Project and check source .meta diagnostics.",{},
             "Visible texture cannot resolve a registered UUID; not silently NotRequested."};
         ++asset_preview_ui_stats_.preview_failed;return failure;
     }
     request->priority =
-        nexus::editor::preview::AssetPreviewPriority::ProjectVisible;
+        sentwin::editor::preview::AssetPreviewPriority::ProjectVisible;
+    request->consumer_id=sentwin::editor::preview::project_preview_consumer;
 
     const auto result = asset_preview_query_(std::move(*request));
     ++asset_preview_ui_stats_.preview_requested;
-    if (result.state == nexus::editor::preview::AssetPreviewState::Ready) {
+    if (result.state == sentwin::editor::preview::AssetPreviewState::Ready) {
         ++asset_preview_ui_stats_.preview_ready;
         ++asset_preview_ui_stats_.preview_cache_hit;
     } else if (result.handle.valid()) {
         ++asset_preview_ui_stats_.preview_cache_hit;
     }
-    if (result.state == nexus::editor::preview::AssetPreviewState::Failed)
+    if (result.state == sentwin::editor::preview::AssetPreviewState::Failed)
         ++asset_preview_ui_stats_.preview_failed;
     return result;
 }
 
-std::optional<nexus::editor::preview::AssetPreviewRequest>
+std::optional<sentwin::editor::preview::AssetPreviewRequest>
 EditorProjectPanel::build_asset_preview_request(
     const std::filesystem::path& path,
     std::uint32_t width,
@@ -3216,51 +3821,58 @@ EditorProjectPanel::build_asset_preview_request(
         path.lexically_normal().lexically_relative(root_path_.lexically_normal());
     if (relative.empty()) return std::nullopt;
     const auto* entry = asset_manager_->asset_registry().find_by_path(relative);
-    nexus::assets::AssetType preview_asset_type =
-        nexus::assets::AssetType::Unknown;
+    sentwin::assets::AssetType preview_asset_type =
+        sentwin::assets::AssetType::Unknown;
     std::string preview_asset_uuid;
     if (entry && !entry->missing &&
-        (entry->type == nexus::assets::AssetType::Texture ||
-         entry->type == nexus::assets::AssetType::Material)) {
+        (entry->type == sentwin::assets::AssetType::Texture ||
+         entry->type == sentwin::assets::AssetType::Material)) {
         preview_asset_type = entry->type;
         preview_asset_uuid = entry->handle.uuid;
     } else if (is_model_source(path)) {
         const auto model_uuid =
             asset_manager_->model_artifact_uuid_for_source(path);
         if (model_uuid) {
-            preview_asset_type = nexus::assets::AssetType::Model;
+            preview_asset_type = sentwin::assets::AssetType::Model;
             preview_asset_uuid = *model_uuid;
         }
     }
-    if (preview_asset_type == nexus::assets::AssetType::Unknown ||
+    if (preview_asset_type == sentwin::assets::AssetType::Unknown ||
         preview_asset_uuid.empty()) return std::nullopt;
 
-    nexus::editor::preview::AssetPreviewRequest request;
+    sentwin::editor::preview::AssetPreviewRequest request;
     request.key.project_uuid = project_context_.project_uuid;
     request.key.asset_uuid = preview_asset_uuid;
     request.key.artifact_generation =
         asset_manager_->artifact_registry_generation();
-    if(entry && entry->type==nexus::assets::AssetType::Texture)
+    if(entry && entry->type==sentwin::assets::AssetType::Texture)
         request.key.dependency_generation=static_cast<uint64_t>(entry->last_write_time.time_since_epoch().count())^
             (entry->file_size+0x9e3779b97f4a7c15ull);
-    if(entry && entry->type==nexus::assets::AssetType::Material) {
-        request.key.dependency_generation=static_cast<uint64_t>(entry->last_write_time.time_since_epoch().count())^entry->file_size;
-        // Conservative dependency stamp: Registry values only, never per-row disk reads.
-        // Includes all registered textures until a precise material reverse-dependency index exists.
-        for(const auto& dependency:asset_manager_->asset_registry().entries())
-            if(dependency.type==nexus::assets::AssetType::Texture)
-                request.key.dependency_generation^=std::hash<std::string>{}(dependency.handle.uuid)^
-                    static_cast<uint64_t>(dependency.last_write_time.time_since_epoch().count())^dependency.file_size;
+    if(entry && entry->type==sentwin::assets::AssetType::Material) {
+        request.key.artifact_generation=static_cast<uint64_t>(entry->last_write_time.time_since_epoch().count())^entry->file_size;
+        request.key.content_generation=asset_manager_->material_content_generation(preview_asset_uuid);
+        if(const auto shared=asset_manager_->loaded_material_asset(preview_asset_uuid)) {
+            request.material_override=std::make_shared<const sentwin::assets::MaterialAsset>(material_surface_data(*shared));
+            const auto combine=[&](uint64_t part){auto& seed=request.key.dependency_generation;seed^=part+0x9e3779b97f4a7c15ull+(seed<<6)+(seed>>2);};
+            for(const auto& binding:shared->textures) {
+                const auto& id=binding.texture_ref.uuid;request.dependencies.push_back(id);
+                combine(static_cast<uint64_t>(binding.semantic));combine(std::hash<std::string>{}(id));
+                if(const auto* dependency=asset_manager_->artifact_registry().find_by_uuid(id))
+                    {combine(static_cast<uint64_t>(dependency->last_write_time.time_since_epoch().count()));combine(dependency->file_size);combine(dependency->missing?1:0);}
+                else combine(0x123456789ull);
+            }
+        }
     }
     request.key.preview_type = preview_asset_type ==
-            nexus::assets::AssetType::Material
-        ? nexus::editor::preview::AssetPreviewType::Material
-        : preview_asset_type == nexus::assets::AssetType::Model
-            ? nexus::editor::preview::AssetPreviewType::Model
-            : nexus::editor::preview::AssetPreviewType::Texture;
+            sentwin::assets::AssetType::Material
+        ? sentwin::editor::preview::AssetPreviewType::Material
+        : preview_asset_type == sentwin::assets::AssetType::Model
+            ? sentwin::editor::preview::AssetPreviewType::Model
+            : sentwin::editor::preview::AssetPreviewType::Texture;
     request.key.width = width;
     request.key.height = height;
     request.key.preview_settings_generation = preview_settings_generation;
+    if(preview_asset_type==sentwin::assets::AssetType::Material)request.key.preview_settings_generation^=sentwin::editor::preview::material_preview_profile_generation();
     request.asset_type = preview_asset_type;
     request.request_generation = 1;
     request.project_lifecycle_operation_token =

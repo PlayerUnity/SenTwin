@@ -3,7 +3,7 @@
 #include "Frustum.h"
 #include "../core/FrameDiagnostics.h"
 
-namespace fd = nexus::core::diagnostics;
+namespace fd = sentwin::core::diagnostics;
 
 #include <algorithm>
 #include <array>

@@ -6,7 +6,7 @@
 #include <span>
 #include <vector>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 // A visual producer supplies colors explicitly. UIRect is layout-only and an
 // empty UI GameObject must not become a visible quad by accident.
@@ -35,10 +35,12 @@ struct UIDrawCommand {
     bool active = true;
     UiTransform2D transform{};
     std::vector<UiVec2> clip_polygon;
+    std::uint64_t target_identity = 0;
+    bool input_field_surface = false;
 };
 
 std::vector<UIDrawCommand> build_ui_draw_commands(
     std::span<const UiLayoutEntry> layout,
     std::span<const UiSolidRectVisual> visuals);
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <optional>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct DebouncedExtent {
     uint32_t width = 0;
@@ -71,4 +71,4 @@ struct RenderTargetPipelineCompatibility {
         const RenderTargetPipelineCompatibility&) const = default;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

@@ -5,7 +5,7 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class HierarchyCreateRegion { ObjectRow, Background };
 
@@ -43,4 +43,4 @@ inline bool hierarchy_background_context_requested(
     return background_right_clicked && !row_right_clicked;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

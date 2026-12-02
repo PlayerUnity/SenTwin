@@ -1,4 +1,4 @@
-# NexusPlayer Windows x64 bootstrap
+# SenTwinPlayer Windows x64 bootstrap
 
 后续更新：现已增加 `Scene` Manifest、只读 AssetIndex 和运行时服务生命周期，
 详见 [Player Scene lifecycle](player-scene-lifecycle.md)。以下是上一阶段 ClearOnly
@@ -8,12 +8,12 @@ bootstrap 的历史说明；开发 post-build 仍只生成 ClearOnly fixture，�
 
 ## 构建与输出
 
-`cmake --build build --config Debug --target NexusPlayer NexusEditor NexusPlayerStartupTests`
+`cmake --build build --config Debug --target SenTwinPlayer SenTwinEditor SenTwinPlayerStartupTests`
 
 开发输出位于 `build/Player/Debug/`，与 Editor 分开。Post-build 从已解析的依赖目标复制 GLFW/spdlog/fmt/Vulkan Loader DLL 和两个已编译 mesh SPIR-V，不依赖 Editor 构建后的 DLL 目录。
 
 ```text
-NexusPlayer.exe
+SenTwinPlayer.exe
 PlayerManifest.json
 glfw3.dll / vulkan-1.dll / spdlog[d].dll / fmt[d].dll
 Data/Shaders/mesh.vert.spv
@@ -44,11 +44,11 @@ UTF-8 JSON Manifest v1 包含 `FormatVersion`、`EngineVersion`、`LaunchMode`�
 
 ## 验证
 
-NexusPlayer / NexusEditor Debug 构建成功。Player 相关 CTest 6/6 通过：5 个本步新增测试及已有 BuildPreflight。覆盖任意 CWD、中文路径、显式内容目录、非法参数、版本/损坏 Manifest、Data/Shader/DLL 缺失与候选 context 不部分提交。进程测试将 exe 单独复制，验证无 DLL 时仍能打印 Help 和 ManifestMissing/DependencyMissing 错误。
+SenTwinPlayer / SenTwinEditor Debug 构建成功。Player 相关 CTest 6/6 通过：5 个本步新增测试及已有 BuildPreflight。覆盖任意 CWD、中文路径、显式内容目录、非法参数、版本/损坏 Manifest、Data/Shader/DLL 缺失与候选 context 不部分提交。进程测试将 exe 单独复制，验证无 DLL 时仍能打印 Help 和 ManifestMissing/DependencyMissing 错误。
 
 未执行真实窗口/GPU 画面验收，等待用户手动测试：
 
-1. 任意目录使用绝对路径运行 `NexusPlayer.exe --help` / `--version`。
+1. 任意目录使用绝对路径运行 `SenTwinPlayer.exe --help` / `--version`。
 2. 不带参数运行，确认纯色清屏窗口且没有 Editor 面板。
 3. Resize、最小化/恢复、关闭，确认安全退出。
 4. 将完整 Debug 输出复制到中文目录，再运行。

@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 struct RecentProjectEntry {
     std::string project_name;
@@ -59,4 +59,4 @@ struct RecentProjectsLoadResult {
     bool damaged = false;
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

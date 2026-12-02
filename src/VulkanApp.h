@@ -12,9 +12,9 @@
 class VulkanApp {
 public:
     VulkanApp(
-        nexus::core::EditorRuntimeContext editor_context,
-        nexus::core::ProjectContext project_context,
-        nexus::editor::EditorProjectLifecycle* project_lifecycle = nullptr);
+        sentwin::core::EditorRuntimeContext editor_context,
+        sentwin::core::ProjectContext project_context,
+        sentwin::editor::EditorProjectLifecycle* project_lifecycle = nullptr);
     ~VulkanApp();
     void run();
 
@@ -34,7 +34,7 @@ private:
 
     bool framebuffer_resized_ = false;
     bool renderer_ready_ = false;
-    nexus::core::EditorRuntimeContext editor_context_;
-    nexus::core::ProjectContext project_context_;
-    nexus::editor::EditorProjectLifecycle* project_lifecycle_ = nullptr;
+    sentwin::core::EditorRuntimeContext editor_context_;
+    sentwin::core::ProjectContext project_context_;
+    sentwin::editor::EditorProjectLifecycle* project_lifecycle_ = nullptr;
 };

@@ -1,7 +1,18 @@
 #include "UIEditorPreview.h"
 #include <algorithm>
+#include <unordered_set>
 
-namespace nexus::editor {
+namespace sentwin::editor {
+namespace {
+bool pick_contains(const runtime::ui::UIDrawCommand& item, runtime::ui::UiVec2 pixel) {
+    const auto& clip = item.clip_rect;
+    return pixel.x >= clip.min.x && pixel.y >= clip.min.y &&
+        pixel.x < clip.min.x + clip.size.x && pixel.y < clip.min.y + clip.size.y &&
+        ui_polygon_contains(ui_corners(item.screen_rect, item.transform), pixel) &&
+        (item.clip_polygon.empty() || ui_polygon_contains(item.clip_polygon, pixel));
+}
+}
+
 void UIEditorPreview::clear() {
     layout.invalidate(); images.clear(); texts.clear(); items.clear();
     pick_items_.clear(); project_.clear(); scene_.clear(); generation_ = 0;
@@ -13,7 +24,7 @@ void UIEditorPreview::update(const runtime::ui::UiLayoutSceneSnapshot& scene,
     std::span<const runtime::ui::UiTextVisual> text_visuals,
     runtime::ui::RuntimeGlyphAtlas* atlas,
     const std::function<std::uint32_t(const std::string&)>& font_index) {
-    layout.update(scene, resolution);
+    layout.update(scene, resolution, 1, runtime::ui::UiLayoutCollection::IncludeWorld);
     std::vector<runtime::ui::UiLayoutEntry> selected;
     for (const auto& entry : layout.entries())
         if (entry.canvas_id == canvas) selected.push_back(entry);
@@ -45,14 +56,22 @@ GameObjectId UIEditorPreview::hit_test(runtime::ui::UiVec2 pixel,
     const std::string& project, const std::string& scene, std::uint64_t generation) const {
     if (project.empty() || scene.empty() || !generation || project != project_ ||
         scene != scene_ || generation != generation_) return {};
-    const auto contains = [&](const runtime::ui::UiCalculatedRect& rect) {
-        return pixel.x >= rect.min.x && pixel.y >= rect.min.y &&
-            pixel.x < rect.min.x + rect.size.x && pixel.y < rect.min.y + rect.size.y;
-    };
     for (auto it = pick_items_.rbegin(); it != pick_items_.rend(); ++it)
-        if (ui_polygon_contains(ui_corners(it->screen_rect,it->transform),pixel) && contains(it->clip_rect) &&
-            (it->clip_polygon.empty() || ui_polygon_contains(it->clip_polygon,pixel))) return it->game_object_id;
+        if (pick_contains(*it, pixel)) return it->game_object_id;
     return {};
+}
+std::vector<GameObjectId> UIEditorPreview::hit_test_candidates(runtime::ui::UiVec2 pixel,
+    const std::string& project, const std::string& scene, std::uint64_t generation) const {
+    std::vector<GameObjectId> candidates;
+    if (project.empty() || scene.empty() || !generation || project != project_ ||
+        scene != scene_ || generation != generation_) return candidates;
+    std::unordered_set<GameObjectId> seen;
+    // Reuse the existing stable paint order and exact hit geometry. An object
+    // with several visuals occupies its frontmost matching position only.
+    for (auto it = pick_items_.rbegin(); it != pick_items_.rend(); ++it)
+        if (pick_contains(*it, pixel) && seen.insert(it->game_object_id).second)
+            candidates.push_back(it->game_object_id);
+    return candidates;
 }
 const std::vector<UIEditorGlyphSpan>& UIEditorPreview::glyph_spans(
     const runtime::ui::FontGlyphHandle& glyph, runtime::ui::RuntimeGlyphAtlas& atlas) {

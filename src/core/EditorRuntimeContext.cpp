@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 std::filesystem::path normalized_absolute(const std::filesystem::path& path) {
@@ -96,7 +96,8 @@ EditorRuntimeContext EditorRuntimeContext::discover(
             ? executable_path.parent_path()
             : executable_path);
 
-    if (has_portable_resources(result.installation_root)) {
+    const bool portable = has_portable_resources(result.installation_root);
+    if (portable) {
         result.editor_resources_root =
             result.installation_root / "assets" / "editor";
         result.shader_root = result.installation_root / "shaders";
@@ -118,7 +119,7 @@ EditorRuntimeContext EditorRuntimeContext::discover(
         result.template_root = result.installation_root / "Templates";
     }
 
-    if (!development_managed_assemblies_root.empty()) {
+    if (!portable && !development_managed_assemblies_root.empty()) {
         result.dotnet_root = normalized_absolute(development_dotnet_root);
         result.managed_assemblies_root =
             normalized_absolute(development_managed_assemblies_root);
@@ -131,20 +132,20 @@ EditorRuntimeContext EditorRuntimeContext::discover(
             (result.installation_root / "Managed").lexically_normal();
 #ifdef _WIN32
         result.script_compiler_executable =
-            (result.installation_root / "Tools" / "Nexus.ScriptCompiler" /
-                "Nexus.ScriptCompiler.exe").lexically_normal();
+            (result.installation_root / "Tools" / "SenTwin.ScriptCompiler" /
+                "SenTwin.ScriptCompiler.exe").lexically_normal();
 #else
         result.script_compiler_executable =
-            (result.installation_root / "Tools" / "Nexus.ScriptCompiler" /
-                "Nexus.ScriptCompiler").lexically_normal();
+            (result.installation_root / "Tools" / "SenTwin.ScriptCompiler" /
+                "SenTwin.ScriptCompiler").lexically_normal();
 #endif
     }
     result.hostfxr_path = find_hostfxr(result.dotnet_root);
     result.script_host_assembly =
-        (result.managed_assemblies_root / "Nexus.ScriptHost.dll").lexically_normal();
+        (result.managed_assemblies_root / "SenTwin.ScriptHost.dll").lexically_normal();
     result.script_host_runtime_config =
         (result.managed_assemblies_root /
-            "Nexus.ScriptHost.runtimeconfig.json").lexically_normal();
+            "SenTwin.ScriptHost.runtimeconfig.json").lexically_normal();
 
     result.editor_resources_root =
         normalized_absolute(result.editor_resources_root);
@@ -274,4 +275,4 @@ bool EditorRuntimeContext::required_resources_available(
     return true;
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

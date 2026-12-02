@@ -29,6 +29,7 @@ public:
     uint32_t index_count() const;
     VkBuffer vertex_buffer() const { return vertex_buffer_; }
     VkBuffer index_buffer() const { return index_buffer_; }
+    uint64_t resource_identity() const { return resource_identity_; }
     bool binding_ready() const {
         return vertex_buffer_ != VK_NULL_HANDLE &&
             index_buffer_ != VK_NULL_HANDLE && index_count() != 0;
@@ -40,6 +41,7 @@ private:
 
 private:
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
+    uint64_t resource_identity_=0;
     VkDevice device_ = VK_NULL_HANDLE;
 
     std::vector<Vertex> vertices_;

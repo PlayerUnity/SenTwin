@@ -1,16 +1,19 @@
 #include "PlayerDependencyCollector.h"
+#include "../assets/AssetDocumentReferences.h"
+#include "../scene/ViewDisplaySettings.h"
 #include "../assets/artifact/ArtifactHeader.h"
 #include "../assets/artifact/ModelArtifact.h"
 #include "../assets/artifact/ModelContainerArtifact.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
 #include "../assets/input/InputActionAssetSerializer.h"
 #include "../assets/MaterialAssetSerializer.h"
+#include "../assets/registry/AssetRegistryScanner.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <fstream>
 #include <set>
 
-namespace nexus::build {
+namespace sentwin::build {
 bool PlayerDependencyReport::complete() const noexcept {
     return !cancelled && std::none_of(diagnostics.begin(), diagnostics.end(),
         [](const auto& d) { return d.severity == DependencySeverity::Error; });
@@ -69,6 +72,7 @@ struct Collector {
     PlayerDependencyReport report;
     std::map<std::string, const assets::PersistentArtifactEntry*> metadata;
     std::set<std::string> duplicate_metadata, checked_sources;
+    std::set<std::string> environment_texture_ids;
     std::map<std::string, int> colors;
     std::map<std::string, PlayerDependency> nodes;
     std::vector<std::string> chain;
@@ -92,33 +96,12 @@ struct Collector {
         }
     }
     void references(const Json& value, Edges& edges, std::size_t depth = 0) {
-        if (depth > 128) throw std::runtime_error("Reference document nesting exceeds limit.");
-        if (value.is_array()) { for (const auto& child : value) references(child, edges, depth + 1); return; }
-        if (!value.is_object()) return;
-        for (auto it = value.begin(); it != value.end(); ++it) {
-            const auto& key = it.key();
-            AssetType type = AssetType::Unknown;
-            if (key == "model_ref" || key == "model_uuid") type = AssetType::Model;
-            else if (key == "mesh_ref" || key == "mesh_uuid") type = AssetType::Mesh;
-            else if (key == "material_ref" || key == "material_uuid") type = AssetType::Material;
-            else if (key == "texture_ref" || key == "texture_uuid") type = AssetType::Texture;
-            else if (key == "font_uuid") type = AssetType::Font;
-            else if (key == "input_action_uuid") type = AssetType::InputAction;
-            else if (key == "script_asset_uuid") type = AssetType::CSharpScript;
-            if (type != AssetType::Unknown) {
-                edge(edges, it->is_object() ? it->at("uuid").get<std::string>() : it->get<std::string>(), type);
-            } else if (key == "prefab_instance") {
-                edge(edges, it->at("asset_uuid").get<std::string>(), AssetType::Prefab);
-            } else if (key == "value" &&
-                (value.value("value_type", std::string{}) == "asset_uuid" ||
-                 value.value("type", std::string{}) == "asset_uuid")) {
-                edge(edges, it->get<std::string>(), AssetType::Unknown);
-            } else if (key != "prefab_source" && key != "prefab_overrides" && it->is_structured()) {
-                references(*it, edges, depth + 1);
-            }
-        }
+        assets::visit_asset_document_references(value, [&](const auto& uuid, AssetType type) { edge(edges, uuid, type); }, depth);
     }
     void source_readiness(const assets::PersistentArtifactEntry& entry) {
+        // These are not Assimp imports. Root manifests verify HDR freshness;
+        // shared LUTs have no editable source file.
+        if(entry.type==AssetType::Environment || environment_texture_ids.contains(entry.uuid))return;
         if (entry.source_uuid.empty() || !checked_sources.insert(entry.source_uuid).second) return;
         if (entry.source_path.empty()) {
             issue(DependencyCode::ReadinessUnverified, entry.uuid, "Import source path unavailable.", DependencySeverity::Warning);
@@ -155,7 +138,20 @@ struct Collector {
     void artifact_edges(const std::string& uuid, AssetType type, const std::filesystem::path& path,
         const assets::ArtifactIdentity& identity, Edges& edges) {
         std::string error;
-        if (type == AssetType::Material) {
+        if (type == AssetType::Environment) {
+            assets::EnvironmentAsset environment;
+            if(!assets::ModelArtifactReader::read(path,environment,&error))throw std::runtime_error(error);
+            for(const auto& ref:environment.dependencies()){edge(edges,ref.uuid,AssetType::Texture);environment_texture_ids.insert(ref.uuid);}
+            const auto* source_row=r.asset_registry.find_by_uuid(environment.source_uuid);
+            const auto source=r.project.assets_root/(source_row?source_row->relative_path:environment.source_path);
+            if(!within(source,r.project.assets_root))throw std::runtime_error("Environment source escapes AssetsRoot.");
+            if(std::filesystem::is_regular_file(source)) {
+                assets::AssetRegistryEntry row;
+                if(!assets::read_source_asset_entry(source,r.project.assets_root,r.project.project_uuid,row,&error,false)||
+                   row.handle.uuid!=environment.source_uuid||assets::calculate_model_file_hash(source,&error)!=environment.source_hash)
+                    issue(DependencyCode::ReimportRequired,uuid,"Environment source changed; explicit environment precompute required.");
+            } else issue(DependencyCode::Missing,uuid,"Environment source missing; complete cooked environment retained.",DependencySeverity::Warning);
+        } else if (type == AssetType::Material) {
             assets::MaterialAsset material;
             if (!assets::ModelArtifactReader::read(path, material, &error)) throw std::runtime_error(error);
             for (const auto& binding : material.textures) edge(edges, binding.texture_ref.uuid, AssetType::Texture);
@@ -164,6 +160,7 @@ struct Collector {
                 assets::ModelContainerIndex index;
                 if (!assets::ModelContainerIndexReader::read(path, index, &error)) throw std::runtime_error(error);
                 for (const auto& ref : index.material_refs) edge(edges, ref.uuid, AssetType::Material);
+                for (const auto& [source, target] : index.material_remaps) edge(edges, target, AssetType::Material);
                 edge(edges, index.skeleton_ref.uuid, AssetType::Skeleton);
                 for (const auto& ref : index.animation_refs) edge(edges, ref.uuid, AssetType::Animation);
                 // Mesh UUIDs in this format name embedded geometry, not external files.
@@ -172,6 +169,7 @@ struct Collector {
                 if (!assets::ModelArtifactReader::read(path, model, &error)) throw std::runtime_error(error);
                 for (const auto& ref : model.mesh_refs) edge(edges, ref.uuid, AssetType::Mesh);
                 for (const auto& ref : model.material_refs) edge(edges, ref.uuid, AssetType::Material);
+                for (const auto& [source, target] : model.material_remaps) edge(edges, target, AssetType::Material);
                 edge(edges, model.skeleton_ref.uuid, AssetType::Skeleton);
                 for (const auto& ref : model.animation_refs) edge(edges, ref.uuid, AssetType::Animation);
             }
@@ -272,8 +270,9 @@ struct Collector {
                     } else if (node.type == AssetType::Scene) {
                         const auto json = document(path);
                         node.format_version = json.value("version", 1u);
-                        if (node.format_version < 4 || node.format_version > 5)
-                            throw std::runtime_error("Scene must use supported component format (4/5); migrate legacy Scene first.");
+                        if (node.format_version < 4 || node.format_version > 6)
+                            throw std::runtime_error("Scene must use supported component format (4/5/6); migrate legacy Scene first.");
+                        edge(edges,scene::read_display_settings(json).environment.environment_uuid,AssetType::Environment);
                         const auto& objects = json.at("game_objects");
                         hierarchy(objects);
                         for (const auto& object : objects) {
@@ -285,6 +284,8 @@ struct Collector {
                         std::string error;
                         if (!MaterialAssetSerializer::load(path, material, &error) || material.handle.uuid != uuid)
                             throw std::runtime_error("Invalid source Material: " + error);
+                        node.format_version=material.source_version;
+                        for(const auto& binding:material.textures)edge(edges,binding.texture_ref.uuid,AssetType::Texture);
                     } else if (node.type == AssetType::InputAction) {
                         input::InputActionAsset input;
                         const auto result = assets::InputActionAssetSerializer::load(r.project, path, input);
@@ -335,6 +336,7 @@ struct Collector {
         if (!scenes.contains(r.settings.startup_scene_uuid))
             issue(DependencyCode::Missing, r.settings.startup_scene_uuid, "Startup Scene not enabled.");
         for (const auto& uuid : r.input_action_asset_uuids) visit(uuid, AssetType::InputAction);
+        for (const auto& uuid : r.environment_asset_uuids) visit(uuid, AssetType::Environment);
         for (auto& [uuid, node] : nodes) {
             // .cs is compilation evidence, never a runtime package file.
             if (node.type != AssetType::CSharpScript) report.by_type[node.type].push_back(std::move(node));
@@ -354,4 +356,4 @@ PlayerDependencyReport PlayerDependencyCollector::collect(const PlayerDependency
         return report;
     }
 }
-} // namespace nexus::build
+} // namespace sentwin::build

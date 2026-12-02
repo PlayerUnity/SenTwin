@@ -3,12 +3,12 @@
 #include <chrono>
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 ReparentGameObjectCommand::ReparentGameObjectCommand(
     std::string project_uuid, std::string scene_id,
     uint64_t scene_generation,
-    nexus::scene::GameObjectReparentRequest request,
+    sentwin::scene::GameObjectReparentRequest request,
     EditorCommandClock::time_point timestamp)
     : project_uuid_(std::move(project_uuid)),
       scene_generation_(scene_generation), request_(std::move(request)) {
@@ -43,7 +43,7 @@ EditorCommandResult ReparentGameObjectCommand::execute(
     if (!plan)
         return EditorCommandResult::failed(
             "Reparent request is invalid", EditorCommandError::InvalidProperty);
-    if (plan->kind == nexus::scene::GameObjectReparentKind::NoChange)
+    if (plan->kind == sentwin::scene::GameObjectReparentKind::NoChange)
         return EditorCommandResult::failed(
             "Reparent request has no effect", EditorCommandError::Cancelled);
 
@@ -135,7 +135,7 @@ ReparentGameObjectCommand::resolver(EditorCommandContext& context) const {
 
 EditorCommandResult ReparentGameObjectCommand::restore(
     EditorCommandContext& context,
-    const nexus::scene::GameObjectHierarchyLocation& location,
+    const sentwin::scene::GameObjectHierarchyLocation& location,
     const std::optional<Transform>& local_transform) {
     if (auto scope = validate_scope(context); !scope.success) return scope;
     auto* target = resolver(context);
@@ -164,4 +164,4 @@ EditorCommandResult ReparentGameObjectCommand::restore(
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

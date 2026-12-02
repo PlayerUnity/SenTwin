@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-using namespace nexus::rhi::vulkan;
+using namespace sentwin::rhi::vulkan;
 
 namespace {
 
@@ -234,6 +234,13 @@ int main() {
             LargeModelDrawGuardReason::MeshletBatchInflation,
         "Abnormal Meshlet batch inflation did not trigger fallback");
 
+    passed &= require(!needs_meshlet_cull_preparation(true, 7193, 683, true) &&
+        !needs_meshlet_cull_preparation(true, 7193, 0, false) &&
+        needs_meshlet_cull_preparation(true, 2, 1, false) &&
+        needs_meshlet_cull_preparation(true, 7193, 683, true, true) &&
+        !needs_meshlet_cull_preparation(false, 7193, 683, false, true) &&
+        !needs_meshlet_cull_preparation(true, 0, 1, false, true),
+        "Empty cull gating dropped real Meshlet work or required unavailable resources");
     const ChunkDrawItemKey draw_item{
         GameObjectId{},
         11,
@@ -281,7 +288,7 @@ int main() {
 
     const ChunkIndexedBatchKey page_batch{
         1, 2, 10, 20, 1, "material-a",
-        nexus::assets::AlphaMode::Opaque};
+        sentwin::assets::AlphaMode::Opaque};
     std::unordered_map<
         ChunkIndexedBatchKey,
         uint32_t,
@@ -310,7 +317,7 @@ int main() {
     ++page_batches[different_batch_lod];
     ChunkIndexedBatchKey different_alpha = page_batch;
     different_alpha.alpha_mode =
-        nexus::assets::AlphaMode::Blend;
+        sentwin::assets::AlphaMode::Blend;
     ++page_batches[different_alpha];
     passed &= require(
         page_batches.size() == 7,
@@ -324,7 +331,7 @@ int main() {
         7,
         "material-a",
         {"base", "normal", "metallic", "roughness", "ao", "emissive"},
-        nexus::assets::AlphaMode::Opaque,
+        sentwin::assets::AlphaMode::Opaque,
     };
     std::unordered_map<
         ChunkGeometryInstanceBatchKey,
@@ -382,9 +389,9 @@ int main() {
     // Material and winding select distinct pipeline groups before emission;
     // deferring collection must leave those decisions untouched.
     const ChunkIndexedBatchKey mirrored_batch{
-        4, 2, 10, 20, 1, "material-a", nexus::assets::AlphaMode::Opaque};
+        4, 2, 10, 20, 1, "material-a", sentwin::assets::AlphaMode::Opaque};
     const ChunkIndexedBatchKey double_sided_batch{
-        4, 2, 10, 20, 1, "material-a", nexus::assets::AlphaMode::Opaque};
+        4, 2, 10, 20, 1, "material-a", sentwin::assets::AlphaMode::Opaque};
     passed &= require(transform_reverses_winding(mirrored_transform) &&
         mirrored_batch == double_sided_batch && !(mirrored_batch == page_batch),
         "Safe winding/double-sided pipeline identity was lost");

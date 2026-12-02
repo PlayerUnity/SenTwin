@@ -5,9 +5,9 @@
 
 #include <optional>
 
-namespace nexus::assets { class AssetRegistry; }
+namespace sentwin::assets { class AssetRegistry; }
 
-namespace nexus::core {
+namespace sentwin::core {
 
 struct BuildSettingsLoadResult {
     BuildSettingsResult result;
@@ -24,14 +24,14 @@ public:
     static BuildSettingsResult validate(const ProjectContext& project,
         const BuildSettings& settings);
     static BuildSettingsLoadResult load(const ProjectContext& project,
-        const nexus::assets::AssetRegistry* registry = nullptr);
+        const sentwin::assets::AssetRegistry* registry = nullptr);
     static BuildSettingsResult save(const ProjectContext& project,
         const BuildSettings& settings);
     // Refreshes diagnostic paths by UUID. Missing non-startup entries are retained
     // and reported as issues; a missing startup Scene is a structured failure.
     static BuildSettingsResult resolve_scene_paths(const ProjectContext& project,
-        BuildSettings& settings, const nexus::assets::AssetRegistry& registry,
+        BuildSettings& settings, const sentwin::assets::AssetRegistry& registry,
         std::vector<BuildSettingsResult>* issues = nullptr);
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

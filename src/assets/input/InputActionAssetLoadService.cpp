@@ -1,9 +1,9 @@
 #include "InputActionAssetLoadService.h"
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 InputActionAssetLoadService::InputActionAssetLoadService(
-    nexus::core::ProjectContext project)
+    sentwin::core::ProjectContext project)
     : project_(std::move(project)) {}
 
 std::optional<InputActionAssetLoadRequest>
@@ -41,7 +41,7 @@ InputActionAssetLoadResult InputActionAssetLoadService::load(
             return result;
         }
     }
-    nexus::input::InputActionAsset candidate;
+    sentwin::input::InputActionAsset candidate;
     result.status = InputActionAssetSerializer::load(
         project_, project_.assets_root / request.relative_path, candidate);
     if (!result.status.success()) return result;
@@ -57,7 +57,7 @@ InputActionAssetLoadResult InputActionAssetLoadService::load(
 
 InputActionAssetResult InputActionAssetLoadService::publish(
     InputActionAssetLoadResult result,
-    nexus::input::InputActionRuntime& runtime) {
+    sentwin::input::InputActionRuntime& runtime) {
     std::scoped_lock lock(mutex_);
     if (!current_locked(result.request))
         return InputActionAssetResult::failed(
@@ -103,4 +103,4 @@ bool InputActionAssetLoadService::current_locked(
         found->second == request.request_generation;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

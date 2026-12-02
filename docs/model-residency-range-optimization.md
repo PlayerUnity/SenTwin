@@ -11,13 +11,13 @@
 
 只优化 GPU Range 身份解析与校验的重复查询；不更改导入、LOD、预算、可见性、
 Hi-Z、材质、Transform/Bounds、绘制决策或 GPU 退休规则。
-诊断版 NexusEditor Debug 构建通过，并真实加载 sx1 采集了后台 Trace。
+诊断版 SenTwinEditor Debug 构建通过，并真实加载 sx1 采集了后台 Trace。
 优化代码及无窗口测试已实现；优化后的最终 Editor 构建、真实画面和性能 A/B
 尚未完成。桌面锁屏且诊断版 Editor 仍运行，已请求用户解锁、关闭，未强制关闭。
 
 ## 本次诊断基线
 
-日志：`D:/pro/Demo/Logs/NexusEditor-20261014-233328.log`。
+日志：`D:/pro/Demo/Logs/SenTwinEditor-20261014-233328.log`。
 Debug、Vulkan Validation，Demo 项目保存的 sx1，双视口 Context=11。
 未通过当前截图确认画面：截图返回锁屏，已按操作规则停止 UI 自动化。
 因此以下是实际后台渲染 Trace，不冒充已验收的可见画面或严格受控性能对照。

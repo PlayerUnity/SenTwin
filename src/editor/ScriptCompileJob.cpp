@@ -8,10 +8,20 @@
 #include <nlohmann/json.hpp>
 #include <system_error>
 #include <utility>
+#include <thread>
 
 #ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
+#elif defined(__linux__)
+#include <spawn.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstring>
+extern char** environ;
 #endif
 
 namespace {
@@ -71,7 +81,7 @@ private:
 
 } // namespace
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 const char* script_compile_job_state_name(ScriptCompileJobState state) {
     switch (state) {
@@ -120,6 +130,8 @@ bool ScriptCompileJob::start(
         return false;
     }
     control_->cancel_requested.store(false);
+    control_->diagnostics.queue(core::diagnostics::TaskType::ScriptCompile,
+        {core::diagnostics::diagnostic_identity(request.project_uuid.c_str()),0,request.project_generation,request.compile_generation});
     control_->state.store(ScriptCompileJobState::Queued);
     try {
         future_ = std::async(
@@ -127,6 +139,7 @@ bool ScriptCompileJob::start(
             std::move(request), runner_);
     } catch (const std::exception& exception) {
         control_->state.store(ScriptCompileJobState::Failed);
+        control_->diagnostics.finish(core::diagnostics::TaskState::Failed,core::diagnostics::TaskReason::DataOrIoError);
         if (error) *error = exception.what();
         return false;
     }
@@ -135,11 +148,15 @@ bool ScriptCompileJob::start(
 
 void ScriptCompileJob::request_cancel() {
     if (!busy()) return;
+    control_->diagnostics.cancel_requested();
     control_->cancel_requested.store(true);
 #ifdef _WIN32
     std::scoped_lock lock(control_->process_mutex);
     if (control_->process_handle)
         TerminateProcess(static_cast<HANDLE>(control_->process_handle), 130);
+#elif defined(__linux__)
+    std::scoped_lock lock(control_->process_mutex);
+    if (control_->process_id > 0) kill(control_->process_id, SIGKILL);
 #endif
 }
 
@@ -166,7 +183,11 @@ bool ScriptCompileJob::result_ready() const {
 
 std::optional<ScriptCompileResult> ScriptCompileJob::take_result() {
     if (!result_ready()) return std::nullopt;
+    core::diagnostics::TaskCommit diagnostic_commit(control_->diagnostics);
     ScriptCompileResult result = future_.get();
+    control_->diagnostics.finish(result.success ? core::diagnostics::TaskState::Completed :
+        result.cancelled ? core::diagnostics::TaskState::Cancelled : core::diagnostics::TaskState::Failed,
+        result.success ? core::diagnostics::TaskReason::None : core::diagnostics::TaskReason::DataOrIoError);
     control_->state.store(ScriptCompileJobState::Idle);
     return result;
 }
@@ -176,6 +197,11 @@ ScriptCompileResult ScriptCompileJob::run(
     ScriptCompileRequest request,
     Runner runner) {
     ScriptCompileResult result;
+    core::diagnostics::TaskAttempt diagnostic_attempt(control->diagnostics, [&]() noexcept {
+        using State = core::diagnostics::TaskState;
+        const auto state = control->state.load();
+        return state == ScriptCompileJobState::Completed ? State::AwaitingCommit : state == ScriptCompileJobState::Cancelled ? State::Cancelled : State::Failed;
+    });
     result.project_uuid = request.project_uuid;
     result.project_generation = request.project_generation;
     result.compile_generation = request.compile_generation;
@@ -251,15 +277,15 @@ ScriptCompileResult ScriptCompileJob::run_process(
     for (const auto& source : request.sources) {
         sources.push_back({
             {"assetUuid", source.asset_uuid},
-            {"path", nexus::core::path_to_utf8(source.path)}});
+            {"path", sentwin::core::path_to_utf8(source.path)}});
     }
     const nlohmann::json document{
         {"projectUuid", request.project_uuid},
-        {"projectRoot", nexus::core::path_to_utf8(request.project_root)},
+        {"projectRoot", sentwin::core::path_to_utf8(request.project_root)},
         {"sources", std::move(sources)},
-        {"scriptCoreAssemblyPath", nexus::core::path_to_utf8(request.script_core_assembly)},
-        {"outputDirectory", nexus::core::path_to_utf8(request.output_directory)},
-        {"previousManifestPath", nexus::core::path_to_utf8(request.previous_manifest)},
+        {"scriptCoreAssemblyPath", sentwin::core::path_to_utf8(request.script_core_assembly)},
+        {"outputDirectory", sentwin::core::path_to_utf8(request.output_directory)},
+        {"previousManifestPath", sentwin::core::path_to_utf8(request.previous_manifest)},
         {"requestGeneration", request.compile_generation},
         {"buildConfiguration", request.build_configuration}};
     {
@@ -299,7 +325,7 @@ ScriptCompileResult ScriptCompileJob::run_process(
         request.compiler_executable.c_str(), command.data(), nullptr, nullptr,
         TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
     if (!created) {
-        result.error = "Cannot start Nexus.ScriptCompiler (Win32 error " +
+        result.error = "Cannot start SenTwin.ScriptCompiler (Win32 error " +
             std::to_string(GetLastError()) + ")";
         return result;
     }
@@ -322,15 +348,73 @@ ScriptCompileResult ScriptCompileJob::run_process(
         result.cancelled = true;
         return result;
     }
+#elif defined(__linux__)
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, stdout_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, stderr_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    std::string executable = request.compiler_executable.string();
+    std::string request_argument = request_path.string();
+    char* arguments[] = {executable.data(), request_argument.data(), nullptr};
+    std::vector<std::string> environment;
+    for (char** entry = environ; entry && *entry; ++entry) {
+        const std::string value(*entry);
+        if (!request.dotnet_root.empty() && value.starts_with("DOTNET_ROOT")) continue;
+        environment.push_back(value);
+    }
+    if (!request.dotnet_root.empty()) environment.push_back("DOTNET_ROOT=" + request.dotnet_root.string());
+    std::vector<char*> environment_pointers;
+    for (auto& entry : environment) environment_pointers.push_back(entry.data());
+    environment_pointers.push_back(nullptr);
+    pid_t child = 0;
+    int status = 0;
+    {
+        // Serialize registration/reaping with cancellation so a reused PID is
+        // never signalled, and a cancellation before spawn cannot be lost.
+        std::scoped_lock lock(cancellation.control_->process_mutex);
+        if (cancellation.cancelled()) {
+            posix_spawn_file_actions_destroy(&actions);
+            result.cancelled = true;
+            return result;
+        }
+        const int code = posix_spawn(&child, executable.c_str(), &actions, nullptr, arguments, environment_pointers.data());
+        posix_spawn_file_actions_destroy(&actions);
+        if (code != 0) {
+            result.error = "Cannot start SenTwin.ScriptCompiler: " + std::string(std::strerror(code));
+            return result;
+        }
+        cancellation.control_->process_id = child;
+    }
+    for (;;) {
+        {
+            std::scoped_lock lock(cancellation.control_->process_mutex);
+            const auto waited = waitpid(child, &status, WNOHANG);
+            if (waited == child || (waited < 0 && errno != EINTR)) {
+                cancellation.control_->process_id = 0;
+                if (waited < 0) {
+                    result.error = "Cannot wait for SenTwin.ScriptCompiler";
+                    return result;
+                }
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (cancellation.cancelled()) { result.cancelled = true; return result; }
+    if (!WIFEXITED(status)) {
+        result.error = "SenTwin.ScriptCompiler terminated by signal";
+        return result;
+    }
 #else
-    result.error = "Nexus.ScriptCompiler process launch is not implemented on this platform";
+    result.error = "SenTwin.ScriptCompiler process launch is not implemented on this platform";
     return result;
 #endif
 
     try {
         std::ifstream stream(stdout_path, std::ios::binary);
         if (!stream) {
-            result.error = "Nexus.ScriptCompiler did not produce a structured result";
+            result.error = "SenTwin.ScriptCompiler did not produce a structured result";
             return result;
         }
         const auto response = nlohmann::json::parse(stream);
@@ -338,17 +422,17 @@ ScriptCompileResult ScriptCompileJob::run_process(
         result.success = status == "Success";
         result.cancelled = status == "Cancelled";
         result.error = response.value("message", std::string{});
-        result.assembly_path = nexus::core::path_from_utf8(
+        result.assembly_path = sentwin::core::path_from_utf8(
             response.value("assemblyPath", std::string{}));
-        result.pdb_path = nexus::core::path_from_utf8(
+        result.pdb_path = sentwin::core::path_from_utf8(
             response.value("pdbPath", std::string{}));
-        result.manifest_path = nexus::core::path_from_utf8(
+        result.manifest_path = sentwin::core::path_from_utf8(
             response.value("manifestPath", std::string{}));
         for (const auto& item : response.value(
                  "diagnostics", nlohmann::json::array())) {
             result.diagnostics.push_back({
                 item.value("assetUuid", std::string{}),
-                nexus::core::path_from_utf8(item.value("path", std::string{})),
+                sentwin::core::path_from_utf8(item.value("path", std::string{})),
                 item.value("line", 0), item.value("column", 0),
                 item.value("errorCode", std::string{}),
                 item.value("message", std::string{}),
@@ -374,10 +458,10 @@ ScriptCompileResult ScriptCompileJob::run_process(
         }
     } catch (const std::exception& exception) {
         result.success = false;
-        result.error = std::string("Invalid Nexus.ScriptCompiler result: ") +
+        result.error = std::string("Invalid SenTwin.ScriptCompiler result: ") +
             exception.what();
     }
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -12,7 +12,7 @@ The Editor resolves fonts through `EditorRuntimeContext::font_root` and the proj
 asset registry, never through the process working directory. `Inter-Regular.otf`
 is the development default. `NotoSansSC-Regular.otf` in the same resource root is
 preferred for CJK fallback; on Windows development installations, the system
-`simhei.ttf` is used if it is absent. The Windows font is not a Nexus distributable
+`simhei.ttf` is used if it is absent. The Windows font is not a SenTwin distributable
 asset. Project `.ttf`/`.otf` files have stable AssetUuid identities and can be
 selected in the Inspector. A missing or unreadable referenced font keeps its UUID
 in the Scene and displays with the default face. Font file changes invalidate

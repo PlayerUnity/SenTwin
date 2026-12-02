@@ -2,12 +2,13 @@
 
 #include "artifact/ModelArtifact.h"
 #include "artifact/ModelContainerArtifact.h"
+#include "MaterialAssetSerializer.h"
 
 #include <algorithm>
 #include <chrono>
 #include <set>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 const char* asset_load_state_name(AssetLoadState state) {
     switch (state) {
@@ -30,7 +31,9 @@ float AssetLoadTicket::progress() const {
 }
 
 void AssetLoadTicket::cancel() {
+    diagnostics.cancel_requested();
     cancel_requested_.store(true);
+    if(admission_)admission_->cancel();
     AssetLoadState current = state_.load();
     while (current != AssetLoadState::Completed &&
            current != AssetLoadState::Failed &&
@@ -53,12 +56,46 @@ std::shared_ptr<AssetLoadTicket> AssetLoadJob::start_model(
     CpuAssetCache& asset_cache,
     ModelAssetLoadRequest request,
     std::string* error) {
+    return start_model_when_admitted(asset_cache,request,nullptr,error);
+}
+
+std::shared_ptr<AssetLoadTicket> AssetLoadJob::start_model_when_admitted(CpuAssetCache& asset_cache,
+    ModelAssetLoadRequest& request,core::ResourceAdmissionError* rejection,std::string* error) {
+    if(rejection)*rejection=core::ResourceAdmissionError::None;
     if (future_.valid()) {
         if (error) *error = "Asset load job is already active";
         return nullptr;
     }
     ticket_ = std::make_shared<AssetLoadTicket>();
     ticket_->asset_uuid_ = request.model_uuid;
+    core::ResourceWorkSpec work;work.kind=core::ResourceWorkKind::ModelRead;
+    work.project=core::diagnostics::diagnostic_identity(request.request_identity.project_uuid.c_str());
+    work.operation=request.request_identity.scene_generation;work.generation=request.request_identity.request_generation;
+    work.descriptor_bytes=sizeof(request)+request.model_uuid.capacity()+request.model_artifact_path.native().capacity()*sizeof(std::filesystem::path::value_type);
+    const auto& identity=request.request_identity;
+    work.descriptor_bytes+=identity.project_uuid.capacity()+identity.scene_identity.capacity()+identity.game_object_id.capacity()+identity.asset_uuid.capacity();
+    for(const auto& [id,path]:request.artifact_paths)work.descriptor_bytes+=sizeof(std::pair<const std::string,std::filesystem::path>)+64+id.capacity()+path.native().capacity()*sizeof(std::filesystem::path::value_type);
+    for(const auto& [id,path]:request.user_material_paths)work.descriptor_bytes+=sizeof(std::pair<const std::string,std::filesystem::path>)+64+id.capacity()+path.native().capacity()*sizeof(std::filesystem::path::value_type);
+    for(const auto& [id,material]:request.user_materials){
+        work.descriptor_bytes+=sizeof(material)+64+id.capacity()+material.name.capacity()+material.handle.uuid.capacity()+material.textures.capacity()*sizeof(MaterialTextureBinding);
+        for(const auto& binding:material.textures)work.descriptor_bytes+=binding.texture_ref.uuid.capacity();
+    }
+    // The container's expanded/cache/allocator peak is not yet predictable.
+    // Charge the explicit conservative unknown class, never file size as RAM.
+    core::ResourceAdmissionError admission_error;
+    ticket_->admission_=admission_->request(work,&admission_error);
+    if(!ticket_->admission_){
+        if(rejection)*rejection=admission_error;
+        ticket_->state_.store(admission_error==core::ResourceAdmissionError::QueueCapacity?AssetLoadState::Queued:AssetLoadState::Failed);
+        if(error)*error=std::string("Model resource admission rejected: ")+core::resource_admission_error_name(admission_error);
+        return nullptr;
+    }
+    ticket_->diagnostics.queue(core::diagnostics::TaskType::ModelLoad,
+        {core::diagnostics::diagnostic_identity(request.request_identity.project_uuid.c_str()),
+         request.request_identity.scene_generation, 0, request.request_identity.request_generation}, UINT64_MAX,
+        request.queued_at == std::chrono::steady_clock::time_point{} ? 0 : static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(request.queued_at.time_since_epoch()).count()));
+    if (request.queued_at == std::chrono::steady_clock::time_point{})
+        request.queued_at = std::chrono::steady_clock::now();
     try {
         future_ = std::async(
             std::launch::async,
@@ -67,7 +104,9 @@ std::shared_ptr<AssetLoadTicket> AssetLoadJob::start_model(
             ticket_,
             std::move(request));
     } catch (const std::exception& exception) {
+        ticket_->admission_->cancel();
         ticket_->state_.store(AssetLoadState::Failed);
+        ticket_->diagnostics.finish(core::diagnostics::TaskState::Failed, core::diagnostics::TaskReason::DataOrIoError);
         if (error) *error = exception.what();
         return nullptr;
     }
@@ -82,7 +121,10 @@ bool AssetLoadJob::result_ready() const {
 
 std::optional<ModelAssetLoadResult> AssetLoadJob::take_result() {
     if (!result_ready()) return std::nullopt;
-    return future_.get();
+    auto result = future_.get();
+    if (ticket_ && ticket_->state() == AssetLoadState::Cancelled)
+        ticket_->diagnostics.finish(core::diagnostics::TaskState::Cancelled,core::diagnostics::TaskReason::UserOrLifecycle);
+    return result;
 }
 
 void AssetLoadJob::cancel() {
@@ -91,13 +133,17 @@ void AssetLoadJob::cancel() {
 
 void AssetLoadJob::mark_completed() {
     if (ticket_) {
+        if(ticket_->admission_)ticket_->admission_->release_retained();
+        ticket_->diagnostics.finish(core::diagnostics::TaskState::Completed);
         ticket_->progress_.store(1.0f);
         ticket_->state_.store(AssetLoadState::Completed);
     }
 }
 
 void AssetLoadJob::mark_failed() {
-    if (ticket_) ticket_->state_.store(AssetLoadState::Failed);
+    if(ticket_&&ticket_->admission_)ticket_->admission_->release_retained();
+    if (ticket_) { ticket_->state_.store(AssetLoadState::Failed);
+        ticket_->diagnostics.finish(core::diagnostics::TaskState::Failed, core::diagnostics::TaskReason::PublicationRejected); }
 }
 
 AssetLoadState MeshChunkLoadTicket::state() const {
@@ -109,6 +155,7 @@ float MeshChunkLoadTicket::progress() const {
 }
 
 void MeshChunkLoadTicket::cancel() {
+    diagnostics.cancel_requested();
     cancel_requested_.store(true);
     AssetLoadState current = state_.load();
     while (current != AssetLoadState::Completed &&
@@ -149,6 +196,9 @@ std::shared_ptr<MeshChunkLoadTicket> MeshChunkLoadJob::start(
     ticket_ = std::make_shared<MeshChunkLoadTicket>();
     ticket_->mesh_uuid_ = request.mesh_key.uuid;
     ticket_->chunk_index_ = request.chunk_index;
+    ticket_->diagnostics.queue(core::diagnostics::TaskType::ChunkRead,
+        {core::diagnostics::diagnostic_identity(request.request_identity.project_uuid.c_str()), request.request_identity.scene_generation,
+         0, request.request_identity.request_generation});
     try {
         future_ = std::async(
             std::launch::async,
@@ -172,7 +222,10 @@ bool MeshChunkLoadJob::result_ready() const {
 std::optional<MeshChunkLoadResult>
 MeshChunkLoadJob::take_result() {
     if (!result_ready()) return std::nullopt;
-    return future_.get();
+    auto result = future_.get();
+    if (ticket_ && ticket_->state() == AssetLoadState::Cancelled)
+        ticket_->diagnostics.finish(core::diagnostics::TaskState::Cancelled,core::diagnostics::TaskReason::UserOrLifecycle);
+    return result;
 }
 
 void MeshChunkLoadJob::cancel() {
@@ -181,18 +234,21 @@ void MeshChunkLoadJob::cancel() {
 
 void MeshChunkLoadJob::mark_completed() {
     if (!ticket_) return;
+    ticket_->diagnostics.finish(core::diagnostics::TaskState::Completed);
     ticket_->progress_.store(1.0f);
     ticket_->state_.store(AssetLoadState::Completed);
 }
 
 void MeshChunkLoadJob::mark_failed() {
-    if (ticket_) ticket_->state_.store(AssetLoadState::Failed);
+    if (ticket_) { ticket_->state_.store(AssetLoadState::Failed);
+        ticket_->diagnostics.finish(core::diagnostics::TaskState::Failed, core::diagnostics::TaskReason::PublicationRejected); }
 }
 
 MeshChunkLoadResult MeshChunkLoadJob::run(
     std::shared_ptr<MeshChunkLoadTicket> ticket,
     MeshChunkLoadRequest request) {
     MeshChunkLoadResult result;
+    core::diagnostics::TaskExecution diagnostic_execution(ticket->diagnostics);
     result.mesh_key = request.mesh_key;
     result.chunk_index = request.chunk_index;
     result.registry_generation = request.registry_generation;
@@ -260,6 +316,7 @@ MeshChunkLoadResult MeshChunkLoadJob::run(
                 "Mesh Chunk load entered an unexpected state";
             ticket->state_.store(AssetLoadState::Failed);
         }
+        if (ticket->state() == AssetLoadState::ReadyToCommit) ticket->diagnostics.awaiting_commit();
         return result;
     } catch (const std::exception& exception) {
         result.error = exception.what();
@@ -277,7 +334,35 @@ ModelAssetLoadResult AssetLoadJob::run_model(
     std::shared_ptr<AssetLoadTicket> ticket,
     ModelAssetLoadRequest request) {
     ModelAssetLoadResult result;
+    // The Renderer retains its original two loading/publication slots. At most
+    // those two native workers can wait here; no unbounded waiting async launch.
+    auto permit=ticket->admission_->wait();
+    if(!permit||ticket->cancel_requested_.load()){
+        permit.finish();ticket->admission_->release_retained();
+        ticket->state_.store(AssetLoadState::Cancelled);result.error="Asset load was cancelled before admission";
+        ticket->diagnostics.finish(core::diagnostics::TaskState::Cancelled,core::diagnostics::TaskReason::UserOrLifecycle);return result;
+    }
+    core::ResourceWorkExecution execution(permit);
+    core::diagnostics::TaskExecution diagnostic_execution(ticket->diagnostics);
+    result=prepare_model(asset_cache,ticket,std::move(request));
+    if(ticket->cancel_requested_.load())ticket->state_.store(AssetLoadState::Cancelled);
+    if(ticket->state()!=AssetLoadState::ReadyToCommit){
+        // Failed/cancelled results are diagnostics, never a partial model. Drop
+        // heavy aliases before returning their reservation, including exceptions.
+        ModelAssetLoadResult failure;failure.error=std::move(result.error);failure.statistics=result.statistics;
+        failure.request_identity=std::move(result.request_identity);failure.registry_generation=result.registry_generation;
+        failure.queue_wait_milliseconds=result.queue_wait_milliseconds;result=std::move(failure);
+        ticket->retained_payload_bytes_.store(0);ticket->ready_nanoseconds_.store(0);
+        permit.finish();ticket->admission_->release_retained();
+    }
+    return result;
+}
+
+ModelAssetLoadResult AssetLoadJob::prepare_model(CpuAssetCache* asset_cache,
+    std::shared_ptr<AssetLoadTicket> ticket,ModelAssetLoadRequest request) {
+    ModelAssetLoadResult result;
     const auto load_started = std::chrono::steady_clock::now();
+    result.queue_wait_milliseconds = std::chrono::duration<double, std::milli>(load_started - request.queued_at).count();
     result.registry_generation = request.registry_generation;
     result.request_identity = request.request_identity;
     auto cancelled = [&]() {
@@ -316,30 +401,37 @@ ModelAssetLoadResult AssetLoadJob::run_model(
         if (is_container) {
             ModelContainerReadStatistics container_statistics;
             if (!ModelContainerIndexReader::read(
-                    request.model_artifact_path, container,
+                    model_snapshot, container,
                     &container_statistics, &result.error)) {
                 ticket->state_.store(AssetLoadState::Failed);
                 return result;
             }
             ticket->progress_.store(0.12f);
             if (cancelled()) return result;
+            const auto model_decode_started = std::chrono::steady_clock::now();
             if (!unpack_model_container_model(
                     container, result.model, &result.error)) {
                 ticket->state_.store(AssetLoadState::Failed);
                 return result;
             }
             ticket->progress_.store(0.18f);
+            result.statistics.model_deserialize_milliseconds += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - model_decode_started).count();
             if (cancelled()) return result;
+            const auto mesh_decode_started = std::chrono::steady_clock::now();
             if (!unpack_model_container_meshes(
-                    container, result.meshes, &result.error)) {
+                    container, result.meshes, &result.error, &result.statistics)) {
                 ticket->state_.store(AssetLoadState::Failed);
                 return result;
             }
             ticket->progress_.store(0.24f);
+            result.statistics.mesh_deserialize_milliseconds += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - mesh_decode_started).count();
             if (cancelled()) return result;
             result.statistics.file_open_count +=
                 identity_metrics.file_open_count +
                 container_statistics.file.file_open_count;
+            result.statistics.metadata_parse_milliseconds += container_statistics.metadata_parse_milliseconds;
             result.statistics.read_call_count +=
                 identity_metrics.read_call_count +
                 container_statistics.file.read_call_count;
@@ -352,6 +444,9 @@ ModelAssetLoadResult AssetLoadJob::run_model(
             result.statistics.file_read_milliseconds +=
                 identity_metrics.file_read_milliseconds +
                 container_statistics.file.file_read_milliseconds;
+            result.statistics.cache_lock_wait_milliseconds += identity_metrics.lock_wait_milliseconds +
+                container_statistics.file.lock_wait_milliseconds;
+            result.statistics.peak_read_buffer_bytes = model_snapshot.file_size;
             result.statistics.file_cache_hit =
                 identity_metrics.cache_hit ||
                 container_statistics.file.cache_hit;
@@ -370,7 +465,7 @@ ModelAssetLoadResult AssetLoadJob::run_model(
         }
         if (result.model->handle.uuid != request.model_uuid ||
             !asset_cache->artifact_key(
-                request.model_artifact_path,
+                model_snapshot,
                 AssetType::Model,
                 result.model_key,
                 &result.error)) {
@@ -380,6 +475,10 @@ ModelAssetLoadResult AssetLoadJob::run_model(
             return result;
         }
         result.cache_hit = is_container ? false : model_hit;
+        // Decoded meshes own their final CPU streams. Do not retain a second
+        // whole-file owner throughout material/texture decoding and commit.
+        container = {};
+        model_snapshot.bytes.reset();
         result.statistics.header_read_milliseconds +=
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() -
@@ -445,11 +544,61 @@ ModelAssetLoadResult AssetLoadJob::run_model(
             const auto path = request.artifact_paths.find(material_ref.uuid);
             if (path == request.artifact_paths.end()) continue;
             auto material = std::make_shared<MaterialAsset>();
+            auto dependency_started = std::chrono::steady_clock::now();
+            double dependency_children = result.statistics.file_read_milliseconds + result.statistics.metadata_parse_milliseconds;
             if (!ModelArtifactReader::read(
-                    path->second, *material, &result.error)) {
+                    path->second, *material, &result.error, &result.statistics)) {
                 ticket->state_.store(AssetLoadState::Failed);
                 return result;
             }
+            result.source_materials.emplace(material_ref.uuid,*material);
+            bool overridden = false;
+            if (const auto remap = result.model->material_remaps.find(material_ref.uuid);
+                remap != result.model->material_remaps.end()) {
+                if (const auto custom = request.user_materials.find(remap->second);
+                    custom != request.user_materials.end()) {
+                    *material = custom->second;
+                    overridden = true;
+                } else if (const auto custom_path = request.user_material_paths.find(remap->second);
+                    custom_path != request.user_material_paths.end()) {
+                    ::MaterialAsset user;
+                    std::string diagnostic;
+                    if (MaterialAssetSerializer::load(custom_path->second, user, &diagnostic) && user.handle.uuid == remap->second) {
+                        *material = material_surface_data(user, true);
+                        if (!user.material.texture_slot.empty())
+                            result.warnings.push_back("Custom .mat legacy texture_slot is not a model texture binding; using scalar values: " + remap->second);
+                        overridden = true;
+                    } else result.warnings.push_back("Cannot load material override UUID " + remap->second + ": " + diagnostic);
+                } else if (const auto replacement = request.artifact_paths.find(remap->second);
+                    replacement != request.artifact_paths.end()) {
+                    MaterialAsset replacement_material;
+                    std::string diagnostic;
+                    if (ModelArtifactReader::read(replacement->second, replacement_material, &diagnostic, &result.statistics) &&
+                        replacement_material.handle.uuid == remap->second) {
+                        *material = std::move(replacement_material);
+                        overridden = true;
+                    } else {
+                        result.warnings.push_back("Cannot load material override UUID " + remap->second + ": " + diagnostic);
+                    }
+                } else {
+                    result.warnings.push_back("Missing material override UUID: " + remap->second);
+                }
+                if(!overridden) {
+                    *material=material_surface_data(make_missing_material_asset(),true);
+                    overridden=true; // missing override must not silently show the source material
+                }
+                material->handle = material_ref; // the draw slot keeps its source identity
+            }
+            if (!overridden && !result.model->use_imported_materials) {
+                const bool double_sided = material->double_sided;
+                *material = MaterialAsset{};
+                material->handle = material_ref;
+                material->name = "Default display material";
+                material->double_sided = double_sided;
+            }
+            result.statistics.dependency_decode_verify_milliseconds += std::max(0.0,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dependency_started).count() -
+                (result.statistics.file_read_milliseconds + result.statistics.metadata_parse_milliseconds - dependency_children));
             for (const auto& binding : material->textures) {
                 if (!loaded_textures.insert(
                         binding.texture_ref.uuid).second) continue;
@@ -457,11 +606,16 @@ ModelAssetLoadResult AssetLoadJob::run_model(
                     request.artifact_paths.find(binding.texture_ref.uuid);
                 if (texture_path == request.artifact_paths.end()) continue;
                 auto texture = std::make_shared<TextureAsset>();
+                dependency_started = std::chrono::steady_clock::now();
+                dependency_children = result.statistics.file_read_milliseconds + result.statistics.metadata_parse_milliseconds;
                 if (!ModelArtifactReader::read(
-                        texture_path->second, *texture, &result.error)) {
+                        texture_path->second, *texture, &result.error, &result.statistics)) {
                     ticket->state_.store(AssetLoadState::Failed);
                     return result;
                 }
+                result.statistics.dependency_decode_verify_milliseconds += std::max(0.0,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dependency_started).count() -
+                    (result.statistics.file_read_milliseconds + result.statistics.metadata_parse_milliseconds - dependency_children));
                 result.textures.push_back(std::move(texture));
             }
             result.materials.push_back(std::move(material));
@@ -470,11 +624,38 @@ ModelAssetLoadResult AssetLoadJob::run_model(
                 0.25f + 0.55f * completed_dependencies / dependency_count);
         }
         if (cancelled()) return result;
+        for (size_t index = 0; index < result.meshes.size(); ++index) {
+            const auto& mesh = result.meshes[index];
+            if (!mesh || !result.mesh_lookup.emplace(mesh->handle.uuid, index).second) {
+                result.error = "Duplicate or missing Mesh in upload publication plan";
+                ticket->state_.store(AssetLoadState::Failed);
+                return result;
+            }
+            result.vertex_count += mesh->geometry.vertices.positions.size();
+            result.retained_payload_bytes += CpuAssetCache::payload_bytes(*mesh);
+            result.index_count += mesh->geometry.indices.size();
+            result.chunk_count += static_cast<uint32_t>(mesh->chunks.size());
+            for (const auto& chunk : mesh->chunks) {
+                result.lod_count += static_cast<uint32_t>(chunk.lods.size());
+                for (const auto& lod : chunk.lods)
+                    result.meshlet_count += static_cast<uint32_t>(lod.meshlets.size());
+            }
+        }
         result.statistics.cpu_load_total_milliseconds =
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - load_started).count();
         ticket->progress_.store(0.9f);
-        ticket->state_.store(AssetLoadState::ReadyToCommit);
+        result.retained_payload_bytes+=CpuAssetCache::payload_bytes(*result.model);
+        for(const auto& texture:result.textures)if(texture)result.retained_payload_bytes+=texture->data.capacity();
+        result.retained_payload_bytes+=result.materials.capacity()*sizeof(std::shared_ptr<MaterialAsset>);
+        result.ready_at = std::chrono::steady_clock::now();
+        ticket->retained_payload_bytes_.store(result.retained_payload_bytes);
+        ticket->ready_nanoseconds_.store(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(result.ready_at.time_since_epoch()).count()));
+        AssetLoadState expected=AssetLoadState::Loading;
+        if(cancelled()||!ticket->state_.compare_exchange_strong(expected,AssetLoadState::ReadyToCommit)){
+            result.error="Asset load cancelled before result publication";return result;
+        }
+        ticket->diagnostics.awaiting_commit(result.retained_payload_bytes,result.retained_payload_bytes);
         return result;
     } catch (const std::exception& exception) {
         result.error = exception.what();
@@ -561,4 +742,4 @@ bool validate_mesh_chunk_load_commit(
     return true;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

@@ -1,6 +1,6 @@
 #pragma once
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct ScenePickingCandidateState {
     bool active = true;
@@ -15,4 +15,4 @@ inline bool scene_picking_candidate_allowed(
         !state.runtime_detached && state.runtime_ready;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

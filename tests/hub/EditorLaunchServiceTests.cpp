@@ -11,13 +11,13 @@ void require(bool value, const char* message) {
 }
 
 int main() {
-    using namespace nexus::hub;
-    namespace core = nexus::core;
+    using namespace sentwin::hub;
+    namespace core = sentwin::core;
     const auto root = (std::filesystem::temp_directory_path() /
-        L"Nexus Editor Launch \u4e2d\u6587 Tests").lexically_normal();
+        L"SenTwin Editor Launch \u4e2d\u6587 Tests").lexically_normal();
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root / L"Project With \u4e2d\u6587");
-    const auto executable = (root / L"Editor \u4e2d\u6587/NexusEditor.exe").lexically_normal();
+    const auto executable = (root / L"Editor \u4e2d\u6587/SenTwinEditor.exe").lexically_normal();
     std::filesystem::create_directories(executable.parent_path());
     std::ofstream(executable).put('\0');
 
@@ -146,7 +146,7 @@ int main() {
     auto second_runtime = runtime;
     second_runtime.editor_id.value = "editor-020";
     second_runtime.editor_version = "0.2.0";
-    const auto second_executable = root / "Editor 0.2/NexusEditor.exe";
+    const auto second_executable = root / "Editor 0.2/SenTwinEditor.exe";
     std::filesystem::create_directories(second_executable.parent_path());
     std::ofstream(second_executable).put('\0');
     second_runtime.installation_root = second_executable.parent_path();

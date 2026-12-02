@@ -1,0 +1,2198 @@
+{
+  "version": 5,
+  "game_objects": [
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000001",
+      "name": "Runtime Canvas",
+      "parent_id": "",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UICanvas",
+          "data_version": 1,
+          "enabled": true,
+          "reference_resolution": [
+            1280,
+            720
+          ],
+          "scale_mode": "ScaleWithScreenSize",
+          "match_width_or_height": 0.5,
+          "sort_order": 0
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000100",
+      "name": "Background",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000001",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0,
+            0
+          ],
+          "anchor_max": [
+            1,
+            1
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            0
+          ],
+          "size_delta": [
+            0,
+            0
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.025,
+            0.045,
+            0.075,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000002",
+      "name": "Login Page",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000001",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 1,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -20
+          ],
+          "size_delta": [
+            560,
+            460
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.055,
+            0.08,
+            0.12,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000003",
+      "name": "Register Page",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000001",
+      "active": false,
+      "layer": 0,
+      "sibling_index": 2,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -20
+          ],
+          "size_delta": [
+            560,
+            500
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.055,
+            0.08,
+            0.12,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000004",
+      "name": "Welcome Page",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000001",
+      "active": false,
+      "layer": 0,
+      "sibling_index": 3,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -20
+          ],
+          "size_delta": [
+            560,
+            420
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.055,
+            0.08,
+            0.12,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000101",
+      "name": "Login Heading",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000002",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -170
+          ],
+          "size_delta": [
+            500,
+            50
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "SIMULATED LOGIN",
+          "font_uuid": "",
+          "font_size": 30,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000010",
+      "name": "Username",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000002",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 1,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -90
+          ],
+          "size_delta": [
+            480,
+            48
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIInputField",
+          "data_version": 2,
+          "enabled": true,
+          "interactable": true,
+          "read_only": false,
+          "password": false,
+          "allow_password_paste": true,
+          "initial_text": "",
+          "placeholder": "Username (fail / cancel / demo)",
+          "max_graphemes": 64,
+          "font_size": 20,
+          "padding": 5,
+          "text_color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "background_color": [
+            0.09,
+            0.13,
+            0.2,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000011",
+      "name": "Password",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000002",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 2,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -18
+          ],
+          "size_delta": [
+            480,
+            48
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIInputField",
+          "data_version": 2,
+          "enabled": true,
+          "interactable": true,
+          "read_only": false,
+          "password": true,
+          "allow_password_paste": true,
+          "initial_text": "",
+          "placeholder": "Test password only",
+          "max_graphemes": 64,
+          "font_size": 20,
+          "padding": 5,
+          "text_color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "background_color": [
+            0.09,
+            0.13,
+            0.2,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000012",
+      "name": "Login",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000002",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 3,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            64
+          ],
+          "size_delta": [
+            480,
+            44
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.13,
+            0.32,
+            0.58,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": true
+        },
+        {
+          "type": "UIButton",
+          "data_version": 1,
+          "enabled": true,
+          "interactable": true,
+          "target_graphic_id": "",
+          "state_colors": [
+            [
+              1,
+              1,
+              1,
+              1
+            ],
+            [
+              0.85,
+              0.92,
+              1,
+              1
+            ],
+            [
+              0.7,
+              0.8,
+              1,
+              1
+            ],
+            [
+              0.45,
+              0.45,
+              0.45,
+              0.65
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000102",
+      "name": "Login Label",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000012",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            0
+          ],
+          "size_delta": [
+            472,
+            40
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "Log in (simulation)",
+          "font_uuid": "",
+          "font_size": 18,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000013",
+      "name": "Open Registration",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000002",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 4,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            132
+          ],
+          "size_delta": [
+            480,
+            44
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.13,
+            0.32,
+            0.58,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": true
+        },
+        {
+          "type": "UIButton",
+          "data_version": 1,
+          "enabled": true,
+          "interactable": true,
+          "target_graphic_id": "",
+          "state_colors": [
+            [
+              1,
+              1,
+              1,
+              1
+            ],
+            [
+              0.85,
+              0.92,
+              1,
+              1
+            ],
+            [
+              0.7,
+              0.8,
+              1,
+              1
+            ],
+            [
+              0.45,
+              0.45,
+              0.45,
+              0.65
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000103",
+      "name": "Open Registration Label",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000013",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            0
+          ],
+          "size_delta": [
+            472,
+            40
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "Go to simulated registration",
+          "font_uuid": "",
+          "font_size": 18,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000104",
+      "name": "Register Heading",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000003",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -198
+          ],
+          "size_delta": [
+            520,
+            50
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "SIMULATED REGISTRATION",
+          "font_uuid": "",
+          "font_size": 26,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000020",
+      "name": "Register Username",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000003",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 1,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -124
+          ],
+          "size_delta": [
+            480,
+            48
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIInputField",
+          "data_version": 2,
+          "enabled": true,
+          "interactable": true,
+          "read_only": false,
+          "password": false,
+          "allow_password_paste": true,
+          "initial_text": "",
+          "placeholder": "Username (fail / cancel / demo)",
+          "max_graphemes": 64,
+          "font_size": 20,
+          "padding": 5,
+          "text_color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "background_color": [
+            0.09,
+            0.13,
+            0.2,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000021",
+      "name": "Register Password",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000003",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 2,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -56
+          ],
+          "size_delta": [
+            480,
+            48
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIInputField",
+          "data_version": 2,
+          "enabled": true,
+          "interactable": true,
+          "read_only": false,
+          "password": true,
+          "allow_password_paste": true,
+          "initial_text": "",
+          "placeholder": "Test password only",
+          "max_graphemes": 64,
+          "font_size": 20,
+          "padding": 5,
+          "text_color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "background_color": [
+            0.09,
+            0.13,
+            0.2,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000022",
+      "name": "Confirm Password",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000003",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 3,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            12
+          ],
+          "size_delta": [
+            480,
+            48
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIInputField",
+          "data_version": 2,
+          "enabled": true,
+          "interactable": true,
+          "read_only": false,
+          "password": true,
+          "allow_password_paste": true,
+          "initial_text": "",
+          "placeholder": "Confirm test password",
+          "max_graphemes": 64,
+          "font_size": 20,
+          "padding": 5,
+          "text_color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "background_color": [
+            0.09,
+            0.13,
+            0.2,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000023",
+      "name": "Register",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000003",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 4,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            92
+          ],
+          "size_delta": [
+            480,
+            44
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.13,
+            0.32,
+            0.58,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": true
+        },
+        {
+          "type": "UIButton",
+          "data_version": 1,
+          "enabled": true,
+          "interactable": true,
+          "target_graphic_id": "",
+          "state_colors": [
+            [
+              1,
+              1,
+              1,
+              1
+            ],
+            [
+              0.85,
+              0.92,
+              1,
+              1
+            ],
+            [
+              0.7,
+              0.8,
+              1,
+              1
+            ],
+            [
+              0.45,
+              0.45,
+              0.45,
+              0.65
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000105",
+      "name": "Register Label",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000023",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            0
+          ],
+          "size_delta": [
+            472,
+            40
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "Register (simulation)",
+          "font_uuid": "",
+          "font_size": 18,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000024",
+      "name": "Back to Login",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000003",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 5,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            160
+          ],
+          "size_delta": [
+            480,
+            44
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.13,
+            0.32,
+            0.58,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": true
+        },
+        {
+          "type": "UIButton",
+          "data_version": 1,
+          "enabled": true,
+          "interactable": true,
+          "target_graphic_id": "",
+          "state_colors": [
+            [
+              1,
+              1,
+              1,
+              1
+            ],
+            [
+              0.85,
+              0.92,
+              1,
+              1
+            ],
+            [
+              0.7,
+              0.8,
+              1,
+              1
+            ],
+            [
+              0.45,
+              0.45,
+              0.45,
+              0.65
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000106",
+      "name": "Back to Login Label",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000024",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            0
+          ],
+          "size_delta": [
+            472,
+            40
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "Return to login",
+          "font_uuid": "",
+          "font_size": 18,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000107",
+      "name": "Welcome",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000004",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            -30
+          ],
+          "size_delta": [
+            500,
+            150
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "WELCOME\nSimulation succeeded.\nNo real account was created.",
+          "font_uuid": "",
+          "font_size": 26,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000030",
+      "name": "Restart",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000004",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 1,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            125
+          ],
+          "size_delta": [
+            480,
+            44
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.13,
+            0.32,
+            0.58,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": true
+        },
+        {
+          "type": "UIButton",
+          "data_version": 1,
+          "enabled": true,
+          "interactable": true,
+          "target_graphic_id": "",
+          "state_colors": [
+            [
+              1,
+              1,
+              1,
+              1
+            ],
+            [
+              0.85,
+              0.92,
+              1,
+              1
+            ],
+            [
+              0.7,
+              0.8,
+              1,
+              1
+            ],
+            [
+              0.45,
+              0.45,
+              0.45,
+              0.65
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000108",
+      "name": "Restart Label",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000030",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            0
+          ],
+          "size_delta": [
+            472,
+            40
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "Return to login",
+          "font_uuid": "",
+          "font_size": 18,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000005",
+      "name": "Status and Errors",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000001",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 4,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            270
+          ],
+          "size_delta": [
+            920,
+            65
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "Simulation only. Never enter real credentials.",
+          "font_uuid": "",
+          "font_size": 17,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000006",
+      "name": "Cancel Pending Request",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000001",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 5,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            326
+          ],
+          "size_delta": [
+            350,
+            44
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIImage",
+          "data_version": 1,
+          "enabled": true,
+          "color": [
+            0.13,
+            0.32,
+            0.58,
+            1
+          ],
+          "opacity": 1,
+          "texture_uuid": "",
+          "maintain_aspect": false,
+          "raycast_target": true
+        },
+        {
+          "type": "UIButton",
+          "data_version": 1,
+          "enabled": true,
+          "interactable": true,
+          "target_graphic_id": "",
+          "state_colors": [
+            [
+              1,
+              1,
+              1,
+              1
+            ],
+            [
+              0.85,
+              0.92,
+              1,
+              1
+            ],
+            [
+              0.7,
+              0.8,
+              1,
+              1
+            ],
+            [
+              0.45,
+              0.45,
+              0.45,
+              0.65
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000109",
+      "name": "Cancel Pending Request Label",
+      "parent_id": "eb9804bc-0000-4000-8000-000000000006",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 0,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "UIRect",
+          "data_version": 1,
+          "enabled": true,
+          "anchor_min": [
+            0.5,
+            0.5
+          ],
+          "anchor_max": [
+            0.5,
+            0.5
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "anchored_position": [
+            0,
+            0
+          ],
+          "size_delta": [
+            342,
+            40
+          ],
+          "minimum_size": [
+            0,
+            0
+          ],
+          "rotation_degrees": 0
+        },
+        {
+          "type": "UIText",
+          "data_version": 1,
+          "enabled": true,
+          "text": "Cancel simulated request",
+          "font_uuid": "",
+          "font_size": 18,
+          "color": [
+            0.92,
+            0.95,
+            1,
+            1
+          ],
+          "horizontal_align": 1,
+          "vertical_align": 1,
+          "wrap": true,
+          "clip": true,
+          "raycast_target": false
+        }
+      ]
+    },
+    {
+      "id": "eb9804bc-0000-4000-8000-000000000008",
+      "name": "Mock Account Controller",
+      "parent_id": "",
+      "active": true,
+      "layer": 0,
+      "sibling_index": 1,
+      "components": [
+        {
+          "type": "Transform",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "type": "Script",
+          "enabled": true,
+          "script_asset_uuid": "77b80895-fd95-4dc2-9526-cbf03dc15f02",
+          "script_type_id": "examples.mock-account.page.v1",
+          "serialized_properties": []
+        }
+      ]
+    }
+  ]
+}

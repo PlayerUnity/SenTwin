@@ -5,7 +5,7 @@
 #include <string>
 #include <utility>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 struct ScriptCompilationSnapshot {
     std::string project_uuid;
@@ -35,4 +35,4 @@ private:
     const ScriptCompilationSnapshot snapshot_;
 };
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

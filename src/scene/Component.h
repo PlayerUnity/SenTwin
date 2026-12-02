@@ -20,7 +20,10 @@ enum class ComponentType : uint16_t {
     UIRect,
     UIImage,
     UIText,
-    UIButton
+    UIButton,
+    UIInputField,
+    PointLight,
+    SpotLight
 };
 
 class Component {

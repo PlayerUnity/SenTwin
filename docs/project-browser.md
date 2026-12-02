@@ -1,6 +1,6 @@
 # Project 文件区操作（2026-10-19）
 
-本轮参考用户提供的 Unity 2022.3 Project 截图，保留 Nexus 的资产 Registry、
+本轮参考用户提供的 Unity 2022.3 Project 截图，保留 SenTwin 的资产 Registry、
 模型导入、预览和文件操作服务，不声称完整复制 Unity AssetDatabase 或全项目搜索。
 
 ## 已实现
@@ -34,7 +34,7 @@ Project 模型拖入 Scene/Hierarchy 的既有载荷语义不变。
 
 ## 验证记录
 
-最终 NexusEditor Debug 构建成功；7/7 项相关 CTest 通过（19.29s，非性能验收数据）：
+最终 SenTwinEditor Debug 构建成功；7/7 项相关 CTest 通过（19.29s，非性能验收数据）：
 ProjectPanelState、ProjectDirectoryCache、ProjectDirectoryDisplayList、
 ProjectAssetEventQueue、AssetGridLayout、EditorTheme、ModelArtifact。
 新增覆盖固定锚点连续范围/缩小、1000 项跨屏范围、修改键快速点击、父子去重、非法删除路径、

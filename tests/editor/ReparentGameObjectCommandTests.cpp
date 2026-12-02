@@ -25,18 +25,18 @@ bool near(const glm::mat4& left, const glm::mat4& right) {
 }
 
 class Resolver final :
-    public nexus::editor::IReparentGameObjectCommandTargetResolver {
+    public sentwin::editor::IReparentGameObjectCommandTargetResolver {
 public:
-    std::optional<nexus::scene::GameObjectHierarchyLocation>
+    std::optional<sentwin::scene::GameObjectHierarchyLocation>
     query_reparent_location(const GameObjectId& id) const override {
         return objects.location_of(id);
     }
 
-    std::optional<nexus::editor::ReparentGameObjectTransformState>
+    std::optional<sentwin::editor::ReparentGameObjectTransformState>
     query_reparent_transform(const GameObjectId& id) const override {
         const GameObject* object = objects.find(id);
         if (object == nullptr) return std::nullopt;
-        nexus::editor::ReparentGameObjectTransformState result;
+        sentwin::editor::ReparentGameObjectTransformState result;
         if (const auto* transform = object->component<TransformComponent>()) {
             result.local = transform->local_transform();
             result.world = transform->world_transform();
@@ -46,87 +46,87 @@ public:
         return result;
     }
 
-    std::optional<nexus::scene::GameObjectReparentPlan>
+    std::optional<sentwin::scene::GameObjectReparentPlan>
     can_reparent_game_object(
-        const nexus::scene::GameObjectReparentRequest& request) override {
+        const sentwin::scene::GameObjectReparentRequest& request) override {
         return objects.can_reparent(request);
     }
 
-    nexus::editor::EditorCommandResult reparent_game_object_for_command(
-        const nexus::scene::GameObjectReparentRequest& request) override {
+    sentwin::editor::EditorCommandResult reparent_game_object_for_command(
+        const sentwin::scene::GameObjectReparentRequest& request) override {
         if(++reparent_calls==fail_on_reparent_call)
-            return nexus::editor::EditorCommandResult::failed("Injected commit failure");
+            return sentwin::editor::EditorCommandResult::failed("Injected commit failure");
         return objects.apply_reparent(request)
-            ? nexus::editor::EditorCommandResult::ok()
-            : nexus::editor::EditorCommandResult::failed(
-                "Reparent failed", nexus::editor::EditorCommandError::TargetMissing);
+            ? sentwin::editor::EditorCommandResult::ok()
+            : sentwin::editor::EditorCommandResult::failed(
+                "Reparent failed", sentwin::editor::EditorCommandError::TargetMissing);
     }
 
-    nexus::editor::EditorCommandResult restore_reparent_state_for_command(
+    sentwin::editor::EditorCommandResult restore_reparent_state_for_command(
         const GameObjectId& id,
-        const nexus::scene::GameObjectHierarchyLocation& location,
+        const sentwin::scene::GameObjectHierarchyLocation& location,
         const std::optional<Transform>& local_transform) override {
         GameObject* object = objects.find(id);
         if (object == nullptr ||
             (location.parent_id.valid() &&
              objects.find(location.parent_id) == nullptr)) {
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "Object or Parent is missing",
-                nexus::editor::EditorCommandError::TargetMissing);
+                sentwin::editor::EditorCommandError::TargetMissing);
         }
         if (!objects.apply_reparent(
                 {id, location.parent_id, location.sibling_index, false})) {
-            return nexus::editor::EditorCommandResult::failed("Restore failed");
+            return sentwin::editor::EditorCommandResult::failed("Restore failed");
         }
         if (local_transform) {
             auto* transform = object->component<TransformComponent>();
             if (transform == nullptr)
-                return nexus::editor::EditorCommandResult::failed(
+                return sentwin::editor::EditorCommandResult::failed(
                     "Transform is missing",
-                    nexus::editor::EditorCommandError::ComponentMissing);
+                    sentwin::editor::EditorCommandError::ComponentMissing);
             transform->local_transform() = *local_transform;
             objects.update_world_transforms();
         }
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
     GameObjectContainer objects;
     int reparent_calls=0,fail_on_reparent_call=-1;
 };
 
-std::unique_ptr<nexus::editor::ReparentGameObjectCommand> command(
+std::unique_ptr<sentwin::editor::ReparentGameObjectCommand> command(
     const GameObjectId& object, const GameObjectId& parent,
     std::size_t index, bool keep_world,
     const char* project = "project", const char* scene = "scene",
     uint64_t generation = 7) {
-    return std::make_unique<nexus::editor::ReparentGameObjectCommand>(
+    return std::make_unique<sentwin::editor::ReparentGameObjectCommand>(
         project, scene, generation,
-        nexus::scene::GameObjectReparentRequest{
+        sentwin::scene::GameObjectReparentRequest{
             object, parent, index, keep_world});
 }
 
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
-    using nexus::editor::HierarchyReparentDropZone;
-    const nexus::scene::GameObjectHierarchyLocation dragged_location{
+    using sentwin::editor::HierarchyReparentDropZone;
+    const sentwin::scene::GameObjectHierarchyLocation dragged_location{
         GameObjectId::from_string("parent"), 0};
-    const nexus::scene::GameObjectHierarchyLocation target_location{
+    const sentwin::scene::GameObjectHierarchyLocation target_location{
         GameObjectId::from_string("parent"), 2};
     const GameObjectId dragged_id = GameObjectId::from_string("dragged");
     const GameObjectId target_id = GameObjectId::from_string("target");
-    const auto above = nexus::editor::make_hierarchy_reparent_request(
+    const auto above = sentwin::editor::make_hierarchy_reparent_request(
         dragged_id, dragged_location, target_id, target_location,
         3, 0, HierarchyReparentDropZone::Above);
-    const auto below = nexus::editor::make_hierarchy_reparent_request(
+    const auto below = sentwin::editor::make_hierarchy_reparent_request(
         dragged_id, dragged_location, target_id, target_location,
         3, 0, HierarchyReparentDropZone::Below);
-    const auto onto = nexus::editor::make_hierarchy_reparent_request(
+    const auto onto = sentwin::editor::make_hierarchy_reparent_request(
         dragged_id, dragged_location, target_id, target_location,
         3, 0, HierarchyReparentDropZone::Onto);
-    const auto blank = nexus::editor::make_hierarchy_reparent_request(
+    const auto blank = sentwin::editor::make_hierarchy_reparent_request(
         dragged_id, dragged_location, {}, {}, 0, 5,
         HierarchyReparentDropZone::RootEnd);
     passed &= require(
@@ -140,7 +140,7 @@ int main() {
             above->keep_world_transform,
         "Hierarchy drop zones did not produce normalized Keep World requests");
     passed &= require(
-        !nexus::editor::make_hierarchy_reparent_request(
+        !sentwin::editor::make_hierarchy_reparent_request(
             {}, dragged_location, target_id, target_location, 0, 0,
             HierarchyReparentDropZone::Onto),
         "Cancelled/invalid drag produced a reparent request");

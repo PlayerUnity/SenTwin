@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>SenTwin.ScriptHost</AssemblyName>
+    <RootNamespace>SenTwin.ScriptHost</RootNamespace>
+    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SenTwin.ScriptCore/SenTwin.ScriptCore.csproj" />
+  </ItemGroup>
+</Project>

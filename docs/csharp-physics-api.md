@@ -1,7 +1,7 @@
-# Nexus C# Physics API（MVP）
+# SenTwin C# Physics API（MVP）
 
-物理 API 只在当前 Play Session 的 `NexusBehaviour` 回调中有效。脚本可通过
-`GameObject.TryGetRigidbody(out var body)` 或 `NexusBehaviour.Rigidbody` 获取
+物理 API 只在当前 Play Session 的 `SenTwinBehaviour` 回调中有效。脚本可通过
+`GameObject.TryGetRigidbody(out var body)` 或 `SenTwinBehaviour.Rigidbody` 获取
 Rigidbody；无 Collider 的 Rigidbody 可以保存，但不会建立可查询的 Physics Body。
 `AddForce`/`AddTorque` 推荐在 `FixedUpdate` 调用；从 `Update` 提交的命令会在下一
 固定步执行。`Force`、`Acceleration` 随固定步积分，`Impulse`、

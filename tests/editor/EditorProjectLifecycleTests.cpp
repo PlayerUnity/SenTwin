@@ -16,19 +16,19 @@ std::filesystem::path create_project(
     const std::filesystem::path& root,
     std::string uuid = "12345678-1234-4234-8234-123456789abc") {
     std::filesystem::create_directories(root);
-    nexus::core::ProjectDescriptor descriptor;
+    sentwin::core::ProjectDescriptor descriptor;
     descriptor.engine_version = "0.1.0";
     descriptor.project_name = "Lifecycle";
     descriptor.project_uuid = std::move(uuid);
     const auto file = root / "Lifecycle.project";
     std::string error;
-    require(nexus::core::ProjectDescriptorSerializer::save(
+    require(sentwin::core::ProjectDescriptorSerializer::save(
         file, descriptor, &error), error.c_str());
     return file;
 }
 
 class FakeScriptServices final
-    : public nexus::editor::IEditorProjectScriptServices {
+    : public sentwin::editor::IEditorProjectScriptServices {
 public:
     explicit FakeScriptServices(
         std::string uuid,
@@ -42,19 +42,19 @@ public:
         events.push_back("cancel-compilation");
         if (shared_events_) shared_events_->push_back("cancel-compilation");
     }
-    nexus::editor::EditorProjectScriptCloseResult close(
+    sentwin::editor::EditorProjectScriptCloseResult close(
         std::chrono::milliseconds) noexcept override {
         ++close_calls;
         events.push_back("release-runtime");
         if (shared_events_) shared_events_->push_back("release-runtime");
         return timeout
-            ? nexus::editor::EditorProjectScriptCloseResult{
+            ? sentwin::editor::EditorProjectScriptCloseResult{
                   false, true, "managed call timeout"}
-            : nexus::editor::EditorProjectScriptCloseResult{};
+            : sentwin::editor::EditorProjectScriptCloseResult{};
     }
-    nexus::editor::ScriptCompilationService*
+    sentwin::editor::ScriptCompilationService*
         compilation_service() noexcept override { return nullptr; }
-    nexus::runtime::IScriptRuntime* script_runtime() noexcept override {
+    sentwin::runtime::IScriptRuntime* script_runtime() noexcept override {
         return nullptr;
     }
     std::uint64_t loaded_generation() const noexcept override { return 7; }
@@ -68,8 +68,8 @@ public:
 };
 
 void initialize_through_artifacts(
-    nexus::editor::EditorProjectLifecycle& lifecycle) {
-    using Stage = nexus::editor::EditorProjectInitializationStage;
+    sentwin::editor::EditorProjectLifecycle& lifecycle) {
+    using Stage = sentwin::editor::EditorProjectInitializationStage;
     require(lifecycle.mark_initialized(Stage::ProjectLog), "ProjectLog failed");
     require(lifecycle.mark_initialized(Stage::AssetManager), "AssetManager failed");
     require(lifecycle.mark_initialized(Stage::AssetRegistry), "AssetRegistry failed");
@@ -79,9 +79,9 @@ void initialize_through_artifacts(
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     const auto root = std::filesystem::temp_directory_path() /
-        "NexusEditorProjectLifecycleTests";
+        "SenTwinEditorProjectLifecycleTests";
     std::filesystem::remove_all(root);
     const auto project_file = create_project(root / "Project");
 

@@ -11,8 +11,8 @@ bool require(bool condition, const char* message) {
 }
 
 bool contains_issue(
-    const nexus::editor::PlayEnterPreflightResult& result,
-    nexus::editor::PlayEnterPreflightIssueCode code) {
+    const sentwin::editor::PlayEnterPreflightResult& result,
+    sentwin::editor::PlayEnterPreflightIssueCode code) {
     return std::ranges::any_of(result.issues,
         [code](const auto& issue) { return issue.code == code; });
 }
@@ -20,7 +20,7 @@ bool contains_issue(
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
 
     PlayEnterPreflightInput ready;

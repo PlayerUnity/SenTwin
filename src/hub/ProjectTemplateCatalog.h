@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct ProjectTemplateInfo {
     std::string template_id;
@@ -35,4 +35,4 @@ public:
         std::string_view editor_version);
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

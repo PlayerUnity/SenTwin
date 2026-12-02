@@ -2,7 +2,7 @@
 #include "HubPlatform.h"
 #include "../core/ProjectCreationService.h"
 
-namespace nexus::hub {
+namespace sentwin::hub {
 inline HubCreateProjectField creation_error_field(core::ProjectCreationError error) {
     using E = core::ProjectCreationError;
     switch (error) {
@@ -17,4 +17,4 @@ struct HubCreateProjectFormGeometry { ImVec2 cancel_min{}, cancel_max{}, create_
 // Draw cached state and return intents only. No validation, filesystem calls or creation here.
 HubCreateProjectFormGeometry draw_create_project_form(const HubUiFrame& frame,
     HubUiActions& actions, char* name, size_t capacity, HubLanguage language);
-} // namespace nexus::hub
+} // namespace sentwin::hub

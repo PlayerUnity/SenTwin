@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct HubProjectControllerLoadStatus {
     bool damaged = false;
@@ -93,4 +93,4 @@ private:
     std::optional<HubProjectRelocationResult> relocation_result_;
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

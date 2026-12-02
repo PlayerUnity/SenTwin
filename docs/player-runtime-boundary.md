@@ -1,13 +1,16 @@
 # Player / Editor 运行时边界（公共接口阶段）
 
-后续阶段已新增独立 `NexusPlayer` ClearOnly 窗口，见 [Player bootstrap](player-bootstrap.md)。
+> 历史阶段记录：下文“独立Player帧宿主未接通”等状态已过时。当前SceneWindow已接共享Renderer、
+> Scene运行和Runtime UI；2026-10-29真实生命周期、所有权与保留差异见 [宿主复核](runtime-host-lifecycle-audit.md)。
+
+后续阶段已新增独立 `SenTwinPlayer` ClearOnly 窗口，见 [Player bootstrap](player-bootstrap.md)。
 以下“尚未创建 Player”描述记录的是本报告公共接口阶段；Scene/Behavior/Physics/UI 的独立 Player 帧宿主仍未接通。
 
 ## 范围与现状
 
 已扫描 `main → VulkanApp → VulkanRhiRenderer → VulkanRenderer`，以及 Scene / AssetManager、Editor Play、BehaviorWorld、.NET Host、InputRouter、Physics、Runtime UI。此阶段提取最小公共边界、真实 Scene Mutation 实现和初始化/回滚规则，保留 Editor 原有启动、窗口、场景恢复与渲染顺序。
 
-**尚未创建 NexusPlayer、Player 窗口或 Player Vulkan 帧宿主。当前 VulkanApp / VulkanRenderer 仍是 Editor 宿主，不能作为独立 Player 直接初始化。** 没有用隐藏窗口、空 ImGui 实现或禁用 Dock 的方式假装已完成 Player。初始化顺序测试的 Probe 仅存在于测试代码；没有生产占位 adapter。
+**尚未创建 SenTwinPlayer、Player 窗口或 Player Vulkan 帧宿主。当前 VulkanApp / VulkanRenderer 仍是 Editor 宿主，不能作为独立 Player 直接初始化。** 没有用隐藏窗口、空 ImGui 实现或禁用 Dock 的方式假装已完成 Player。初始化顺序测试的 Probe 仅存在于测试代码；没有生产占位 adapter。
 
 ## 已拆除的直接依赖
 
@@ -41,9 +44,9 @@
 
 ## 公共初始化与释放契约
 
-`NexusRuntimeHostServices` 是小型独立静态目标；只包含身份、路径、程序集目录接口及 `IRuntimeService / RuntimeServiceLifecycle`，不链接 Editor、ImGui、Hub、Vulkan 或 Jolt。不是完整 Engine Runtime 库。
+`SenTwinRuntimeHostServices` 是小型独立静态目标；只包含身份、路径、程序集目录接口及 `IRuntimeService / RuntimeServiceLifecycle`，不链接 Editor、ImGui、Hub、Vulkan 或 Jolt。不是完整 Engine Runtime 库。
 
-CMake 中 Behavior/C# Runtime 与 Physics Scene Bridge 的文件已从 Editor 文件组分离为 `NEXUS_SHARED_RUNTIME_SOURCES`。Build Settings UI 与构建预检工具只属于 Editor 文件组，不再进入 Scene 测试的 Core 文件组。历史 `NEXUS_CORE_SOURCES` 仍混有 Editor/Hub 启动工具，未来 Player 不得整组复用它。
+CMake 中 Behavior/C# Runtime 与 Physics Scene Bridge 的文件已从 Editor 文件组分离为 `SENTWIN_SHARED_RUNTIME_SOURCES`。Build Settings UI 与构建预检工具只属于 Editor 文件组，不再进入 Scene 测试的 Core 文件组。历史 `SENTWIN_CORE_SOURCES` 仍混有 Editor/Hub 启动工具，未来 Player 不得整组复用它。
 
 宿主先解析项目/包、启动 Scene UUID、Runtime Resource 路径、独立 Session / Epoch，再提供真实且拥有资源的 adapters。公共顺序为：
 
@@ -83,8 +86,8 @@ Pause 只停止 Runtime Tick，不停止 UI 宿主、事件采集、资源上传
 
 ## 验证
 
-- `NexusRuntimeServiceBoundaryTests`：公共头文件递归依赖检查（禁止 editor/Hub/EditorRuntimeContext/ImGui），合法/非法初始化顺序、缺失 Scope、启动异常、部分回滚、逆序释放、重复 start/stop、错误清理隔离；Player Ctrl 输入、Pause/Step/Stop 与值拥有的 Script catalog。
-- `NexusSceneComponentMutationTests`：真实只读 AssetManager 初始化不生成目录、拒绝跨项目/覆盖活跃 manager；真实 Scene Runtime Transform 修改及旧 Epoch/Stop 拒绝。
+- `SenTwinRuntimeServiceBoundaryTests`：公共头文件递归依赖检查（禁止 editor/Hub/EditorRuntimeContext/ImGui），合法/非法初始化顺序、缺失 Scope、启动异常、部分回滚、逆序释放、重复 start/stop、错误清理隔离；Player Ctrl 输入、Pause/Step/Stop 与值拥有的 Script catalog。
+- `SenTwinSceneComponentMutationTests`：真实只读 AssetManager 初始化不生成目录、拒绝跨项目/覆盖活跃 manager；真实 Scene Runtime Transform 修改及旧 Epoch/Stop 拒绝。
 - .NET Host、CSharp Runtime、Runtime Font/Text 与 Editor Debug 构建作相关回归。自动测试不证明完整 Player 窗口、GPU 帧路径或系统文件打包已完成。
 
-2026-10-06 验证结果：`NexusEditor` Debug 构建成功；依赖边界、初始化/回滚、Scene Mutation、Input、Play 身份、Behavior、C# Host/ABI、Font/Text、Runtime UI 与 Physics 相关 CTest 共 18/18 通过（含 Managed 构建 fixture），耗时约 4.90 秒。未执行真实 Editor UI 手动回归或独立 Player/GPU 启动验证；本步没有创建 Player。中途一次混用新旧对象布局的 BehaviorWorld 测试被终止，完整重编译后复测通过，不将该中间失败记录隐去。
+2026-10-06 验证结果：`SenTwinEditor` Debug 构建成功；依赖边界、初始化/回滚、Scene Mutation、Input、Play 身份、Behavior、C# Host/ABI、Font/Text、Runtime UI 与 Physics 相关 CTest 共 18/18 通过（含 Managed 构建 fixture），耗时约 4.90 秒。未执行真实 Editor UI 手动回归或独立 Player/GPU 启动验证；本步没有创建 Player。中途一次混用新旧对象布局的 BehaviorWorld 测试被终止，完整重编译后复测通过，不将该中间失败记录隐去。

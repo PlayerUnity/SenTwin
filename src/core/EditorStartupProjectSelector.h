@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class EditorProjectSource : uint8_t {
     None,
@@ -49,4 +49,4 @@ public:
         std::string* error = nullptr);
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

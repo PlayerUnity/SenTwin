@@ -4,33 +4,40 @@
 #include "Transform.h"
 #include "ModelInitialCoverage.h"
 #include "ModelRuntimeResourceReferences.h"
+#include "ModelMaterialSlot.h"
 #include "../assets/material/CpuMaterialAsset.h"
 #include "../assets/model/ModelAsset.h"
 #include "../assets/texture/TextureAsset.h"
-#include "../rhi/vulkan/GpuMesh.h"
+#include "../assets/model/MeshRenderMetadata.h"
 
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <tuple>
 
 struct ModelInstanceMeshBinding {
     AssetHandle mesh_ref;
-    std::shared_ptr<nexus::rhi::vulkan::GpuMesh> gpu_mesh;
+    std::shared_ptr<const sentwin::assets::MeshRenderMetadata> metadata;
+    // Artifact format version + content hash, never a backend pointer/handle.
+    std::string content_version;
 };
 
 struct ModelInstanceTextureUv {
     uint32_t texcoord_set = 0;
     glm::mat3 transform{1.0f};
+    bool operator==(const ModelInstanceTextureUv&) const = default;
 };
 
 struct ModelInstanceMaterial {
+    bool operator==(const ModelInstanceMaterial&) const = default;
     glm::vec4 base_color{1.0f};
     float metallic = 0.0f;
     float roughness = 0.5f;
-    nexus::assets::AlphaMode alpha_mode = nexus::assets::AlphaMode::Opaque;
+    sentwin::assets::AlphaMode alpha_mode = sentwin::assets::AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;
     bool double_sided = false;
     bool use_vertex_colors = false;
@@ -47,11 +54,15 @@ struct ModelInstanceMaterial {
     ModelInstanceTextureUv occlusion_uv;
     AssetHandle emissive_texture_ref;
     ModelInstanceTextureUv emissive_uv;
+    glm::vec3 emissive{0.0f};
+    float normal_scale=1.0f,occlusion_strength=1.0f;
 };
+
+ModelInstanceMaterial resolve_model_material(const sentwin::assets::MaterialAsset&);
 
 struct ModelInstanceNode {
     std::string name;
-    uint32_t parent_index = nexus::assets::kInvalidModelNodeIndex;
+    uint32_t parent_index = sentwin::assets::kInvalidModelNodeIndex;
     std::vector<uint32_t> children;
     glm::mat4 local_transform{1.0f};
     glm::mat4 world_transform{1.0f};
@@ -80,16 +91,23 @@ private:
 };
 
 struct ModelInstanceCreateInfo {
-    std::shared_ptr<const nexus::assets::ModelAsset> model;
-    std::unordered_map<std::string,
-        std::shared_ptr<nexus::rhi::vulkan::GpuMesh>> gpu_meshes;
-    std::vector<std::shared_ptr<nexus::assets::MaterialAsset>> materials;
-    std::vector<std::shared_ptr<nexus::assets::TextureAsset>> textures;
+    std::shared_ptr<const sentwin::assets::ModelAsset> model;
+    std::unordered_map<std::string, ModelInstanceMeshBinding> meshes;
+    std::vector<std::shared_ptr<sentwin::assets::MaterialAsset>> materials;
+    std::map<std::string, sentwin::assets::MaterialAsset> source_materials;
+    std::vector<std::shared_ptr<sentwin::assets::TextureAsset>> textures;
     Transform transform;
     bool active = true;
     GameObjectId game_object_id;
     GameObjectId parent_id;
     bool transform_is_local = false;
+};
+
+struct ModelMaterialSlot {
+    std::string id, node_path, mesh_uuid, source_name;
+    uint32_t node_index=0, submesh_index=0; // runtime lookup/display only
+    AssetHandle source_material;
+    bool bindable=false;
 };
 
 class ModelInstance {
@@ -105,8 +123,23 @@ public:
     }
     uint64_t update_generation() const { return update_generation_; }
     uint64_t resource_binding_version() const { return resource_binding_version_; }
-    // Materials are immutable after creation; replacement/clone has a distinct
-    // binding version. Cache only the numeric signature, not resource ownership.
+    uint64_t material_generation() const { return material_generation_; }
+    bool publish_material(const std::string& uuid,const sentwin::assets::MaterialAsset&);
+    const std::vector<ModelMaterialSlot>& material_slots() const { return material_slots_; }
+    const ModelMaterialSlot* material_slot(const std::string& id) const;
+    const sentwin::assets::MaterialAsset* source_material(const std::string& slot) const;
+    bool set_material_overrides(const ModelMaterialOverrides&);
+    void append_material_texture_references(std::vector<ModelRuntimeResourceKey>&) const;
+    const ModelInstanceMaterial& material(uint32_t node, const std::string& mesh, uint32_t submesh,
+        const AssetHandle& fallback) const;
+    const std::string& material_source_uuid(uint32_t node, const std::string& mesh, uint32_t submesh,
+        const AssetHandle& fallback) const;
+    const std::map<std::string,std::string>& material_remaps() const {return material_remaps_;}
+    const std::string& material_source_uuid(const AssetHandle& slot) const {
+        const auto i=material_remaps_.find(slot.uuid);return i==material_remaps_.end()?slot.uuid:i->second;
+    }
+    // Resolved materials are derived snapshots. Publication changes their own
+    // generation, never geometry/resource binding identity or authoring state.
     uint64_t visibility_material_signature() const;
     // Call after changing mesh/texture membership, never for a Transform edit.
     void mark_resource_bindings_changed() { resource_binding_version_ = next_model_resource_binding_version(); }
@@ -147,7 +180,7 @@ public:
     const std::unordered_map<std::string, ModelInstanceMaterial>& materials() const {
         return materials_;
     }
-    const std::vector<std::shared_ptr<nexus::assets::TextureAsset>>& textures() const {
+    const std::vector<std::shared_ptr<sentwin::assets::TextureAsset>>& textures() const {
         return textures_;
     }
     bool render_ready() const {
@@ -176,6 +209,7 @@ public:
 
 private:
     mutable uint64_t visibility_material_version_ = 0;
+    mutable uint64_t visibility_material_generation_ = 0;
     mutable uint64_t visibility_material_signature_ = 0;
     AssetHandle model_ref_;
     std::string name_;
@@ -187,10 +221,16 @@ private:
     Transform transform_;
     glm::mat4 cached_instance_transform_{1.0f};
     bool instance_transform_initialized_ = false;
-    uint32_t root_node_ = nexus::assets::kInvalidModelNodeIndex;
+    uint32_t root_node_ = sentwin::assets::kInvalidModelNodeIndex;
     std::vector<ModelInstanceNode> nodes_;
     std::unordered_map<std::string, ModelInstanceMaterial> materials_;
-    std::vector<std::shared_ptr<nexus::assets::TextureAsset>> textures_;
+    std::map<std::string,std::string> material_remaps_;
+    std::map<std::string,sentwin::assets::MaterialAsset> source_materials_;
+    std::vector<ModelMaterialSlot> material_slots_;
+    std::map<std::tuple<uint32_t,std::string,uint32_t>,size_t,std::less<>> material_slot_lookup_;
+    ModelMaterialOverrides object_material_overrides_;
+    uint64_t material_generation_=1;
+    std::vector<std::shared_ptr<sentwin::assets::TextureAsset>> textures_;
     ModelInitialCoverage initial_coverage_;
     std::vector<uint32_t> last_updated_nodes_;
     uint64_t update_generation_ = 1;

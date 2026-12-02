@@ -6,7 +6,7 @@
 #include <functional>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class EditorBackgroundTasksPanel {
 public:
@@ -30,4 +30,4 @@ public:
         const OpenLogCallback& open_source);
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

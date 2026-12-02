@@ -18,12 +18,79 @@ bool require(bool condition, const char* diagnostic) {
     if (!condition) std::cerr << diagnostic << '\n';
     return condition;
 }
+
+bool fixed_step_protocol() {
+    using namespace sentwin::physics;
+    using namespace sentwin::runtime;
+    bool passed = true;
+    Scene scene;
+    scene.create_empty_scene();
+    auto& object = scene.create_game_object("Shared fixed-step protocol");
+    auto* transform = object.add_component<TransformComponent>();
+    transform->local_position().y = 10.0f;
+    object.add_component<SphereColliderComponent>();
+    object.add_component<RigidbodyComponent>();
+    scene.notify_game_object_changed(object.id());
+    scene.begin_play_runtime(1, 1);
+    PhysicsRuntimeSession session({"protocol-project", {"protocol-scene"},
+        PlaySessionGeneration{1}, RuntimeEpoch{1}});
+    PhysicsSceneBridge bridge;
+
+    auto step = bridge.advance_fixed_step(scene, session, 1.0f / 60.0f, true);
+    passed &= require(!step.success() && step.phase == PhysicsSceneStepPhase::Reconcile &&
+        step.result.error == PhysicsError::NotInitialized && session.completed_steps() == 0 &&
+        bridge.body_count() == 0 && step.simulation_milliseconds == 0.0,
+        "Unavailable Physics must fail before simulation/write-back");
+    passed &= require(session.initialize().success(), "Protocol Physics initialization failed");
+    step = bridge.advance_fixed_step(scene, session, 1.0f / 60.0f, true);
+    passed &= require(step.success() && step.phase == PhysicsSceneStepPhase::Complete &&
+        session.completed_steps() == 1 && bridge.body_count() == 1 &&
+        transform->local_position().y < 10.0f &&
+        std::isfinite(step.simulation_milliseconds) && step.simulation_milliseconds >= 0.0,
+        "Shared step must reconcile, simulate once and write back before returning");
+
+    const auto handle = session.world().find_bodies(object.id()).front();
+    PhysicsVelocity velocity;
+    velocity.linear[0] = 3.0f;
+    passed &= require(session.queue_velocity(session.scope(), session.generation(), handle, velocity).success(),
+        "Protocol queued velocity failed");
+    step = bridge.advance_fixed_step(scene, session, 1.0f / 60.0f);
+    passed &= require(step.success() && session.completed_steps() == 2 &&
+        transform->local_position().x > 0.0f && step.simulation_milliseconds == 0.0,
+        "Shared step must flush commands before simulation; Player does not request timing");
+
+    const auto position = transform->local_position();
+    step = bridge.advance_fixed_step(scene, session, 0.0f);
+    passed &= require(!step.success() && step.phase == PhysicsSceneStepPhase::Simulation &&
+        step.result.error == PhysicsError::InvalidDescriptor && session.completed_steps() == 2 &&
+        transform->local_position() == position,
+        "Simulation failure must not run write-back or advance the Scene");
+
+    // Inject a rejected Scene write after successful simulation. This used to
+    // be silently discarded by the Player host's handwritten protocol.
+    scene.begin_stop_runtime(2);
+    step = bridge.advance_fixed_step(scene, session, 1.0f / 60.0f);
+    passed &= require(!step.success() && step.phase == PhysicsSceneStepPhase::WriteBack &&
+        step.result.error == PhysicsError::InvalidScope && !step.result.diagnostic.empty() &&
+        session.completed_steps() == 3 && transform->local_position() == position,
+        "Rejected pose write-back must remain a failure with its original phase/error");
+    const auto generation = session.generation();
+    passed &= require(session.shutdown().success() && session.shutdown().success(),
+        "Protocol shutdown must be idempotent after a partial step failure");
+    bridge.clear();
+    step = bridge.advance_fixed_step(scene, session, 1.0f / 60.0f);
+    passed &= require(!step.success() && step.phase == PhysicsSceneStepPhase::Reconcile &&
+        !session.queue_velocity(session.scope(), generation, handle, velocity).success(),
+        "Stopped session must not simulate or accept old commands");
+    scene.cleanup();
+    return passed;
+}
 }
 
 int main() {
-    using namespace nexus::physics;
-    Log::init(std::filesystem::temp_directory_path() / "NexusPhysicsSceneBridgeTests");
-    bool passed = true;
+    using namespace sentwin::physics;
+    Log::init(std::filesystem::temp_directory_path() / "SenTwinPhysicsSceneBridgeTests");
+    bool passed = fixed_step_protocol();
     Scene scene;
     scene.create_empty_scene();
     GameObject& ground = scene.create_game_object("Static Ground");
@@ -60,7 +127,7 @@ int main() {
     scene.notify_game_object_changed(floating_id);
     scene.begin_play_runtime(1, 1);
     PhysicsRuntimeSession session({"project", {"scene"},
-        nexus::runtime::PlaySessionGeneration{1}, nexus::runtime::RuntimeEpoch{1}});
+        sentwin::runtime::PlaySessionGeneration{1}, sentwin::runtime::RuntimeEpoch{1}});
     passed &= require(session.initialize().success(), "Physics session did not start");
     PhysicsSceneBridge bridge;
     passed &= require(bridge.reconcile(scene, session).success() &&

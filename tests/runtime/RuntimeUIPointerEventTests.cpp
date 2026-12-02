@@ -3,8 +3,8 @@
 #include <iostream>
 #include <vector>
 
-using namespace nexus::runtime::ui;
-using namespace nexus::input;
+using namespace sentwin::runtime::ui;
+using namespace sentwin::input;
 
 namespace {
 bool check(bool ok, const char* message) {
@@ -27,7 +27,7 @@ RoutedInputFrame routed(InputDeviceState& device, bool down,
     UiVec2 pixel = {25, 25}, bool allowed = true,
     std::uint64_t play = 1) {
     device.begin_frame();
-    device.set_mouse_button(NexusMouseButton::Left, down);
+    device.set_mouse_button(SenTwinMouseButton::Left, down);
     device.set_mouse_game_view_position({pixel.x, pixel.y});
     RoutedInputFrame result;
     result.runtime = device;
@@ -64,8 +64,8 @@ int main() {
     result = system.evaluate(scope, one, {100, 100}, frame);
     passed &= check(types(result, {UIPointerEventType::PointerDown}) &&
         result.consume_left_button, "press did not capture the UI button");
-    const auto filtered = frame.runtime.without_mouse_button(NexusMouseButton::Left);
-    passed &= check(filtered.mouse_button_phase(NexusMouseButton::Left) ==
+    const auto filtered = frame.runtime.without_mouse_button(SenTwinMouseButton::Left);
+    passed &= check(filtered.mouse_button_phase(SenTwinMouseButton::Left) ==
         InputButtonPhase::Up,
         "UI-owned press leaked into gameplay button input");
     const auto repeated = system.evaluate(scope, one, {100, 100}, frame);

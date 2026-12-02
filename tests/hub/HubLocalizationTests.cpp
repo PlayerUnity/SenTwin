@@ -3,7 +3,7 @@
 #include <cassert>
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     static_assert(HubLocalizationCatalog::text_count() > 0);
     assert(HubLocalizationCatalog::complete(HubLanguage::ZhCN));
     assert(HubLocalizationCatalog::complete(HubLanguage::EnUS));
@@ -13,8 +13,8 @@ int main() {
         assert(!HubLocalizationCatalog::text(HubLanguage::EnUS, id).empty());
         for (auto language : {HubLanguage::ZhCN, HubLanguage::EnUS}) {
             const auto text = HubLocalizationCatalog::text(language, id);
-            assert(text.find("Nexus") == std::string_view::npos);
-            assert(text.find("NEXUS") == std::string_view::npos);
+            assert(text.find("SenTwin") == std::string_view::npos);
+            assert(text.find("SENTWIN") == std::string_view::npos);
         }
     }
 }

@@ -1,6 +1,0 @@
-<Solution>
-  <Project Path="Nexus.ScriptCore/Nexus.ScriptCore.csproj" />
-  <Project Path="Nexus.ScriptHost/Nexus.ScriptHost.csproj" />
-  <Project Path="Nexus.ScriptTests/Nexus.ScriptTests.csproj" />
-  <Project Path="../tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.csproj" />
-</Solution>

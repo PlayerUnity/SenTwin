@@ -6,7 +6,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 struct UiCalculatedRect {
     UiVec2 min{};
@@ -30,9 +30,17 @@ inline bool valid_viewport(UiVec2 size) noexcept {
     return std::isfinite(size.x) && std::isfinite(size.y) &&
         size.x > 0.0f && size.y > 0.0f;
 }
+inline UiVec2 canvas_design_size(const UiCanvasData& canvas) noexcept {
+    return canvas.render_mode==UiCanvasRenderMode::WorldSpace ? canvas.world_size : canvas.reference_resolution;
+}
 
 inline UiRectLayoutResult canvas_layout(
     const UiCanvasData& canvas, UiVec2 viewport) noexcept {
+    if (!valid_canvas_data(canvas)) return {UiRectLayoutStatus::InvalidData};
+    if (canvas.render_mode == UiCanvasRenderMode::WorldSpace) {
+        if (!canvas.enabled) return {UiRectLayoutStatus::Inactive};
+        return {UiRectLayoutStatus::Ready, {{0,0}, canvas.world_size}, 1};
+    }
     if (!valid_viewport(viewport))
         return {UiRectLayoutStatus::ZeroViewport};
     if (!std::isfinite(canvas.reference_resolution.x) ||
@@ -99,4 +107,4 @@ inline UiRectLayoutResult calculate_rect_layout(
     return {UiRectLayoutStatus::Ready, {min, size}, canvas_scale};
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

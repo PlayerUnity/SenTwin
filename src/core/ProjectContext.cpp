@@ -3,7 +3,7 @@
 #include <fstream>
 #include <chrono>
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 std::filesystem::path normalized_absolute(const std::filesystem::path& path) {
@@ -26,7 +26,7 @@ bool ensure_directory(
         return false;
     }
     const auto probe = path /
-        (".nexus-write-probe-" + std::to_string(
+        (".sentwin-write-probe-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()) +
          ".tmp");
     {
@@ -57,7 +57,7 @@ ProjectContext ProjectContext::legacy_development(
     std::string uuid) {
     ProjectContext result;
     result.project_root = normalized_absolute(root);
-    result.project_file = result.project_root / "NexusProject.project";
+    result.project_file = result.project_root / "SenTwinProject.project";
     result.assets_root = result.project_root / "assets";
     result.library_root = result.project_root / "Library";
     result.logs_root = result.project_root / "logs";
@@ -148,4 +148,4 @@ std::filesystem::path ProjectContext::editor_session_path() const {
         : editor_session_file;
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

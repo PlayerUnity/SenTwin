@@ -3,7 +3,7 @@
 #include <cmath>
 #include <algorithm>
 
-namespace nexus::hub::widgets {
+namespace sentwin::hub::widgets {
 
 void StartupSpinner() {
     const auto& metrics = HubTheme::metrics();
@@ -312,4 +312,4 @@ void EmptyState(const char* title, const char* description) {
     ImGui::PopStyleColor(); ImGui::PopFont();
     ImGui::EndChild();
 }
-} // namespace nexus::hub::widgets
+} // namespace sentwin::hub::widgets

@@ -9,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class InputActionAssetError : std::uint8_t {
     None,
@@ -57,26 +57,26 @@ public:
     static constexpr const char* kLegacyFileExtension = ".ninput";
 
     static InputActionAssetResult save(
-        const nexus::core::ProjectContext& project,
-        const nexus::input::InputActionAsset& asset,
+        const sentwin::core::ProjectContext& project,
+        const sentwin::input::InputActionAsset& asset,
         const std::filesystem::path& path,
         InputActionAssetSaveOptions options = {});
     static InputActionAssetResult load(
-        const nexus::core::ProjectContext& project,
+        const sentwin::core::ProjectContext& project,
         const std::filesystem::path& path,
-        nexus::input::InputActionAsset& asset);
+        sentwin::input::InputActionAsset& asset);
     static InputActionAssetResult serialize_to_utf8(
-        const nexus::core::ProjectContext& project,
-        const nexus::input::InputActionAsset& asset,
+        const sentwin::core::ProjectContext& project,
+        const sentwin::input::InputActionAsset& asset,
         std::string& bytes);
     static InputActionAssetResult deserialize_from_utf8(
-        const nexus::core::ProjectContext& project,
+        const sentwin::core::ProjectContext& project,
         std::string_view bytes,
-        nexus::input::InputActionAsset& asset);
+        sentwin::input::InputActionAsset& asset);
 };
 
 // Pure factory. It is called only by an explicit user creation operation.
-nexus::input::InputActionAsset make_default_input_action_asset(
+sentwin::input::InputActionAsset make_default_input_action_asset(
     std::string asset_uuid);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

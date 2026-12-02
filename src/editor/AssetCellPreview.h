@@ -11,10 +11,10 @@ inline std::uint32_t asset_cell_preview_extent(double pixels) {
     return 512;
 }
 template<class Query>
-std::optional<nexus::editor::preview::AssetPreviewQueryResult> query_visible_asset_cell_preview(
-    bool visible, std::optional<nexus::editor::preview::AssetPreviewRequest> request, Query&& query) {
+std::optional<sentwin::editor::preview::AssetPreviewQueryResult> query_visible_asset_cell_preview(
+    bool visible, std::optional<sentwin::editor::preview::AssetPreviewRequest> request, Query&& query) {
     if (!visible || !request || !request->valid()) return {};
-    request->priority = nexus::editor::preview::AssetPreviewPriority::ProjectVisible;
+    request->priority = sentwin::editor::preview::AssetPreviewPriority::ProjectVisible;
     request->realtime = false;
     return query(std::move(*request));
 }

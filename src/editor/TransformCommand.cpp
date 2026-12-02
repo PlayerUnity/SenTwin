@@ -3,7 +3,7 @@
 #include <cmath>
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 
 bool finite(float value) noexcept {
@@ -144,4 +144,4 @@ EditorCommandResult TransformCommand::apply(
     return resolver->apply_transform(game_object_id_, transform);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

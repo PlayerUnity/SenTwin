@@ -21,13 +21,13 @@ std::filesystem::path create_project(
     const std::string& name,
     const std::string& uuid) {
     std::filesystem::create_directories(root);
-    nexus::core::ProjectDescriptor descriptor;
+    sentwin::core::ProjectDescriptor descriptor;
     descriptor.engine_version = "0.1.0";
     descriptor.project_name = name;
     descriptor.project_uuid = uuid;
     const auto file = root / (name + ".project");
     std::string error;
-    require(nexus::core::ProjectDescriptorSerializer::save(
+    require(sentwin::core::ProjectDescriptorSerializer::save(
         file, descriptor, &error), error.c_str());
     return file;
 }
@@ -38,7 +38,7 @@ void write_text(const std::filesystem::path& file, std::string_view text) {
 }
 
 void write_artifact_registry(
-    const nexus::core::ProjectContext& context,
+    const sentwin::core::ProjectContext& context,
     std::string_view artifact_uuid,
     std::string_view source_uuid) {
     const auto artifact_relative =
@@ -82,9 +82,9 @@ bool path_is_within(
 } // namespace
 
 int main() {
-    using namespace nexus::core;
+    using namespace sentwin::core;
     const auto test_root = std::filesystem::temp_directory_path() /
-        std::filesystem::path(u8"Nexus 双项目 隔离测试");
+        std::filesystem::path(u8"SenTwin 双项目 隔离测试");
     std::filesystem::remove_all(test_root);
 
     const auto project_a_file = create_project(
@@ -119,8 +119,8 @@ int main() {
     require(MaterialAssetSerializer::save(
         material_b, b.assets_root / "materials/B.mat", &error), error.c_str());
 
-    const auto registry_a = nexus::assets::scan_asset_registry(a.assets_root);
-    const auto registry_b = nexus::assets::scan_asset_registry(b.assets_root);
+    const auto registry_a = sentwin::assets::scan_asset_registry(a.assets_root);
+    const auto registry_b = sentwin::assets::scan_asset_registry(b.assets_root);
     require(registry_a.registry.contains_uuid("material-project-a") &&
             !registry_a.registry.contains_uuid("material-project-b") &&
             registry_b.registry.contains_uuid("material-project-b") &&
@@ -143,13 +143,13 @@ int main() {
     const auto scene_b = b.assets_root / "scenes/SceneB.scene";
     write_text(scene_a, R"({"project":"A"})");
     write_text(scene_b, R"({"project":"B"})");
-    require(nexus::editor::EditorSceneSession::save_to(
+    require(sentwin::editor::EditorSceneSession::save_to(
         a.editor_session_path(), scene_a, error), error.c_str());
-    require(nexus::editor::EditorSceneSession::save_to(
+    require(sentwin::editor::EditorSceneSession::save_to(
         b.editor_session_path(), scene_b, error), error.c_str());
-    const auto session_a = nexus::editor::EditorSceneSession::load_from(
+    const auto session_a = sentwin::editor::EditorSceneSession::load_from(
         a.editor_session_path());
-    const auto session_b = nexus::editor::EditorSceneSession::load_from(
+    const auto session_b = sentwin::editor::EditorSceneSession::load_from(
         b.editor_session_path());
     require(session_a.scene_path == scene_a && session_b.scene_path == scene_b &&
             !std::filesystem::exists(a.assets_root / "scenes/SceneB.scene") &&
@@ -167,11 +167,11 @@ int main() {
         "Temp or ProjectSettings leaked between Projects");
 
     Log::init(a.logs_root);
-    NEXUS_INFO("ProjectA isolation marker");
+    SENTWIN_INFO("ProjectA isolation marker");
     const auto log_a = Log::trace_log_path();
     Log::shutdown();
     Log::init(b.logs_root);
-    NEXUS_INFO("ProjectB isolation marker");
+    SENTWIN_INFO("ProjectB isolation marker");
     const auto log_b = Log::trace_log_path();
     Log::shutdown();
     require(path_is_within(a.logs_root, log_a) &&

@@ -30,4 +30,4 @@ struct AssetCoordinateSystem {
 };
 
 // All imported CPU assets must be converted to this space before Artifact output.
-inline constexpr AssetCoordinateSystem kNexusAssetCoordinateSystem{};
+inline constexpr AssetCoordinateSystem kSenTwinAssetCoordinateSystem{};

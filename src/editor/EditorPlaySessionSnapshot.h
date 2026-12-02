@@ -10,7 +10,7 @@
 #include <optional>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct EditorPlaySelectionSnapshot {
     struct ModelNodeSelection {
@@ -34,7 +34,7 @@ struct EditorPlayRevisionSnapshot {
 // session. The live EditorCommandStack remains resident and frozen; commands
 // are deliberately not copied into this value object.
 struct EditorPlaySessionSnapshot {
-    nexus::scene::SceneAuthoringSnapshot authoring_scene;
+    sentwin::scene::SceneAuthoringSnapshot authoring_scene;
     AuthoringSceneIdentity authoring_identity;
     EditorCommandScope command_scope;
     std::filesystem::path scene_path;
@@ -42,4 +42,4 @@ struct EditorPlaySessionSnapshot {
     EditorPlaySelectionSnapshot selection;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

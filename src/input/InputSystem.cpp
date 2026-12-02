@@ -1,6 +1,6 @@
 #include "InputSystem.h"
 
-namespace nexus::input {
+namespace sentwin::input {
 
 void InputSystem::begin_input_frame() {
     if (frame_open_) return;
@@ -54,4 +54,4 @@ void InputSystem::reset() {
     frame_open_ = false;
 }
 
-} // namespace nexus::input
+} // namespace sentwin::input

@@ -1,9 +1,603 @@
-# Nexus Engine 当前进度与交接说明
+# SenTwin 当前进度与交接说明
+
+## 基础 PBR 工作流（2026-11-30）
+
+现有材质 Inspector 接通 Normal/AO Strength；旧 `.mat` 按 1/1 兼容，导入因子无需重导，正式 Scene/Game/Player 与 GPU 材质球共用求值。
+Display 明确区分环境加载/缺失/失败与天空背景，保留场景曝光和 LegacyClamp，提供显式 Unity R/A → B/G 迁移说明。
+导入切线正交化、镜像手性与导数回退继续支持；完整 MikkTSpace bake 一致性仍不承诺。独立验证资源及证据见[工作流记录](pbr-foundation-workflow.md)。
+
+## 方向Mask与阴影CPU最终验收（2026-11-22，自动部分通过，视觉待反馈）
+
+同一Alpha图的Direction/Spot/Point联合像素已覆盖Opaque/Mask/Blend/Missing、普通Mesh、真实导入与分页Chunk、镜像/双面、移动/删除/切Scope；
+无新阴影算法/RenderGraph/工业性能专项。最终相关CTest33/33，Editor/Player Debug与Release测量目标通过，包内Shader正常/降级真实GPU Validation错误0。
+正式构建服务生成独立`build/local-shadow-acceptance-20261122-final/{Project,Player}`，12对象，普通Card与导入模型共用自有Mask贴图。
+245个Manifest数据文件验证通过；作者Assets/Library临时离线的独立Player运行15秒、2619渲染帧、Model/Chunk/fallback实际绘制，正常退出且整包哈希未变。
+这是进程/发布验证，不是视觉或Release FPS；原前测与最新两次后测分列收集CPU/总record/访问/重绘/Draw/GPU，动态Point部分CPU回退仍保留。
+唯一一次集中手验的工程/包路径、步骤和所有证据见[最终验收](local-shadow-final-acceptance.md)。旧手验段落为历史，不要求另做一轮；未暂存/提交。
+
+## 阴影Caster CPU收集（2026-11-22，自动回归完成）
+
+分A/B构建并独立记录Release样本。A在同次命令录制内共享全Scene合法候选/驻留观察/查找和当前材质解析，各灯/面仍独立筛选；
+B在Point六面收集前检查保守影响范围内精确依赖，静态命中跳过六面列表，不只减少Draw。
+24 Cube混合灯源枚举11→1、源访问264→24；静态Point面筛选144→0（仍检查24项当前依赖），混合面筛选264→120。
+Point静态P50相对A降低；混合静态B相对A无稳定额外耗时收益，变动帧部分样本成本增加，不能宣称全部变快或工业FPS问题解决。
+当前值失效覆盖成员/Active/Transform/Bounds、驻留Chunk/LOD、材质槽/Mask UV及alpha贴图generation/就绪；Scope/slot/resource owner代际与完整六面发布保留。
+相关CTest17/17、实际GPU Validation错误0、Editor/Player Debug和Release测量目标通过。细项、原始日志及两阶段P50/P95/Max见[审计接续](shadow-correctness-cpu-audit.md)。
+未改Shader/阴影算法、分辨率/预算、Scene格式或C# ABI；未新建空间索引/模型调度、同步GPU等待或全量重导。
+本轮未实跑正式Player窗口/发布或工业Model性能；旧人工验收状态不改记通过，未暂存/提交。
+
+## 方向光 Alpha Mask（2026-11-21，自动验证完成）
+
+已复用现有材质/Alpha/UV、对象槽覆盖和当前驻留几何，补方向Mask及整体indexed/分页Chunk；保留Opaque快速路径与方向原保守剔除/偏移。
+Blend统一MVP不投影、未知Alpha清图并给出状态诊断；不改PBR/Scene格式/Native-Managed ABI，不要求重导用户资源。
+相关CTest16/16、真实正常/降级GPU像素Validation错误0、Shader编译及Editor Debug通过。兼容变化、实例arena增加2MiB双槽上限及限制见[实现记录](directional-shadow-alpha-mask.md)。
+本批无需单独手验；旧集中验收状态不改为通过，不进入Point CPU优化，未暂存/提交。
+
+## Profiler/调度与稳态维护（2026-11-19，自动回归通过，人工B待反馈）
+
+确认CPU Cache统计/预算内维护与Preview摘要/预算评估仍有历史遍历后，沿原Owner补增量摘要及64项公平检查，
+未重复重写GPU Mesh/Texture缓存。增加192 CPU项、128 Preview项各2048帧、真实Scene删除/切空Scene长计数及阴影逐面工作回归。
+相关CTest41/41（38项84.98秒+发布3项31.04秒，0跳过），核心6项各重复5次全部通过；四项真实Vulkan复跑Validation错误0，既有Steam Loader消息另计。
+Editor/Player/托管Debug、Release测量/发布目标构建成功；四组Release Editor各9阶段、Debug上传中关闭、正式Release Player两次30秒正常退出且包哈希不变。
+诊断开销与被测工作分开；没有可信旧版前测，不计算修复提升。详细样本仍指向Inspector主要CPU成本，
+长原子Model提交及两份大型Preview预算拒绝均未隐瞒；不是工业模型FPS已解决或全引擎Job System完成。
+Player有界1024帧短尾窗与完整进程烟测、真实GPU像素分开报告；最终证据、未接路径和集中B见[最终回归记录](profiler-final-regression.md)。
+不暂存、不提交；人工集中B未通过，不将原Profiler人工A或工业模型FPS问题自动关闭。
+
+## 资源主线程提交（2026-11-18，定向自动验证通过）
+
+已接 Model handoff/准备/最终完整发布、Texture 结果/注册/Resident 发布、Preview CPU 完成泵和上传 CPU 录制的共享实际计费。
+沿用原 Model/上传/Preview 配额，增加跨帧公平和完成拥塞反压，不重写任务、缓存或 GPU 生命周期。
+Profiler 展示完整来源帧、实际提交/步骤、待提交覆盖量/最老等待、原子超限原因与回压；未知独立上传指标仍 N/A。
+当前范围及最终验证见[提交预算记录](resource-commit-budget.md)。无须单独手验，原 Profiler A 和空 Scene FPS 残余状态不变。
+24/24 CTest通过（25.45秒，0跳过），Editor/Player/依赖Managed Debug成功；六项核心各5次（合计30次、34.41秒）通过。
+三项真实Vulkan Validation错误0；既有每进程两条Steam Loader JSON环境消息另计。没有新Release/FPS收益声明，未暂存、未提交。
+
+## 资源后台工作准入（2026-11-17，定向自动回归通过）
+
+按用户后续要求继续调度：先 Texture 测试/Editor Debug，再接 Model 读取、Preview 原 Worker；不新增 Executor。
+总量/CPU/I/O/类别额度、描述符和估算预留有界，原共享消费者、取消/代际、提交/GPU 退休不替换。
+Profiler 增加明确估算语义的进程/分类行；不是实际 RAM 硬限或全引擎并发上限，Model 上游意图/其他 async 尚有明确未迁移范围。
+最终测试/构建及边界见[有界资源准入](resource-work-admission.md)。本阶段不需手验；之前 Profiler 人工 A 仍待反馈，未暂存/提交。
+22/22相关CTest通过（23.90秒，0跳过），Editor/Player及依赖Managed Debug构建成功；真实纹理维护/纹理预览/模型预览Validation错误0，
+两条Steam Loader环境消息另计。不是Release/FPS、全部异步系统或用户真实项目峰值内存验证通过。
+四项核心测试最终各连续10次通过（合计40次、50.57秒）；未触及用户原Scene、`.meta`和Library，未暂存/提交。
+
+## Profiler面板（2026-11-17，自动通过，人工A待反馈）
+
+新增View→Profiler，复用原CPU/Task/GPU快照及Dock/主题/本地化；不替代Console、Background Tasks或新建资源/任务权威。
+提供毫秒曲线/分位数、包含/独占、精确GPU身份与N/A、TaskId及Owner预算；4Hz发布，隐藏不自动冻结，显示暂停不暂停引擎，清空不清缓存，单次后台schema v3导出有结构化失败提示。
+10/10相关CTest（0跳过，3.24秒）、Editor Debug通过；两项Profiler各重复5次通过（3.70秒），真实Query同步Validation错误0（2条Steam Loader环境消息另计）。
+仍沿用数学目录兼容junction；未手验真实窗口/DPI、未测Release面板开销，不推断原FPS残余解决。不暂存/提交、不改用户Scene。
+完整[集中手动验收A](profiler-panel.md#集中手动验收-a一次完成后反馈)只需一次集中反馈；在此暂停，不继续调度修改。
+
+## GPU Timestamp采集（2026-11-17，自动验证完成）
+
+复用原QueryPool/帧槽位/Fence，补实际Pass实例、灯/面身份、提交/完成代际、采样延迟及N/A原因；记录异常/取消不接受旧池结果。
+96实例/槽、384 Query、128 GPU帧历史，超限计Dropped；schema v2沿原只读快照/单次后台导出，无新等待/读回/Present，不改变渲染顺序。
+13/13定向CTest（0跳过）、两项Timestamp测试各重复5次、真实Query及正式Spot/Point同步Validation错误0；30个SPIR-V、Editor/Player Debug成功。
+Release三进程微负载：CPU记录P50增量约1.7–1.8μs、结果读取0.8–1.0μs、GPU span 4.928–11.616μs，非零成本；不外推Editor FPS。
+仍沿用既有数学目录兼容junction。完整窗口/其他设备验证未冒充通过；无须本阶段手验，未暂存/提交，不改变原FPS/PBR/阴影验收结论。
+详情与原始日志位置见[GPU Timestamp记录](gpu-timestamp-capture.md)。
+
+## CPU性能与任务采集（2026-11-17，自动验证完成）
+
+扩展原FrameDiagnostics：包含/独占Scope、1024帧历史、线程有界任务事件、只读快照与版本化JSON后台导出。
+覆盖Editor/Player宿主、输入、Scene/脚本/物理、Editor各主要面板、资源/提交/记录及等待/Present/主动sleep；不新增渲染或资源权威。
+原任务ticket/control接稳定ID/代际与真实CPU阶段，记录取消请求但不提前结束仍运行任务；未知数据明确N/A，详细关闭保留轻量gauge。
+14/14相关CTest通过（24.04秒），两项采集测试各重复5次通过（9.13秒）；Editor/Player/依赖Managed Debug构建成功。
+验证使用临时数学目录junction兼容既有未完成迁移；删除链接被工具策略拒绝，当前仍保留`src/math -> src/input/math`，目标13个源文件未改动。不是原工作区直接干净配置成功的声明。
+交付与边界见[CPU采集记录](cpu-diagnostics-capture.md)。无需手动验收；未测Release/Vulkan或解决原FPS残余，不变更此前人工待验状态，不暂存/提交。
+
+## 提交前 Inspector 三项门槛（2026-11-14，定向自动验证完成）
+
+建立`codex/integration-acceptance`保留现有修改；三项旧失败先复现0/3，再修复至3/3，相关17/17回归通过（46.06秒，0跳过）。
+保留新建/移动但未入持久索引的材质UUID与ParseFailed/最后有效值，显式Refresh和worker共用原Registry身份输入，删除/无效新文件不造身份。
+旧预览文案断言更新并补选择隔离；截图逐点审阅13状态不变、容差不变，发现并修复长路径挤出绑定按钮后定向更新，原基准已备份。
+正常13图差异均0；故意破坏480保护区像素仍被拒绝。Editor/Player Debug及独立头检查通过，未暂存/提交。
+证据和边界见[本轮记录](integration-acceptance-inspector-20261114.md)。历史PBR段落中的3项失败已由本轮接续关闭，**不是全仓/Release或用户手验全部通过**。
+
+## 聚光/点光阴影交付回归（2026-11-13，人工B待反馈）
+
+37/37相关CTest通过（58.34秒，0跳过），Editor/Player/托管Debug、Release测量目标完成；实际GPU与包内混合/Point接收Validation错误0。
+独立Player自建包12秒/1125帧正常关闭exit0；运行时作者Assets/Library离线，整包SHA256未改变，测试目录已恢复。
+Release小型固定样本记录CPU/GPU、实际地图requirements、Draw/面数及前后空Scene维护；不使用Debug FPS，不承诺工业性能。
+仍按面重复收集当前Caster（上限10次），静态Point虽0深度Draw仍有CPU比较成本；Blend/当前驻留/22 sampler/方向Mask等边界不抹去。
+集中示例/手验B和完整证据见[交付记录](local-shadow-final-acceptance.md)，字段/Shader见[接口](local-shadow-interface.md)。
+**自动交付验证完成不等于全部验收通过，收到B反馈前暂停。** 不暂存、不提交，不将原空Scene FPS问题标记完全解决。
+
+## 点光阴影正式照明接入（2026-11-13，本阶段自动验证完成）
+
+正式 Point 直接光、Inspector 状态及既有 C# 五字段闭环已接通；方向域固定 9 tap，Scene/Game 独立 receiver 身份。
+保留共享局部预算与六面原退休；普通颜色/光强/Bias/Strength修改复用精确依赖一致的深度图。
+完整 22 sampler 设备支持 Point 阴影，额度不足保留原 16 sampler/Spot 与无阴影 Point，明确显示原因。
+补充正式 GPU 六方向/边角/闭室、真实 IBL 隔离、近灯/Range、共享/槽交换/上传中删除回归；
+最终28/28相关CTest通过（41.81秒，0跳过），Editor/Player/托管Debug与Shader编译完成；RTX3060真实GPU Validation错误0。
+隔离包`build/ll-7401354d`包含新Point正式Shader并通过包内PBR/Spot像素回归；有效Point接收另由专项像素验证，非桌面Player视觉通过。
+本轮证据、22 sampler限制、预算/更新语义与未执行项见[点光照明记录](point-shadow-lighting.md)。
+本阶段不要求独立手验，集中视觉待最终发布阶段；不宣称原空 Scene FPS 问题已解决。以下保留各批历史边界。
+
+## 点光阴影六面生成（2026-11-12，接收端采样待后续）
+
+Point六张独立2D图统一面序/Up/ZO投影深度，整组六面同帧更新；复用原池、Caster/材质Alpha、实际Mesh/Model/Chunk及退休。
+一个Point最多六Pass，与Spot合计最多十Pass；六面实例合计65536，容量/Alpha失败不发布半组，旧Scope/Generation拒绝。
+Inspector明确显示仅生成、不采样；正式点光目前仍无可见阴影。专项CPU/真实GPU已覆盖面方向/边角、深度参考及取消/失败/Model回归，
+最终构建/整组测试证据见[点光生成记录](point-shadow-generation.md)。本批不要求独立手验，不将聚光其余待确认项目标成通过。
+26/26相关CTest通过（37.49秒，0跳过），Editor/Player及托管Debug构建完成；RTX3060六面深度与参考一致，Validation错误0。
+这是生成与生命周期验证，不是正式Point接收采样或最终PCF接缝通过；未执行独立桌面点光视觉、Release成本及跨设备验证。
+
+## 聚光深度/正式照明接入（2026-11-11，集中手动验收A待反馈）
+
+四个有界Spot深度槽接入正式对应直接项，Scene/Game共享灯视图；复用实际Mesh/Model/Chunk资源及Alpha/UV语义。
+Inspector沿原属性事务新增只读生效原因/实际尺寸与按需GPU深度图，不保存GPU状态；原C# ABI8属性和Runtime Mutation不变。
+真实GPU回归扩展至完整indexed与分页Chunk、共享实例、双视图、Mask纹理及预算/Scene生命周期；最终证据见
+[聚光实施记录](spot-shadow-implementation.md)。不把Shader编译当视觉通过；点光阴影未实现，集中手验收到反馈前不标记通过。
+最终24/24相关CTest通过（34.41秒，0跳过），Editor/Player/托管Debug完成，RTX3060正式及包内Shader Validation错误0。
+专用示例/包`build/spot-shadow-acceptance-20261111-c`：Player实际运行12秒正常关闭退出0，包文件SHA256不变；不是用户视觉通过。
+
+## Point/Spot阴影配置与资源基础（2026-11-08，自动验证完成）
+
+原Inspector增加Cast Shadows（默认关）、Strength、投影Depth Bias、世界单位Normal Bias及256/512/1024分辨率，无无效Softness开关。
+沿原命令/单次手势历史、Scene/Prefab/快照/Play恢复；局部数据写v2兼容v1。C#通过原ABI8的追加opcode和Runtime Mutation共用校验，结构布局未改。
+独立Renderer局部池复用方向资源后端，4 Spot+1 Point（六面）稳定槽；当前/候选64MiB、含退休128MiB/32图上限，完整替代后切换。
+失败保旧或无阴影、稳定失败不重复分配；资源释放由原已完成Fence epoch驱动，不按过去帧数猜测。
+17/17相关CTest最终通过（42.23秒，含Managed fixture），Editor/Player及托管Debug构建通过；真实Vulkan资源测试Validation错误0。
+两灯样本实际分配10.25MiB，替换并含旧六面退休时34.25MiB；不是显卡总量或完整阴影性能测量。
+**仅配置/资源基础，不是可见的局部阴影，不要求本阶段手验**；证据和后续边界见[方案/实施记录](local-shadow-plan.md)。
+
+## PBR / 基础环境光照自动收尾（2026-11-08，人工待反馈）
+
+已核实颜色→线性GGX/静态IBL→HDR透明混合→EV→FilmicFit ACES近似/LegacyClamp→sRGB及曝光后UI链路。
+复用正式Shader新增Mask/真实HDR Blend三提交路径像素断言；实际Assimp Model/2Chunk、材质球、环境生命周期和发布均有自动证据。
+33/33相关CTest通过（66.17秒）；Editor/Player/Shader和托管Debug构建通过，Release正式像素Validation错误0。
+扩大Inspector回归6项为3通过/3失败，合计36/39：旧预览文案断言、损坏`.mat`显式Refresh身份保留失败、`01-initial`截图不符仍复现。
+未重录基线/放宽断言，**不能宣布整个工作流自动验收全绿**；具体证据见最终记录。
+新隔离示例/包为`build/pbr-b63c2555/{Project,Player}`，包内环境Artifact/LUT/SPIR-V/配置/License闭包通过，
+不是本轮独立Player桌面视觉或正常退出通过。
+
+Release同一RTX3060 Laptop：三轮各40预热/200样本，1080p显示Pass单视图p50约.039ms、双视图.077ms；
+双HDR/display/深度目标allocation requirements共67.5MiB。Standard环境导入512×256与4096×2048各3轮，
+进程峰值工作集约41.0/131.3MiB。配置、原始值/限制见[最终自动收尾](pbr-final-acceptance.md)。
+不外推完整Editor/Player帧时间或FPS，本轮不改正式渲染/LOD算法、不解释原空Scene残余。
+
+已支持标准Metallic/Roughness GGX直接光、静态全局IBL、手动曝光、选定色调映射和当前法线/颜色链路。
+未支持完整GI、动态/局部探针、SSR、自动曝光、Bloom、完整ACES、局部光阴影、Shader Graph及高级材质模型；
+资产内容Undo、可编辑Normal/AO强度、完整MikkTSpace和Model真实PBR缩略图仍有限制。
+**集中手动验收A/B未收到用户反馈，不能标记通过**。继续一次[集中验收B](pbr-workflow-integration.md#一次集中手动验收-b)，
+无需逐步反复测试；未执行的设备/桌面/长期验证在最终记录中单列。未暂存、未提交，保留已有工作区和用户资源。
+
+## PBR 工作流收尾（2026-11-04）
+
+原材质Inspector补`.mat` v3线性HDR自发光（兼容v1/v2）、真实范围/Tooltip；原Display弹窗补环境Picker、显式HDR导入、
+状态/失败原因及两类重试。Preview profile将固定环境版本、显示算子/EV和渲染配方纳入现有Key，内容/纹理代际保持原规则。
+专用隔离PBR示例Project/Player发布夹具覆盖球阵列、颜色/法线、自发光、三类灯、IBL与World/Overlay UI。
+实际验证和一次集中手动验收B见[PBR工作流收尾](pbr-workflow-integration.md)；旧子批的“未支持”按历史日期理解。
+
+## 静态环境 IBL 接入（2026-11-04 接续）
+
+正式 Mesh/Model、Scene/Game/Player 共享 IBL；四个 RGBA16F Cube/LUT 全部就绪才发布，跨 Scene/Project 拒绝旧代际。
+原纹理缓存/上传/帧槽退休复用；gain/yaw 只改 UBO，Scene display v2 和原 Undo/保存接通，目前环境入口为 UUID 文本。
+GPU 材质球使用构建时生成的自有常量中性环境，Model 缩略图/CPU fallback 仍简化，非任意 Scene 一致预览。
+最终22/22相关CTest通过，三个真实GPU回归各连续5轮通过且Validation错误0；Editor/Player Debug、Shader及托管依赖构建成功。
+完整证据/限制见[IBL渲染记录](ibl-rendering.md)。无环境/失败用简单回退，不是IBL；静态环境不感知墙壁。
+未做独立Player桌面IBL/Editor控件手验或Release性能，本步骤不单独手验，等待配置/发布收尾统一验收。
+不开展更大示例Scene/HDR Emissive收尾，不宣告原空Scene FPS问题已解决。以下旧状态按原子批日期理解。
+
+## 静态环境离线资源（2026-11-04）
+
+新增`.environment`原Artifact索引，Radiance RGBE保HDR、E/π diffuse、GGX Mip和共享LUT；原Registry/UUID/后台任务及Player闭包。
+显式SenTwinEnvironmentCompiler离线入口，取消/Project token/Generation拒旧结果、失败回滚旧根，无UI/逐帧卷积。
+相关CTest17/17与Environment连续5次回归通过；Editor/Player/Compiler Debug、Shader及托管依赖构建成功。
+详见[环境预计算交付记录](environment-precompute.md)。尚无主场景IBL、GPU Cube上传或环境编辑控件，本步骤无需手动验收。
+
+## PBR 直接光接续（2026-11-03）
+
+正式 Mesh/Model 与材质球使用共享 GGX/Smith/Schlick/Lambert，显式视点驱动高光；不修改原点光/聚光衰减、单位和灯数预算。
+材质球接共享HDR显示、独立预览相机及原预算/退休；CPU近似fallback也移除旧pow高光，但不冒充GPU等价预览。
+保留清楚标注的简单漫反射环境回退，AO/方向阴影/Emissive分工和公式见 [直接光记录与验收A](pbr-direct-lighting.md)。
+本阶段仅直接光，IBL、局部阴影、高级材质和资产内容Undo未完成；完成构建/自动回归后暂停等待一次集中手验A反馈。
+
+## HDR 目标、手动曝光与显示（2026-11-03）
+
+Scene/Game/Player 接入独立 HDR→EV→FilmicFit/LegacyClamp→sRGB display，Grid/World UI/描边/Overlay 在曝光后合成，借用原深度。
+Scene 配置版本化保存和命令/唯一 EditSession/Play 隔离接通；Scene 查看覆盖不保存。
+RGBA16F 能力检查与 RGBA32F 后备、sRGB 交换链显式要求、Player Shader 发布清单见 [HDR 记录](hdr-display-pipeline.md)。
+本批不是 GGX/IBL/自动曝光/HDR 屏幕输出，Preview 显示统一仍待后续；验证结果在上述记录中单独说明，不要求本批手验。
+
+## 法线矩阵与切线空间（2026-11-02）
+
+保留导数TBN和GPU/Artifact格式；修复材质球非均匀法线、镜像UV符号、T/B正交handedness与退化向量保护。
+保留工业Model no-cull，普通Mesh补镜像安全回退；Shader用世界transform parity区分镜像与真正背面，不改源FBX绕序。
+Normal独立UV0/1及Transform、Linear/+Y绿色契约明确；不新增Normal Strength，不全局Reimport。测试/构建与未执行项见[法线记录](normal-tangent-space.md)。
+
+## 材质颜色/纹理采样统一（2026-11-02）
+
+复用原材质/纹理/Artifact与GPU权威：颜色图只由SRGB格式解码RGB，数据与Alpha不解码；同源不同用途沿既有独立稳定UUID。
+补运行时槽格式校验与默认回退、同UUID格式冲突拒绝、descriptor实际格式身份；保留UI原生采样与原退休机制。
+材质和灯光Inspector统一Linear Float数值，不重解释旧材质/灯色/顶点色，不改变格式版本或UUID；sRGB/Hex感知输入仍为后续子项。
+HDR模型源贴图明确拒绝静默RGBA8降格，完整float资源/显示未实现。本批不是PBR/IBL/HDR升级；构建与最终测试见[颜色空间记录](material-color-space.md)。
+
+## 模型预览最终验收（2026-11-02）
+
+Editor Debug/Release与托管构建完成；13/13相关CTest通过（16.79秒、0跳过），4个关键夹具各5轮通过，真实Model/Texture Vulkan Validation错误0（既有Steam loader错误单列）。
+隔离真实Editor六组Release一致条件采样通过，16个Scene/source/meta哈希未变；失败Key各准备一次，无稳态重准备/完整校验，任务与在途预算收敛。
+仍测得A→D_A宿主CPU p50 8.7303→9.6315ms，GPU 0.5169→0.5909ms；CPU增量主要落在EditorUi，具体原因未定位，不将原空Scene/FPS问题关闭。
+本轮仅诊断/夹具收尾，未改LOD/渲染策略；已暂停等待[一次集中手动验收](model-preview-final-acceptance.md)。以下较早批次的Release未测说明是其历史范围。
+
+## Project / Inspector Preview 需求生命周期（2026-11-02）
+
+原Service增加按完整Key共享的消费者租约、有界宽限与到期索引；撤销无需求队列、协作取消模型CPU准备，GPU结果失效后仍沿原Fence/退休。
+可见query才续期，内部队列推进不续期；需求取消不污染确定性失败冷却。同项目Scene切换保留有效Project需求，Player不引入Editor预览服务。
+最终Editor/Player Debug及相关目标构建成功，17/17相关CTest通过（15.75秒、0跳过）；真实Model提交后到期拒绝发布且保持Fence安全。
+5个关键夹具各5轮通过；真实Model/Texture Vulkan验证错误均0，既有Steam loader环境错误单列。Release未重建，未测工业工程FPS。
+测试、实际预算与交付边界见[需求生命周期](asset-preview-demand-lifecycle.md)。
+
+## 预览失败稳定性与主动重试（2026-11-02）
+
+复核query本身不会重置仍保留的Failed；修复失败记录驱逐后的昂贵重试入口，新增有界失败配额与原服务内准入冷却。
+等待、取消、硬失败和临时失败分离；Inspector与Project原菜单通过观察代际比较主动重试，不新增窗口/重试队列或Scene历史。
+Editor Debug及相关目标构建成功，最终12/12相关CTest通过（15.85秒、0跳过）；Service/Inspector/Texture GPU Bridge各5轮通过。
+真实Model/Texture Vulkan验证各0个Validation错误，既有Steam Layer JSON缺失环境错误单列。Release未重建，未测工业工程FPS，不宣称空Scene降帧已全部解决。
+完整状态矩阵、预算/代际恢复规则和验证证据见[失败策略](asset-preview-failure-policy.md)。
+
+## 大模型预览预算准入（2026-11-01）
+
+复核并收敛64 MiB读取检查、32 MiB缓存与8 MiB上传之间的缺口，选择明确拒绝现有完整上传路径不支持的请求。
+预览metadata-only、准备/输出共享计费、一次几何校验、硬失败与有界延期、公平dispatch及完整上传后发布均在原服务接线。
+Editor Debug构建成功，最终11/11相关CTest通过（14.50秒），关键用例5轮；真实Model/Texture Validation错误0，既有Steam loader环境错误单列。
+较大metadata或完整几何超限会明确预算失败；本轮未测工业工程Release FPS改善，不将拒绝请求宣称为全部大模型缩略图已支持，无需本阶段手动验收。
+不重新导入、不改用户Scene，不改主场景LOD/Chunk/Mesh缓存；完整预算与测试证据见[记录](model-preview-budget.md)。
+
+## 删除模型/空 Scene/启动最终验收（2026-11-01）
+
+隔离保留源UUID的4模型/31 Mesh夹具走原创建、删除、Undo/Redo、共享实例、Scene切换与关闭流程；不保存测试Scene、不清Library。
+实测发现并修复取消Model上传计划等待冷Chunk全驻留造成Loading不退出；仅改变失效发布计划收尾，真实GPU在途lease保持原生命周期。
+28/28相关Debug CTest通过，Editor/Player Debug、托管及Release测量目标构建；真实Validation与完整CPU/GPU采样证据见
+[最终记录及一次集中手动验收](resource-maintenance-final-acceptance.md)。不宣称17935 Mesh/OS冷盘/长期压力已测，待集中手动反馈。
+未暂存、未提交，全部已有工作区修改保留。
+
+## Registry 索引启动与后台核对（2026-11-01）
+
+同一 Registry v2 兼容保存源身份、Artifact 身份与依赖，正常先加载索引、无变化不重写；缺失/损坏/v1 明确恢复。
+首个可交互呈现后启动私有核对任务，主线程快照/通知分片及 Project token/Generation 验证，周期审计同时间戳异常；原资源读取仍校验。
+保存使用同目录临时文件原子替换并保留旧有效文件；Project 取消/关闭及 Player 只读边界保持原职责。
+最终9/9相关Debug CTest通过（48.10秒、0跳过），启动夹具连续3次通过，Editor/Player Debug构建成功。
+512小Artifact空Scene真实独立进程Ready单样本约2186→1200ms；无变化启动身份解析/保存为0，中文工程正常启动/关闭成功。
+这是有OS缓存的Debug微型场景，不是工业工程或物理冷盘收益；完整失败与未测边界如实记录。
+测试、构建与前后测量证据见 [交付记录](registry-startup-maintenance.md)，未将无窗口逻辑 gate 称作真实交互帧或 OS 冷缓存收益。
+不清理 Library、不删除源资产、不暂存或提交。
+
+## 纹理与运行时资源维护收敛（2026-10-31）
+
+实现Pending/Ready索引、惰性引用、增量统计、有界公平回收、4096条Warm软上限；
+修复切Scene全局取消共享纹理、Cached Descriptor丢失纹理需求及旧上传/旧preload失效边界。
+扩展2048历史项和模型删除/恢复夹具，新增真实Vulkan维护/替换/Shutdown回归。
+最终19/19 Debug CTest通过（12.28秒、0跳过），Editor/Player Debug构建成功；CPU/Scene夹具各10次和真实Vulkan夹具5次重复通过。
+真实Vulkan Validation错误0，系统缺失Steam Layer JSON的2条加载器环境错误单列。见[交付记录](texture-runtime-maintenance.md)。
+不清Library，不暂存或提交，不宣称工业模型FPS/启动速度收益，无需本步骤单独手动验收。
+
+## Mesh Cache 历史维护成本修复（2026-10-31）
+
+实现增量条目/准入与分配记录、票据事件Pending计数、预算内零扫描及64项有界公平回收；
+显式诊断仍可全量校验。补充1024历史项、失败/取消、共享/重绑与晚到通知回归。
+最终15/15 Debug CTest通过（5.40秒，0跳过），主夹具连续20次通过，Editor/Player Debug构建成功。
+4/32冷Mesh及1024历史项轻量维护零Mesh/Chunk访问，回收每轮最多64项；未测真实GPU/FPS或工程启动改善。
+数据口径、实际文件范围和日志见[Mesh Cache 维护](mesh-cache-maintenance.md)。
+不清理Library，不改纹理、Registry、Chunk/LOD/绘制算法，不暂存或提交。
+
+## 模型删除后维护与启动诊断基线（2026-10-31）
+
+复核真实历史 17935 Warm Mesh/空 Scene 日志与当前调用链；区分准入估算、实际页分配、非驻留 Chunk 和真实上传。
+新增按需维护计数/耗时、Registry 分阶段文件访问诊断，以及 4/32 模型删除/清理/空 Scene 的工作量夹具。
+17/17 相关 Debug CTest 通过（9.31秒，0跳过），Editor/Player Debug 构建成功；另启用 Registry 诊断夹具通过。
+完整一致性重编译后无 CRT 错误；未清理用户 Library、删除源资产、暂存或提交。
+诊断已完成，Mesh/纹理增量化与启动优化未实施，不宣称 FPS/工程打开已修复。见 [基线与修复分界](model-resource-maintenance-baseline.md)。
+
+## 材质最终集成验收（2026-10-31）
+
+本轮仅补正式创建/编辑/Scene重开/包依赖闭包夹具、可复现独立Player运行脚本与交付文档，未改生产渲染或资产格式。
+最终36/36相关Debug CTest通过（38.98秒，0跳过）；Editor/Player/ManagedDistribution Debug构建成功。
+双槽导入Model指定对象覆盖、共享.mat与两张真实Texture Artifact经正式BuildService发布，迁移和隔离作者路径后冷加载通过。
+包内正式Shader及材质GPU预览Validation errors=0；独立Player运行12秒正常关闭、247个包文件哈希不变，实际Mesh/Chunk绘制与纹理驻留有日志证据。
+源图独立导入、资产内容Undo、标准GGX PBR/IBL/HDR曝光和Shader Graph未计完成；深输出路径及长期压力未专项验证。
+准确能力范围、证据、限制和**待用户执行的集中手动验收B**见 [最终集成记录](material-workflow-integration.md)。
+用户尚未反馈手动验收，不以CPU/GPU夹具或窗口smoke替代编辑交互/画面验收。以下各节保留历史批次边界。
+
+## 材质 Missing 与失败安全（2026-10-31）
+
+未绑定、Loading、Resolved、Material/Texture Missing、解析失败、保存失败分开显示；
+Missing 材质使用内部紫红回退，Normal 使用原平坦法线，持久 UUID 保留。
+真实损坏保留最后有效显示值；失败草稿跨资产保留，关闭前明确 Review/Discard/Cancel，强制收尾尝试 Library 恢复。
+详情、最终验证及未手验项见 [交付记录](material-failure-safety.md)。
+
+## 材质对象绑定接续（2026-10-31）
+
+普通 Mesh 保留单槽；Model 新增稳定 guard 的逐对象多槽覆盖、真实槽位 Inspector、原 Picker/拖放/清除。
+Scene drop 修正为鼠标命中对象，Model 无可靠子网格时要求在 Inspector 明确选槽。
+显式源材质复制使用原 Project 创建服务和新 UUID，不自动替换、不随 Scene Undo 操作文件。
+Scene/Prefab/快照/复制/异步 attach/共享材质更新保持同一绑定权威。
+保守 Reimport 失配、复制表达边界及最终验证结果见 [交付记录](material-binding-workflow.md)。
+
+## 材质即时预览与共享更新（2026-10-31）
+
+材质球接入原离屏服务，复用正式材质求值 Shader；普通 Mesh 与已有 Model UUID override 同步更新，
+Cancel 恢复，大小图同代际，不依赖模型重导入或 SceneRenderData 全刷新。
+不代表逐对象多槽赋值 UI、标准 PBR/IBL 或完整材质模型缩略图完成。
+测试、限制及待用户执行的集中手动验收 A 见 [交付记录](material-live-preview.md)。
+
+## 独立 Material 创建与保存（2026-10-29）
+
+补右键目标目录、结构化创建失败、同目录原子保存及结束编辑提交；失败草稿可在当前Project重试。
+不生成重复 `.mat.meta`，不改变 v1/UUID/Scene命令边界；不新增光照、PBR或纹理绑定功能。
+文件范围、验证和未完成项见 [创建与保存记录](material-asset-creation-save.md)。
+最终15/15相关Debug回归通过（27.69秒、0跳过），SenTwinEditor Debug构建成功。
+POSIX/真实窗口右键与GPU验收未执行；失败草稿仅属当前Project会话，不提供进程退出恢复。
+
+## Editor / Player 生命周期小范围收敛（2026-10-29）
+
+完成真实宿主调用链审计，仅提取重复的物理同步/模拟/写回协议，修复Player丢弃姿态写回失败。
+同时修正Editor失败帧返回约定，避免误触发普通Scene更新兜底；渲染循环未修改。
+不重构整套Tick/Stop，不改变脚本ABI；Editor作者恢复、Player只读发布及既有输入时点仍各自保留。
+失败边界、测试/构建和未执行项见 [生命周期复核](runtime-host-lifecycle-audit.md)。
+最终25/25相关Debug回归通过（21.44秒、0跳过），Editor/Player与托管Debug构建通过。
+真实Editor故障注入、窗口手动验收及Vulkan Validation未执行；不计为整套生命周期统一完成。
+
+## 模型GPU绑定边界迁移（2026-10-29）
+
+移除ModelInstance公共结构的GpuMesh强引用及构造时GPU查询，改为共享CPU拓扑元数据和精确artifact内容版本。
+渲染侧解析缓存复用原GpuMeshCache及原退休/在途策略，不另建模型、资产或驻留权威；Editor AABB拾取改读同源CPU Bounds。
+这不是完整RHI重构，也未提取Editor/Player运行时生命周期；普通Mesh和RenderProxy过渡类型的剩余耦合保留。
+实际测试/构建、真实发布包运行与未执行项见 [迁移记录](model-gpu-boundary.md)。
+最终35/35 Debug CTest通过（23.24秒、0跳过），Editor/Player Debug与公共头检查构建通过。
+Editor及独立Player真实加载两个共享导入实例，只保留1个GPU Mesh缓存条目；普通Mesh与Chunk提交均有日志证据，正常Shutdown。
+上传中GUI删除/切Project及大模型长期压力仍未实际窗口验收，相关Scope/取消/drain有无窗口回归，不混为一谈。
+
+## 点光/聚光最终回归（2026-10-29）
+
+本轮补测试、发布验证夹具和测量/交付文档；按实测消除源预算内多余堆维护，
+没有更改照明算法、选灯规则、材质或模型调度。
+Point/Spot共用32灯预算，编辑/保存/ABI8 Runtime接线已有；原方向光阴影保留，局部光无阴影。
+真实Shader像素验证、完整Model绘制分支绑定审计、独立Player启停和人工视觉验收分别记录，不能互相冒充。
+最终自动结果、Release微基准及待执行集中验收B见 [最终回归](local-lighting-final-review.md)。
+最终45/45 Debug（69.77秒、0跳过）、3/3 Release通过；Editor/Player/托管Debug及所需Release目标构建成功。
+正式共享材质Scene包与包内Shader实际运行通过，独立Player12秒运行/正常关闭/包哈希不变。
+源预算内省去堆维护后1024源CPU重选P50约0.256ms、P95为0.2619–0.2771ms，仍未达0.25ms建议值。
+用户尚未提供A/B视觉反馈，不计为人工验收通过；完整工业场景性能与未支持功能明确保留。
+以下为历史阶段记录，其“未接C#”等范围声明不覆盖后续批次。
+
+## Point/Spot Runtime脚本接线（2026-10-29）
+
+GameObjectHandle组件引用及Native/Managed ABI8接入原MutationQueue、Property Registry和派生通知。
+组件/Scope失效、角度队列读写、no-change、Play隔离与真实Player托管路径具备针对性测试。
+当前记录与编译示例见 [局部光Runtime接线](local-lighting-script.md)；本阶段不另要求手动测试，不计阴影或最终性能收尾完成。
+33/33相关Debug CTest通过（65.19秒、0跳过），Editor/Player/托管及ManagedDistribution Debug构建成功。
+
+## 聚光与局部光编辑入口（2026-10-29）
+
+Spot接入Point已有值快照、裁剪/预算、同一帧槽上传和正式mesh Shader；两类合计最多32灯。
+已有Hierarchy/Add Component/独立Drawer复用原命令和唯一EditSession，补全单位/边界/无阴影说明及选中范围Gizmo。
+自动验证与集中手动验收A步骤见 [聚光记录](spot-lighting-implementation.md)，手动结果尚待用户反馈。
+26/26相关Debug CTest通过（56.82秒、0跳过），Editor/Player Debug与头检查构建通过，真实Vulkan Validation错误0。
+本批没有局部阴影、C#灯API或完整性能/发布运行验收。
+
+## PointLight 前向实时照明（2026-10-29）
+
+接入纯值世界光发布、运行姿态缓存patch、保守视锥裁剪与确定性有界选灯；
+每视图/image持久UBO通过原共享mesh Shader覆盖Mesh及导入Model/Chunk，不增加逐灯场景提交。
+Spot仍是数据阶段，无局部阴影、C#灯API或独立手动视觉验收。
+本轮测试与构建结果、诊断入口和限制见 [Point前向照明](point-lighting-implementation.md)。
+
+## 点光/聚光数据与命令闭环（2026-10-29）
+
+新增两类组件及Hierarchy创建/Inspector属性，复用原命令、Revision、快照/Prefab与Play恢复。
+内外角原子保存/撤销，有限值与范围统一校验，Active不复制；Player预检/加载白名单同步接入。
+20/20相关CTest通过（42.71秒），Editor Debug和独立头检查通过。
+真实照明与C#灯API未实现，构建/回归结果见 [数据阶段记录](local-lighting-data.md)，不要求本阶段手动验收。
+
+## World Space Canvas 自动回归与性能收尾（2026-10-28）
+
+现有 Overlay/World 共存，Text/Image/Button/InputField、二维编辑器与运行 Pointer/IME 投影接线已落地。
+修复 World 局部布局失效范围过宽：仅改世界单位比例的32文字夹具，从33布局重算/32文字重排降为0/0；
+Pivot/Pointer/不适用屏幕配置也不再重排，排序层仍更新，改单个叶控件只失效必要数据。
+真实双 World pass 加 Overlay、两个在途槽位，warm后24帧 UI atlas/staging/upload 增量均0，Validation errors=0。
+没有新增每 Canvas RT、DeviceWaitIdle、GPU同步读回或模型/Chunk/LOD调度变更；未证明耗时/FPS提升。
+
+Editor/Player/托管 Debug、独立头检查通过；最终44/44相关CTest通过（41.23秒，0跳过）。
+正式Player构建服务生成的包内World Shader/字体已实际用于GPU验证，原PlayerSceneSession/托管流程通过；
+尚未运行独立Player窗口完成World Scene显示/输入组合验收，未把Overlay示例运行冒充该结果。
+输入遮挡限显式Collider MVP；透明交错、交叉/嵌套Canvas、首用字体卡顿等边界见
+[最终收尾记录](world-space-canvas-final-review.md)。集中手动A/B结果未收到，代码/自动检查收尾不等于人工通过。
+不包含世界锚点标签、避让、曲面UI、VR、多点触控或完整Unity UI等价能力；本轮停止等待集中验收。
+
+## InspectorPanel 接线与独立回归补齐（2026-10-23）
+
+按最新审计基线继续，已有 Panel 的窗口/选择分流/Header/菜单/展示状态保持唯一实际路径。
+Active/Layer 提交迁入已有 ObjectController，复用原命令；Name 继续共用现有改名协调与唯一 EditSession。
+补齐隐藏 Scope/目标失效处理、组件/Prefab 失败取消标记传播、结构操作后按 ID 重读/结束本帧。
+独立 Panel 测试新增真实 Prefab Revert 鼠标事件与子树替换、菜单禁用约束、隐藏失效与 Header Undo/Redo；
+取消标记失败组合为受控事务测试，不冒充 UI Editor 跨面板拖动。
+Debug/独立头检查成功，最终 78/78 相关 CTest（68.91 s）通过，无跳过，原截图基准未重录。
+Layer.cpp/h 保持 5753/704，Panel.cpp/h 为 531/80；行数增加为失效保护，不是整体 Inspector 完成或性能收益。
+Script 展示组装、资源 Picker 编排及四类宿主值意图的暂留归属/替换条件已记录，
+正式 Vulkan Editor、跨面板/Gizmo/UI Editor、高 DPI/Preview 和生命周期组合等待人工测试。
+详见 [计划第 14 节](inspector-split-plan.md#14-inspectorpanel-当前迁移与接线补齐2026-10-23)；本批停止，不继续 Play/关闭重构。
+
+## Inspector 正式集成收尾（2026-10-23）
+
+已删除最后的 legacy 回调、Behavior/Prefab/组件操作宿主实现及薄转发；Panel 自持展示/Picker 状态，
+Drawer 与协调器不依赖 EditorLayer，原 Selection/命令/唯一事务及异步/GPU 生命周期不复制。
+Debug、独立头检查通过，最终确认 77/77 相关 CTest 通过（67.74 s，无跳过），新增 13 检查点实际 ImGui 输入/截图和 Scene/历史联合回归。
+Layer.cpp/h 6117/719 → 5753/704，include 70/75 → 67/74；本轮源码/测试/CMake 净 +170 行。
+同条件单样本：无修改 6.888→5.505 s、Panel.cpp 14.325→15.178 s、Layer.h 37.133→59.342 s，重编译范围未变，不能声明编译提速。
+Inspector 结构集成完成但正式 Vulkan Editor、高 DPI、跨面板拖放、Preview、生命周期组合待人工；长路径挤压按钮仍是已知展示限制。
+整体 Layer.cpp 低于 3000 行完成线仍未达到，剩余 Scene/Game、UI Editor、Play/项目关闭等不在本批迁移。
+详细模块代码量、全历史净增无法恢复的口径、证据与手动清单见 [集成收尾报告](inspector-integration-final.md)。本轮停止等待验收。
+
+## Project Asset Inspector 分离（2026-10-23）
+
+AssetInspectorPanel 独立 Material 编辑/Model/Texture 预览与展示状态；删除 Layer 四份旧资产函数及相机/绑定/路径状态，
+移除 preview/material/hide_preview legacy 回调。原 Project 服务保存/改名/Modified/Moved 事件与 Scene 材质同步保留，
+资产保存不进入 Scene Undo；组件资源替换继续原命令。预览服务与 GPU 生命周期仍属原应用/渲染层。
+Layer.cpp/h 6346/734 → 6117/719，include 71/76 → 70/75；不是整体 Inspector 拆分完成。
+SenTwinEditor Debug、独立头检查及相关测试目标构建通过；最终 75/75 CTest（61.81 s）通过，无跳过。
+Texture/Model 真 GPU Validation 各 0 条验证错误；各 2 条 loader/environment 错误单独保留。
+正式 GPU Inspector 预览、DPI/鼠标/自动文件改名及项目切换组合待用户验收，
+边界、日志与手动清单见 [Asset Inspector 记录](asset-inspector-extraction.md)。
+
+## Script Inspector Drawer（2026-10-23）
+
+独立类型化属性、脚本选择、编译/运行/Missing/等待 Stop 与错误定位展示；Panel 自持 Picker，
+原 ScriptSnapshot 属性命令、AddComponentCommand 与唯一 EditSession 协调，不迁移编译或程序集生命周期。
+删除 Layer 的 Script 绘制/事务/attach 算法及 Before/PropertyId/changed/目标副本，
+外部脚本拖入也复用同一协调器；隐藏时仍刷新 Manifest 并拒绝旧 Generation/Scope 请求。
+Layer.cpp/h 6725/770 → 6346/734，直接 include 保持 71/76；不是整个 Inspector 或 EditorLayer 拆分完成。
+SenTwinEditor Debug/独立头检查与相关目标构建通过；最终 **65/65 CTest 通过（47.84 s），无跳过**。
+自动与人工边界、构建记录及脚本/UI/Physics 联合清单见 [Script Drawer 记录](script-inspector-extraction.md)。
+正式桌面、真实外部 C# 编译/Play/Stop 和跨面板生命周期组合仍待用户人工验收。本批不继续其他迁移。
+
+## 五类 UI Inspector Drawer（2026-10-23）
+
+接续中断任务，独立 Canvas/Rect/Image/Text/Button 绘制，删除 Layer 旧实现/声明/legacy 分支与通用资源 Picker helper。
+32 普通属性和 Texture/Font 引用继续原命令、布局通知与唯一 EditSession；Picker 状态归 Panel，无纹理/字体/GPU 所有权迁移。
+保留控件/ID/格式和 Play 规则；Font 按钮按本次要求补接原 Project 载荷/Font 命令，未新增控件或加载系统。
+Button 事件/计数仍归宿主，C# 回调仍未连接。UI Editor 鼠标拖动/缩放与资源异步生命周期未搬迁。
+Layer.cpp/h 7112/788 → 6725/770，include 75/76 → 71/76，整体拆分未完成。
+Debug Editor、独立头检查及相关测试构建通过，**55/55 CTest 通过（34.95 s），无跳过**。
+原 9 项 Runtime UI/UI Editor 回归通过；新增属性/资源/会话/布局/实际 ImGui 控件检查通过。
+正式 UI Editor 鼠标联动、跨窗口拖放、真实字体/图片/GPU 显示及切换关闭组合仍待人工，
+详见 [UI Drawer 记录](ui-drawer-extraction.md)。本批停止等待验收。
+
+## Rigidbody / Collider 独立 Drawer（2026-10-22）
+
+迁移当前 Box/Sphere Collider 各 7 项、Rigidbody 14 项，Panel 原生绘制，删除 Layer 旧实现/声明/分支。
+复用 Registry、ComponentPropertyCommand、原通知与唯一 EditSession；公开 Drawer 接口不传播物理组件或后端实现头。
+控件 ID、单位/范围/默认值、Layer Header、只读 Sleeping、Edit/Play 锁定与组件约束保留，未新增物理能力。
+Layer.cpp/h 7266/794 → 7112/788，include 75/76 不变；宿主仍保留可视化/生命周期，不宣称整体拆分完成。
+Debug Editor/独立头检查通过，相关 **45/45 CTest 通过（35.82 s），无跳过**。
+新增测试覆盖 28 属性事务、真实 ImGui 拖动/Combo/输入、保存重开和真实 PhysicsSceneBridge 描述；
+正式 Editor 物理线框、DPI 及切换关闭组合仍待用户人工验收。见 [物理 Drawer 记录](physics-drawer-extraction.md)。
+
+## Model / MeshRenderer Drawer 与资源绑定协调（2026-10-22）
+
+两种 Drawer 已独立，Panel 持有资源 Picker 并直接绘制，删除 Layer 对应旧实现/声明/转发分支。
+无状态 InspectorResourceController 通过稳定 ID/Scope、原三类引用命令和唯一编辑会话协调替换/清除；
+保留 Artifact UUID、Project/Scene Generation、Missing fallback 和原异步生命周期，未调整模型/GPU 算法。
+引用变更后重读展示快照，不保留跨命令 runtime 指针；Picker 确认按当前 UUID/路径重新校验。
+原 Mesh Picker 不存在，本批未新增；内联 Material 参数保留既有非事务语义，不宣称新增属性历史。
+Layer.cpp/h 7622/800 → 7266/794 行，include 76/76 → 75/76；不是整个 Inspector 或总拆分完成。
+Debug Editor、独立首 include 检查和相关测试构建成功，最终 **42/42 CTest 通过（35.49 s），无跳过**。
+初次三个缺失测试 EXE 已补建并全部重跑，失败/未运行日志保留。
+真实 ImGui headless Panel Picker/绑定/Clear/Undo/失效检查通过；正式桌面跨窗口拖放、DPI、
+真实模型加载和切换关闭组合仍待用户验收。详见 [Model/Mesh 记录](model-mesh-drawer-extraction.md)。本批停止。
+
+## Transform Drawer 与唯一 EditSession（2026-10-22）
+
+Panel 原生调用 Transform Drawer，无状态 InspectorEditController 统一协调 Inspector/Gizmo，
+保留原 TransformCommand、通知、Euler/Local/World 及唯一会话/历史。删除 Layer 原绘制、
+控件处理、Reset、Gizmo commit 和两套 Transform 事务缓存。
+Layer.cpp/h 7972/826 → 7622/800 行，不代表整个 Inspector 或总拆分计划完成。
+Debug Editor/独立头检查构建成功，最终 **37/37 CTest 通过（30.84 s）**。
+首次新测试因夹具漏加 Transform 触发空 optional 断言，已修复并完整重跑，无跳过。
+真实 ImGui headless 控件及真实 Scene/命令/World/Bounds/Proxy 测试通过；
+正式桌面/Gizmo鼠标/DPI/切换关闭人工项待用户验收，见 [Transform 记录](inspector-transform-extraction.md)。
+本批停止，不继续其他组件迁移。
+
+## Camera / DirectionalLight Drawer 与编辑协调（2026-10-22）
+
+已独立原 Camera 3 项、DirectionalLight 8 项属性的控件，Panel 不再将这两个组件转发回宿主。
+Drawer 只接快照与稳定 ID，返回编辑值操作；无状态协调器借用原会话/命令，经 Registry 校验、
+预览/提交/取消，通知继续原 Scene/渲染/阴影路径。其他泛型属性入口委托同一协调器，避免双实现；
+Script Snapshot/Transform 专属编辑和其他复杂 Drawer 仍暂留宿主，未宣称 Inspector 整体完成。
+补齐名称/Transform/Script 的 descriptor 身份检查，避免共同 source tag 误认新属性会话。
+Debug Editor、三份 Drawer/协调器独立头检查及属性 Registry 测试构建通过，相关 **36/36 CTest 通过（31.25 s）**，无跳过。
+新增 ImGui FOV 拖动/数字输入 Enter、颜色拖动、分辨率 Combo、一次历史/Undo、非法输入回滚和生命周期失效回归通过。
+Layer.cpp/h 当前 7972/826 行；未达到整个计划低于 3000 行的完成线，不声明性能提升。
+正式 Editor/DPI/阴影画面及切换关闭人工项尚未验收，范围和日志见 [Drawer 记录](camera-light-drawer-extraction.md)。
+
+## InspectorPanel 第一批提取（2026-10-22）
+
+已接续完成窗口/选择分流/Header、组件排列/通用标题/折叠、Add/Remove 菜单 UI 与展示状态归属。
+Name/Active/组件操作复用原命令，ModelNode 仍只读，增删值请求在宿主安全点重校验后提交。
+隐藏时失效检查和事务收尾继续；额外防止折叠 Inspector 提交 Hierarchy 共用来源的改名。
+复杂 Component Drawer、Prefab/材质/预览/Script 业务和单一编辑事务协调仍留宿主，
+临时同步接线有明确能力和逐项删除条件，不是整个 Inspector 拆分完成。
+当前 Layer.cpp/h 8180/836 行，Panel.cpp/h 308/93 行；未达到整体拆分完成线。
+Debug Editor、独立头检查和相关测试构建成功；33/33 CTest 通过（30.77 s），无失败/跳过。
+新增 headless Inspector 控件测试不等于正式桌面/高 DPI/跨面板人工验收，后者尚未执行。
+范围、日志与手动清单见 [Inspector 提取记录](inspector-panel-extraction.md)。本批停止，等待用户测试。
+
+## Hierarchy 独立及依赖治理最终复核（2026-10-22）
+
+本阶段结构结论为“Hierarchy 独立及依赖治理完成”；整体 EditorLayer 拆分未完成。
+EditorLayer.cpp 实质拆分基线 9785 → 8426 行（-13.89%），h 975 → 856 行，h 直接 include 73 → 75。
+Panel/Controller 共 1758 行；本轮生产净修改 0，固定八生产文件阶段净增 316 行。
+完整阶段总净增量缺少可靠全文件基线，明确不以 Git HEAD 或局部净值冒充。
+单 Editor Debug 暖缓存串行：无修改 5.97 s、Panel.cpp 单 TU 20.06 s、Layer.h 三 TU 37.65 s；
+未把恢复构建、首次测试构建或不同实现文件计时混算成收益。
+Debug Editor、独立头检查及相关测试构建通过，26/26 CTest 通过（37.31 s），无跳过。
+实际 Panel 窗口截图 23 检查点通过，额外三次重复 18.62/18.71/18.92 s，超容差像素均为 0；
+差异/失败证据负向自检通过，未更新基线或加入遮罩。完整 Vulkan Editor/OS 输入、高 DPI、大模型、
+跨面板拖入和 Play/切换/关闭人工项仍待验收，不将 Panel 夹具的结果冒充这些项目已通过。
+完整证据、自动 UI 结果和人工未验收清单见 [最终复核报告](hierarchy-split-final-review.md)。
+
+整个拆分完成线仍为 EditorLayer.cpp 低于 3000 行。下一轮 Inspector 依次处理 Header、
+Component Drawer、唯一编辑事务协调；Scene/Game、Prefab、Play/关闭按各自真实依赖另行评估。
+本轮不继续迁移，不自动保存测试操作或执行用户拒绝的真实资产删除/Reimport。
+
+## Hierarchy 自动 UI 回归（2026-10-22）
+
+新增原生 GLFW + 既有 ImGui OpenGL3 测试宿主，截图包含真实 HierarchyPanel；事件走 ImGui 输入队列，
+完整行鼠标路径已实际覆盖换父、上下插入、取消和多选失败回滚，不使用伪造 payload 或直接提交命令代替。
+固定独立项目、1000×720 / 1× DPI / Inter 14px / Theme / Dock / 初始选择展开；无真实 Session 读写或测试操作自动保存。
+23 个图像/几何/Scene/Selection/命令/Revision 检查点，三次默认比较全部通过且超容差像素为 0；
+比较器负向自检保存 600 像素差异并由 Hierarchy 保护阈值正确拒绝。相关 CTest 18/18、Debug Editor 构建通过。
+不等于正式 Editor Vulkan / OS 输入、高 DPI 或大模型 UI 验收；范围及运行方法见 hierarchy-ui-regression.md。
+
+## EditorLayer 编译边界（2026-10-22）
+
+已切断 EditorLayer.h 经 ImGuiLayer.h 向应用/渲染后端传播；
+值成员/命令基类保留完整依赖，worker 状态与实现专用头移回 cpp。
+独立包含编译与 Debug Editor 构建通过；同条件头文件注释改动从 6 TU / 80.21 秒变为
+3 TU / 34.24 秒（单次暖缓存，非稳定收益比例）。直接 include 73 → 75，未以减少数量掩盖隐式依赖。
+详细保留理由、相关回归最终结果和未做的真实 UI 验收见 editor-header-dependencies.md。
+最终 Debug Editor/独立包含编译通过，相关 CTest 16/16 通过（15.91 秒）。
+部分首次测试目标构建约 744 秒，不与 Editor 增量构建收益混算。
+
+## Hierarchy 正式集成收尾（2026-10-21）
+
+10 月 22 日补查修正：实际补上 restore_play_selection 的 Reveal 通知（上一轮仅在删除恢复处接入）。
+SenTwinEditor Debug 再构建成功，11/11 相关 CTest 再次通过；真实 Play/Stop 仍未手动验收。
+
+已删除 EditorLayer 的 11 个迁移后薄转发/旧声明，所有入口使用同一 HierarchyController。
+补齐拖放取消、源删除/Scope 失效和关闭待操作清理，Stop 恢复选择后请求一次 Reveal。
+独立 Scene/命令测试不链接或间接 include EditorLayer；SenTwinEditor Debug 构建与相关 11/11 CTest 通过。
+本轮 Layer.cpp/.h 为 8388/864 行（共 -89）；生产代码 -51、测试 +92，净 +41 行（含 10 月 22 日补查），不代表性能提升。
+暖缓存无修改构建 5.13 秒，包含 Layer.h 实际改动的 6 TU 构建 71.58 秒，Panel 单 TU 15.65 秒，
+不是同改动 A/B。完整依据及人工清单见 editor-layer-responsibilities.md 第 14 节。
+未做本轮真实桌面/大型模型/Play 切换组合验收，不自动保存测试场景或执行用户拒绝的资产操作。
+
+## 独立 HierarchyPanel（2026-10-21）
+
+已迁移完整窗口/行/搜索/菜单/重命名/拖放展示及全部对应展示状态，Layer 不再保存展开、过滤、
+滚动和源节点观察集合。Panel 借用当前服务，操作仍走 HierarchyController 和原命令；
+Session schema/ImGui ID 不变，模型与源节点权限不变。共享资产请求在同帧由宿主消费，Model commit 点不变。
+Debug 构建及新增完整 headless Panel 回归通过；最终验证记录见 editor-layer-responsibilities.md 第 13 节。
+真实 UI、大模型、DPI 和完整拖放组合未验收；原每帧列表/搜索重建问题未优化。
+
+## HierarchyController（2026-10-21）
+
+已实质迁移选择/锚点、对象剪贴板、共用名称编辑、创建/删除/复制粘贴、单/批量拖动决策和提交，
+以及 Project Model/Prefab 的现有实例创建协调；旧入口已接同一 Controller，无第二套 Selection/Undo。
+SenTwinEditor Debug 构建及 9 项相关 CTest 通过，含新增真实 Scene+现有命令的 Controller 测试。
+本节为 Controller 阶段记录，后续 Panel 绘制/观察状态迁移见上；生命周期/Project 资源集成仍在宿主。
+没有真实 UI 验收或性能收益结论。
+详情见 editor-layer-responsibilities.md 第 12 节。请在独立项目手动检查选择、名称编辑、拖动和 Undo；
+真实资产删除/Reimport 仍须单独许可，不自动执行。
 
 ## Editor 窗口品牌（2026-10-19）
 
 窗口标题改为 SenTwin，左上角/任务栏图标使用用户图片生成的多尺寸 application.ico，
-由 Windows 资源直接嵌入；不改 NexusEditor.exe 文件名、内部 API 或项目格式。
+由 Windows 资源直接嵌入；不改 SenTwinEditor.exe 文件名、内部 API 或项目格式。
 Hub 左侧继续使用原 Logo，新 PNG 仅用于独立启动窗。Editor/Hub Debug 构建通过，
 ICO 七种尺寸与资源路径校验通过；实际桌面图标刷新效果待用户重启验收。
 
@@ -83,7 +677,7 @@ Project → Scene / Hierarchy 已统一创建 Model GameObject，支持落点标
 子对象和同级插入反馈，沿用 CreateGameObjectCommand 与异步实例生命周期。
 拖动载荷改为项目/Scene Generation 和 Model Artifact UUID；Inspector 保留模型替换语义。
 Scene 放置目前复用 Bounds Picking，不是精确三角面贴合。
-NexusEditor Debug 构建成功，10 项相关 CTest 通过。
+SenTwinEditor Debug 构建成功，10 项相关 CTest 通过。
 真实鼠标拖放与大模型性能仍待人工验收，详见 [操作及边界](model-project-drag-drop.md)。
 
 2026-10-18 已修复普通 AssetRegistry 不包含 FBX/OBJ 导致所有拖动失败的问题，
@@ -106,7 +700,7 @@ Undo/Redo、项目切换、Game 输入隔离仍交由用户验收，详见 [验�
 
 参照用户提供的 Unity 2022.3 截图，将应用底板、面板、标签、工具栏、输入框、浮动菜单统一到 `EditorTheme` 中的中性灰阶；Project、Hierarchy 和 Console 统一使用蓝色选中语义，组件标题保持中性灰。字体、窗口 ID、Dock 布局及 Scene/Game 渲染路径不变。颜色针对现有 sRGB Vulkan UI 输出集中转换，未修改模型或 Runtime UI Shader。
 
-NexusEditor Debug 构建和主题、Console、Project 状态、资源网格共 4 项 CTest 通过。独立测试项目已在 100% DPI、1920×1009 Swapchain 下启动，并查看真实窗口；本次启动日志未发现 Validation Error / VUID。多 DPI 控件测试是无窗口几何测试，不等于真实显示验收。菜单、Inspector 属性、Play/Stop、拖动停靠及其他 DPI 的完整人工验收仍待用户确认。详见 [视觉规格](editor-visual-spec.md)。
+SenTwinEditor Debug 构建和主题、Console、Project 状态、资源网格共 4 项 CTest 通过。独立测试项目已在 100% DPI、1920×1009 Swapchain 下启动，并查看真实窗口；本次启动日志未发现 Validation Error / VUID。多 DPI 控件测试是无窗口几何测试，不等于真实显示验收。菜单、Inspector 属性、Play/Stop、拖动停靠及其他 DPI 的完整人工验收仍待用户确认。详见 [视觉规格](editor-visual-spec.md)。
 
 ## C# 自动刷新闭环（2026-10-16）
 
@@ -159,7 +753,7 @@ Release构建、实际配置与UI覆盖状态见[最终验收记录](model-viewi
 
 确认Transform/Bounds已有局部更新，不为低耗时阶段另建缓存。
 已消除Visibility单次候选内逐LOD重复Chunk驻留校验，增加实际重算计数。
-NexusEditor Debug构建及16项相关CTest通过；真实sx1已加载并开启Validation。
+SenTwinEditor Debug构建及16项相关CTest通过；真实sx1已加载并开启Validation。
 静止模型World/Bounds与Proxy Chunk Bounds重算为0，仍保留13625节点dirty扫描。
 本轮与历史双视口窗口不等条件，不宣称固定帧率或等条件性能提升。
 实测、剩余瓶颈与未验证UI项见[第六步记录](model-motion-local-update.md)。
@@ -230,7 +824,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 ## 2026-10-14 sx1 显示后完整帧定位（未改算法）
 
 - 增加默认关闭的完整宿主帧计时与缓存计数，5 秒限频 Trace，固定采样容量，
-  独占嵌套扣除及未归属残差；NexusEditor Debug 构建成功，相关 CTest 6/6 通过。
+  独占嵌套扣除及未归属残差；SenTwinEditor Debug 构建成功，相关 CTest 6/6 通过。
 - 实际启动 Demo，sx1 完整取景 Render Ready，RTX 3060 Laptop/Debug/Validation。
   静止双视口窗口 P50 1129.991 ms；Chunk Demand/LOD 478.498 ms、引用含 InFlight
   258.452 ms、Command Record 剩余 251.984 ms、Visibility 77.242 ms。
@@ -252,7 +846,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 - 预算决策建立 Key→Index 哈希索引，保留原排序/决策；缓存恢复改用数量 256、
   字节 32 MiB、CPU 分配入队约 2 ms 的三重预算，实际传输仍由现有上传队列限额。
   单次分配不可抢占，允许一个超大任务推进，完整覆盖和延迟退休规则不变。
-- NexusEditor Debug 构建成功，相关 CTest 6/6 通过；新增 7193 项查找、移动/复制、
+- SenTwinEditor Debug 构建成功，相关 CTest 6/6 通过；新增 7193 项查找、移动/复制、
   缺失 Key、数量/时间/字节预算与超大任务推进测试。测试计划构建及两组查找
   47.137 ms，模拟小任务准入 29 帧；并非真实 GPU 或用户模型首帧数据。
 - 未重新导入用户 sx1，也未进行真实 GPU/鼠标验收；185.15 秒完整导入仍属待优化。
@@ -267,13 +861,13 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
   引用每帧重新组织。现在按 GPU Cache 成员 Generation 更新 Warm 引用，未变化
   的引用不重复移除/插入；按引用类别遍历，避免空 Instance 查询扫描全部 Warm 项。
 - 不同步清空 GPU Cache，不改变模型绘制、LOD、Chunk 或延迟退休规则。
-- NexusEditor Debug 构建成功；ModelArtifact、ModelInstance、
+- SenTwinEditor Debug 构建成功；ModelArtifact、ModelInstance、
   ModelRuntimeResourceReference、ModelDeleteLifecycle 四项 CTest 4/4 通过。
 - 对实际 Demo 项目只读检测：2175 个 Artifact，依赖重建 0 次，修复阶段
   2626.13 ms。7161 个 Warm 引用的 120 次空运行引用保留操作为 0.521 ms。
   这些不是完整编辑器启动时间或完整帧耗时；真实窗口体验尚未手动验收。
 - 缺失、损坏或过期索引仍需修复；首次导入后的模型在场渲染卡顿不属于本次
-  已验证的修复范围。请使用新 build/Debug/NexusEditor.exe，旧安装版本不会自动更新。
+  已验证的修复范围。请使用新 build/Debug/SenTwinEditor.exe，旧安装版本不会自动更新。
 
 ## 2026-10-12 Hub 原生标题栏跟随主题
 
@@ -281,16 +875,16 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 - Windows 11 使用 HubTheme 的背景、文字和边框颜色，旧系统按支持能力回退。
 - 保留系统装饰、关闭/最大化/最小化按钮、拖动和 Resize；不做无边框自绘窗口。
 - 新增真实原生窗口 DWM 属性测试；可见窗口的失焦、拖动及不同 DPI 外观仍需手测。
-- NexusHub Debug 构建成功，相关 CTest 4/4 通过；原生测试实际执行，确认
+- SenTwinHub Debug 构建成功，相关 CTest 4/4 通过；原生测试实际执行，确认
   深色→浅色→深色的 DWM 属性及系统窗口样式，非跳过或仅模拟。
 
 ## 2026-10-09 Hub 中性显示名称
 
 - Hub 窗口、侧栏、关于页、中英文文案、文件选择标题及启动错误提示移除
-  Nexus 品牌文字，显示名称统一为 Hub，编辑器称为 Editor/编辑器。
-- 不修改 NexusHub.exe/NexusEditor.exe 产品文件名、包识别协议、用户数据目录、
+  SenTwin 品牌文字，显示名称统一为 Hub，编辑器称为 Editor/编辑器。
+- 不修改 SenTwinHub.exe/SenTwinEditor.exe 产品文件名、包识别协议、用户数据目录、
   安装 Registry 或内部 API 名称，避免已有项目与安装记录失效。
-- Hub Debug 构建成功，相关 CTest 7/7 通过；新增中英文文本目录无 Nexus/NEXUS
+- Hub Debug 构建成功，相关 CTest 7/7 通过；新增中英文文本目录无 SenTwin/SENTWIN
   品牌字符串回归检查。真实窗口外观仍待用户确认。
 
 ## 2026-10-09 Hub 页面与配色调整
@@ -299,12 +893,12 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 - HubTheme 改为中性深灰/蓝色强调，浅色主题对应白灰/蓝色；危险操作保留红色。
   配色为 Unity 风格参考，不复制品牌资源，也不声明像素一致。
 - 项目创建/打开、安装、卸载和设置业务路径不变；本次不改变 Editor 主题。
-- NexusHub Debug 构建成功，主题、导航和控件 CTest 3/3 通过，覆盖中英文、
+- SenTwinHub Debug 构建成功，主题、导航和控件 CTest 3/3 通过，覆盖中英文、
   深浅主题与 100%～200% 逻辑 DPI；真实桌面外观仍待用户重新打开 Hub 验收。
 
 ## 2026-10-09 Runtime UI 旋转闭环
 
-- NexusEditor 与 NexusPlayer Debug 构建成功；本步重新构建并执行的
+- SenTwinEditor 与 SenTwinPlayer Debug 构建成功；本步重新构建并执行的
   11 项相关 CTest 全部通过（包含真实 GPU Validation 测试）。
 - 原实现缺少完整旋转语义，本次补齐 UIRect 角度、父子变换、四角、
   多边形裁剪、命中、Vulkan Image/纹理/文字与编辑器只读预览。
@@ -318,7 +912,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 
 ## 2026-10-09 UI Editor 多 Canvas 工作区
 
-- NexusEditor Debug 构建成功，相关 CTest 19/19 通过；真实鼠标操作尚未验收。
+- SenTwinEditor Debug 构建成功，相关 CTest 19/19 通过；真实鼠标操作尚未验收。
 - 同时显示多个有效 Canvas 的标题、参考尺寸、边界和已有 UI 内容；下拉选择、
   标题点击与 Hierarchy 选择确定当前 Canvas。Fit 当前和 Fit 全部均已接入。
 - 标题拖动只更新项目 Editor Session 的观察位置，不改变 GameObject Transform、
@@ -333,7 +927,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 
 ## 2026-10-09 UI Editor 吸附、辅助线与键盘微调
 
-- NexusEditor Debug 构建成功，相关 CTest 19/19 通过；真实操作待用户验收。
+- SenTwinEditor Debug 构建成功，相关 CTest 19/19 通过；真实操作待用户验收。
 - 网格/对齐独立开关，网格大小 1～256（默认 8）；Alt 临时关闭并在工具栏提示。
   父 Rect 与有效同级 Rect 提供边缘和中心参考；屏幕容差按 DPI/Zoom 换算。
 - 移动和 Resize 复用纯设计坐标吸附，Resize 不移动固定对边；辅助线只在编辑
@@ -345,7 +939,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 
 ## 2026-10-09 UI Editor 创建工作流
 
-- NexusEditor Debug 构建成功；相关 CTest 19/19 通过。真实 UI 交互尚未验收。
+- SenTwinEditor Debug 构建成功；相关 CTest 19/19 通过。真实 UI 交互尚未验收。
 - 工具栏“创建”和画布右键提供 Canvas、Image、Text、Button、Empty UI Object；
   无 Canvas 时有明确创建入口。Canvas 是普通 Scene 根对象，控件使用当前 Canvas
   或同 Canvas 的选中有效 UI 父级；点击位置/可见中心转换复用 Runtime Rect 公式。
@@ -359,7 +953,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 
 ## 2026-10-09 UI Editor 尺寸手柄
 
-- NexusEditor Debug 构建成功，相关 CTest 16/16 通过；真实鼠标手动验收未执行。
+- SenTwinEditor Debug 构建成功，相关 CTest 16/16 通过；真实鼠标手动验收未执行。
 - 四角、四边中点八个可见手柄和边框命中，EditorTheme 管理 DPI 尺寸；
   固定对边、按 Pivot/拉伸 Anchor 调整 Size Delta 与 Anchored Position。
 - 两属性合成一次 EditSession/Undo，失败或 Escape/失焦/删除/切换/Resize
@@ -369,7 +963,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 
 ## 2026-10-09 UI Editor UIRect 拖动
 
-- NexusEditor Debug 构建成功，相关 CTest 16/16 通过；真实鼠标手动验收未执行。
+- SenTwinEditor Debug 构建成功，相关 CTest 16/16 通过；真实鼠标手动验收未执行。
 - 左键拖动更新 Anchored Position，复用 ComponentPropertyCommand 与共享
   EditorEditSession；PreviewUpdate 走 Scene 属性通知，释放只提交一条 Undo。
 - 屏幕位移除以 Zoom 和共享 Canvas Scale；嵌套 Parent、Anchor、Pivot 不改动。
@@ -379,7 +973,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 
 ## 2026-10-09 UI Editor 可视化选择
 
-- NexusEditor Debug 构建成功，相关 CTest 13/13 通过；真实 UI 手动验收未执行。
+- SenTwinEditor Debug 构建成功，相关 CTest 13/13 通过；真实 UI 手动验收未执行。
 - 点击 Image/Text/Button 视觉区域按共享绘制顺序选最上层有效 GameObjectId；
   与 Hierarchy、Inspector 共用 EditorSelection，并绘制裁剪后的选框。
 - Hierarchy 新选择 UI 对象自动聚焦所属 Canvas；空白只清除 GameObject 选择，
@@ -391,7 +985,7 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 
 ## 2026-10-09 UI Editor 工作区导航
 
-- NexusEditor Debug 构建成功，相关 CTest 13/13 通过；未执行真实编辑器鼠标验收。
+- SenTwinEditor Debug 构建成功，相关 CTest 13/13 通过；未执行真实编辑器鼠标验收。
 - 新增鼠标中心滚轮缩放（5%～200%）、中键和 Space+左键平移、Fit Canvas、100%。
 - 观察坐标层复用原预览输出，不修改 Rect/Scene/Dirty/Undo；Resize/DPI 后保留
   可见画布。暂不跨重启保存 Zoom/Pan，Canvas/Scene/Project 切换重置。
@@ -400,8 +994,8 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 
 ## 2026-10-08 UI Editor 只读设计预览
 
-- NexusEditor Debug 构建成功，相关 CTest 12/12 通过（含新增
-  NexusUIEditorPreviewTests）；真实 UI Editor/Game View 截图对照尚未验证。
+- SenTwinEditor Debug 构建成功，相关 CTest 12/12 通过（含新增
+  SenTwinUIEditorPreviewTests）；真实 UI Editor/Game View 截图对照尚未验证。
 - 所选 Canvas 按 Reference Resolution 显示，工作区中性背景、边界明确。
 - Image/Text/Button 使用 Runtime 布局、父链裁剪、层级顺序及视觉适配器；
   字形位置与换行共用 Runtime 实现，中文及 Missing Font 回退使用现有字体核心。
@@ -417,24 +1011,24 @@ InFlight）P50 从历史258.452ms降至0.0882ms，集合重建0/复用14（7帧�
 - 过渡图片等比例居中；尺寸请求与图片/输入 Rect 分离，避免过渡拉伸与坐标漂移。
 - 分辨率变化复用 Hi-Z Compute Pipeline；保留 Frame Fence 安全等待，移除其后的
   重复全设备等待；Resize 创建日志改为 Trace。
-- NexusEditor Debug 构建成功，11 项相关 CTest 通过。新增连续 120 帧尺寸变化、
+- SenTwinEditor Debug 构建成功，11 项相关 CTest 通过。新增连续 120 帧尺寸变化、
   隐藏/零尺寸/恢复、图片宽高比例和偏移测试。
 - 真实 UI 拖动与本轮 GPU Validation 尚未验证。手动检查 Scene/Game 分隔条连续
   拖动、重新 Dock、Picking/Gizmo、Game UI 点击、隐藏恢复；重负载 Fence 等待仍存在。
 
 新建资产采用 `.scene`、`.prefab`、`.input`、`.mat` 等中性名称；旧 `n` 前缀扩展名仅作读取兼容。详见[资产命名规范](asset-naming.md)。
 
-本轮命名收敛完成 NexusEditor Debug 构建和 **11 项相关 CTest**（含 Managed）验证，覆盖
+本轮命名收敛完成 SenTwinEditor Debug 构建和 **11 项相关 CTest**（含 Managed）验证，覆盖
 Registry、Prefab、Input Action、资产编辑、Artifact 事务、项目隔离、Player 预检/依赖/数据构建与启动 Scene。
 15 个本地资产文档迁移后 UUID 和持久数据保持不变，无重复 UUID；未跟踪的开发 Prefab 与旧 Registry
 原件备份到 `.codex-temp/asset-naming-backup-20261008`。新 Player 包使用规范扩展名，保留原文件内容。
 本轮未进行原生保存窗口的实际点击验证。
 
-## 2026-10-08 Build Settings + NexusPlayer MVP 最终回归
+## 2026-10-08 Build Settings + SenTwinPlayer MVP 最终回归
 
 完整 Debug/Release 构建和两配置各 **159/159 CTest** 通过，包含 BuildSettings、Player 构建服务、
 依赖/包校验、Managed、Prefab、Input、Physics、阴影、Runtime UI 与 Editor Play
-相关测试。Debug/Release 的 NexusEditor 和 NexusPlayer 目标构建通过；
+相关测试。Debug/Release 的 SenTwinEditor 和 SenTwinPlayer 目标构建通过；
 Release 便携 Player 样包及其 ZIP 解压目录各通过 221 个 Manifest 文件校验。
 用当前 Debug Player 从非项目工作目录加载带 Camera/Cube/Canvas/Button/Text
 的开发样包，在真实窗口看到 Cube 和 UI，Khronos Validation 已启用；
@@ -460,7 +1054,7 @@ Release 测试源此前在 `NDEBUG` 下把 `assert(...)` 内的 fixture 初始�
 
 ## 2026-10-07 Build Settings 按钮接入
 
-Build、Build & Run、Cancel Build 已连接后台 `PlayerBuildService`，显示阶段、进度、耗时和错误；Background Tasks 与 Console 收摘要，Trace 留路径详情。只有本次 Project/Generation 匹配、未取消且全部文件通过校验并原子发布时，Build & Run 才启动新的 NexusPlayer。项目切换和 Editor 关闭会取消旧请求。相关构建测试通过；系统目录选择器及真实 Editor 按钮点击/Player 启动仍待人工验收。
+Build、Build & Run、Cancel Build 已连接后台 `PlayerBuildService`，显示阶段、进度、耗时和错误；Background Tasks 与 Console 收摘要，Trace 留路径详情。只有本次 Project/Generation 匹配、未取消且全部文件通过校验并原子发布时，Build & Run 才启动新的 SenTwinPlayer。项目切换和 Editor 关闭会取消旧请求。相关构建测试通过；系统目录选择器及真实 Editor 按钮点击/Player 启动仍待人工验收。
 
 ## 2026-10-07 独立 Player 场景渲染阶段
 
@@ -468,7 +1062,7 @@ Scene 模式已接通包内 UUID Scene/Artifact 索引、现有 Vulkan 模型路
 Runtime UI Canvas/Image/Text/Button 与无 ImGui 的 Swapchain 呈现。开发测试包中
 含 Camera、Directional Light、Cube、Canvas/Button/Text，Khronos Validation
 启动并安全退出；130 帧记录 ModelDrawCalls=130、UiDrawCalls=1170，未见 VUID。
-相关 Player/Input/UI/Texture 等 CTest 18/18 通过；NexusPlayer 与 NexusEditor
+相关 Player/Input/UI/Texture 等 CTest 18/18 通过；SenTwinPlayer 与 SenTwinEditor
 Debug 构建成功。
 旧 v1 Model Artifact 被明确拒绝并提示 Reimport；现行格式工业 Model Artifact
 在隐藏窗口完成 164.6 MiB GPU 上传，并记录 8274 次模型 Draw、3195 次 UI Draw；
@@ -515,7 +1109,7 @@ Debug Editor 与全部测试目标已构建，全量 CTest 为 **144/144 通过*
 与立即关闭存在竞态，已改为检查同步完成的 Startup 记录。
 正式 Editor ZIP 构建及包布局校验通过，已核对 6 个 Runtime UI Shader
 和 Inter/OFL 文件。真实编辑器已启动；Debug 日志确认启用
-`VK_LAYER_KHRONOS_validation`，`NEXUS_VALIDATE_UI_OVERLAY=1` 的独立
+`VK_LAYER_KHRONOS_validation`，`SENTWIN_VALIDATE_UI_OVERLAY=1` 的独立
 矩形探针记录 `Draws=1`，本次日志未检出 VUID。探针不覆盖真实 Texture、
 Font Atlas、Button 与 GPU 退休竞态；验证进程退出码为 1，未拿到明确的
 正常 Shutdown 记录，故不宣称 GPU Shutdown 完整通过。自动测试也不能代替用户
@@ -540,9 +1134,9 @@ Inspector 修改走 Scene Undo/Redo。运行时物理不推进 Authoring Revisio
 Sleeping Body 不重复写 Transform；Pose 写回只读取活跃 Dynamic Body；
 Shape/关键配置变更才替换 Body。模型导入不会按 Chunk/Meshlet 自动生成 Collider。
 
-验收记录：NexusEditor Debug、Release 构建均通过，136/136 项 CTest 通过，
-Nexus.ScriptTests Debug 通过。Release 分发目标生成
-`NexusEditor-0.1.0-windows-x64.zip`，布局校验通过，并独立检查其中包含
+验收记录：SenTwinEditor Debug、Release 构建均通过，136/136 项 CTest 通过，
+SenTwin.ScriptTests Debug 通过。Release 分发目标生成
+`SenTwinEditor-0.1.0-windows-x64.zip`，布局校验通过，并独立检查其中包含
 Editor、私有 .NET Runtime、ScriptCore/ScriptHost、Shader、模板及 Jolt MIT 许可。
 新增 1000 Static + 100 Dynamic Body 自动压力
 测试，默认容量从 1024 调整到 2048 Body；此项仅证明创建、固定步与清理，
@@ -571,11 +1165,11 @@ Unity Physics 等价能力。
 也报告 current Scene 无效。现在先初始化 UI/ProjectContext，再绑定 Authoring Scene。
 不绕过 Play 编辑权限或命令栈失败保护。绑定 Trace 记录 PlayState、Scope 和有效性。
 
-新增 NexusEditorStartupBindingOrderTests 检查真实应用初始化顺序；这是一项源码
+新增 SenTwinEditorStartupBindingOrderTests 检查真实应用初始化顺序；这是一项源码
 集成契约检查，不冒充启动运行测试。命令栈、Transform Inspector、Play Identity、
 Controller 和 Preflight 相关测试一并回归。
 
-NexusEditor Debug 构建及 6 项相关 CTest 通过。真实空 smoke 项目启动 Trace 为
+SenTwinEditor Debug 构建及 6 项相关 CTest 通过。真实空 smoke 项目启动 Trace 为
 PlayState=Edit、scene-document:1、Generation=1、ScopeValid=true；Active 修改、
 Undo、Redo 成功并正确切换标题 `*`。进入 Play 锁定编辑，Stop 事务恢复后仍使用
 同一 Authoring Scope；Position X 输入 0→1 并按 Enter 保持新值，提交一条
@@ -596,7 +1190,7 @@ Change Position，Undo 恢复 0 和干净 Revision，随后正常关闭。测试
 | Model 交互预览 | 前轮实际旋转/缩放/Reset/折叠通过；本轮滚轮真实重绘到 Generation 2 / Ticket 6 / 新 Handle | 多模型持续旋转压力未验证；本轮瞬时自动拖动未产生回调，不据此声称重测旋转通过 |
 | GPU Shutdown | 启用 Validation 的 Editor 使用真实 Preview 后正常退出；GPU barrier Result=0，释放后 Tickets/Requests/PreviewOwners=0 | 正常关闭通过；上传/绘制恰好进行中关闭由 GPU 测试覆盖，UI 竞态压力未验证 |
 
-自动验证：NexusEditor Debug 构建成功；全部 10 项 Preview CTest 与 Chunk Demand、
+自动验证：SenTwinEditor Debug 构建成功；全部 10 项 Preview CTest 与 Chunk Demand、
 Runtime Reference、Meshlet Visibility、Directory Cache 共 14 项通过，无跳过。
 真实 Khronos + synchronization validation：Texture 提交后删除/关闭不发布、Image
 持有到 shared queue drain；Model 提交后删除拒绝发布、同项目重开拒绝旧 session、
@@ -610,7 +1204,7 @@ Validation errors=0。Texture errors=0。各 GPU fixture 的两个 Steam JSON lo
 close 等待被阻塞 Worker 完成，禁止后续请求；项目切换/同 UUID 重开隔离均有自动
 测试。真实 Vulkan fixture 的失效事件不是 UI 磁盘操作，不替代手动删除/Reimport。
 
-真实 Editor 证据：`build/material-preview-smoke/Logs/NexusEditor-20260917-142826.log`，
+真实 Editor 证据：`build/material-preview-smoke/Logs/SenTwinEditor-20260917-142826.log`，
 Validation layer enabled；未发现 VUID/SYNC-Hazard/Validation Error。Model 离屏开始
 前及重绘后正式 Scene 均为 3 Draw/frame、84 DrawBatch/Instance；GpuMesh refs=306、
 ChunkUploads=0 保持不变，Preview 没有加入正式 Draw/Visibility/Demand。项目当时
@@ -691,14 +1285,14 @@ Vertex/Index 和材质因子，实际 Indexed Draw；GPU 完成后才返回 Read
 
 ## 1. 当前结论
 
-Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 + 项目资源闭环 + 自有模型 Artifact + 大模型运行时技术验证”阶段。
+SenTwin 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 + 项目资源闭环 + 自有模型 Artifact + 大模型运行时技术验证”阶段。
 
 当前可以完成的主流程：
 
 ```text
 创建/编辑 Material
 → 导入 FBX、OBJ、glTF 或 GLB
-→ 生成 .meta 和 Nexus Artifact
+→ 生成 .meta 和 SenTwin Artifact
 → Project 拖入 Scene
 → Hierarchy 显示模型层级
 → Transform / Active 控制实例
@@ -874,19 +1468,19 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - `ProjectContext`：为项目文件及全部项目目录提供规范化绝对路径，并已作为 Asset、Registry、Artifact、Scene、Import、项目日志与会话的路径来源。
 - `ProjectSettingsService`：已提供 UTF-8、原子读写和损坏回退，保存默认 Scene、基础渲染选项、颜色空间、模型导入默认值与项目单位；文件只位于当前项目 `ProjectSettings/ProjectSettings.json`。默认 Scene 和模型导入默认值已接入现有流程，其余设置先作为持久化模型保留。
 - `EditorSession` 已升级为 ProjectUuid 隔离的 v2 用户会话，记录当前/最近 Scene、Dock 面板布局、Scene Camera、GameObjectId 选择和 Project 面板目录。无效路径、对象已删除、目录越界或 ProjectUuid 不匹配时安全回退，临时 UI 状态不会进入 `.scene`。
-- NexusEditor 已移除运行期 Current Working Directory 切换；Scene 打开/保存/Session/性能基线路径限制在当前 `AssetsRoot`，Shader、Hi-Z 和模型绘制 ShaderRoot 由 `EditorRuntimeContext` 显式传递，不再依赖全局 RuntimePaths。
-- 开发构建只在启动边界保留 `NEXUS_DEVELOPMENT_ROOT`、开发 ShaderRoot 和 legacy project fallback；剩余边界及正式安装行为记录在 `runtime-path-compatibility.md`。
+- SenTwinEditor 已移除运行期 Current Working Directory 切换；Scene 打开/保存/Session/性能基线路径限制在当前 `AssetsRoot`，Shader、Hi-Z 和模型绘制 ShaderRoot 由 `EditorRuntimeContext` 显式传递，不再依赖全局 RuntimePaths。
+- 开发构建只在启动边界保留 `SENTWIN_DEVELOPMENT_ROOT`、开发 ShaderRoot 和 legacy project fallback；剩余边界及正式安装行为记录在 `runtime-path-compatibility.md`。
 - `ProjectLoader`：验证项目文件、格式版本、UUID、引擎版本、目录安全性和权限，并返回结构化 `ProjectLoadResult` / `ProjectLoadError`。
 - `ProjectCreationService`：支持项目名称与 UUID 生成、Empty 模板、临时目录写入、加载验证和原子发布；不覆盖已有非空目录。
-- `NexusHub` 已是独立可执行程序，提供首页、项目、安装和设置页，不初始化 VulkanRenderer、Scene、AssetManager 或项目 Artifact 系统。
+- `SenTwinHub` 已是独立可执行程序，提供首页、项目、安装和设置页，不初始化 VulkanRenderer、Scene、AssetManager 或项目 Artifact 系统。
 - `HubRuntimeContext` 已移除 Hub 同目录单 Editor 假设，分别管理 HubInstallationRoot、HubResourcesRoot、EditorsRoot、Registry、Template Catalog 和开发 Editor Candidate。
-- `HubUserDataContext` 已与 `EditorUserDataContext` 分离：HubSettings、InstalledEditors、RecentProjects 和 Hub Logs 位于 `%LOCALAPPDATA%/NexusEngine/Hub`；Editor 设置、日志和 Session 位于 `%LOCALAPPDATA%/NexusEngine/Editor`。
+- `HubUserDataContext` 已与 `EditorUserDataContext` 分离：HubSettings、InstalledEditors、RecentProjects 和 Hub Logs 位于 `%LOCALAPPDATA%/SenTwin/Hub`；Editor 设置、日志和 Session 位于 `%LOCALAPPDATA%/SenTwin/Editor`。
 - `EditorManifest` / Loader 已实现，校验 EditorId、EditorVersion、Platform、Architecture、Executable、BuildType/Commit、MinimumHubVersion、资源目录和安装 Marker。
 - `EditorInstallationRegistry` 已支持多 Editor 安装记录、ID/版本/路径去重查询、默认 Editor、原子保存和损坏配置回退；`EditorInstallationScanner` 可增量发现 EditorsRoot 中带 Manifest 的本地版本。
 - Hub 安装页已由 Registry 数据驱动，可显示版本、平台、架构、路径、校验状态和默认版本，并支持 Locate Editor、重新校验、设置默认版本和 Remove Record。
 - `EditorVersionResolver` 已按项目 EngineVersion 区分精确匹配、兼容匹配、版本缺失、安装缺失/损坏和不兼容；多个兼容候选时按确定性规则选择，不静默用默认 Editor 打开旧项目。
 - 项目创建窗口已从有效本地 Editor 中选择 EngineVersion，并将其写入 `.project`；没有可用 Editor 时不允许创建。
-- Distribution Package 已支持本地 `NexusEditor-<version>-windows-x64.zip`，校验 PackageManifest、EditorManifest、文件大小、SHA-256、Zip Slip 和符号链接逃逸。
+- Distribution Package 已支持本地 `SenTwinEditor-<version>-windows-x64.zip`，校验 PackageManifest、EditorManifest、文件大小、SHA-256、Zip Slip 和符号链接逃逸。
 - `EditorInstallationService` 已实现验证、临时解压、完整性检查、原子发布和 Registry 登记的事务式本地安装；失败或取消不留半安装版本。
 - `EditorUninstallService` 已区分只移除记录与安全卸载文件；只能删除 EditorsRoot 内带 Marker 的受管安装，外部 Locate 版本不允许由 Hub 删除。
 - Hub 与 Editor 已分别生成发布包，正式目录为 `Hub/` 和 `Editors/<version>/`；包布局验证排除源码、测试项目、Library、Logs、Temp 和构建缓存。
@@ -895,14 +1489,14 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 - `Open Existing Project`：Hub 支持选择明确的 `.project`，后台完成路径规范化和完整加载，成功后写入最近项目并启动 Editor；加载失败显示分类、路径和原因。
 - `Locate Project`：失效卡片可重新定位 `.project`；UUID 一致才修复原路径，UUID 不一致会显示对比确认窗口，并允许作为独立新项目添加或取消。
 - Hub 路径操作：项目卡片支持在资源管理器定位和复制规范化路径；操作前校验绝对路径、扩展名与文件存在性，失败显示结构化错误。
-- Editor 启动：创建后打开、Open Existing 和最近项目双击统一通过 `EditorLaunchService` 启动 `NexusEditor --project <absolute path>`，支持中文与空格路径并返回结构化系统错误。
+- Editor 启动：创建后打开、Open Existing 和最近项目双击统一通过 `EditorLaunchService` 启动 `SenTwinEditor --project <absolute path>`，支持中文与空格路径并返回结构化系统错误。
 - Editor 进程状态：Hub 跟踪本次会话启动的 Editor PID 和运行状态；重复打开同一 Project 时显示 Focus Existing、Launch New、Cancel，关闭 Hub 不会终止 Editor。
 - Engine 版本边界：项目版本与本地 Editor 完全一致时直接启动；仅 patch 不同或未声明版本时显示确认警告；major/minor 不同或版本格式非法时阻止启动并显示原因。
 - Hub 后台任务模型：`HubTaskViewModel` / `HubTaskQueue` 已统一接入项目校验、项目创建、模板扫描和 Editor 启动状态；支持进度、耗时、错误、取消标记、主线程限额提交、完成记录限量保留及关闭收尾。
 - Hub 错误体验：`HubErrorPresenter` 已统一 ProjectLoad、ProjectCreation、模板和 EditorLaunch 错误；主页只显示简洁且去重合并的错误卡片，并提供 Copy Details、Open Log 和关闭操作，详细诊断进入 Hub User Data 下的 Hub 日志。
 - Hub 日志：已接入现有 spdlog 封装并按 Hub.Startup、TemplateScan、ProjectValidation、ProjectCreation、RecentProjects 和 EditorProcess 分类；日志只写入 `HubUserDataContext::logs_root`，不写入 Editor User Data 或项目 Logs，高频轮询不会进入该文件。
-- 正式安装布局：Hub 包只发布 NexusHub、Hub 依赖和 Resources；Editor 包按版本发布 NexusEditor、EditorManifest、运行依赖、assets/editor、shaders 和 Templates。正式启动只使用 InstallationRoot，开发构建继续保留 DevelopmentRoot 注入。
-- `EditorUserDataContext`：Windows 使用 `%LOCALAPPDATA%\NexusEngine\Editor\` 保存 Editor 设置、Editor Logs 和按 ProjectUuid 隔离的 Session；最近项目不再存放于该目录。
+- 正式安装布局：Hub 包只发布 SenTwinHub、Hub 依赖和 Resources；Editor 包按版本发布 SenTwinEditor、EditorManifest、运行依赖、assets/editor、shaders 和 Templates。正式启动只使用 InstallationRoot，开发构建继续保留 DevelopmentRoot 注入。
+- `EditorUserDataContext`：Windows 使用 `%LOCALAPPDATA%\SenTwin\Editor\` 保存 Editor 设置、Editor Logs 和按 ProjectUuid 隔离的 Session；最近项目不再存放于该目录。
 - `RecentProjectsStore`：在 Hub User Data 内原子保存、去重、排序和恢复最近成功项目；损坏配置不会阻止显式 `--project` 启动。
 - `EditorCommandLine`：支持 `--project`、`--project=<path>`、相对/空格/中文路径和 `--help`。
 - 启动时在 Vulkan、AssetManager 和 Editor UI 之前确定 `ProjectContext`。项目选择顺序是显式命令行、最近成功项目、Debug 开发兼容项目。
@@ -917,7 +1511,7 @@ Nexus Engine 已经从基础 Vulkan 编辑器雏形推进到“组件化场景 +
 
 | 类别 | 保存内容 | 约束 |
 | --- | --- | --- |
-| Hub Installation | NexusHub、Hub Resources 和运行依赖 | 不保存 Editor 或项目数据 |
+| Hub Installation | SenTwinHub、Hub Resources 和运行依赖 | 不保存 Editor 或项目数据 |
 | Editor Installation | 按版本隔离的 Editor、Manifest、资源、Shader 和 Template | 正式环境不保存项目数据 |
 | Hub User Data | HubSettings、InstalledEditors、RecentProjects 和 Hub Logs | 不进入 Editor 用户目录或项目目录 |
 | Editor User Data | Editor 设置、日志和按 ProjectUuid 隔离的 Session | 不进入 Hub 用户目录或项目目录 |
@@ -1093,7 +1687,7 @@ ctest --test-dir build -C Debug --output-on-failure
 - 不重新搭建框架，不恢复旧场景对象体系。
 - 新 Scene 功能使用 GameObject + Component。
 - 新资源引用使用 UUID / AssetHandle。
-- Assimp 只用于导入阶段；运行时只读取 Nexus Artifact。
+- Assimp 只用于导入阶段；运行时只读取 SenTwin Artifact。
 - CPU Asset 不依赖 Vulkan 类型。
 - Vulkan API 只在渲染线程使用。
 - Warm Cache 不得进入无实例的每帧可见性计算。
@@ -1227,7 +1821,7 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
 - Save 保留历史；Save As、Scene/Project 切换与 Shutdown 按 Scope 规则清理交互和历史。
   命令析构不访问已释放的 Scene、Asset 或 Renderer。
 
-当前 CMake 注册 99 项测试，最近一次 Debug `NexusEditor` 构建及全量 CTest 为 99/99。
+当前 CMake 注册 99 项测试，最近一次 Debug `SenTwinEditor` 构建及全量 CTest 为 99/99。
 下一阶段保留完整多选组件编辑、Prefab、组件创建参数 UI，以及真实 GPU/超大模型压力回归。
 
 ## Play Mode 生命周期阶段完成（2026-09）
@@ -1287,7 +1881,7 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
 - Completed: CPU PBR Material sphere provider, lowest-complete-LOD Model provider,
   isolated Vulkan preview target allocation, Project visible-row query logic and
   Asset Inspector placeholder/interaction path.
-- Verified: Debug `NexusEditor`, 108/108 CTest, package resource audit and a
+- Verified: Debug `SenTwinEditor`, 108/108 CTest, package resource audit and a
   Validation Layer startup without validation messages.
 - Not accepted visually: the executable does not own/pump/publish the preview
   service, TexturePreviewProvider is absent, and the Vulkan layer does not yet
@@ -1327,7 +1921,7 @@ Snapshot 完整性及全部稳定 GameObjectId 冲突。
 
 ### This acceptance run
 
-Debug NexusEditor build succeeded. All 16 relevant CTest cases passed. Actual GPU
+Debug SenTwinEditor build succeeded. All 16 relevant CTest cases passed. Actual GPU
 Texture upload/sampling and Model offscreen indexed drawing ran (not skipped):
 validation errors = 0 for both. Model fixture recorded 2 draws / 2 triangles and
 506 red + 506 green output pixels. The Vulkan loader separately reported two missing
@@ -1378,12 +1972,12 @@ and Scene preview types are also outside this acceptance.
 ## Project page comparison and regression — 2026-09-19
 
 This pass used the local Infernux `ProjectPanel.cpp` implementation and its
-1245×653 repository demo screenshot as the reference. The live Nexus Editor
+1245×653 repository demo screenshot as the reference. The live SenTwin Editor
 was observed at 856×512 and 1707×1021; a live Infernux editor with identical
 DPI, window and directory content was not available. Therefore pixel-for-pixel
 parity is **not verified**.
 
-The Nexus Project page now follows the reference structure: a single `Path:`
+The SenTwin Project page now follows the reference structure: a single `Path:`
 label, directory-only tree (200 logical px when space permits), right-side
 64 logical px grid, and `[..]` inside the grid. Back/Forward/Up, search and
 nonfunctional View controls were removed. Project-only styling sets the gray
@@ -1404,17 +1998,17 @@ existing deferred file-operation path; unsupported batch operations and model
 Mesh/Material subasset expansion remain absent. Project selection does not
 change GameObject selection. No new preview/asset architecture was introduced.
 
-Live Nexus observations: Texture images, Material CPU-approximation sphere,
+Live SenTwin observations: Texture images, Material CPU-approximation sphere,
 Model GPU thumbnail and the corresponding larger Inspector Material/Model
 previews were visible and Ready. The Project tree opened the Model and Material
 directories. This is visual evidence for the observed assets, not a proof for
 every texture, industrial model, drag/drop destination or directory size.
 
-Build: NexusEditor Debug succeeded. Relevant CTest: 17/17 passed, including
+Build: SenTwinEditor Debug succeeded. Relevant CTest: 17/17 passed, including
 Project state/layout/cache, preview service/providers and real Texture/Model GPU
 fixtures. GPU Validation fixtures recorded zero validation errors; the Vulkan
 loader also reported two missing optional Steam JSON manifests. The live
-Nexus startup log enabled VK_LAYER_KHRONOS_validation. Full live Editor
+SenTwin startup log enabled VK_LAYER_KHRONOS_validation. Full live Editor
 shutdown could not be completed because window automation detected user input;
 do not infer a clean shutdown from the fixture tests.
 
@@ -1434,10 +2028,10 @@ The GPU fixtures exercise deletion during submitted upload and Model indexed
 rendering/retirement, but cannot replace those UI/lifecycle checks.
 
 The Infernux runtime PNG icons and PingFang font have no adequate per-asset
-provenance for Nexus redistribution; they were not copied. Nexus keeps
+provenance for SenTwin redistribution; they were not copied. SenTwin keeps
 centralized text placeholders and its licensed Inter font. Independent model
 Mesh/Material subasset enumeration/expansion is a future data-model task.
-Nexus does not claim Infernux's complete asset creation, clipboard, prefab or
+SenTwin does not claim Infernux's complete asset creation, clipboard, prefab or
 subasset workflow.
 
 ## Prefab MVP 最终回归（2026-09-22）
@@ -1448,7 +2042,7 @@ Undo/Redo、Scene 保存重开、Missing Prefab/资源 UUID、Model Runtime Refe
 Play/Stop Authoring Snapshot 恢复和 Runtime Behavior 清理。Prefab 更新按属性合并，同一组件中
 已覆盖字段保留，其他未覆盖字段仍可跟随资产更新。
 
-本次 `NexusEditor` Debug 构建成功。相关 11 项 CTest 全部通过：PrefabData、
+本次 `SenTwinEditor` Debug 构建成功。相关 11 项 CTest 全部通过：PrefabData、
 EditorCommandStack、AssetRegistry、ModelRuntimeResourceReference、EditorProjectLifecycle、
 PlayModeIdentity、EditorPlayModeController、SceneRestoreTransaction 以及三组 RuntimeBehavior
 测试。Debug Editor 已启动且窗口保持响应。
@@ -1476,7 +2070,7 @@ Revert 和 Unpack 使用现有 Scene 命令历史；创建磁盘 `.prefab` 本�
 唯一重名、Missing UUID、Scene 保存重开、项目生命周期、Play/Stop 恢复和 Runtime Resource
 生命周期均纳入自动回归。
 
-本次 NexusEditor Debug 构建成功，全量 CTest `119/119` 通过。当前自动化环境无法驱动原生
+本次 SenTwinEditor Debug 构建成功，全量 CTest `119/119` 通过。当前自动化环境无法驱动原生
 Windows 文件选择窗口或真实鼠标拖放，因此右键文件窗口、Hierarchy -> Project、Project ->
 Scene、Inspector Revert/Unpack 的真实点击，以及带在途 GPU 工作的项目切换/Editor Shutdown
 仍标记为 **未手动验证**。自动测试不能替代上述系统 UI 与拖放验收。
@@ -1491,7 +2085,7 @@ Scene、Inspector Revert/Unpack 的真实点击，以及带在途 GPU 工作的�
 Managed 异常、Generation 过期、collectible AssemblyLoadContext 卸载、Scene/Project 隔离、
 Shutdown 与安装布局。
 
-验收结果：NexusEditor Debug/Release 构建成功；完整 Debug CTest `128/128` 通过；Release Managed
+验收结果：SenTwinEditor Debug/Release 构建成功；完整 Debug CTest `128/128` 通过；Release Managed
 构建 0 警告/0 错误；正式 ZIP 安装布局校验通过。正式包在非项目工作目录执行 `--help` 成功，
 包内私有 Microsoft.NETCore.App 10.0.9 和 ScriptCompiler 可独立启动。Debug Editor 打开真实项目
 后窗口恢复响应，并通过正常窗口关闭路径安全退出。
@@ -1533,13 +2127,13 @@ Not implemented: Gamepad, Touch, XR, local multiplayer device pairing, runtime
 rebinding UI, Tap/Hold/MultiTap, input recording/replay, vibration, or a complete
 Unity PlayerInput equivalent.
 
-Final automated run: NexusEditor Debug and Release builds succeeded. The same
+Final automated run: SenTwinEditor Debug and Release builds succeeded. The same
 8-test Input/C#/ABI group passed in both configurations (16 configuration-specific
 runs total). It includes the managed Script tests, native/managed ABI, C# Runtime,
 Input Core/Router, Action evaluation, `.input` serialization/Registry/Generation,
 and Input Actions editor model. The Release distribution ZIP built successfully;
 its layout verifier found the Editor, private managed runtime, ScriptCore/Host and
-Empty project template resources. `NexusEditor.exe --help` ran from the staged
+Empty project template resources. `SenTwinEditor.exe --help` ran from the staged
 package. There is intentionally no static `.input` in the package: default content
 is generated with fresh Project/Asset/Map/Action/Binding identities only when the
 user chooses Create Input Actions.

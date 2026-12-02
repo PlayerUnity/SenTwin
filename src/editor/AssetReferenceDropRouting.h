@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 enum class ProjectAssetDragKind : std::uint8_t { Material, Mesh, Model };
 enum class AssetReferenceDropTarget : std::uint8_t {
     SceneBlank, SceneObject, InspectorMaterial, InspectorMesh, InspectorModel
@@ -38,4 +38,4 @@ constexpr AssetReferenceDropAction route_asset_reference_drop(
     }
     return AssetReferenceDropAction::Reject;
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -11,7 +11,7 @@
 #include <mutex>
 #include <string>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 struct ManagedScriptInstanceHandle {
     std::uint64_t value = 0;
@@ -44,7 +44,7 @@ public:
         std::uint64_t generation) = 0;
     virtual CSharpHostInstanceResult create_instance(
         const std::string& script_type_id,
-        const nexus::scene::ScriptComponent& component,
+        const sentwin::scene::ScriptComponent& component,
         const RuntimeBehaviorContext& context,
         std::uint64_t module_generation) = 0;
     virtual RuntimeBehaviorResult invoke(
@@ -104,7 +104,7 @@ public:
     ~CSharpScriptBehaviorFactory() override;
 
     ScriptInstanceResult create_instance(
-        const nexus::scene::ScriptComponent& component,
+        const sentwin::scene::ScriptComponent& component,
         std::uint64_t module_generation,
         RuntimeBehaviorContext& context) override;
     RuntimeBehaviorResult invoke(
@@ -116,8 +116,8 @@ public:
 private:
     struct InstanceRecord {
         ManagedScriptInstanceHandle managed;
-        nexus::runtime::PlaySessionGeneration play_session;
-        nexus::runtime::RuntimeEpoch runtime_epoch;
+        sentwin::runtime::PlaySessionGeneration play_session;
+        sentwin::runtime::RuntimeEpoch runtime_epoch;
         GameObjectId game_object_id;
         bool enabled = true;
     };
@@ -168,7 +168,7 @@ class CSharpScriptRuntime final : public IScriptRuntime {
 public:
     CSharpScriptRuntime(
         std::string project_uuid,
-        const nexus::runtime::IScriptCompilationQuery& compilation_query,
+        const sentwin::runtime::IScriptCompilationQuery& compilation_query,
         std::shared_ptr<ICSharpScriptHost> host);
     ~CSharpScriptRuntime() override;
 
@@ -189,7 +189,8 @@ public:
     CSharpReloadSnapshot reload_snapshot() const;
     ScriptStatistics statistics() const noexcept;
 
-private:
+public:
+    // Pure published catalog validation; does not create a VM or script instances.
     struct ManifestLookupResult {
         ScriptResultStatus status = ScriptResultStatus::TypeMissing;
         std::string diagnostic;
@@ -203,16 +204,17 @@ private:
         const std::string& asset_uuid,
         const std::string& type_id,
         std::uint64_t generation);
+private:
     RuntimeBehaviorResult observe_compilation(
-        const nexus::runtime::ScriptCompilationSnapshot& snapshot,
+        const sentwin::runtime::ScriptCompilationSnapshot& snapshot,
         bool load_in_edit_mode);
     RuntimeBehaviorResult load_generation(
-        const nexus::runtime::ScriptCompilationSnapshot& snapshot);
+        const sentwin::runtime::ScriptCompilationSnapshot& snapshot);
     RuntimeBehaviorResult unload_current() noexcept;
     void clear_expired_modules();
 
     std::string project_uuid_;
-    const nexus::runtime::IScriptCompilationQuery* compilation_query_ = nullptr;
+    const sentwin::runtime::IScriptCompilationQuery* compilation_query_ = nullptr;
     std::shared_ptr<ICSharpScriptHost> host_;
     std::shared_ptr<CSharpScriptRuntimeState> state_;
     mutable std::mutex reload_mutex_;
@@ -223,11 +225,11 @@ private:
     bool playing_ = false;
     bool reload_blocked_ = false;
     std::string reload_diagnostic_;
-    nexus::runtime::ScriptCompilationSnapshot loaded_snapshot_{};
-    nexus::runtime::ScriptCompilationSnapshot pending_snapshot_{};
+    sentwin::runtime::ScriptCompilationSnapshot loaded_snapshot_{};
+    sentwin::runtime::ScriptCompilationSnapshot pending_snapshot_{};
     std::map<std::string, std::weak_ptr<CSharpScriptModule>> modules_;
 };
 
 const char* csharp_reload_state_name(CSharpReloadState state) noexcept;
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

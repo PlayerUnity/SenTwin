@@ -11,22 +11,22 @@
 namespace {
 
 class TransformResolver final :
-    public nexus::editor::ITransformCommandTargetResolver {
+    public sentwin::editor::ITransformCommandTargetResolver {
 public:
     void begin_editor_edit_preview() override { ++preview_begin_count; }
     void commit_editor_edit_preview() override { ++preview_commit_count; }
     void cancel_editor_edit_preview() override { ++preview_cancel_count; }
-    nexus::editor::EditorCommandResult apply_transform(
+    sentwin::editor::EditorCommandResult apply_transform(
         const GameObjectId& id,
         const Transform& transform) override {
         auto found = transforms.find(id);
         if (found == transforms.end())
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "GameObject is missing");
         found->second = transform;
         ++apply_count;
         ++scene_sync_count;
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
     std::unordered_map<GameObjectId, Transform> transforms;
@@ -47,19 +47,19 @@ bool check(bool value, const char* message) {
     return false;
 }
 
-std::unique_ptr<nexus::editor::TransformCommand> position_command(
+std::unique_ptr<sentwin::editor::TransformCommand> position_command(
     const GameObjectId& id,
     const Transform& before,
     const Transform& after) {
-    return std::make_unique<nexus::editor::TransformCommand>(
+    return std::make_unique<sentwin::editor::TransformCommand>(
         "scene-a", id, before, after,
-        nexus::editor::TransformCommandOperation::Position);
+        sentwin::editor::TransformCommandOperation::Position);
 }
 
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     const GameObjectId object_id = GameObjectId::from_string("object-a");
     Transform initial;

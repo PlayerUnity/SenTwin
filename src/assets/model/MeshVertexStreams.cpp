@@ -74,7 +74,7 @@ bool CpuMeshGeometry::validate(std::string* error) const {
     }
 
     if (topology != MeshTopology::Triangles) {
-        set_error(error, "Only triangle topology is supported by Nexus CPU mesh assets");
+        set_error(error, "Only triangle topology is supported by SenTwin CPU mesh assets");
         return false;
     }
 

@@ -1,10 +1,11 @@
 #include "ArtifactRegistryScanner.h"
 
 #include "../artifact/ArtifactHeader.h"
+#include "../RegistryDiagnostics.h"
 
 #include <algorithm>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 AssetRegistryScanResult scan_artifact_registry(
     const std::filesystem::path& artifact_root) {
@@ -32,12 +33,13 @@ AssetRegistryScanResult scan_artifact_registry(
         std::error_code entry_error;
         if (iterator->is_regular_file(entry_error)) {
             ++result.visited_file_count;
+            diagnostics::count(diagnostics::Work::ArtifactFilesVisited);
             const AssetType type =
                 asset_type_from_extension(iterator->path().extension().string());
             if (type == AssetType::Model || type == AssetType::Mesh ||
                 type == AssetType::Material || (type == AssetType::Texture &&
                     (iterator->path().extension()==".texture" || iterator->path().extension()==".ntexture")) ||
-                type == AssetType::Skeleton || type == AssetType::Animation) {
+                type == AssetType::Skeleton || type == AssetType::Animation || type == AssetType::Environment) {
                 candidates.push_back(iterator->path());
             }
         } else if (entry_error) {
@@ -92,4 +94,4 @@ AssetRegistryScanResult scan_artifact_registry(
     return result;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

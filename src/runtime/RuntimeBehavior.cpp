@@ -2,7 +2,7 @@
 
 #include <exception>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::invoke(
     Callback callback, RuntimeBehaviorContext& context,
@@ -57,7 +57,7 @@ RuntimeBehaviorResult RuntimeBehaviorLifecycle::ensure_started(
     return invoke(&IRuntimeBehavior::on_start, context, "on_start");
 }
 
-#define NEXUS_BEHAVIOR_TICK(method) \
+#define SENTWIN_BEHAVIOR_TICK(method) \
     if (!context.valid()) return RuntimeBehaviorResult::failed( \
         #method ": invalid RuntimeBehaviorContext", \
         RuntimeBehaviorStatus::InvalidContext); \
@@ -69,15 +69,15 @@ RuntimeBehaviorResult RuntimeBehaviorLifecycle::ensure_started(
     return invoke(&IRuntimeBehavior::method, context, #method)
 
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::fixed_update(
-    RuntimeBehaviorContext& context) noexcept { NEXUS_BEHAVIOR_TICK(on_fixed_update); }
+    RuntimeBehaviorContext& context) noexcept { SENTWIN_BEHAVIOR_TICK(on_fixed_update); }
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::update(
-    RuntimeBehaviorContext& context) noexcept { NEXUS_BEHAVIOR_TICK(on_update); }
+    RuntimeBehaviorContext& context) noexcept { SENTWIN_BEHAVIOR_TICK(on_update); }
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::late_update(
-    RuntimeBehaviorContext& context) noexcept { NEXUS_BEHAVIOR_TICK(on_late_update); }
+    RuntimeBehaviorContext& context) noexcept { SENTWIN_BEHAVIOR_TICK(on_late_update); }
 
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::physics_event(
     RuntimeBehaviorContext& context,
-    const nexus::physics::PhysicsContactEvent& event) noexcept {
+    const sentwin::physics::PhysicsContactEvent& event) noexcept {
     if (!context.valid()) return RuntimeBehaviorResult::failed(
         "physics_event: invalid RuntimeBehaviorContext",
         RuntimeBehaviorStatus::InvalidContext);
@@ -87,7 +87,7 @@ RuntimeBehaviorResult RuntimeBehaviorLifecycle::physics_event(
     const auto started = ensure_started(context);
     if (!started.success()) return started;
     try {
-        using Type = nexus::physics::PhysicsContactEventType;
+        using Type = sentwin::physics::PhysicsContactEventType;
         switch (event.type) {
         case Type::CollisionEnter: return behavior_.on_collision_enter(context, event);
         case Type::CollisionStay: return behavior_.on_collision_stay(context, event);
@@ -124,7 +124,7 @@ RuntimeBehaviorResult RuntimeBehaviorLifecycle::ui_pointer_event(
     }
 }
 
-#undef NEXUS_BEHAVIOR_TICK
+#undef SENTWIN_BEHAVIOR_TICK
 
 RuntimeBehaviorResult RuntimeBehaviorLifecycle::destroy(
     RuntimeBehaviorContext& context) noexcept {
@@ -144,4 +144,4 @@ RuntimeBehaviorResult RuntimeBehaviorLifecycle::destroy(
     return disabled.success() ? destroyed : disabled;
 }
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

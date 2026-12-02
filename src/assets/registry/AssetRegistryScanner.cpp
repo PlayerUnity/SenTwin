@@ -11,14 +11,14 @@
 #include <system_error>
 #include <utility>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 namespace {
 
 bool read_sidecar_source_entry(const std::filesystem::path& path,
     const std::filesystem::path& root, AssetType type,
     std::string_view metadata_type, AssetRegistryEntry& entry,
-    std::string* error) {
+    std::string* error, bool allow_metadata_creation = true, std::string_view recovered_uuid = {}) {
     entry = {};
     std::error_code ec;
     entry.relative_path = std::filesystem::relative(path, root, ec);
@@ -43,7 +43,8 @@ bool read_sidecar_source_entry(const std::filesystem::path& path,
         if (!std::filesystem::is_regular_file(path))
             throw std::runtime_error("Source asset is not a regular file.");
         if (!std::filesystem::exists(meta)) {
-            const auto uuid = generate_asset_uuid();
+            if(!allow_metadata_creation)throw std::runtime_error("Source metadata requires main-thread creation");
+            const auto uuid = recovered_uuid.empty()?generate_asset_uuid():std::string(recovered_uuid);
             auto temporary = meta;
             temporary += "." + uuid + ".tmp";
             {
@@ -114,6 +115,47 @@ bool read_scene_source_entry(const std::filesystem::path& path,
     std::string* error) {
     return read_sidecar_source_entry(path, root, AssetType::Scene,
         "Scene", entry, error);
+}
+
+bool source_asset_needs_sidecar(const std::filesystem::path& path) {
+    const auto type = asset_type_from_extension(path.extension().string());
+    return type == AssetType::Scene || type == AssetType::Font || type == AssetType::CSharpScript ||
+        (type == AssetType::Texture && path.extension() != ".texture" && path.extension() != ".ntexture");
+}
+bool source_asset_candidate(const std::filesystem::path& path) {
+    const auto type = asset_type_from_extension(path.extension().string());
+    const auto extension=path.extension();
+    return source_asset_needs_sidecar(path) ||
+        (type==AssetType::Material && (extension==".mat" || extension==".nmat" || extension==".nmaterial")) ||
+        type == AssetType::Prefab || type == AssetType::InputAction;
+}
+bool read_source_asset_entry(const std::filesystem::path& path, const std::filesystem::path& root,
+    std::string_view project, AssetRegistryEntry& entry, std::string* error, bool allow_metadata_creation, std::string_view recovered_uuid) {
+    const auto type = asset_type_from_extension(path.extension().string());
+    if (source_asset_needs_sidecar(path)) {
+        auto meta = path; meta += ".meta"; std::error_code ec;
+        if (!allow_metadata_creation && !std::filesystem::exists(meta, ec)) {
+            if (error) *error = "Source metadata requires main-thread creation"; return false;
+        }
+        const auto label=type==AssetType::Texture?"Texture":type==AssetType::Scene?"Scene":type==AssetType::Font?"Font":"CSharpScript";
+        return read_sidecar_source_entry(path,root,type,label,entry,error,allow_metadata_creation,recovered_uuid);
+    }
+    entry = {}; entry.type = type;
+    if (type == AssetType::Material) {
+        ::MaterialAsset material;
+        if (!MaterialAssetSerializer::load(path, material, error)) return false;
+        entry.handle = material.handle;
+    } else if (type == AssetType::Prefab) {
+        if (!read_prefab_asset_identity(path, entry.handle.uuid, error)) return false;
+    } else if (type == AssetType::InputAction) {
+        if (!read_input_action_asset_identity(path, project, entry.handle.uuid, error)) return false;
+    } else { if (error) *error = "Unsupported source asset"; return false; }
+    std::error_code ec;
+    entry.relative_path = std::filesystem::relative(path, root, ec);
+    if (!ec) entry.file_size = std::filesystem::file_size(path, ec);
+    if (!ec) entry.last_write_time = std::filesystem::last_write_time(path, ec);
+    if (ec) { if (error) *error = ec.message(); return false; }
+    return entry.validate(error);
 }
 
 AssetRegistryScanResult scan_asset_registry(
@@ -300,7 +342,7 @@ AssetRegistryScanResult scan_asset_registry(
             }
             continue;
         }
-        MaterialAsset material;
+        ::MaterialAsset material;
         std::string load_error;
         if (!MaterialAssetSerializer::load(path, material, &load_error)) {
             result.issues.push_back({
@@ -369,4 +411,4 @@ AssetRegistryScanResult scan_asset_registry(
     return result;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

@@ -4,7 +4,7 @@
 
 #include <memory>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 // The public header deliberately contains no Jolt symbol or native body pointer.
 class JoltPhysicsBackend final : public IPhysicsBackend {
@@ -43,4 +43,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

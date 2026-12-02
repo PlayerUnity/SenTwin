@@ -14,29 +14,29 @@ void touch(const std::filesystem::path& path) {
 
 void make_editor(const std::filesystem::path& root, std::string id,
     std::string version, bool marker = true) {
-    touch(root / "NexusEditor.exe");
+    touch(root / "SenTwinEditor.exe");
     std::filesystem::create_directories(root / "assets/editor");
     std::filesystem::create_directories(root / "shaders");
     std::filesystem::create_directories(root / "Templates");
-    if (marker) touch(root / ".nexus-editor-complete");
+    if (marker) touch(root / ".sentwin-editor-complete");
     std::ofstream(root / "EditorManifest.json", std::ios::binary) <<
         "{\"FormatVersion\":1,\"EditorId\":\"" << id <<
         "\",\"EditorVersion\":\"" << version <<
         "\",\"Platform\":\"windows\",\"Architecture\":\"x64\"," 
-        "\"Executable\":\"NexusEditor.exe\",\"BuildType\":\"Debug\","
+        "\"Executable\":\"SenTwinEditor.exe\",\"BuildType\":\"Debug\","
         "\"BuildCommit\":\"test\",\"MinimumHubVersion\":\"0.1.0\","
         "\"DotNetRuntimeVersion\":\"10.0.9\",\"ScriptApiVersion\":\"1.0.0\","
         "\"RequiredDirectories\":["
         "\"assets/editor\",\"shaders\",\"Templates\"],"
-        "\"IntegrityMarker\":\".nexus-editor-complete\"}";
+        "\"IntegrityMarker\":\".sentwin-editor-complete\"}";
 }
 
 } // namespace
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus Editor Scanner \u4e2d\u6587 Tests";
+        L"SenTwin Editor Scanner \u4e2d\u6587 Tests";
     const auto editors = root / L"Editors \u4e2d\u6587";
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(editors);
@@ -82,7 +82,7 @@ int main() {
     lost.editor_id.value = "editor-old";
     lost.editor_version = "0.9.0";
     lost.installation_root = lost_root;
-    lost.editor_executable = lost_root / "NexusEditor.exe";
+    lost.editor_executable = lost_root / "SenTwinEditor.exe";
     lost.platform = EditorPlatform::Windows;
     lost.architecture = EditorArchitecture::X64;
     assert(registry.register_installation(lost));

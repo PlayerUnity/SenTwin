@@ -11,7 +11,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 class ICSharpScriptHost;
 
@@ -39,7 +39,7 @@ struct DotNetHostResult {
 class DotNetHost final {
 public:
     static constexpr int ExpectedHostAbiVersion =
-        NEXUS_MANAGED_BRIDGE_ABI_VERSION;
+        SENTWIN_MANAGED_BRIDGE_ABI_VERSION;
     static constexpr int ExpectedPingValue = 0x4E585348;
 
     DotNetHost();
@@ -52,7 +52,7 @@ public:
     DotNetHostResult initialize(
         const RuntimeResourcePaths& context,
         std::uint32_t requested_bridge_abi_version =
-            NEXUS_MANAGED_BRIDGE_ABI_VERSION);
+            SENTWIN_MANAGED_BRIDGE_ABI_VERSION);
 
     // release_script_state runs before entry points, Host Context, and hostfxr
     // library state are released. It is the shutdown seam for future modules.
@@ -74,4 +74,4 @@ private:
 
 const char* dotnet_host_error_name(DotNetHostError error) noexcept;
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 
 PrefabDataResult fail(PrefabDataStatus status, std::string reason) {
@@ -70,6 +70,9 @@ PrefabDataResult validate_prefab_data(const PrefabData& data) {
                     !valid_uuid(model->model_ref.uuid))
                     return fail(PrefabDataStatus::InvalidAssetUuid,
                         "Invalid Model UUID");
+                for(const auto& [slot,uuid]:model->material_overrides)
+                    if(!slot.starts_with("model-slot-v1 ")||!valid_uuid(uuid))
+                        return fail(PrefabDataStatus::InvalidAssetUuid,"Invalid Model material override");
             }
             if (const auto* values = properties(component)) {
                 for (const auto& property : *values) {
@@ -230,4 +233,4 @@ std::size_t estimate_prefab_data_bytes(const PrefabData& data) noexcept {
     return bytes;
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

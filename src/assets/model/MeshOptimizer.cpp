@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <unordered_set>
+#include <chrono>
 
 namespace {
 
@@ -51,7 +52,7 @@ uint32_t count_unique_vertices(
 }
 
 void build_meshlets(
-    nexus::assets::MeshChunk::Lod& lod,
+    sentwin::assets::MeshChunk::Lod& lod,
     const uint32_t* indices,
     size_t index_count,
     const std::vector<glm::vec3>& positions) {
@@ -119,7 +120,7 @@ struct SimplifyVertexAttributes {
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool optimize_mesh_and_build_chunks(
     MeshAsset& mesh,
@@ -219,6 +220,7 @@ bool optimize_mesh_and_build_chunks(
         }
     }
 
+    const auto lod_started = std::chrono::steady_clock::now();
     mesh.lod_indices.clear();
     if (settings.generate_lods) {
         std::vector<SimplifyVertexAttributes> simplify_attributes(
@@ -317,6 +319,8 @@ bool optimize_mesh_and_build_chunks(
         }
     }
 
+    if (statistics) statistics->lod_milliseconds += std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-lod_started).count();
     if (settings.optimize_vertex_fetch) {
         std::vector<unsigned int> remap(vertex_count);
         const size_t remapped_vertex_count =
@@ -347,6 +351,7 @@ bool optimize_mesh_and_build_chunks(
         }
     }
 
+    const auto bounds_started = std::chrono::steady_clock::now();
     mesh.recalculate_bounds();
     for (SubMesh& submesh : mesh.submeshes) {
         submesh.bounds = calculate_index_bounds(
@@ -355,12 +360,17 @@ bool optimize_mesh_and_build_chunks(
             submesh.index_count,
             mesh.geometry.vertices.positions);
     }
+    if (statistics) statistics->bounds_milliseconds += std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-bounds_started).count();
     for (MeshChunk& chunk : mesh.chunks) {
+        const auto chunk_bounds_started = std::chrono::steady_clock::now();
         chunk.bounds = calculate_index_bounds(
             indices,
             chunk.first_index,
             chunk.index_count,
             mesh.geometry.vertices.positions);
+        if (statistics) statistics->bounds_milliseconds += std::chrono::duration<double,std::milli>(
+            std::chrono::steady_clock::now()-chunk_bounds_started).count();
         if (chunk.lods.empty()) {
             const uint32_t lod_first =
                 static_cast<uint32_t>(mesh.lod_indices.size());
@@ -379,11 +389,14 @@ bool optimize_mesh_and_build_chunks(
         for (MeshChunk::Lod& lod : chunk.lods) {
             const uint32_t* lod_data =
                 mesh.lod_indices.data() + lod.first_index;
+            const auto meshlet_started = std::chrono::steady_clock::now();
             build_meshlets(
                 lod,
                 lod_data,
                 lod.index_count,
                 mesh.geometry.vertices.positions);
+            if (statistics) statistics->meshlet_milliseconds += std::chrono::duration<double,std::milli>(
+                std::chrono::steady_clock::now()-meshlet_started).count();
         }
     }
     if (!mesh.validate(error)) return false;
@@ -407,4 +420,4 @@ bool optimize_mesh_and_build_chunks(
     return true;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

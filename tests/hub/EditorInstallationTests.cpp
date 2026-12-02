@@ -7,7 +7,7 @@
 
 namespace {
 
-using namespace nexus::hub;
+using namespace sentwin::hub;
 
 void touch(const std::filesystem::path& path) {
     std::filesystem::create_directories(path.parent_path());
@@ -16,10 +16,10 @@ void touch(const std::filesystem::path& path) {
 
 EditorInstallation make_installation(const std::filesystem::path& root) {
     EditorInstallation installation;
-    installation.editor_id.value = "nexus-editor-0.1.0-windows-x64";
+    installation.editor_id.value = "sentwin-editor-0.1.0-windows-x64";
     installation.editor_version = "0.1.0";
     installation.installation_root = root;
-    installation.editor_executable = root / "NexusEditor.exe";
+    installation.editor_executable = root / "SenTwinEditor.exe";
     installation.platform = EditorPlatform::Windows;
     installation.architecture = EditorArchitecture::X64;
     installation.installed_time = std::chrono::system_clock::now();
@@ -29,17 +29,17 @@ EditorInstallation make_installation(const std::filesystem::path& root) {
 } // namespace
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
 
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus EditorInstallation \u4e2d\u6587 Tests";
+        L"SenTwin EditorInstallation \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
     const auto editor_root = root / L"Editors/0.1.0 \u4e2d\u6587";
-    touch(editor_root / "NexusEditor.exe");
+    touch(editor_root / "SenTwinEditor.exe");
 
     auto valid = make_installation(editor_root / "..");
     valid.installation_root = editor_root / ".";
-    valid.editor_executable = editor_root / "bin/../NexusEditor.exe";
+    valid.editor_executable = editor_root / "bin/../SenTwinEditor.exe";
     auto result = validate_editor_installation(
         valid, EditorPlatform::Windows, EditorArchitecture::X64);
     assert(result.valid());
@@ -55,7 +55,7 @@ int main() {
     assert(is_valid_semantic_version("1.20.300"));
 
     auto escaped = make_installation(editor_root);
-    escaped.editor_executable = root / "Other/NexusEditor.exe";
+    escaped.editor_executable = root / "Other/SenTwinEditor.exe";
     touch(escaped.editor_executable);
     assert(validate_editor_installation(escaped).state ==
         EditorInstallationValidationState::ExecutableOutsideInstallation);

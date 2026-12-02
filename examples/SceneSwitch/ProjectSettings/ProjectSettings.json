@@ -1,0 +1,13 @@
+{
+  "format_version": 1,
+  "default_scene": "Scenes/A.scene",
+  "rendering": {
+    "vsync": true,
+    "msaa_samples": 1,
+    "automatic_lod": true,
+    "meshlet_culling": true,
+    "hi_z_occlusion": true
+  },
+  "color_space": "Linear",
+  "project_unit": "Meters"
+}

@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <string>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 struct ModelImportCommitResult {
     ModelSourceMeta source_meta;
@@ -39,4 +39,4 @@ public:
         const ModelImportCommitOptions& options = {}) const;
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

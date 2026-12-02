@@ -36,7 +36,7 @@ model-demand-lod-optimization、model-step-five-acceptance、model-motion-local-
 
 ## 本轮执行状态
 
-- NexusEditor Debug构建成功。
+- SenTwinEditor Debug构建成功。
 - 相关CTest 18/18通过（2.00秒）：TransformHierarchy、ScenePickingPolicy、PlayModeIdentity、
   EditorPlayModeController、ModelInstance、ChunkPriorityCalculator、ChunkDemandSet、
   FrameDiagnostics、ModelRuntimeResourceReference、GpuPageAllocator、ChunkResidencyManager、

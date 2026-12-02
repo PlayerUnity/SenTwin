@@ -12,7 +12,7 @@
 
 class Scene;
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 struct GameObjectSubtreeNodeSnapshot {
     GameObjectId id;
@@ -80,4 +80,4 @@ SnapshotResult validate_snapshot_for_restore(
 std::size_t estimate_memory_bytes(
     const GameObjectSubtreeSnapshot& snapshot) noexcept;
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

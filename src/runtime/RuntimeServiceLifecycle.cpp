@@ -1,7 +1,7 @@
 #include "RuntimeServiceLifecycle.h"
 #include <exception>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 RuntimeServiceLifecycle::RuntimeServiceLifecycle(std::vector<std::unique_ptr<IRuntimeService>> services)
     : services_(std::move(services)) { shutdown_errors_.reserve(RuntimeStartupOrder.size()); }
 RuntimeServiceLifecycle::~RuntimeServiceLifecycle() { (void)stop(); }
@@ -45,4 +45,4 @@ RuntimeServiceResult RuntimeServiceLifecycle::stop() noexcept {
     }
     return result;
 }
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

@@ -5,7 +5,7 @@
 #include <chrono>
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct BuildSettingsBuildCompletion {
     build::PlayerBuildResult result;
@@ -42,4 +42,4 @@ bool player_build_can_run(const build::PlayerBuildResult& result,
     bool run_requested, bool cancelled, const std::string& project_uuid,
     std::uint64_t generation);
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -1,22 +1,22 @@
 {
   "FormatVersion": 1,
-  "EditorId": "nexus-editor-@PROJECT_VERSION@-@NEXUS_PACKAGE_PLATFORM@-@NEXUS_PACKAGE_ARCHITECTURE@",
+  "EditorId": "sentwin-editor-@PROJECT_VERSION@-@SENTWIN_PACKAGE_PLATFORM@-@SENTWIN_PACKAGE_ARCHITECTURE@",
   "EditorVersion": "@PROJECT_VERSION@",
-  "Platform": "@NEXUS_PACKAGE_PLATFORM@",
-  "Architecture": "@NEXUS_PACKAGE_ARCHITECTURE@",
-  "Executable": "NexusEditor@CMAKE_EXECUTABLE_SUFFIX@",
+  "Platform": "@SENTWIN_PACKAGE_PLATFORM@",
+  "Architecture": "@SENTWIN_PACKAGE_ARCHITECTURE@",
+  "Executable": "SenTwinEditor@CMAKE_EXECUTABLE_SUFFIX@",
   "BuildType": "$<CONFIG>",
-  "BuildCommit": "@NEXUS_BUILD_COMMIT@",
+  "BuildCommit": "@SENTWIN_BUILD_COMMIT@",
   "MinimumHubVersion": "@PROJECT_VERSION@",
-  "DotNetRuntimeVersion": "@NEXUS_DOTNET_RUNTIME_VERSION@",
-  "ScriptApiVersion": "@NEXUS_SCRIPT_API_VERSION@",
+  "DotNetRuntimeVersion": "@SENTWIN_DOTNET_RUNTIME_VERSION@",
+  "ScriptApiVersion": "@SENTWIN_SCRIPT_API_VERSION@",
   "RequiredDirectories": [
     "assets/editor",
     "shaders",
     "Templates",
     "Runtime/dotnet",
     "Managed",
-    "Tools/Nexus.ScriptCompiler"
+    "Tools/SenTwin.ScriptCompiler"
   ],
-  "IntegrityMarker": ".nexus-editor-complete"
+  "IntegrityMarker": ".sentwin-editor-complete"
 }

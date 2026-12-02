@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 const std::string kEmptyCommandName;
 
@@ -418,4 +418,4 @@ std::size_t EditorCommandStack::memory_bytes(
     return bytes;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

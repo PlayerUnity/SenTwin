@@ -1,4 +1,5 @@
 #include "RuntimeBehaviorWorld.h"
+#include "../core/FrameDiagnostics.h"
 
 #include "../scene/BehaviorComponent.h"
 #include "../scene/ColliderComponent.h"
@@ -8,6 +9,7 @@
 #include "../scene/UICanvasComponent.h"
 #include "../scene/UIImageComponent.h"
 #include "../scene/UIButtonComponent.h"
+#include "../scene/UIInputFieldComponent.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,7 +19,7 @@
 #include <sstream>
 #include <unordered_map>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 std::uint32_t RuntimeFixedStepClock::consume_frame(float delta_time) noexcept {
     if (!std::isfinite(delta_time) || delta_time <= 0.0f ||
@@ -42,7 +44,7 @@ struct RuntimeBehaviorWorld::InstanceEntry {
 
     std::unique_ptr<IRuntimeBehavior> behavior;
     RuntimeBehaviorLifecycle lifecycle;
-    nexus::scene::BehaviorTypeId type_id;
+    sentwin::scene::BehaviorTypeId type_id;
     std::uint64_t runtime_instance_generation = 0;
     std::int32_t execution_order = 0;
     bool object_active = true;
@@ -71,6 +73,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
     IRuntimeMutation& mutation_sink,
     RuntimeBehaviorTraceSink trace_sink,
     RuntimeScriptBinding script_binding) {
+    core::diagnostics::Scope diagnostic_script_start(core::diagnostics::Stage::Script);
     if (initialized_)
         return failed(RuntimeBehaviorWorldStatus::AlreadyInitialized,
             "RuntimeBehaviorWorld is already initialized");
@@ -109,7 +112,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
     std::size_t failures = 0;
     for (const std::unique_ptr<GameObject>& object : scene.game_objects()) {
         if (!object) continue;
-        auto* component = object->component<nexus::scene::BehaviorComponent>();
+        auto* component = object->component<sentwin::scene::BehaviorComponent>();
         if (component) {
             const auto validation = registry.validate_component(*component);
             if (!validation.success()) {
@@ -136,11 +139,11 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
             }
         }
 
-        auto* script = object->component<nexus::scene::ScriptComponent>();
+        auto* script = object->component<sentwin::scene::ScriptComponent>();
         if (!script) continue;
         if (!script_binding.valid()) {
             script->set_runtime_status(
-                nexus::scene::ScriptRuntimeState::Failed,
+                sentwin::scene::ScriptRuntimeState::Failed,
                 "C# Script Runtime is unavailable for this Play Session");
             ++failures;
             continue;
@@ -153,7 +156,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
             ++failures;
             continue;
         }
-        nexus::scene::ScriptComponent component_copy(
+        sentwin::scene::ScriptComponent component_copy(
             script->script_asset_uuid(), script->script_type_id(),
             script->enabled(), script->serialized_properties());
         std::string diagnostic;
@@ -162,7 +165,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
             script_binding.generation, &diagnostic);
         if (!behavior) {
             script->set_runtime_status(
-                nexus::scene::ScriptRuntimeState::Failed,
+                sentwin::scene::ScriptRuntimeState::Failed,
                 std::move(diagnostic));
             ++failures;
             continue;
@@ -207,7 +210,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
 
     for (const std::unique_ptr<GameObject>& object : scene.game_objects()) {
         if (!object) continue;
-        auto* component = object->component<nexus::scene::BehaviorComponent>();
+        auto* component = object->component<sentwin::scene::BehaviorComponent>();
         if (component && !registry.validate_component(*component).success())
             component->resolve_runtime_type(false);
     }
@@ -236,11 +239,11 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
         if (!entry.is_script) {
             if (GameObject* object = scene.game_object(id.game_object_id)) {
                 if (auto* component =
-                        object->component<nexus::scene::BehaviorComponent>()) {
+                        object->component<sentwin::scene::BehaviorComponent>()) {
                     component->resolve_runtime_type(true);
                     component->set_runtime_state(after.enabled
-                        ? nexus::scene::BehaviorRuntimeState::Running
-                        : nexus::scene::BehaviorRuntimeState::Disabled);
+                        ? sentwin::scene::BehaviorRuntimeState::Running
+                        : sentwin::scene::BehaviorRuntimeState::Disabled);
                     entry.runtime_instance_generation =
                         component->runtime_instance_generation();
                 }
@@ -253,8 +256,8 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::initialize(
 }
 
 bool RuntimeBehaviorWorld::current_session(
-    nexus::runtime::PlaySessionGeneration play_session,
-    nexus::runtime::RuntimeEpoch runtime_epoch) const noexcept {
+    sentwin::runtime::PlaySessionGeneration play_session,
+    sentwin::runtime::RuntimeEpoch runtime_epoch) const noexcept {
     return initialized_ && play_session == identity_.play_session_generation &&
         runtime_epoch == identity_.runtime_epoch;
 }
@@ -262,8 +265,9 @@ bool RuntimeBehaviorWorld::current_session(
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::begin_frame(
     Scene& scene,
     const RuntimeBehaviorRegistry& registry,
-    nexus::runtime::PlaySessionGeneration play_session,
-    nexus::runtime::RuntimeEpoch runtime_epoch) {
+    sentwin::runtime::PlaySessionGeneration play_session,
+    sentwin::runtime::RuntimeEpoch runtime_epoch) {
+    core::diagnostics::Scope diagnostic_script_frame(core::diagnostics::Stage::Script);
     if (!current_session(play_session, runtime_epoch)) {
         ++statistics_.rejected_expired_requests;
         return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
@@ -325,9 +329,10 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::capture_input_snapshot() {
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::fixed_update(
-    nexus::runtime::PlaySessionGeneration play_session,
-    nexus::runtime::RuntimeEpoch runtime_epoch,
+    sentwin::runtime::PlaySessionGeneration play_session,
+    sentwin::runtime::RuntimeEpoch runtime_epoch,
     float fixed_delta_time) {
+    core::diagnostics::Scope diagnostic_script(core::diagnostics::Stage::Script);
     if (!current_session(play_session, runtime_epoch)) {
         ++statistics_.rejected_expired_requests;
         return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
@@ -337,9 +342,10 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::fixed_update(
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::update(
-    nexus::runtime::PlaySessionGeneration play_session,
-    nexus::runtime::RuntimeEpoch runtime_epoch,
+    sentwin::runtime::PlaySessionGeneration play_session,
+    sentwin::runtime::RuntimeEpoch runtime_epoch,
     float delta_time) {
+    core::diagnostics::Scope diagnostic_script(core::diagnostics::Stage::Script);
     if (!current_session(play_session, runtime_epoch)) {
         ++statistics_.rejected_expired_requests;
         return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
@@ -352,9 +358,10 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::update(
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::late_update(
-    nexus::runtime::PlaySessionGeneration play_session,
-    nexus::runtime::RuntimeEpoch runtime_epoch,
+    sentwin::runtime::PlaySessionGeneration play_session,
+    sentwin::runtime::RuntimeEpoch runtime_epoch,
     float delta_time) {
+    core::diagnostics::Scope diagnostic_script(core::diagnostics::Stage::Script);
     if (!current_session(play_session, runtime_epoch)) {
         ++statistics_.rejected_expired_requests;
         return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
@@ -367,8 +374,9 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::late_update(
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_physics_events(
-    Scene& scene, std::span<const nexus::physics::PhysicsContactEvent> events,
-    nexus::physics::PhysicsGeneration expected_generation) {
+    Scene& scene, std::span<const sentwin::physics::PhysicsContactEvent> events,
+    sentwin::physics::PhysicsGeneration expected_generation) {
+    core::diagnostics::Scope diagnostic_script_events(core::diagnostics::Stage::Script);
     if (!initialized_ || !frame_open_ || !expected_generation.valid())
         return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
             "Physics events have no active Runtime frame or PhysicsGeneration");
@@ -420,6 +428,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_physics_events(
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_ui_pointer_events(
     Scene& scene, std::span<const ui::UIPointerEvent> events) {
+    core::diagnostics::Scope diagnostic_script_events(core::diagnostics::Stage::Script);
     if (!initialized_ || !frame_open_)
         return failed(RuntimeBehaviorWorldStatus::ExpiredSession,
             "UI pointer events have no active Runtime frame");
@@ -432,7 +441,13 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_ui_pointer_events(
             !scene.game_object_active_in_hierarchy(event.target))
             continue;
         const auto* target = scene.game_object(event.target);
+        const bool text_event=event.type==ui::UIPointerEventType::TextChanged||event.type==ui::UIPointerEventType::TextEndEdit||event.type==ui::UIPointerEventType::TextSubmit;
+        if(text_event) {
+            const auto* field=target->component<UIInputFieldComponent>();
+            if(!field||!field->data().enabled||field->instance_identity()!=event.component_identity)continue;
+        }
         const auto* button = target->component<UIButtonComponent>();
+        if(!text_event&&button&&event.component_identity&&event.component_identity!=button->instance_identity())continue;
         if (event.type == ui::UIPointerEventType::Click && !button)
             continue;
         if (button && (!button->data().enabled || !button->data().interactable))
@@ -441,7 +456,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_ui_pointer_events(
             ? button->data().target_graphic_id : event.target;
         const auto* graphic = scene.game_object(graphic_id);
         const auto* image = graphic ? graphic->component<UIImageComponent>() : nullptr;
-        if (!image || !image->data().enabled || !image->data().raycast_target)
+        if (!text_event && (!image || !image->data().enabled || !image->data().raycast_target))
             continue;
         bool canvas_enabled = false;
         GameObjectId parent = event.target;
@@ -461,7 +476,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_ui_pointer_events(
                 !found->second->lifecycle.state().enabled) continue;
             InstanceEntry& entry = *found->second;
             if (id.game_object_id != event.target &&
-                !(entry.is_script && event.type == ui::UIPointerEventType::Click))
+                !(entry.is_script && (event.type == ui::UIPointerEventType::Click || text_event)))
                 continue;
             auto context = callback_context(id, 0.0f, 0.0f);
             const auto started_at = std::chrono::steady_clock::now();
@@ -482,6 +497,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_ui_pointer_events(
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::end_frame(
     Scene& scene,
     const RuntimeBehaviorRegistry& registry) {
+    core::diagnostics::Scope diagnostic_script_frame(core::diagnostics::Stage::Script);
     if (!initialized_)
         return failed(RuntimeBehaviorWorldStatus::NotInitialized,
             "RuntimeBehaviorWorld is not initialized");
@@ -552,6 +568,38 @@ std::optional<Transform> RuntimeBehaviorWorld::read_local_transform(
     return mutation_sink_->read_local_transform(object_id);
 }
 
+std::optional<RuntimeLocalLightState> RuntimeBehaviorWorld::read_local_light(const RuntimeLocalLightIdentity& expected) const {
+    if (!initialized_ || !accepting_mutations_ || !mutation_sink_) return {};
+    auto state=mutation_sink_->read_local_light(expected);
+    if (!state || state->identity.play!=identity_.play_session_generation.value() ||
+        state->identity.epoch!=identity_.runtime_epoch.value()) return {};
+    // No second light store: overlay the existing ordered queue so consecutive
+    // angle setters in one callback cannot overwrite each other's partner angle.
+    const auto belongs=[&](const RuntimeMutationRequest& request) {
+        if (request.kind!=RuntimeMutationRequest::Kind::SetValue || request.target_id!=state->identity.object ||
+            request.component_type!=state->identity.type || request.component_identity!=state->identity.component ||
+            request.scene_scope!=state->identity.scene_scope || request.play_session_generation.value()!=state->identity.play ||
+            request.runtime_epoch.value()!=state->identity.epoch) return false;
+        return true;
+    };
+    const auto overlay=[&](const RuntimeMutationRequest& request) {
+        if(const auto* value=std::get_if<scene::ComponentPropertyValue>(&request.value))
+            (void)preview_local_light_property(*state,static_cast<scene::ComponentPropertyId>(request.property_id),*value);
+    };
+    const auto by_sequence=[](const auto& a,const auto& b){return a.sequence<b.sequence;};
+    if(std::is_sorted(pending_mutations_.begin(),pending_mutations_.end(),by_sequence)) {
+        for(const auto& request:pending_mutations_)if(belongs(request))overlay(request);
+    } else {
+        // Explicit native sequence numbers may arrive out of insertion order.
+        // Match flush_mutations' stable order without modifying the real queue.
+        std::vector<const RuntimeMutationRequest*> ordered;
+        for(const auto& request:pending_mutations_)if(belongs(request))ordered.push_back(&request);
+        std::stable_sort(ordered.begin(),ordered.end(),[](const auto* a,const auto* b){return a->sequence<b->sequence;});
+        for(const auto* request:ordered)overlay(*request);
+    }
+    return state;
+}
+
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::flush_mutations() {
     if (dispatching_)
         return failed(RuntimeBehaviorWorldStatus::MutationFailed,
@@ -599,6 +647,7 @@ RuntimeBehaviorContext RuntimeBehaviorWorld::callback_context(
         identity_.play_session_generation, identity_.runtime_epoch,
         id.game_object_id, delta_time, fixed_delta_time, frame_input_, this};
     context.runtime_physics = physics_provider_;
+    context.camera_query = camera_query_;
     return context;
 }
 
@@ -693,7 +742,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::dispatch_update(
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
     Scene& scene, const RuntimeBehaviorRegistry& registry) {
     struct Desired {
-        nexus::scene::BehaviorTypeId type_id;
+        sentwin::scene::BehaviorTypeId type_id;
         bool object_active = true;
         bool enabled = true;
         std::int32_t execution_order = 0;
@@ -719,7 +768,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
     for (const std::unique_ptr<GameObject>& object : scene.game_objects()) {
         if (!object) continue;
         const auto* component =
-            object->component<nexus::scene::BehaviorComponent>();
+            object->component<sentwin::scene::BehaviorComponent>();
         if (component && registry.validate_component(*component).success()) {
             const auto* descriptor = registry.find(component->behavior_type_id());
             desired.emplace(RuntimeBehaviorInstanceId{object->id(), 0}, Desired{
@@ -728,14 +777,14 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
                 component->execution_order() +
                     (descriptor ? descriptor->execution_order : 0), false});
         }
-        const auto* script = object->component<nexus::scene::ScriptComponent>();
+        const auto* script = object->component<sentwin::scene::ScriptComponent>();
         if (script && script_binding_.valid()) {
             const RuntimeBehaviorInstanceId id{object->id(), 1};
             const bool already_loaded = instances_.contains(id);
             const bool retryable = script->runtime_state() ==
-                    nexus::scene::ScriptRuntimeState::Unloaded ||
+                    sentwin::scene::ScriptRuntimeState::Unloaded ||
                 script->runtime_state() ==
-                    nexus::scene::ScriptRuntimeState::Ready;
+                    sentwin::scene::ScriptRuntimeState::Ready;
             if (already_loaded || retryable)
                 desired.emplace(id, Desired{{script->script_type_id()},
                     effective_active(*object), script->enabled(), 0, true});
@@ -773,7 +822,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
             std::unique_ptr<IRuntimeBehavior> behavior;
             if (wanted.is_script) {
                 auto* script = object
-                    ? object->component<nexus::scene::ScriptComponent>()
+                    ? object->component<sentwin::scene::ScriptComponent>()
                     : nullptr;
                 if (!script || !script_binding_.valid()) {
                     ++failures;
@@ -785,7 +834,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
                 apply_script_load_result(
                     *script, loaded, script_binding_.generation);
                 if (loaded.success()) {
-                    nexus::scene::ScriptComponent component_copy(
+                    sentwin::scene::ScriptComponent component_copy(
                         script->script_asset_uuid(), script->script_type_id(),
                         script->enabled(), script->serialized_properties());
                     std::string diagnostic;
@@ -794,12 +843,12 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
                         script_binding_.generation, &diagnostic);
                     if (!behavior)
                         script->set_runtime_status(
-                            nexus::scene::ScriptRuntimeState::Failed,
+                            sentwin::scene::ScriptRuntimeState::Failed,
                             std::move(diagnostic));
                 }
             } else {
                 auto* component = object
-                    ? object->component<nexus::scene::BehaviorComponent>()
+                    ? object->component<sentwin::scene::BehaviorComponent>()
                     : nullptr;
                 if (component) {
                     auto created = registry.create_instance(
@@ -821,7 +870,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
             entry->is_script = wanted.is_script;
             if (wanted.is_script && object) {
                 if (const auto* script =
-                        object->component<nexus::scene::ScriptComponent>())
+                        object->component<sentwin::scene::ScriptComponent>())
                     entry->script_asset_uuid = script->script_asset_uuid();
             }
             found = instances_.emplace(id, std::move(entry)).first;
@@ -830,7 +879,7 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
                 if (GameObject* object =
                         scene.game_object(id.game_object_id)) {
                     auto* component =
-                        object->component<nexus::scene::BehaviorComponent>();
+                        object->component<sentwin::scene::BehaviorComponent>();
                     component->resolve_runtime_type(true);
                     found->second->runtime_instance_generation =
                         component->runtime_instance_generation();
@@ -867,6 +916,8 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::synchronize_instances(
 }
 
 RuntimeBehaviorWorldResult RuntimeBehaviorWorld::stop(Scene& scene) noexcept {
+    core::diagnostics::Scope diagnostic_script_stop(core::diagnostics::Stage::Script);
+    camera_query_ = nullptr; // No borrowed view survives Stop, including destroy callbacks.
     if (!initialized_)
         return {RuntimeBehaviorWorldStatus::NoChange};
     accepting_mutations_ = false;
@@ -894,13 +945,13 @@ RuntimeBehaviorWorldResult RuntimeBehaviorWorld::stop(Scene& scene) noexcept {
         if (GameObject* object = scene.game_object(id.game_object_id)) {
             if (entry.is_script) {
                 if (auto* component =
-                        object->component<nexus::scene::ScriptComponent>())
+                        object->component<sentwin::scene::ScriptComponent>())
                     component->set_runtime_status(
-                        nexus::scene::ScriptRuntimeState::Unloaded);
+                        sentwin::scene::ScriptRuntimeState::Unloaded);
             } else if (auto* component =
-                    object->component<nexus::scene::BehaviorComponent>()) {
+                    object->component<sentwin::scene::BehaviorComponent>()) {
                 component->set_runtime_state(
-                    nexus::scene::BehaviorRuntimeState::Destroyed);
+                    sentwin::scene::BehaviorRuntimeState::Destroyed);
             }
         }
     }
@@ -1040,4 +1091,4 @@ void RuntimeBehaviorWorld::trace_summary(std::string_view event) const {
     trace_sink_(text.str());
 }
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

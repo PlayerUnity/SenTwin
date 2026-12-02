@@ -11,7 +11,7 @@
 
 int main() {
     Log::init(std::filesystem::temp_directory_path() /
-        "NexusBuiltinPrimitiveTestLogs");
+        "SenTwinBuiltinPrimitiveTestLogs");
     bool passed = true;
     Scene scene;
     scene.create_empty_scene();
@@ -60,7 +60,7 @@ int main() {
     }
 
     const auto path = std::filesystem::temp_directory_path() /
-        "nexus-builtin-primitives.scene";
+        "sentwin-builtin-primitives.scene";
     passed &= scene.save_to_file(path);
     Scene reopened;
     passed &= reopened.load_from_file(path);

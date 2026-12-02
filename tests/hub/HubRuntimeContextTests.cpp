@@ -1,4 +1,4 @@
-﻿#include "../../src/hub/HubRuntimeContext.h"
+#include "../../src/hub/HubRuntimeContext.h"
 
 #include <cassert>
 #include <filesystem>
@@ -12,14 +12,14 @@ void touch(const std::filesystem::path& path) {
 }
 void hub_resources(const std::filesystem::path& root) {
     touch(root / "Resources/fonts/Inter-Regular.otf");
-    touch(root / "Resources/icons/nexus.ico");
+    touch(root / "Resources/icons/sentwin.ico");
 }
 }
 int main() {
-    using namespace nexus;
+    using namespace sentwin;
     const auto original = std::filesystem::current_path();
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus HubRuntimeContext \u4e2d\u6587 Tests";
+        L"SenTwin HubRuntimeContext \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
     const auto product = root / L"\u5b89\u88c5\u76ee\u5f55";
     const auto hub_root = product / "Hub";
@@ -27,7 +27,7 @@ int main() {
     hub_resources(hub_root);
     std::filesystem::create_directories(product / "Editors");
     std::filesystem::create_directories(unrelated);
-    const auto hub_executable = hub_root / "NexusHub.exe";
+    const auto hub_executable = hub_root / "SenTwinHub.exe";
     touch(hub_executable);
     const auto user_data = core::HubUserDataContext::from_windows_local_app_data(
         root / L"\u7528\u6237\u6570\u636e");
@@ -51,11 +51,11 @@ int main() {
     assert(!no_editor.development_editor_candidate);
 
     const auto development_root = root / L"\u5f00\u53d1\u6e90\u7801";
-    const auto development_editor = root / L"build Debug/NexusEditor.exe";
+    const auto development_editor = root / L"build Debug/SenTwinEditor.exe";
     std::filesystem::remove_all(hub_root / "Resources");
     touch(development_editor);
     touch(development_root / "assets/editor/fonts/Inter-Regular.otf");
-    touch(development_root / "assets/editor/icons/nexus.ico");
+    touch(development_root / "assets/editor/icons/sentwin.ico");
     std::filesystem::create_directories(development_root / "Templates");
     auto development = hub::HubRuntimeContext::discover(
         hub_executable, user_data, development_root, {}, development_editor);

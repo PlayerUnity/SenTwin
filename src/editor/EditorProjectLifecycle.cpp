@@ -2,7 +2,7 @@
 
 #include <array>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 constexpr std::array kInitializationOrder{
     EditorProjectInitializationStage::ProjectValidated,
@@ -171,12 +171,12 @@ bool EditorProjectLifecycle::complete_close(std::string* error) {
 }
 
 void EditorProjectLifecycle::bind_editor_dotnet_host(
-    nexus::runtime::DotNetHost* host) noexcept {
+    sentwin::runtime::DotNetHost* host) noexcept {
     std::lock_guard lock(mutex_);
     dotnet_host_ = host;
 }
 
-nexus::runtime::DotNetHost*
+sentwin::runtime::DotNetHost*
 EditorProjectLifecycle::editor_dotnet_host() const noexcept {
     std::lock_guard lock(mutex_);
     return dotnet_host_;
@@ -244,7 +244,7 @@ EditorProjectLifecycle::script_compilation_service() const noexcept {
     return script_services_ ? script_services_->compilation_service() : nullptr;
 }
 
-nexus::runtime::IScriptRuntime*
+sentwin::runtime::IScriptRuntime*
 EditorProjectLifecycle::script_runtime() const noexcept {
     std::lock_guard lock(mutex_);
     return script_services_ ? script_services_->script_runtime() : nullptr;
@@ -314,4 +314,4 @@ const char* editor_project_stage_name(
     return "Unknown";
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

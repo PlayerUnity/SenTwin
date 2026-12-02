@@ -7,11 +7,11 @@
 #include <optional>
 #include "PlayerManifest.h"
 
-namespace nexus::player {
+namespace sentwin::player {
 enum class PlayerStartupStatus {
     Success, InvalidArguments, InvalidRoot, ManifestMissing, InvalidManifest,
     VersionMismatch, DataMissing, ShaderMissing, DependencyMissing, InternalError,
-    StartupSceneMissing, InvalidScene, InvalidAssetIndex, UserDataUnavailable
+    StartupSceneMissing, InvalidScene, InvalidAssetIndex, UserDataUnavailable, SceneUnavailable
 };
 struct PlayerStartupResult {
     PlayerStartupStatus status = PlayerStartupStatus::Success;
@@ -53,4 +53,4 @@ PlayerStartupResult resolve_player_runtime_context(const std::filesystem::path& 
     const PlayerCommandLine& command_line, PlayerRuntimeContext& output);
 std::filesystem::path player_executable_path();
 std::string_view player_startup_status_name(PlayerStartupStatus status) noexcept;
-} // namespace nexus::player
+} // namespace sentwin::player

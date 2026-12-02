@@ -1,20 +1,20 @@
-# Nexus Engine 统一模型导入与资源 Artifact 技术方案
+# SenTwin 统一模型导入与资源 Artifact 技术方案
 
 状态：已确定  
 更新时间：2026-07-22
 
 ## 1. 技术结论
 
-Nexus Engine 采用 Assimp 作为统一模型导入方案，主要覆盖 FBX，并兼容 OBJ、glTF 和 GLB。
+SenTwin 采用 Assimp 作为统一模型导入方案，主要覆盖 FBX，并兼容 OBJ、glTF 和 GLB。
 
 - 不接入 tinygltf，不建设 glTF 专用导入链路。
 - Assimp 只存在于编辑器和离线资源导入阶段。
 - Scene、AssetManager、Runtime Asset Loader、Renderer 和 RHI 不得包含或暴露 Assimp 类型。
-- 运行时不解析 FBX、OBJ、glTF 或 GLB，只读取 Nexus 自有 Artifact。
+- 运行时不解析 FBX、OBJ、glTF 或 GLB，只读取 SenTwin 自有 Artifact。
 - 数字孪生和工业模型默认保留节点名称、父子层级和局部变换。
 - 不默认启用破坏层级语义的预变换、场景扁平化或全局 Mesh 合并。
 
-Assimp 官方定位是将多种源格式统一解析为内存场景，并提供三角化、法线/切线生成、重复顶点合并等后处理能力。这与 Nexus 的“统一导入前端”需求匹配，但 Assimp 的内存结构不是 Nexus 的运行时资源格式。
+Assimp 官方定位是将多种源格式统一解析为内存场景，并提供三角化、法线/切线生成、重复顶点合并等后处理能力。这与 SenTwin 的“统一导入前端”需求匹配，但 Assimp 的内存结构不是 SenTwin 的运行时资源格式。
 
 ## 2. 完整资源流程
 
@@ -28,7 +28,7 @@ IMeshImporter
 AssimpMeshImporter
         |
         v
-Nexus CPU Asset
+SenTwin CPU Asset
   ModelAsset / MeshAsset / MaterialAsset / TextureAsset
   SkeletonAsset / AnimationAsset
         |
@@ -36,7 +36,7 @@ Nexus CPU Asset
 资源校验与预处理
         |
         v
-Nexus Artifact
+SenTwin Artifact
   .model / .mesh / .material / .texture
   .skeleton / .animation
         |
@@ -89,10 +89,10 @@ src/render/
 依赖方向必须保持：
 
 ```text
-AssimpMeshImporter -> Assimp + Nexus CPU Asset
-Artifact Writer    -> Nexus CPU Asset
-Runtime Loader     -> Artifact Reader + Nexus CPU Asset
-GPU Upload         -> Nexus CPU Asset + RHI
+AssimpMeshImporter -> Assimp + SenTwin CPU Asset
+Artifact Writer    -> SenTwin CPU Asset
+Runtime Loader     -> Artifact Reader + SenTwin CPU Asset
+GPU Upload         -> SenTwin CPU Asset + RHI
 Renderer           -> GPU Resource + Scene Ref
 ```
 
@@ -196,11 +196,11 @@ public:
 约束：
 
 - 不返回 `aiScene*`，不允许上层管理 Assimp 生命周期。
-- 所有错误和警告进入 `ImportMessage`，同时可通过 Nexus 日志输出。
+- 所有错误和警告进入 `ImportMessage`，同时可通过 SenTwin 日志输出。
 - `success == false` 时不得留下半注册资源；导入结果先在临时上下文中构建，校验通过后再提交给 AssetManager。
 - 格式判断优先使用扩展名；Assimp 的签名检测仅作为补充。
 
-## 5. Nexus CPU Asset
+## 5. SenTwin CPU Asset
 
 ### 5.1 ModelAsset 与 ModelNode
 
@@ -295,7 +295,7 @@ Assimp 材质映射按语义处理，不能假设所有格式都提供完整 PBR
 
 #### 5.3.1 统一属性映射
 
-| 读取优先级 | Assimp/源语义 | Nexus 字段 | 默认值与转换规则 |
+| 读取优先级 | Assimp/源语义 | SenTwin 字段 | 默认值与转换规则 |
 |---|---|---|---|
 | 1 | PBR Base Color | `base_color` | 缺失时回退 Diffuse；仍缺失使用 `(1, 1, 1, 1)` |
 | 2 | Diffuse Color | `base_color.rgb` | 仅作传统材质回退，不覆盖已读取的 Base Color |
@@ -311,12 +311,12 @@ Assimp 材质映射按语义处理，不能假设所有格式都提供完整 PBR
 | 1 | Two Sided | `double_sided` | 缺失使用 `false`；不得通过关闭背面剔除修改 Mesh 数据 |
 | - | Specular Color / IOR | 暂不写入 | 当前仅支持 Metallic-Roughness；保留导入警告和源元数据供后续扩展 |
 
-冲突处理遵循“显式 PBR 属性 > 格式标准属性 > 传统材质回退 > Nexus 默认值”。任何回退只填补
+冲突处理遵循“显式 PBR 属性 > 格式标准属性 > 传统材质回退 > SenTwin 默认值”。任何回退只填补
 缺失字段，不覆盖高优先级数据。所有非无损转换都写入 `ImportMessage`，包含材质名、源语义和采用的规则。
 
 #### 5.3.2 统一纹理映射
 
-| Assimp/源纹理语义 | Nexus `MaterialTextureSemantic` | 颜色空间 | 通道映射 |
+| Assimp/源纹理语义 | SenTwin `MaterialTextureSemantic` | 颜色空间 | 通道映射 |
 |---|---|---|---|
 | Base Color / Diffuse | `BaseColor` | sRGB | RGBA 原样读取 |
 | Normal Camera / Normals | `Normal` | Linear | RGB 原样读取；优先于 Height/Bump |
@@ -400,7 +400,7 @@ struct TextureAsset {
 
 ## 6. 坐标系、单位与后处理
 
-Nexus 规范空间暂定为：
+SenTwin 规范空间暂定为：
 
 - 右手坐标系。
 - Y 轴向上。
@@ -442,7 +442,7 @@ Nexus 规范空间暂定为：
 
 迁移期间应避免两个同名 `MeshAsset` 长期并存。实际落代码时可先将旧类型改名为 `PrimitiveMeshResource`，再引入正式 CPU `MeshAsset`。
 
-## 8. Nexus Artifact
+## 8. SenTwin Artifact
 
 Artifact v1 的完整二进制布局、版本策略、依赖模型、校验规则和运行时状态机见
 [`docs/artifact-format.md`](artifact-format.md)。本节保留总体约束。
@@ -507,22 +507,22 @@ dependencies[]
 最终 CMake 应拆出至少两个目标：
 
 ```text
-NexusAssetCore       # CPU Asset、Artifact Reader/Writer，无 Assimp/Vulkan
-NexusAssimpImporter  # 链接 assimp，只供 Editor/AssetCompiler 使用
-NexusRuntime         # Artifact Reader、AssetManager、RHI，不链接 assimp
-NexusEditor          # 使用 NexusAssimpImporter
+SenTwinAssetCore       # CPU Asset、Artifact Reader/Writer，无 Assimp/Vulkan
+SenTwinAssimpImporter  # 链接 assimp，只供 Editor/AssetCompiler 使用
+SenTwinRuntime         # Artifact Reader、AssetManager、RHI，不链接 assimp
+SenTwinEditor          # 使用 SenTwinAssimpImporter
 ```
 
 Windows 与麒麟 Linux 均通过 vcpkg/CMake `find_package(assimp CONFIG REQUIRED)` 接入。Assimp 不应作为运行时发布包的必要动态依赖；优先将导入器放入编辑器或独立 AssetCompiler 交付物。
 
-当前 Windows 开发环境已经通过 vcpkg 安装 Assimp，并实现独立 `NexusAssimpImporter` 静态目标。
+当前 Windows 开发环境已经通过 vcpkg 安装 Assimp，并实现独立 `SenTwinAssimpImporter` 静态目标。
 麒麟 Linux 构建仍需在对应 triplet 中安装并验证 Assimp；发布 Runtime 时不得携带不需要的导入依赖。
 
 ## 11. 实施顺序
 
 1. 新建 ImportTypes 和 `IMeshImporter`，不依赖 Assimp。
 2. 新建纯 CPU ModelAsset、ModelNode、MeshAsset、SubMesh 和 Aabb。
-3. 安装 Assimp 并新建独立 `NexusAssimpImporter` 目标。
+3. 安装 Assimp 并新建独立 `SenTwinAssimpImporter` 目标。
 4. 实现静态几何与节点树导入：FBX 优先，随后验证 OBJ、glTF、GLB。
 5. 实现材质与 TextureAsset 映射。
 6. 实现 `.model / .mesh` Artifact Writer/Reader。
@@ -535,13 +535,13 @@ Windows 与麒麟 Linux 均通过 vcpkg/CMake `find_package(assimp CONFIG REQUIR
 
 - 同一接口成功识别并导入 FBX、OBJ、glTF、GLB。
 - 上层代码不存在 `aiScene`、`aiMesh` 等 Assimp 类型。
-- 导入器销毁后 Nexus CPU Asset 仍完整有效。
+- 导入器销毁后 SenTwin CPU Asset 仍完整有效。
 - 导入过程不创建任何 Vulkan 对象。
 - FBX 节点名称、父子关系和局部变换得到保留。
 - 缺失法线/切线可按设置生成，所有面被三角化。
 - Material 和 Texture 依赖使用 AssetHandle。
 - Scene 保存资源 UUID，不保存源模型内部数据。
-- 第二次启动可仅通过 Nexus Artifact 恢复资源，不读取源 FBX。
+- 第二次启动可仅通过 SenTwin Artifact 恢复资源，不读取源 FBX。
 - Missing Asset 有明确日志和默认资源回退策略。
 - 大模型导入不会默认启用破坏节点层级的合并选项。
 

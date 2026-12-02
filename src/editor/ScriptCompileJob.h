@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/FrameDiagnosticsTasks.h"
 
 #include <atomic>
 #include <cstdint>
@@ -11,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class ScriptCompileJobState : std::uint8_t {
     Idle,
@@ -43,6 +44,7 @@ struct ScriptCompileRequest {
     std::filesystem::path compiler_executable;
     std::string build_configuration = "Debug";
     std::vector<ScriptCompileSource> sources;
+    std::filesystem::path dotnet_root; // Child-only runtime lookup for the private compiler apphost.
 };
 
 struct ScriptCompileDiagnostic {
@@ -106,10 +108,12 @@ public:
 
 private:
     struct Control {
+        core::diagnostics::TaskTrace diagnostics;
         std::atomic<ScriptCompileJobState> state{ScriptCompileJobState::Idle};
         std::atomic_bool cancel_requested{false};
         std::mutex process_mutex;
         void* process_handle = nullptr;
+        int process_id = 0; // POSIX child, guarded by process_mutex until reaped.
     };
 
     static ScriptCompileResult run(
@@ -125,4 +129,4 @@ private:
     std::future<ScriptCompileResult> future_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

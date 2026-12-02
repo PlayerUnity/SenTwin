@@ -9,7 +9,7 @@
 #include <utility>
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct EditorCommandScope {
     std::string project_uuid;
@@ -203,9 +203,9 @@ inline EditorCommandResult validate_command_scope(
 }
 
 inline EditorCommandResult validate_editor_async_result(
-    const nexus::assets::AsyncRequestIdentity& completed,
-    const nexus::assets::AsyncRequestIdentity& current) {
-    auto validation = nexus::assets::validate_async_request_identity(
+    const sentwin::assets::AsyncRequestIdentity& completed,
+    const sentwin::assets::AsyncRequestIdentity& current) {
+    auto validation = sentwin::assets::validate_async_request_identity(
         completed, current);
     return validation.success()
         ? EditorCommandResult::ok()
@@ -308,4 +308,4 @@ private:
     EditorCommandScope command_scope_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

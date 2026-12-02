@@ -1,6 +1,6 @@
 // User-provided Hub brand image from assets/hub/icons/hub-brand.png.
 #pragma once
-namespace nexus::hub {
+namespace sentwin::hub {
 inline constexpr int hub_brand_width = 96, hub_brand_height = 96;
 inline constexpr unsigned char hub_brand_pixels[] = {
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,

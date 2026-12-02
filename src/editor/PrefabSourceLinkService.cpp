@@ -5,7 +5,7 @@
 
 #include <memory>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 
 PrefabSourceLinkResult fail(PrefabSourceLinkStatus status, std::string diagnostic) {
@@ -19,14 +19,14 @@ PrefabSourceLinkResult fail(PrefabSourceLinkStatus status, std::string diagnosti
 
 PrefabSourceLinkResult PrefabSourceLinkService::link_existing_subtree(
     Scene& scene,
-    const nexus::assets::PrefabCreationResult& creation,
+    const sentwin::assets::PrefabCreationResult& creation,
     std::uint64_t source_generation) {
     if (!creation.success() || !creation.prefab_data)
         return fail(PrefabSourceLinkStatus::InvalidCreationResult,
             "Prefab file and Registry must both be committed before linking");
 
     const auto& prefab = *creation.prefab_data;
-    nexus::scene::PrefabInstanceIdentity identity;
+    sentwin::scene::PrefabInstanceIdentity identity;
     identity.prefab_asset_uuid = creation.prefab_asset_uuid;
     identity.nodes.reserve(prefab.nodes.size());
     for (const auto& node : prefab.nodes) {
@@ -44,17 +44,17 @@ PrefabSourceLinkResult PrefabSourceLinkService::link_existing_subtree(
         if (node.id == prefab.root_node_id) identity.instance_root_id = object_id;
     }
 
-    const auto valid = nexus::scene::validate_prefab_instance_identity(prefab, identity);
+    const auto valid = sentwin::scene::validate_prefab_instance_identity(prefab, identity);
     if (!valid.success())
         return fail(PrefabSourceLinkStatus::InvalidIdentity, valid.diagnostic);
 
-    auto baseline = std::make_shared<nexus::scene::PrefabData>(prefab);
+    auto baseline = std::make_shared<sentwin::scene::PrefabData>(prefab);
     if (!scene.attach_prefab_instance(
             identity, false, std::move(baseline), source_generation))
         return fail(PrefabSourceLinkStatus::AttachFailed,
             "Scene rejected the Prefab instance identity");
 
-    const auto overrides = nexus::scene::inspect_prefab_overrides(
+    const auto overrides = sentwin::scene::inspect_prefab_overrides(
         scene, identity.instance_root_id);
     if (!overrides || !overrides->entries.empty()) {
         scene.detach_prefab_instance(identity.instance_root_id);
@@ -70,4 +70,4 @@ PrefabSourceLinkResult PrefabSourceLinkService::link_existing_subtree(
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

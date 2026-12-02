@@ -3,13 +3,13 @@
 #include "AssetPreviewService.h"
 #include <functional>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 
 // Project-owned application glue. It owns no ProjectContext, Scene or Vulkan
 // pointers. Closing joins CPU work before the editor releases project systems.
 class AssetPreviewApplicationSession {
 public:
-    using GpuConsumer = std::function<void(AssetPreviewCpuResult)>;
+    using GpuConsumer = AssetPreviewGpuConsumer;
     ~AssetPreviewApplicationSession();
     void open(std::string project_uuid, std::uint64_t token,
         std::shared_ptr<AssetPreviewRegistry> registry,
@@ -30,4 +30,4 @@ private:
     std::uint64_t frame_count_ = 0;
 };
 
-} // namespace nexus::editor::preview
+} // namespace sentwin::editor::preview

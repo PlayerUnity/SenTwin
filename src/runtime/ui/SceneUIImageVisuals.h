@@ -5,10 +5,11 @@
 #include "../../scene/UIImageComponent.h"
 #include "../../scene/UIButtonComponent.h"
 #include "../../scene/UIRectComponent.h"
+#include "../../scene/UIInputFieldComponent.h"
 #include <span>
 #include <unordered_map>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 // Values only; layout entries remain the authority for Canvas/ancestor Active,
 // clipping and order. No Scene or Component address crosses into GPU work.
@@ -29,6 +30,13 @@ inline std::vector<UiSolidRectVisual> capture_scene_ui_image_visuals(
     for (const auto& object : scene.game_objects()) {
         if (!object || !scene.game_object_active_in_hierarchy(object->id()) ||
             object->component<UIRectComponent>() == nullptr) continue;
+        if (const auto* field = object->component<UIInputFieldComponent>(); field && field->data().enabled) {
+            auto color = field->data().background_color;
+            if (!field->data().interactable) color.a *= 0.5f;
+            // A transparent field still needs an explicit hit rectangle. The
+            // render producer keeps zero-alpha backgrounds out of GPU draws.
+            visuals.push_back({object->id(), color, 0, {}, false, true, true});
+        }
         const auto* image = object->component<UIImageComponent>();
         if (!image || !image->data().enabled) continue;
         auto color = image->data().color;
@@ -57,4 +65,4 @@ inline std::vector<UiSolidRectVisual> capture_scene_ui_image_visuals(
     return visuals;
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

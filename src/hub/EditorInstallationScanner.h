@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class EditorInstallationCandidateState : uint8_t {
     Valid,
@@ -57,4 +57,4 @@ EditorInstallationReconcileResult reconcile_editor_installations(
     EditorInstallationRegistry& registry,
     const EditorInstallationScanResult& scan_result);
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

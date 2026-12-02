@@ -33,12 +33,12 @@ class EditorConsole {
 public:
     using LocateAssetCallback = std::function<void(const std::string&)>;
     using LocateObjectCallback = std::function<void(const std::string&)>;
-    using OpenScriptCallback = std::function<void(const nexus::editor::ScriptCompileDiagnostic&)>;
+    using OpenScriptCallback = std::function<void(const sentwin::editor::ScriptCompileDiagnostic&)>;
     void reveal_script_errors() { reveal_scripts_ = true; paused_ = false; show_error_ = true; search_[0] = '\0'; }
     void draw(
         const LocateAssetCallback& locate_asset,
         const LocateObjectCallback& locate_object,
-        std::span<const nexus::editor::ScriptCompileDiagnostic> diagnostics = {},
+        std::span<const sentwin::editor::ScriptCompileDiagnostic> diagnostics = {},
         const OpenScriptCallback& open_script = {});
     bool error_pause_enabled() const noexcept { return error_pause_; }
 

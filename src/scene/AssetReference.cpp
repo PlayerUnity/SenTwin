@@ -9,10 +9,12 @@
 #include <array>
 #include <utility>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 
-constexpr std::array<AssetReferenceSlot, 4> kSlots{{
+const std::array<AssetReferenceSlot, 5> kSlots{{
+    {ComponentType::Model, ComponentPropertyId::ModelMaterialReference, 0,
+     AssetReferenceType::Material},
     {ComponentType::MeshRenderer,
      ComponentPropertyId::MeshRendererMaterialReference, 0,
      AssetReferenceType::Material},
@@ -26,15 +28,15 @@ constexpr std::array<AssetReferenceSlot, 4> kSlots{{
 }};
 
 std::optional<AssetReferenceType> reference_type(
-    nexus::assets::AssetType type) noexcept {
+    sentwin::assets::AssetType type) noexcept {
     switch (type) {
-    case nexus::assets::AssetType::Material:
+    case sentwin::assets::AssetType::Material:
         return AssetReferenceType::Material;
-    case nexus::assets::AssetType::Mesh:
+    case sentwin::assets::AssetType::Mesh:
         return AssetReferenceType::Mesh;
-    case nexus::assets::AssetType::Model:
+    case sentwin::assets::AssetType::Model:
         return AssetReferenceType::Model;
-    case nexus::assets::AssetType::Texture:
+    case sentwin::assets::AssetType::Texture:
         return AssetReferenceType::Texture;
     default:
         return std::nullopt;
@@ -42,6 +44,11 @@ std::optional<AssetReferenceType> reference_type(
 }
 
 AssetReferenceResult validate_slot(const AssetReferenceSlot& slot) {
+    if(slot.property_id==ComponentPropertyId::ModelMaterialReference &&
+        (!slot.stable_slot_id.starts_with("model-slot-v1 ") || slot.stable_slot_id.size()>65536))
+        return AssetReferenceResult::failed(AssetReferenceError::SlotMissing,"Invalid stable Model material slot");
+    if(slot.property_id!=ComponentPropertyId::ModelMaterialReference&&!slot.stable_slot_id.empty())
+        return AssetReferenceResult::failed(AssetReferenceError::SlotMissing,"Unexpected stable slot identity");
     const AssetReferenceSlot* registered = find_asset_reference_slot(
         slot.component_type, slot.property_id, slot.slot_index);
     if (registered == nullptr || registered->asset_type != slot.asset_type)
@@ -95,6 +102,11 @@ AssetReferenceResult read_asset_reference(
     if (slot.property_id == ComponentPropertyId::ModelReference)
         return AssetReferenceResult::ok(AssetReferenceValue{
             object->component<ModelComponent>()->model_ref().uuid});
+    if(slot.property_id==ComponentPropertyId::ModelMaterialReference) {
+        const auto& values=object->component<ModelComponent>()->material_overrides();
+        const auto value=values.find(slot.stable_slot_id);
+        return AssetReferenceResult::ok(AssetReferenceValue{value==values.end()?std::string{}:value->second});
+    }
     if (slot.property_id == ComponentPropertyId::UIImageTextureReference)
         return AssetReferenceResult::ok(AssetReferenceValue{
             object->component<UIImageComponent>()->data().texture_ref.uuid});
@@ -110,11 +122,11 @@ AssetReferenceResult read_asset_reference(
 AssetReferenceResult validate_asset_reference(
     const AssetReferenceSlot& slot,
     const AssetReferenceValue& value,
-    const nexus::assets::AssetRegistry& source_registry,
-    const nexus::assets::AssetRegistry& artifact_registry) {
+    const sentwin::assets::AssetRegistry& source_registry,
+    const sentwin::assets::AssetRegistry& artifact_registry) {
     if (auto valid = validate_slot(slot); !valid.success) return valid;
     if (value.empty()) return AssetReferenceResult::ok(value);
-    const nexus::assets::AssetRegistryEntry* entry =
+    const sentwin::assets::AssetRegistryEntry* entry =
         artifact_registry.find_by_uuid(value.uuid);
     if (entry == nullptr) entry = source_registry.find_by_uuid(value.uuid);
     if (entry == nullptr)
@@ -154,6 +166,8 @@ AssetReferenceResult write_asset_reference(
     if (slot.property_id == ComponentPropertyId::ModelReference) {
         object->component<ModelComponent>()->set_model_ref(
             AssetHandle{value.uuid});
+    } else if(slot.property_id==ComponentPropertyId::ModelMaterialReference) {
+        object->component<ModelComponent>()->set_material_override(slot.stable_slot_id,value.uuid);
     } else if (slot.property_id == ComponentPropertyId::UIImageTextureReference) {
         auto data = object->component<UIImageComponent>()->data();
         data.texture_ref.uuid = value.uuid;
@@ -199,4 +213,4 @@ AssetReferenceResult notify_asset_reference_changed(
         "Unknown asset reference type");
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

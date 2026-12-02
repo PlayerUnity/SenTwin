@@ -18,15 +18,15 @@
 #include <crtdbg.h>
 #endif
 
-using namespace nexus::hub;
-namespace core = nexus::core;
+using namespace sentwin::hub;
+namespace core = sentwin::core;
 static void check(bool value, const char* message) {
     if (!value) { std::fprintf(stderr, "Hub widget test failed: %s\n", message); std::exit(1); }
 }
 static bool near(float a, float b) { return std::abs(a - b) < 1.1f; }
 static bool different(ImVec4 a, ImVec4 b) { return a.x != b.x || a.y != b.y || a.z != b.z; }
 static void load_hub_test_fonts(ImGuiIO& io, float size) {
-    const auto root = std::filesystem::path(NEXUS_TEST_SOURCE_ROOT) / "assets/hub/fonts";
+    const auto root = std::filesystem::path(SENTWIN_TEST_SOURCE_ROOT) / "assets/hub/fonts";
     static ImVector<ImWchar> ranges;
     ImFontGlyphRangesBuilder builder;
     builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
@@ -287,7 +287,7 @@ static void settings_case(float dpi, HubLanguage language) {
     model.language = language == HubLanguage::EnUS ? "en" : "zh";
     model.editors_root = std::filesystem::path(L"E:/中文 安装目录/很长的目录名称/Editors");
     model.editor_registry_file = model.editors_root / "Registry.json";
-    model.editor_executable = model.editors_root / "NexusEditor.exe";
+    model.editor_executable = model.editors_root / "SenTwinEditor.exe";
     model.hub_version = "0.1.0"; model.development_editor_available = true;
     ImVec2 previous_theme_size{};
     for (int frame = 0; frame < 8; ++frame) {

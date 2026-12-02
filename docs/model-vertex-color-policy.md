@@ -42,9 +42,9 @@ fallback, runtime flag propagation/signature invalidation, unrelated flag bits,
 and project settings persistence/old-file defaults. Real editor wall appearance
 must be checked separately; automated import tests alone are not visual proof.
 
-2026-10-15 verification result: NexusEditor Debug and the four updated test
-targets built successfully. CTest passed 4/4: NexusAssetImportTests,
-NexusModelArtifactTests, NexusModelInstanceTests, NexusProjectSettingsServiceTests
+2026-10-15 verification result: SenTwinEditor Debug and the four updated test
+targets built successfully. CTest passed 4/4: SenTwinAssetImportTests,
+SenTwinModelArtifactTests, SenTwinModelInstanceTests, SenTwinProjectSettingsServiceTests
 (10.39 seconds). The editor was launched against the existing acceptance project;
 its log enabled VK_LAYER_KHRONOS_validation and contained no VUID/Validation Error
 or fatal error at the time of inspection. This is a startup/render check, not a

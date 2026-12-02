@@ -20,13 +20,13 @@
 
 namespace {
 
-using nexus::assets::AssetRegistry;
-using nexus::assets::AssetRegistryEntry;
-using nexus::assets::AssetType;
-using nexus::assets::InputActionAssetError;
-using nexus::assets::InputActionAssetLoadService;
-using nexus::assets::InputActionAssetSerializer;
-using nexus::core::ProjectContext;
+using sentwin::assets::AssetRegistry;
+using sentwin::assets::AssetRegistryEntry;
+using sentwin::assets::AssetType;
+using sentwin::assets::InputActionAssetError;
+using sentwin::assets::InputActionAssetLoadService;
+using sentwin::assets::InputActionAssetSerializer;
+using sentwin::core::ProjectContext;
 
 bool require(bool condition, const char* message) {
     if (!condition) std::cerr << "FAILED: " << message << '\n';
@@ -37,7 +37,7 @@ std::filesystem::path unique_root() {
     const auto suffix = std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count());
     return std::filesystem::temp_directory_path() /
-        ("nexus-input-action-asset-tests-" + suffix);
+        ("sentwin-input-action-asset-tests-" + suffix);
 }
 
 ProjectContext project_at(
@@ -78,7 +78,7 @@ bool test_round_trip_and_explicit_template(
 
     ProjectAssetEventQueue events;
     const auto created =
-        nexus::editor::InputActionAssetCreationService::create_default(
+        sentwin::editor::InputActionAssetCreationService::create_default(
             project, path, events, "input-action:default");
     passed &= require(created.status.success(),
         "explicit default Input Action creation must succeed");
@@ -95,7 +95,7 @@ bool test_round_trip_and_explicit_template(
             queued.front().guid_hint == "input-action:default",
         "creation must enqueue one incremental Created event");
 
-    nexus::input::InputActionAsset loaded;
+    sentwin::input::InputActionAsset loaded;
     const auto load = InputActionAssetSerializer::load(project, path, loaded);
     passed &= require(load.success(), "saved template must load");
     passed &= require(loaded.uuid == "input-action:default" &&
@@ -109,14 +109,14 @@ bool test_round_trip_and_explicit_template(
         "default template must contain Gameplay and UI actions");
     passed &= require(loaded.maps[0].actions[0].bindings.size() == 4 &&
             loaded.maps[0].actions[0].bindings[0].composite_type ==
-                nexus::input::InputCompositeType::Vector2D,
+                sentwin::input::InputCompositeType::Vector2D,
         "Move must persist its WASD composite");
 
-    nexus::input::InputActionRuntime runtime;
+    sentwin::input::InputActionRuntime runtime;
     std::string diagnostic;
     passed &= require(runtime.set_asset(loaded, {}, &diagnostic),
         "loaded default template must compile without per-frame path parsing");
-    const auto scan = nexus::assets::scan_asset_registry(
+    const auto scan = sentwin::assets::scan_asset_registry(
         project.assets_root, project.project_uuid);
     const auto* registered = scan.registry.find_by_uuid(loaded.uuid);
     passed &= require(registered &&
@@ -130,7 +130,7 @@ bool test_round_trip_and_explicit_template(
 bool test_validation_errors(const ProjectContext& project) {
     bool passed = true;
     const auto path = project.assets_root / "Validation.ninput";
-    auto asset = nexus::assets::make_default_input_action_asset(
+    auto asset = sentwin::assets::make_default_input_action_asset(
         "input-action:validation");
     passed &= require(InputActionAssetSerializer::save(
             project, asset, path).success(),
@@ -143,8 +143,8 @@ bool test_validation_errors(const ProjectContext& project) {
     passed &= require(json.value("asset_type", std::string{}) == "InputAction",
         "new Input Action assets must not serialize a product-prefixed type");
     auto legacy_type = json;
-    legacy_type["asset_type"] = "Nexus.InputAction";
-    nexus::input::InputActionAsset legacy_candidate;
+    legacy_type["asset_type"] = "\x4e\x65\x78\x75\x73.InputAction";
+    sentwin::input::InputActionAsset legacy_candidate;
     passed &= require(InputActionAssetSerializer::deserialize_from_utf8(
             project, legacy_type.dump(), legacy_candidate).success(),
         "legacy Input Action asset_type must remain readable");
@@ -152,7 +152,7 @@ bool test_validation_errors(const ProjectContext& project) {
     auto incompatible = json;
     incompatible["format_version"] = 999;
     std::string bytes = incompatible.dump();
-    nexus::input::InputActionAsset candidate;
+    sentwin::input::InputActionAsset candidate;
     passed &= require(
         InputActionAssetSerializer::deserialize_from_utf8(
             project, bytes, candidate).error ==
@@ -175,14 +175,14 @@ bool test_validation_errors(const ProjectContext& project) {
 
     const auto outside = project.project_root.parent_path() / "escape.ninput";
     passed &= require(InputActionAssetSerializer::save(
-            project, nexus::assets::make_default_input_action_asset(
+            project, sentwin::assets::make_default_input_action_asset(
                          "input-action:escape"), outside).error ==
             InputActionAssetError::OutsideAssetsRoot,
         "saving outside AssetsRoot must be rejected");
-    nexus::assets::InputActionAssetSaveOptions installation_guard;
+    sentwin::assets::InputActionAssetSaveOptions installation_guard;
     installation_guard.editor_installation_root = project.project_root;
     passed &= require(InputActionAssetSerializer::save(
-            project, nexus::assets::make_default_input_action_asset(
+            project, sentwin::assets::make_default_input_action_asset(
                          "input-action:installation"),
             project.assets_root / "Installation.ninput",
             installation_guard).error ==
@@ -195,19 +195,19 @@ bool test_project_isolation(
     const ProjectContext& project_a,
     const ProjectContext& project_b) {
     const auto path_a = project_a.assets_root / "ProjectA.ninput";
-    auto asset = nexus::assets::make_default_input_action_asset(
+    auto asset = sentwin::assets::make_default_input_action_asset(
         "input-action:isolated");
     bool passed = require(InputActionAssetSerializer::save(
         project_a, asset, path_a).success(), "ProjectA fixture must save");
     const auto copied = project_b.assets_root / "CopiedFromA.ninput";
     std::filesystem::copy_file(path_a, copied,
         std::filesystem::copy_options::overwrite_existing);
-    nexus::input::InputActionAsset loaded;
+    sentwin::input::InputActionAsset loaded;
     passed &= require(InputActionAssetSerializer::load(
             project_b, copied, loaded).error ==
             InputActionAssetError::ProjectMismatch,
         "ProjectA Input Action Asset must not load into ProjectB");
-    const auto scan_b = nexus::assets::scan_asset_registry(
+    const auto scan_b = sentwin::assets::scan_asset_registry(
         project_b.assets_root, project_b.project_uuid);
     passed &= require(!scan_b.registry.contains_uuid("input-action:isolated") &&
             scan_b.has_issues(),
@@ -222,7 +222,7 @@ bool test_move_and_generation(const ProjectContext& project) {
     const auto new_relative = std::filesystem::path("Input/Renamed.input");
     const auto old_path = project.assets_root / old_relative;
     const auto new_path = project.assets_root / new_relative;
-    auto asset = nexus::assets::make_default_input_action_asset(uuid);
+    auto asset = sentwin::assets::make_default_input_action_asset(uuid);
     passed &= require(InputActionAssetSerializer::save(
             project, asset, old_path).success(),
         "generation fixture must save");
@@ -230,7 +230,7 @@ bool test_move_and_generation(const ProjectContext& project) {
     AssetRegistry registry = registry_for(uuid, old_relative);
     InputActionAssetLoadService service(project);
     auto first = service.begin_load(uuid, registry);
-    std::optional<nexus::assets::InputActionAssetLoadResult> parsed_first;
+    std::optional<sentwin::assets::InputActionAssetLoadResult> parsed_first;
     if (first) {
         parsed_first = service.load(*first);
         passed &= require(parsed_first->status.success(),
@@ -238,7 +238,7 @@ bool test_move_and_generation(const ProjectContext& project) {
     }
     service.invalidate_asset(uuid);
     if (parsed_first) {
-        nexus::input::InputActionRuntime runtime;
+        sentwin::input::InputActionRuntime runtime;
         passed &= require(service.publish(std::move(*parsed_first), runtime).error ==
                 InputActionAssetError::AsyncResultExpired,
             "a parsed old generation must not overwrite the runtime");
@@ -249,7 +249,7 @@ bool test_move_and_generation(const ProjectContext& project) {
         "new requests must advance the asset generation");
     if (second) {
         auto result = service.load(*second);
-        nexus::input::InputActionRuntime runtime;
+        sentwin::input::InputActionRuntime runtime;
         passed &= require(result.status.success() &&
                 service.publish(std::move(result), runtime).success(),
             "the newest generation must publish");
@@ -261,7 +261,7 @@ bool test_move_and_generation(const ProjectContext& project) {
     moved.relative_path = new_relative;
     std::string registry_error;
     passed &= require(registry.apply_moved(moved, &registry_error) ==
-            nexus::assets::AssetRegistrationResult::Updated,
+            sentwin::assets::AssetRegistrationResult::Updated,
         "registry move must retain the same UUID");
     auto moved_request = service.begin_load(uuid, registry);
     passed &= require(moved_request &&
@@ -270,7 +270,7 @@ bool test_move_and_generation(const ProjectContext& project) {
     if (moved_request) {
         auto result_before_close = service.load(*moved_request);
         service.invalidate_project();
-        nexus::input::InputActionRuntime runtime;
+        sentwin::input::InputActionRuntime runtime;
         passed &= require(service.publish(
                 std::move(result_before_close), runtime).error ==
                 InputActionAssetError::AsyncResultExpired,

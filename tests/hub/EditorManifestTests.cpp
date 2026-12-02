@@ -8,7 +8,7 @@
 namespace {
 
 void write_manifest(const std::filesystem::path& root,
-    std::string_view executable = "NexusEditor.exe",
+    std::string_view executable = "SenTwinEditor.exe",
     int format_version = 1,
     std::string_view platform = "windows") {
     std::filesystem::create_directories(root);
@@ -26,9 +26,9 @@ void write_manifest(const std::filesystem::path& root,
 } // namespace
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus EditorManifest \u4e2d\u6587 Tests";
+        L"SenTwin EditorManifest \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
 
     write_manifest(root);
@@ -41,25 +41,25 @@ int main() {
     assert(valid.manifest.dotnet_runtime_version == "10.0.9");
     assert(valid.manifest.script_api_version == "1.0.0");
     assert(valid.resolved_executable ==
-        std::filesystem::absolute(root / "NexusEditor.exe").lexically_normal());
+        std::filesystem::absolute(root / "SenTwinEditor.exe").lexically_normal());
 
     std::ofstream(root / "EditorManifest.json", std::ios::trunc) << "bad json";
     assert(EditorManifestLoader::load(root).error ==
         EditorManifestLoadError::InvalidJson);
 
-    write_manifest(root, "NexusEditor.exe", 2);
+    write_manifest(root, "SenTwinEditor.exe", 2);
     assert(EditorManifestLoader::load(root).error ==
         EditorManifestLoadError::UnsupportedFormatVersion);
 
-    write_manifest(root, "../NexusEditor.exe");
+    write_manifest(root, "../SenTwinEditor.exe");
     assert(EditorManifestLoader::load(root).error ==
         EditorManifestLoadError::ExecutableOutsideInstallation);
 
-    write_manifest(root, "C:/Nexus/NexusEditor.exe");
+    write_manifest(root, "C:/SenTwin/SenTwinEditor.exe");
     assert(EditorManifestLoader::load(root).error ==
         EditorManifestLoadError::InvalidExecutable);
 
-    write_manifest(root, "NexusEditor.exe", 1, "linux");
+    write_manifest(root, "SenTwinEditor.exe", 1, "linux");
     assert(EditorManifestLoader::load(root, EditorPlatform::Windows).error ==
         EditorManifestLoadError::PlatformMismatch);
 

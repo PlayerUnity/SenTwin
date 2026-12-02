@@ -2,7 +2,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 // Deliberately conservative identifier policy for the first creation dialog.
 // Existing C# sources (including Unicode identifiers) remain fully supported.
 inline std::string script_creation_name_error(std::string_view name) {
@@ -26,9 +26,9 @@ inline std::string script_creation_name_error(std::string_view name) {
     return {};
 }
 inline std::string script_creation_source(std::string_view name, std::string_view type_id) {
-    return "using Nexus.ScriptCore;\n\n[ScriptTypeId(\"" + std::string(type_id) +
+    return "using SenTwin.ScriptCore;\n\n[ScriptTypeId(\"" + std::string(type_id) +
         "\")]\npublic sealed class " + std::string(name) +
-        " : NexusBehaviour\n{\n    public override void Start()\n    {\n    }\n\n"
+        " : SenTwinBehaviour\n{\n    public override void Start()\n    {\n    }\n\n"
         "    public override void Update()\n    {\n    }\n}\n";
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

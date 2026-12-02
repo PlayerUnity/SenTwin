@@ -32,23 +32,23 @@ std::filesystem::path create_project(
     const std::string& uuid,
     uint32_t format_version = 1) {
     std::filesystem::create_directories(directory);
-    nexus::core::ProjectDescriptor descriptor;
+    sentwin::core::ProjectDescriptor descriptor;
     descriptor.format_version = format_version;
     descriptor.engine_version = "0.1.0";
     descriptor.project_name = name;
     descriptor.project_uuid = uuid;
     const auto file = directory / (name + ".project");
     std::string error;
-    require(nexus::core::ProjectDescriptorSerializer::save(
+    require(sentwin::core::ProjectDescriptorSerializer::save(
         file, descriptor, &error), error.c_str());
     return file;
 }
 
 struct StartupResult {
-    nexus::core::EditorCommandLineResult command_line;
-    nexus::core::RecentProjectsLoadResult recent{
-        nexus::core::RecentProjectsStore{}};
-    nexus::core::EditorStartupProjectResult selection;
+    sentwin::core::EditorCommandLineResult command_line;
+    sentwin::core::RecentProjectsLoadResult recent{
+        sentwin::core::RecentProjectsStore{}};
+    sentwin::core::EditorStartupProjectResult selection;
 };
 
 StartupResult run_startup(
@@ -56,7 +56,7 @@ StartupResult run_startup(
     const std::filesystem::path& recent_file,
     const std::filesystem::path& development_root = {},
     bool allow_development = false) {
-    using namespace nexus::core;
+    using namespace sentwin::core;
     StartupResult result;
     result.command_line = EditorCommandLine::parse_arguments(arguments);
     if (!result.command_line.success()) return result;
@@ -75,9 +75,9 @@ StartupResult run_startup(
 } // namespace
 
 int main() {
-    using namespace nexus::core;
+    using namespace sentwin::core;
     const auto root = std::filesystem::temp_directory_path() /
-        std::filesystem::path(u8"Nexus 完整启动 测试");
+        std::filesystem::path(u8"SenTwin 完整启动 测试");
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
     const auto recent_file = root / "User Settings/RecentProjects.json";
@@ -86,7 +86,7 @@ int main() {
         root / "Valid Project", "Valid",
         "11111111-2222-4333-8444-555555555555");
     const auto valid = run_startup(
-        {"--project", nexus::core::path_to_utf8(valid_project)}, recent_file);
+        {"--project", sentwin::core::path_to_utf8(valid_project)}, recent_file);
     require(valid.command_line.success() && valid.selection.success &&
             valid.selection.source == EditorProjectSource::CommandLine &&
             valid.selection.context.project_file ==
@@ -108,13 +108,13 @@ int main() {
         root / std::filesystem::path(u8"中文 项目目录"), "Unicode",
         "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
     const auto unicode = run_startup(
-        {"--project", nexus::core::path_to_utf8(unicode_project)}, recent_file);
+        {"--project", sentwin::core::path_to_utf8(unicode_project)}, recent_file);
     require(unicode.selection.success &&
             unicode.selection.context.project_root == unicode_project.parent_path(),
         "Unicode Project path did not open");
 
     const auto missing = run_startup(
-        {"--project", nexus::core::path_to_utf8(root / "Missing.project")},
+        {"--project", sentwin::core::path_to_utf8(root / "Missing.project")},
         recent_file, root / "Development", true);
     require(!missing.selection.success &&
             missing.selection.load_failure.error ==
@@ -125,7 +125,7 @@ int main() {
     std::filesystem::create_directories(damaged_file.parent_path());
     std::ofstream(damaged_file, std::ios::binary) << "{ damaged json";
     const auto damaged = run_startup(
-        {"--project", nexus::core::path_to_utf8(damaged_file)}, recent_file);
+        {"--project", sentwin::core::path_to_utf8(damaged_file)}, recent_file);
     require(!damaged.selection.success &&
             damaged.selection.load_failure.error ==
                 ProjectLoadError::ProjectFileInvalid,
@@ -135,7 +135,7 @@ int main() {
         root / "Incompatible", "Incompatible",
         "12345678-1234-4234-8234-123456789abc", 99);
     const auto incompatible = run_startup(
-        {"--project", nexus::core::path_to_utf8(incompatible_file)}, recent_file);
+        {"--project", sentwin::core::path_to_utf8(incompatible_file)}, recent_file);
     require(!incompatible.selection.success &&
             incompatible.selection.load_failure.error ==
                 ProjectLoadError::UnsupportedFormatVersion,
@@ -156,7 +156,7 @@ int main() {
             std::filesystem::perms::others_exec,
         std::filesystem::perm_options::replace);
     const auto readonly = run_startup(
-        {"--project", nexus::core::path_to_utf8(readonly_file)}, recent_file);
+        {"--project", sentwin::core::path_to_utf8(readonly_file)}, recent_file);
     require(!readonly.selection.success &&
             readonly.selection.load_failure.error ==
                 ProjectLoadError::PermissionDenied,
@@ -195,7 +195,7 @@ int main() {
         CurrentPathGuard restore;
         std::filesystem::current_path(non_project_cwd);
         const auto arbitrary = run_startup(
-            {"--project", nexus::core::path_to_utf8(unicode_project)},
+            {"--project", sentwin::core::path_to_utf8(unicode_project)},
             recent_file);
         require(arbitrary.selection.success &&
                 arbitrary.selection.context.project_file ==

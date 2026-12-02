@@ -1,14 +1,20 @@
 # 模型显示后完整帧诊断
 
+2026-11-16：[CPU/任务采集扩展](cpu-diagnostics-capture.md)复用本文原Scope权威，增加包含时间、有界只读快照与按需JSON导出。
+当前代码日志窗口为1024样本；下文256及早期实测为历史记录。新历史HostSpan/Interval与旧报告成本carry口径明确分开。
+
+2026-10-31：新增缓存/纹理/Preview 维护访问计数、独占阶段和 Registry 同步启动插桩；
+准确计数口径、显式详细扫描与最终 17 项回归见 [删除后维护基线](model-resource-maintenance-baseline.md)。以下实测保留历史时点。
+
 ## 开关与输出
 
 本步仅增加计时和计数，不修改资源维护、可见性、LOD、批次、Bounds 或上传算法。
 默认关闭。PowerShell 启动示例：
 
 ```powershell
-$env:NEXUS_FRAME_DIAGNOSTICS = '1'
-& 'E:\Dev\NexusEngine\build\Debug\NexusEditor.exe' --project 'D:\pro\Demo\Demo.project'
-Remove-Item Env:NEXUS_FRAME_DIAGNOSTICS
+$env:SENTWIN_FRAME_DIAGNOSTICS = '1'
+& 'E:\Dev\SenTwin\build\Debug\SenTwinEditor.exe' --project 'D:\pro\Demo\Demo.project'
+Remove-Item Env:SENTWIN_FRAME_DIAGNOSTICS
 ```
 
 启动时读取开关；关闭诊断时各 Scope 不读取时钟、不生成字符串或报告。
@@ -68,7 +74,7 @@ CommandRecordExclusive，其他宿主操作显示为 Unattributed；不能隐去
 使用 Debug Editor、RTX 3060 Laptop GPU，VK_LAYER_KHRONOS_validation 开启。
 真实加载 Demo 的 `Assets/scenes/New Scene.scene`，确认 sx1 为 Render Ready，
 Scene 完整取景显示模型，Game 显示同一场景的近距离部分。
-日志：`D:/pro/Demo/Logs/NexusEditor-20261014-102900.log`。
+日志：`D:/pro/Demo/Logs/SenTwinEditor-20261014-102900.log`。
 旧 LargeModelPerformanceBaseline 的 scene 标签仍是固定的 performance-baseline.scene，
 本次实际打开文件以启动 Scene 日志及窗口为准，不用该旧标签判断测试内容。
 

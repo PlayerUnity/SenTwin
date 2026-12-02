@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <iostream>
 
-using namespace nexus::runtime::ui;
+using namespace sentwin::runtime::ui;
 
 static bool check(bool value, const char* message) {
     if (!value) std::cerr << message << '\n';
@@ -13,8 +13,8 @@ static bool check(bool value, const char* message) {
 
 int main() {
     bool ok = true;
-    nexus::core::EditorRuntimeContext context;
-    context.font_root = std::filesystem::path(NEXUS_TEST_FONT_ROOT);
+    sentwin::core::EditorRuntimeContext context;
+    context.font_root = std::filesystem::path(SENTWIN_TEST_FONT_ROOT);
     auto sources = runtime_font_sources(context.runtime_resources());
     ok &= check(sources.primary.is_absolute(), "Font source must be absolute");
     std::string error;

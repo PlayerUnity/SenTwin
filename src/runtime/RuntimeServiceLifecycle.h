@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 enum class RuntimeServiceKind {
     PlatformInput, Graphics, Assets, Scene, ScriptHost, Physics, RuntimeUI, Behaviors, Count
@@ -63,4 +63,4 @@ private:
     std::size_t started_ = 0;
     bool running_ = false;
 };
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

@@ -29,7 +29,7 @@ struct AssetCellInput {
     std::string display_name;
     std::string icon_image;
     ImTextureID texture = 0;
-    nexus::core::EditorAssetIcon icon = nexus::core::EditorAssetIcon::File;
+    sentwin::core::EditorAssetIcon icon = sentwin::core::EditorAssetIcon::File;
     float image_width = 1, image_height = 1;
     bool selected = false, disabled = false, failed = false;
     bool renaming = false;
@@ -60,7 +60,7 @@ inline bool draw_asset_cell(const AssetCellInput& input, const AssetGridLayout& 
         const ImVec2 p(a.x+(box-w)*.5f,a.y+(box-h)*.5f);
         draw->AddImage(input.texture,p,ImVec2(p.x+w,p.y+h),ImVec2(0,0),ImVec2(1,1),ImGui::GetColorU32(ImVec4(1,1,1,1)));
     } else {
-        if (input.icon_image.empty() || !nexus::editor::icons::draw(*draw,a,box,input.icon_image))
+        if (input.icon_image.empty() || !sentwin::editor::icons::draw(*draw,a,box,input.icon_image))
             draw_project_asset_icon(*draw,a,box,input.icon);
         if (input.failed) {
             draw->AddCircleFilled(ImVec2(b.x-box*.14f,b.y-box*.14f),box*.09f,

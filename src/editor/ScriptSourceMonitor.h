@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <memory>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 // Single asynchronous polling job, independent of ImGui and Scene objects.
 // Focus and Play explicitly request a fresh integrity check. The worker only
 // captures values; old-project results never enter the new project's queue.

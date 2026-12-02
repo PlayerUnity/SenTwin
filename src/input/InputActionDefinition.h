@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::input {
+namespace sentwin::input {
 
 // Numeric ids remain only for the pre-asset compatibility API. Persisted
 // Action assets use UUID strings.
@@ -42,14 +42,14 @@ struct InputBindingDefinition {
     // Legacy fields are translated by set_definition(); evaluate() never
     // parses or interprets them.
     InputBindingKind kind = InputBindingKind::ControlPath;
-    NexusKey key = NexusKey::Unknown;
-    NexusMouseButton mouse_button = NexusMouseButton::Left;
-    NexusKey negative = NexusKey::Unknown;
-    NexusKey positive = NexusKey::Unknown;
-    NexusKey up = NexusKey::Unknown;
-    NexusKey down = NexusKey::Unknown;
-    NexusKey left = NexusKey::Unknown;
-    NexusKey right = NexusKey::Unknown;
+    SenTwinKey key = SenTwinKey::Unknown;
+    SenTwinMouseButton mouse_button = SenTwinMouseButton::Left;
+    SenTwinKey negative = SenTwinKey::Unknown;
+    SenTwinKey positive = SenTwinKey::Unknown;
+    SenTwinKey up = SenTwinKey::Unknown;
+    SenTwinKey down = SenTwinKey::Unknown;
+    SenTwinKey left = SenTwinKey::Unknown;
+    SenTwinKey right = SenTwinKey::Unknown;
 };
 
 struct InputActionDefinition {
@@ -82,4 +82,4 @@ struct InputDeviceAvailability {
     bool mouse = true;
 };
 
-} // namespace nexus::input
+} // namespace sentwin::input

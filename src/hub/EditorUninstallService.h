@@ -7,7 +7,7 @@
 #include <functional>
 #include <string>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class EditorUninstallError : uint8_t {
     None,
@@ -41,4 +41,4 @@ public:
         RemoveTreeOperation remove_tree = {});
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

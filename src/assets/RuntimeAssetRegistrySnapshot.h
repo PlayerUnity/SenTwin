@@ -3,7 +3,7 @@
 #include "registry/AssetRegistry.h"
 #include "artifact/PersistentArtifactRegistry.h"
 
-namespace nexus::assets {
+namespace sentwin::assets {
 // Resolved by the host/package manifest, never by an Editor scanner/importer.
 struct RuntimeAssetRegistrySnapshot {
     std::string project_uuid;
@@ -11,4 +11,4 @@ struct RuntimeAssetRegistrySnapshot {
     AssetRegistry artifacts;
     PersistentArtifactRegistry dependencies;
 };
-} // namespace nexus::assets
+} // namespace sentwin::assets

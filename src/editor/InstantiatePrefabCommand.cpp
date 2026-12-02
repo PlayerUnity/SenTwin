@@ -1,8 +1,8 @@
 #include "InstantiatePrefabCommand.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 InstantiatePrefabCommand::InstantiatePrefabCommand(EditorCommandScope scope,
-    nexus::scene::PreparedPrefabInstance instance)
+    sentwin::scene::PreparedPrefabInstance instance)
     : scope_(std::move(scope)), instance_(std::move(instance)) {
     metadata_.name = "Instantiate Prefab";
     metadata_.target_scene_id = scope_.scene_identity;
@@ -35,9 +35,9 @@ EditorCommandResult InstantiatePrefabCommand::undo(EditorCommandContext& c) {
 }
 EditorCommandResult InstantiatePrefabCommand::redo(EditorCommandContext& c) { return restore(c); }
 std::size_t InstantiatePrefabCommand::estimated_memory_bytes() const noexcept {
-    std::size_t bytes = sizeof(*this) + nexus::scene::estimate_memory_bytes(instance_.snapshot);
+    std::size_t bytes = sizeof(*this) + sentwin::scene::estimate_memory_bytes(instance_.snapshot);
     for (const auto& link : instance_.identity.nodes)
         bytes += link.prefab_node_id.value.capacity() + link.game_object_id.value().capacity();
     return bytes;
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

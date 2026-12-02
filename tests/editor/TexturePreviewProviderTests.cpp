@@ -9,8 +9,8 @@
 #include <future>
 #include <atomic>
 #include <thread>
-using namespace nexus::editor::preview;
-using namespace nexus::assets;
+using namespace sentwin::editor::preview;
+using namespace sentwin::assets;
 void check(bool value) { if(!value) throw std::runtime_error("Texture preview assertion failed"); }
 int main() {
     check(fit_texture_preview_thumbnail(128,64,16)==std::pair{16.f,8.f});
@@ -35,7 +35,7 @@ int main() {
     check(missing.prepare_cpu(r).error.type==AssetPreviewErrorType::GenerationExpired);
     r.key.project_uuid="project";
     const auto dir=std::filesystem::temp_directory_path()/
-        ("nexus-texture-preview-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        ("sentwin-texture-preview-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(dir);
     const auto source=dir/"sample.bmp";
     unsigned char bmp[58]={};

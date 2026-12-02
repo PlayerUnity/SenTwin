@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 inline constexpr std::uint32_t kWholeMeshShadowChunkIndex =
     std::numeric_limits<std::uint32_t>::max();
@@ -27,6 +27,9 @@ struct ShadowCasterKey {
     GameObjectId game_object_id;
     std::string mesh_uuid;
     std::uint32_t chunk_index = kWholeMeshShadowChunkIndex;
+    std::uint32_t node_index = kInvalidRenderProxyNodeIndex;
+    std::uint32_t submesh_index = 0;
+    std::uint32_t mesh_binding_index = 0;
 
     auto operator<=>(const ShadowCasterKey&) const = default;
 };
@@ -46,6 +49,9 @@ struct ShadowChunkLodState {
     std::optional<std::uint32_t> last_valid_lod;
     std::optional<std::uint32_t> outline_lod;
     std::vector<ShadowResidentChunkLod> resident_lods;
+    std::string content_version;
+    std::uint32_t submesh_index=0;
+    AssetHandle material_ref;
 };
 
 struct ShadowCaster {
@@ -58,6 +64,7 @@ struct ShadowCaster {
     std::uint32_t first_index = 0;
     std::uint32_t index_count = 0;
     std::uint32_t selected_lod = 0;
+    std::uint32_t mesh_binding_index=0,submesh_index=0;
 };
 
 struct ShadowCasterStats {
@@ -80,8 +87,16 @@ struct ShadowCasterCollectInput {
 
 class ShadowCasterCollector {
 public:
+    // Frame-scoped, all-Scene candidates. Never the camera-visible list.
+    static ShadowCasterList prepare(const SceneRenderData&,
+        std::span<const ShadowChunkLodState> = {});
+    static ShadowCasterList filter(const ShadowCasterList&, const DirectionalShadowView&);
+    // Indices borrow the unchanged candidate array, in the same order as
+    // filter(). Only callers that need an owning list (Directional) copy it.
+    static std::vector<std::size_t> filter_indices(const ShadowCasterList&,
+        const DirectionalShadowView&, ShadowCasterList* owning = nullptr);
     static ShadowCasterList collect(
         const ShadowCasterCollectInput& input);
 };
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

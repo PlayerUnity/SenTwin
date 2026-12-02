@@ -9,41 +9,41 @@ bool require(bool value, const char* message) {
     return value;
 }
 
-class Mutation final : public nexus::runtime::IRuntimeMutation {
+class Mutation final : public sentwin::runtime::IRuntimeMutation {
 public:
-    nexus::runtime::RuntimeBehaviorResult apply(
-        const nexus::runtime::RuntimeMutationRequest&) override { return {}; }
+    sentwin::runtime::RuntimeBehaviorResult apply(
+        const sentwin::runtime::RuntimeMutationRequest&) override { return {}; }
 };
 
-class FakeFactory final : public nexus::runtime::IScriptBehaviorFactory {
+class FakeFactory final : public sentwin::runtime::IScriptBehaviorFactory {
 public:
-    nexus::runtime::ScriptInstanceResult create_instance(
-        const nexus::scene::ScriptComponent&, std::uint64_t generation,
-        nexus::runtime::RuntimeBehaviorContext&) override {
-        return {nexus::runtime::ScriptResultStatus::Success, {42, generation}, {}};
+    sentwin::runtime::ScriptInstanceResult create_instance(
+        const sentwin::scene::ScriptComponent&, std::uint64_t generation,
+        sentwin::runtime::RuntimeBehaviorContext&) override {
+        return {sentwin::runtime::ScriptResultStatus::Success, {42, generation}, {}};
     }
-    nexus::runtime::RuntimeBehaviorResult invoke(
-        nexus::runtime::ScriptInstanceHandle,
-        nexus::runtime::ScriptLifecycleCallback callback,
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult invoke(
+        sentwin::runtime::ScriptInstanceHandle,
+        sentwin::runtime::ScriptLifecycleCallback callback,
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         calls.push_back(callback);
         return {};
     }
-    void release_instance(nexus::runtime::ScriptInstanceHandle) noexcept override {
+    void release_instance(sentwin::runtime::ScriptInstanceHandle) noexcept override {
         ++released;
     }
-    std::vector<nexus::runtime::ScriptLifecycleCallback> calls;
+    std::vector<sentwin::runtime::ScriptLifecycleCallback> calls;
     int released = 0;
 };
 
-class FakeModule final : public nexus::runtime::IScriptModule {
+class FakeModule final : public sentwin::runtime::IScriptModule {
 public:
     FakeModule(std::shared_ptr<FakeFactory> factory, std::uint64_t generation)
         : factory_(std::move(factory)), generation_(generation) {}
     const std::string& asset_uuid() const noexcept override { return asset_; }
     const std::string& type_id() const noexcept override { return type_; }
     std::uint64_t generation() const noexcept override { return generation_; }
-    std::shared_ptr<nexus::runtime::IScriptBehaviorFactory>
+    std::shared_ptr<sentwin::runtime::IScriptBehaviorFactory>
         behavior_factory() const override { return factory_; }
     void set_generation(std::uint64_t value) { generation_ = value; }
 private:
@@ -53,19 +53,19 @@ private:
     std::uint64_t generation_ = 0;
 };
 
-class FakeRuntime final : public nexus::runtime::IScriptRuntime {
+class FakeRuntime final : public sentwin::runtime::IScriptRuntime {
 public:
-    nexus::runtime::ScriptCompileResult compile(
+    sentwin::runtime::ScriptCompileResult compile(
         const std::string&, std::uint64_t generation) override {
-        return {nexus::runtime::ScriptResultStatus::Unsupported, generation,
+        return {sentwin::runtime::ScriptResultStatus::Unsupported, generation,
             "Fake runtime has no compiler"};
     }
-    nexus::runtime::ScriptLoadResult load(
+    sentwin::runtime::ScriptLoadResult load(
         const std::string&, const std::string&,
         std::uint64_t generation) override {
-        if (fail_load) return {nexus::runtime::ScriptResultStatus::LoadFailed,
+        if (fail_load) return {sentwin::runtime::ScriptResultStatus::LoadFailed,
             generation, {}, "expected load failure"};
-        return {nexus::runtime::ScriptResultStatus::Success,
+        return {sentwin::runtime::ScriptResultStatus::Success,
             generation, module, {}};
     }
     bool fail_load = false;
@@ -74,7 +74,7 @@ public:
 }
 
 int main() {
-    using namespace nexus::runtime;
+    using namespace sentwin::runtime;
     bool passed = true;
     auto factory = std::make_shared<FakeFactory>();
     auto module = std::make_shared<FakeModule>(factory, 7);
@@ -90,29 +90,29 @@ int main() {
     auto loaded = runtime.load("script-uuid", "game.Player", 7);
     passed &= require(loaded.success(), "Fake Script module did not load");
 
-    nexus::scene::ScriptComponent status_component(
+    sentwin::scene::ScriptComponent status_component(
         "script-uuid", "game.Player");
     apply_script_load_result(status_component,
         {ScriptResultStatus::LoadFailed, 7, {}, "load failed"}, 7);
     passed &= require(status_component.runtime_state() ==
-            nexus::scene::ScriptRuntimeState::Failed &&
+            sentwin::scene::ScriptRuntimeState::Failed &&
             status_component.runtime_diagnostic() == "load failed",
         "Script load failure did not produce Failed Script state");
     apply_script_load_result(status_component,
         {ScriptResultStatus::AssetMissing, 8, {}, "asset missing"}, 8);
     passed &= require(status_component.runtime_state() ==
-            nexus::scene::ScriptRuntimeState::Missing,
+            sentwin::scene::ScriptRuntimeState::Missing,
         "Missing Script Asset did not preserve a Missing state");
     apply_script_load_result(status_component, loaded, 9);
     passed &= require(status_component.runtime_state() ==
-            nexus::scene::ScriptRuntimeState::Expired,
+            sentwin::scene::ScriptRuntimeState::Expired,
         "Stale Script load result was not rejected by request generation");
     apply_script_load_result(status_component, loaded, 7);
     passed &= require(status_component.runtime_state() ==
-            nexus::scene::ScriptRuntimeState::Ready,
+            sentwin::scene::ScriptRuntimeState::Ready,
         "Current Script load result did not produce Ready state");
 
-    nexus::scene::ScriptComponent component(
+    sentwin::scene::ScriptComponent component(
         "script-uuid", "game.Player", true,
         {{"speed", 2.0f}});
     std::string diagnostic;
@@ -120,11 +120,11 @@ int main() {
         loaded.module, std::move(component), 7, &diagnostic);
     Mutation mutation;
     RuntimeBehaviorContext context{
-        "project", {"scene"}, nexus::runtime::PlaySessionGeneration{3},
-        nexus::runtime::RuntimeEpoch{4}, GameObjectId::generate(),
+        "project", {"scene"}, sentwin::runtime::PlaySessionGeneration{3},
+        sentwin::runtime::RuntimeEpoch{4}, GameObjectId::generate(),
         0.016f, 0.02f, {}, &mutation};
     RuntimeBehaviorLifecycle lifecycle(*behavior);
-    nexus::physics::PhysicsContactEvent contact;
+    sentwin::physics::PhysicsContactEvent contact;
     contact.scope = {context.project_uuid, context.scene_identity,
         context.play_session_generation, context.runtime_epoch};
     contact.physics_generation = {5};
@@ -149,7 +149,7 @@ int main() {
 
     auto expired_factory = std::make_shared<FakeFactory>();
     auto expired_module = std::make_shared<FakeModule>(expired_factory, 8);
-    nexus::scene::ScriptComponent expired_component(
+    sentwin::scene::ScriptComponent expired_component(
         "script-uuid", "game.Player");
     auto expired = create_script_behavior_adapter(
         expired_module, std::move(expired_component), 7);
@@ -159,13 +159,13 @@ int main() {
             expired_factory->calls.empty(),
         "Expired Script module generation reached a Runtime instance");
 
-    nexus::scene::ScriptComponent cloned_source(
+    sentwin::scene::ScriptComponent cloned_source(
         "script-uuid", "game.Player", false, {{"name", std::string("Player")}});
     auto clone = cloned_source.clone();
-    const auto* cloned = dynamic_cast<const nexus::scene::ScriptComponent*>(clone.get());
+    const auto* cloned = dynamic_cast<const sentwin::scene::ScriptComponent*>(clone.get());
     passed &= require(cloned && cloned->script_asset_uuid() == "script-uuid" &&
             cloned->script_type_id() == "game.Player" && !cloned->enabled() &&
-            cloned->runtime_state() == nexus::scene::ScriptRuntimeState::Unloaded,
+            cloned->runtime_state() == sentwin::scene::ScriptRuntimeState::Unloaded,
         "ScriptComponent persistent identity clone leaked Runtime state");
     return passed ? 0 : 1;
 }

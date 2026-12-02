@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 const std::string kEmptyTransactionName;
 
@@ -156,6 +156,14 @@ EditorCommandResult EditorEditSession::commit_edit(
             "Editor transaction scope changed",
             EditorCommandError::SceneMismatch);
     }
+    // Widget/hidden-panel finish paths record an already-previewed command;
+    // they do not go through EditorCommandStack::execute's lifecycle gate.
+    // Keep the session available for the caller's normal cancellation/rollback.
+    if (!stack.accepting_commands())
+        return contextualize_transaction(EditorCommandResult::failed(
+            "Editor edit session commit is disabled by the editor lifecycle",
+            EditorCommandStatus::Cancelled), command_.get(), context,
+            &descriptor_.game_object_id);
     state_ = EditorEditSessionState::Committing;
     if (!changed_ || !command_->has_effect()) {
         const std::string command_name = command_->metadata().name;
@@ -268,4 +276,4 @@ EditorCommandResult EditorEditSession::cancel(
     return cancel_edit(context);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -4,7 +4,7 @@
 
 #include <chrono>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 namespace {
 HubProjectCreationState map_stage(core::ProjectCreationStage stage) {
@@ -51,7 +51,7 @@ HubProjectCreationResult ProjectCreationJob::run(
     std::shared_ptr<HubProjectCreationTicket> ticket) {
     HubProjectCreationResult result;
     if (Log::core())
-        NEXUS_INFO("Hub.ProjectCreation: worker started project='{}' parent='{}' template='{}'",
+        SENTWIN_INFO("Hub.ProjectCreation: worker started project='{}' parent='{}' template='{}'",
             request.project_name, core::path_to_utf8(request.parent_directory),
             request.template_name);
     try {
@@ -64,7 +64,7 @@ HubProjectCreationResult ProjectCreationJob::run(
                     std::memory_order_release);
                 const auto previous = last_stage->exchange(stage);
                 if (previous != stage && Log::core())
-                    NEXUS_INFO("Hub.ProjectCreation: stage={}",
+                    SENTWIN_INFO("Hub.ProjectCreation: stage={}",
                         hub_project_creation_stage_name(stage));
             });
         result.state = result.creation.success
@@ -79,7 +79,7 @@ HubProjectCreationResult ProjectCreationJob::run(
     }
     ticket->state_.store(result.state, std::memory_order_release);
     if (Log::core())
-        NEXUS_INFO("Hub.ProjectCreation: worker finished state={}",
+        SENTWIN_INFO("Hub.ProjectCreation: worker finished state={}",
             hub_project_creation_state_name(result.state));
     return result;
 }
@@ -111,4 +111,4 @@ const char* hub_project_creation_stage_name(core::ProjectCreationStage stage) {
     return "Unknown";
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

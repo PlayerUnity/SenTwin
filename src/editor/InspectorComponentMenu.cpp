@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cctype>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 std::string lowercase(std::string_view value) {
     std::string result(value);
@@ -54,4 +54,4 @@ std::vector<InspectorComponentMenuEntry> build_inspector_component_menu(
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

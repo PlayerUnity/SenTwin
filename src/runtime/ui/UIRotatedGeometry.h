@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 // Pixel-space rigid affine transform; positive degrees rotate clockwise in Y-down UI.
 struct UiTransform2D {
     UiVec2 x{1,0}, y{0,1}, offset{};
@@ -63,4 +63,4 @@ inline std::vector<UiGeometryVertex> ui_clipped_quad(UiCalculatedRect rect,UiTra
     for (auto p:clipped) { const auto local=transform.inverse(p); out.push_back({p,{(local.x-rect.min.x)/rect.size.x,(local.y-rect.min.y)/rect.size.y}}); }
     return out;
 }
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

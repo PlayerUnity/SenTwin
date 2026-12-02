@@ -6,12 +6,12 @@
 #include <cstdint>
 #include <string>
 
-namespace nexus::input {
+namespace sentwin::input {
 
 class InputDeviceState {
 public:
-    using KeyState = std::array<bool, nexus_key_count()>;
-    using MouseState = std::array<bool, nexus_mouse_button_count()>;
+    using KeyState = std::array<bool, sentwin_key_count()>;
+    using MouseState = std::array<bool, sentwin_mouse_button_count()>;
 
     void begin_frame();
     void end_frame() noexcept { frame_open_ = false; }
@@ -19,10 +19,11 @@ public:
     [[nodiscard]] InputDeviceState neutralized_for_routing() const;
     [[nodiscard]] InputDeviceState neutralized_keyboard() const;
     [[nodiscard]] InputDeviceState without_button_edges() const;
-    [[nodiscard]] InputDeviceState without_mouse_button(NexusMouseButton button) const;
+    [[nodiscard]] InputDeviceState without_mouse_button(SenTwinMouseButton button) const;
 
-    bool set_key(NexusKey key, bool down) noexcept;
-    bool set_mouse_button(NexusMouseButton button, bool down) noexcept;
+    [[nodiscard]] InputDeviceState suppress_controls(const KeyState&, const MouseState&, bool clear_transients) const;
+    bool set_key(SenTwinKey key, bool down) noexcept;
+    bool set_mouse_button(SenTwinMouseButton button, bool down) noexcept;
     void set_mouse_window_position(InputVector2 value) noexcept;
     void set_mouse_game_view_position(InputVector2 value) noexcept;
     void add_mouse_delta(InputVector2 value) noexcept;
@@ -30,10 +31,10 @@ public:
     void append_text_utf8(std::string text);
     void set_window_focused(bool focused) noexcept;
 
-    [[nodiscard]] InputButtonPhase key_phase(NexusKey key) const noexcept;
-    [[nodiscard]] InputButtonPhase mouse_button_phase(NexusMouseButton button) const noexcept;
-    [[nodiscard]] bool key_down(NexusKey key) const noexcept;
-    [[nodiscard]] bool mouse_button_down(NexusMouseButton button) const noexcept;
+    [[nodiscard]] InputButtonPhase key_phase(SenTwinKey key) const noexcept;
+    [[nodiscard]] InputButtonPhase mouse_button_phase(SenTwinMouseButton button) const noexcept;
+    [[nodiscard]] bool key_down(SenTwinKey key) const noexcept;
+    [[nodiscard]] bool mouse_button_down(SenTwinMouseButton button) const noexcept;
     [[nodiscard]] const KeyState& current_keys() const noexcept { return current_keys_; }
     [[nodiscard]] const KeyState& previous_keys() const noexcept { return previous_keys_; }
     [[nodiscard]] const MouseState& current_mouse_buttons() const noexcept { return current_mouse_; }
@@ -64,4 +65,4 @@ private:
     std::uint64_t frame_sequence_ = 0;
 };
 
-} // namespace nexus::input
+} // namespace sentwin::input

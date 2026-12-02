@@ -1,4 +1,5 @@
 #include "ProjectCreationService.h"
+#include "../platform/LinuxFileOperations.h"
 
 #include "ProjectLoader.h"
 #include "EngineVersionCompatibility.h"
@@ -13,7 +14,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 ProjectCreationResult failure(
@@ -228,7 +229,7 @@ ProjectCreationResult ProjectCreationService::create(
     std::error_code error;
     const std::filesystem::path temporary_root =
         request.parent_directory /
-        std::filesystem::u8path("." + name + ".nexus-create-" + uuid + ".tmp");
+        std::filesystem::u8path("." + name + ".sentwin-create-" + uuid + ".tmp");
     report(ProjectCreationStage::CreateTemporaryDirectory);
     if (std::filesystem::exists(temporary_root, error))
         std::filesystem::remove_all(temporary_root, error);
@@ -294,7 +295,11 @@ ProjectCreationResult ProjectCreationService::create(
             loaded.message + ": " + loaded.underlying_error);
 
     report(ProjectCreationStage::Publish);
+#ifdef __linux__
+    sentwin::platform::linux_rename_no_replace(temporary_root, project_root, error);
+#else
     std::filesystem::rename(temporary_root, project_root, error);
+#endif
     if (error)
         return failure(ProjectCreationError::PublishFailed,
             ProjectCreationStage::Publish,
@@ -395,4 +400,4 @@ ProjectCreationResult ProjectCreationService::validate_request(
     return result;
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

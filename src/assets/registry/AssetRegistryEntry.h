@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class AssetType : uint8_t {
     Unknown,
@@ -23,6 +23,7 @@ enum class AssetType : uint8_t {
     ScriptAssembly,
     InputAction,
     Font,
+    Environment,
 };
 
 struct AssetRegistryEntry {
@@ -40,4 +41,4 @@ const char* asset_type_name(AssetType type);
 AssetType asset_type_from_extension(std::string_view extension);
 bool is_reserved_asset_uuid(std::string_view uuid);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <initializer_list>
 
-using namespace nexus::hub;
+using namespace sentwin::hub;
 static void check(bool ok) { if (!ok) { std::fputs("Hub theme contract failed\n", stderr); std::exit(1); } }
 static bool near(float a, float b) { return std::abs(a - b) < 0.02f; }
 int main() {

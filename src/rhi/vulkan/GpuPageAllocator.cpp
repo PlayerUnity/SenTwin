@@ -21,7 +21,7 @@ std::optional<VkDeviceSize> align_up(
 
 } // namespace
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 GpuPage::GpuPage(
     GpuPageId id,
@@ -97,15 +97,15 @@ std::optional<GpuBufferRange> GpuPage::resolve(
         return std::nullopt;
     const auto found = allocations_.find(handle.offset);
     if (found == allocations_.end()) {
-        if (nexus::core::diagnostics::residency_details)
-            nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ResidencyAllocationStale);
+        if (sentwin::core::diagnostics::residency_details)
+            sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ResidencyAllocationStale);
         return std::nullopt;
     }
     const AllocationRecord& record = found->second;
     if (record.state != AllocationState::Allocated || record.size != handle.size ||
         record.generation != handle.generation) {
-        if (nexus::core::diagnostics::residency_details)
-            nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ResidencyAllocationStale);
+        if (sentwin::core::diagnostics::residency_details)
+            sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ResidencyAllocationStale);
         return std::nullopt;
     }
     return GpuBufferRange{
@@ -228,7 +228,7 @@ bool GpuPageAllocator::remove_empty_page(GpuPageId page_id) {
 
 std::optional<GpuBufferRange> GpuPageAllocator::resolve(
     const GpuAllocationHandle& handle) const {
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope lock_profile(fd::Stage::ResidencyAllocatorLock, fd::residency_details);
     std::scoped_lock lock(mutex_);
     lock_profile.finish();
@@ -239,7 +239,7 @@ std::optional<GpuBufferRange> GpuPageAllocator::resolve(
 
 bool GpuPageAllocator::validate_range(
     const GpuBufferRange& range) const {
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope lock_profile(fd::Stage::ResidencyAllocatorLock, fd::residency_details);
     std::scoped_lock lock(mutex_);
     lock_profile.finish();
@@ -257,6 +257,46 @@ bool GpuPageAllocator::validate_range(
         range.size,
         range.generation,
     }).has_value();
+}
+
+size_t GpuPageAllocator::validate_allocations(
+    std::span<const GpuAllocationValidation> queries) const {
+    if (queries.empty()) return 0;
+    namespace fd = sentwin::core::diagnostics;
+    fd::Scope lock_profile(fd::Stage::ResidencyAllocatorLock, fd::residency_details);
+    if (fd::residency_details) fd::count(fd::Counter::ResidencyLockCount);
+    std::scoped_lock lock(mutex_);
+    lock_profile.finish();
+    // Both caches are strictly lock-local: release, reuse and page destruction
+    // cannot race these reads, and the next call always resolves fresh state.
+    const GpuPage* page = nullptr;
+    GpuPageId page_id;
+    GpuAllocationHandle previous;
+    std::optional<GpuBufferRange> resolved;
+    for (size_t i = 0; i < queries.size(); ++i) {
+        const auto& [handle, range] = queries[i];
+        if (!range.valid()) return i;
+        if (i == 0 || page_id != handle.page_id) {
+            page = find_page(handle.page_id);
+            page_id = handle.page_id;
+        }
+        fd::Scope allocation_profile(fd::Stage::ResidencyAllocationCheck, fd::residency_details);
+        if (i == 0 || previous != handle) {
+            resolved = page ? page->resolve(handle) : std::nullopt;
+            previous = handle;
+        } else if (fd::residency_details) {
+            fd::count(fd::Counter::ResidencyAllocationReuse);
+        }
+        const bool valid = resolved && resolved->page_id == range.page_id &&
+            resolved->buffer == range.buffer && resolved->offset == range.offset &&
+            resolved->size == range.size && resolved->generation == range.generation;
+        if (!valid) {
+            if (resolved && fd::residency_details)
+                fd::count(fd::Counter::ResidencyRangeMismatch);
+            return i;
+        }
+    }
+    return queries.size();
 }
 
 std::optional<GpuPageStatistics>
@@ -299,7 +339,7 @@ GpuPage* GpuPageAllocator::find_page(GpuPageId id) {
 }
 
 const GpuPage* GpuPageAllocator::find_page(GpuPageId id) const {
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope lookup_profile(fd::Stage::ResidencyPageLookup, fd::residency_details);
     if (fd::residency_details) fd::count(fd::Counter::ResidencyPageProbes);
     const auto found = page_positions_.find(id.value);
@@ -308,4 +348,4 @@ const GpuPage* GpuPageAllocator::find_page(GpuPageId id) const {
     return found == page_positions_.end() ? nullptr : pages_[found->second].get();
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

@@ -5,11 +5,11 @@
 
 #include <cmath>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 namespace {
 
 template <typename T>
-T property_or(const nexus::scene::BehaviorComponent& component,
+T property_or(const sentwin::scene::BehaviorComponent& component,
     std::string_view id, T fallback) {
     for (const auto& property : component.serialized_properties()) {
         if (property.property_id == id) {
@@ -22,7 +22,7 @@ T property_or(const nexus::scene::BehaviorComponent& component,
 
 class RotatorBehavior final : public IRuntimeBehavior {
 public:
-    explicit RotatorBehavior(const nexus::scene::BehaviorComponent& component)
+    explicit RotatorBehavior(const sentwin::scene::BehaviorComponent& component)
         : angular_velocity_degrees_(property_or(
               component, kRotatorAngularVelocityProperty, glm::vec3(0.0f, 45.0f, 0.0f))),
           use_local_space_(property_or(
@@ -65,7 +65,7 @@ RuntimeBehaviorRegistryResult register_builtin_runtime_behaviors(
     rotator.stable_behavior_type_id = {kRotatorBehaviorTypeId};
     rotator.display_name = "Rotator";
     rotator.category = "Built-in";
-    rotator.factory = [](const nexus::scene::BehaviorComponent& component) {
+    rotator.factory = [](const sentwin::scene::BehaviorComponent& component) {
         return std::make_unique<RotatorBehavior>(component);
     };
     rotator.property_descriptors = {
@@ -78,4 +78,4 @@ RuntimeBehaviorRegistryResult register_builtin_runtime_behaviors(
     return register_builtin_validation_behaviors(registry);
 }
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

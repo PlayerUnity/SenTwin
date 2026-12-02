@@ -3,7 +3,7 @@
 
 #include <algorithm>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 using namespace core;
 
 BuildSettingsResult BuildSettingsWindowModel::open(const ProjectContext& project,
@@ -147,4 +147,4 @@ BuildSettingsResult BuildSettingsWindowModel::set_startup(std::size_t index) {
     candidate.startup_scene_uuid = candidate.scenes[index].asset_uuid;
     return commit(std::move(candidate));
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

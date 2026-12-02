@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 // Stable serialized/editor identity, deliberately independent of the value
 // types (and therefore of GLM).
@@ -19,6 +19,7 @@ enum class ComponentPropertyId : std::uint32_t {
     DirectionalLightShadowDistance = 0x0005'0007,
     DirectionalLightShadowResolution = 0x0005'0008,
     ModelReference = 0x0003'0001,
+    ModelMaterialReference = 0x0003'0002,
     MeshRendererMeshReference = 0x0002'0001,
     MeshRendererMaterialReference = 0x0002'0002,
     BehaviorEnabled = 0x0006'0001,
@@ -67,6 +68,11 @@ enum class ComponentPropertyId : std::uint32_t {
     UICanvasScaleMode = 0x000B'0003,
     UICanvasMatchWidthOrHeight = 0x000B'0004,
     UICanvasSortOrder = 0x000B'0005,
+    UICanvasRenderMode = 0x000B'0006,
+    UICanvasWorldSize = 0x000B'0007,
+    UICanvasWorldPivot = 0x000B'0008,
+    UICanvasWorldUnitsPerUiUnit = 0x000B'0009,
+    UICanvasWorldPointerMode = 0x000B'000A,
     UIRectEnabled = 0x000C'0001,
     UIRectAnchorMin = 0x000C'0002,
     UIRectAnchorMax = 0x000C'0003,
@@ -96,6 +102,35 @@ enum class ComponentPropertyId : std::uint32_t {
     UIButtonHoveredColor = 0x000F'0004,
     UIButtonPressedColor = 0x000F'0005,
     UIButtonDisabledColor = 0x000F'0006,
+    UIInputFieldEnabled = 0x0010'0001,
+    UIInputFieldInteractable = 0x0010'0002,
+    UIInputFieldReadOnly = 0x0010'0003,
+    UIInputFieldPassword = 0x0010'0004,
+    UIInputFieldInitialText = 0x0010'0005,
+    UIInputFieldPlaceholder = 0x0010'0006,
+    UIInputFieldMaxGraphemes = 0x0010'0007,
+    UIInputFieldFontSize = 0x0010'0008,
+    UIInputFieldPadding = 0x0010'0009,
+    UIInputFieldTextColor = 0x0010'000A,
+    UIInputFieldBackgroundColor = 0x0010'000B,
+    UIInputFieldAllowPasswordPaste = 0x0010'000C,
+    PointLightColor = 0x0011'0001,
+    PointLightIntensity = 0x0011'0002,
+    PointLightRange = 0x0011'0003,
+    PointLightCastShadows = 0x0011'0004,
+    PointLightShadowStrength = 0x0011'0005,
+    PointLightShadowBias = 0x0011'0006,
+    PointLightShadowNormalBias = 0x0011'0007,
+    PointLightShadowResolution = 0x0011'0008,
+    SpotLightColor = 0x0012'0001,
+    SpotLightIntensity = 0x0012'0002,
+    SpotLightRange = 0x0012'0003,
+    SpotLightAngles = 0x0012'0004, // Vec2: inner/outer full cone angles, atomic.
+    SpotLightCastShadows = 0x0012'0005,
+    SpotLightShadowStrength = 0x0012'0006,
+    SpotLightShadowBias = 0x0012'0007,
+    SpotLightShadowNormalBias = 0x0012'0008,
+    SpotLightShadowResolution = 0x0012'0009,
 };
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

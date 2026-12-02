@@ -6,7 +6,7 @@
 #include <vector>
 #include <unordered_set>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 inline constexpr const char* kHierarchyObjectDragPayload="EDITOR_HIERARCHY_OBJECTS_V1";
 struct HierarchyObjectDrag {
     EditorCommandScope scope;
@@ -57,7 +57,7 @@ std::vector<GameObjectId> hierarchy_drag_roots(const std::vector<GameObjectId>& 
 }
 struct HierarchyBatchDrop {
     EditorCommandScope scope;
-    std::vector<nexus::scene::GameObjectReparentRequest> requests;
+    std::vector<sentwin::scene::GameObjectReparentRequest> requests;
     bool changed=false;
 };
 template<class Location>

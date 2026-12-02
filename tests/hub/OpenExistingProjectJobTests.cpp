@@ -14,8 +14,8 @@ void require(bool value, const char* message) {
     }
 }
 
-std::optional<nexus::hub::OpenExistingProjectResult> wait_for(
-    nexus::hub::OpenExistingProjectJob& job) {
+std::optional<sentwin::hub::OpenExistingProjectResult> wait_for(
+    sentwin::hub::OpenExistingProjectJob& job) {
     for (int attempt = 0; attempt < 500; ++attempt) {
         if (auto result = job.take_ready_result()) return result;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -24,14 +24,14 @@ std::optional<nexus::hub::OpenExistingProjectResult> wait_for(
 }
 
 std::filesystem::path create_project(const std::filesystem::path& root) {
-    nexus::core::ProjectDescriptor descriptor;
+    sentwin::core::ProjectDescriptor descriptor;
     descriptor.project_name = "数字孪生 Project";
     descriptor.project_uuid = "79d0fb3d-c5cb-4a34-8e43-df5a62748bf4";
     descriptor.engine_version = "0.1.0";
     std::filesystem::create_directories(root);
     const auto file = root / "数字 孪生.project";
     std::string error;
-    require(nexus::core::ProjectDescriptorSerializer::save(
+    require(sentwin::core::ProjectDescriptorSerializer::save(
         file, descriptor, &error), "Could not create Project descriptor");
     for (const auto& directory : {descriptor.assets_directory,
              descriptor.library_directory, descriptor.logs_directory,
@@ -44,7 +44,7 @@ std::filesystem::path create_project(const std::filesystem::path& root) {
 
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus Open Existing 中文 Tests";
+        L"SenTwin Open Existing 中文 Tests";
     std::filesystem::remove_all(root);
     const auto project_file = create_project(root / L"Project With 空格");
 
@@ -54,7 +54,7 @@ int main() {
     const auto requested_file = relative_error || relative.empty()
         ? project_file : relative;
     require(!requested_file.empty(), "Relative Project test path is empty");
-    nexus::hub::OpenExistingProjectJob job;
+    sentwin::hub::OpenExistingProjectJob job;
     require(job.start(requested_file),
         "Open Existing Job did not accept a Project file");
     const auto opened = wait_for(job);
@@ -67,13 +67,13 @@ int main() {
     std::filesystem::create_directories(damaged_root);
     const auto damaged_file = damaged_root / "Damaged.project";
     std::ofstream(damaged_file) << "{broken";
-    nexus::hub::OpenExistingProjectJob damaged_job;
+    sentwin::hub::OpenExistingProjectJob damaged_job;
     require(damaged_job.start(damaged_file),
         "Damaged Project Job did not start");
     const auto damaged = wait_for(damaged_job);
     require(damaged && !damaged->load_result.success &&
             damaged->load_result.error ==
-                nexus::core::ProjectLoadError::ProjectFileInvalid,
+                sentwin::core::ProjectLoadError::ProjectFileInvalid,
         "Damaged Project error type was not preserved");
     require(!std::filesystem::exists(damaged_root / "Assets") &&
             !std::filesystem::exists(damaged_root / "Library"),
@@ -81,17 +81,17 @@ int main() {
 
     const auto incomplete_root = root / "Incomplete";
     std::filesystem::create_directories(incomplete_root);
-    nexus::core::ProjectDescriptor incomplete_descriptor;
+    sentwin::core::ProjectDescriptor incomplete_descriptor;
     incomplete_descriptor.project_name = "Incomplete";
     incomplete_descriptor.project_uuid =
         "44071db4-dddd-49e3-b6fb-249394213809";
     incomplete_descriptor.engine_version = "0.1.0";
     std::string save_error;
     const auto incomplete_file = incomplete_root / "Incomplete.project";
-    require(nexus::core::ProjectDescriptorSerializer::save(
+    require(sentwin::core::ProjectDescriptorSerializer::save(
         incomplete_file, incomplete_descriptor, &save_error),
         "Could not create incomplete Project descriptor");
-    nexus::hub::OpenExistingProjectJob incomplete_job;
+    sentwin::hub::OpenExistingProjectJob incomplete_job;
     require(incomplete_job.start(incomplete_file),
         "Incomplete Project Job did not start");
     const auto incomplete = wait_for(incomplete_job);

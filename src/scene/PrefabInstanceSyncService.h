@@ -8,7 +8,7 @@
 
 class Scene;
 
-namespace nexus::scene {
+namespace sentwin::scene {
 enum class PrefabSyncStatus : std::uint8_t {
     Success, NoChange, AssetMissing, AsyncResultExpired, StructuralConflict, InvalidData
 };
@@ -26,4 +26,4 @@ public:
     static PrefabSyncResult synchronize(Scene& scene, const PrefabData& updated,
         std::uint64_t generation);
 };
-} // namespace nexus::scene
+} // namespace sentwin::scene

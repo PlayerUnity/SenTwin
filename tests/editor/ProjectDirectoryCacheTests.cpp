@@ -40,7 +40,7 @@ int main() {
         std::chrono::steady_clock::now().time_since_epoch().count();
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
-        ("nexus-project-cache-" + std::to_string(nonce));
+        ("sentwin-project-cache-" + std::to_string(nonce));
     const std::filesystem::path models = root / "models";
     const std::filesystem::path materials = root / "materials";
     std::filesystem::create_directories(models);

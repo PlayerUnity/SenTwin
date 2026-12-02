@@ -1,5 +1,7 @@
 #include "ScriptSourceState.h"
+#include "../runtime/NativeManagedBridge.h"
 #include "../core/Utf8Path.h"
+#include "../platform/LinuxSha256.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <array>
@@ -14,8 +16,11 @@
 #pragma comment(lib, "bcrypt.lib")
 #endif
 #endif
+#ifdef __linux__
+#include <sys/stat.h>
+#endif
 
-namespace nexus::editor {
+namespace sentwin::editor {
 std::string script_file_sha256(const std::filesystem::path& path, const std::atomic_bool* cancelled) {
 #ifdef _WIN32
     struct Hash {
@@ -43,6 +48,8 @@ std::string script_file_sha256(const std::filesystem::path& path, const std::ato
     std::string out;
     for (const auto b : digest) { out += hex[b >> 4]; out += hex[b & 15]; }
     return out;
+#elif defined(__linux__)
+    return platform::linux_file_sha256(path, cancelled);
 #else
     throw std::runtime_error("Script hashing backend is currently Windows-only.");
 #endif
@@ -77,6 +84,12 @@ ScriptSourceInventory collect_script_sources(const std::filesystem::path& assets
                 file.file_id = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
             }
             CloseHandle(handle);
+        }
+#elif defined(__linux__)
+        struct stat info{};
+        if (lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
+            file.volume = static_cast<std::uint64_t>(info.st_dev);
+            file.file_id = static_cast<std::uint64_t>(info.st_ino);
         }
 #endif
         auto meta = path; meta += ".meta";
@@ -139,7 +152,7 @@ bool script_manifest_current(const std::filesystem::path& project,
         const auto json = nlohmann::json::parse(stream);
         if (!project_uuid.empty() && json.at("projectUuid").get<std::string>() != project_uuid)
             throw std::runtime_error("Script manifest belongs to another project.");
-        if (json.at("formatVersion").get<int>() != 2 || json.at("scriptApiVersion").get<int>() != 5)
+        if (json.at("formatVersion").get<int>() != 2 || json.at("scriptApiVersion").get<std::uint32_t>() != SENTWIN_MANAGED_BRIDGE_ABI_VERSION)
             throw std::runtime_error("Script format/API version is incompatible.");
         if (json.at("sources").size() != sources.size()) throw std::runtime_error("Script source set changed.");
         std::set<std::filesystem::path> seen;

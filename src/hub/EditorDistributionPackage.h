@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct PackageFileEntry {
     std::filesystem::path path;
@@ -61,17 +61,17 @@ public:
 
     static EditorPackageResult validate(
         const std::filesystem::path& package_file,
-        EditorPlatform required_platform = EditorPlatform::Windows,
-        EditorArchitecture required_architecture = EditorArchitecture::X64,
+        EditorPlatform required_platform = current_editor_platform(),
+        EditorArchitecture required_architecture = current_editor_architecture(),
         CancelCheck cancelled = {});
 
     static EditorPackageResult install(
         const std::filesystem::path& package_file,
         const std::filesystem::path& editors_root,
-        EditorPlatform required_platform = EditorPlatform::Windows,
-        EditorArchitecture required_architecture = EditorArchitecture::X64,
+        EditorPlatform required_platform = current_editor_platform(),
+        EditorArchitecture required_architecture = current_editor_architecture(),
         CancelCheck cancelled = {},
         std::string installation_directory_name = {});
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

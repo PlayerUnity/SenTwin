@@ -1,6 +1,9 @@
 #pragma once
 
 #include "../registry/AssetRegistryEntry.h"
+#include "../registry/AssetRegistry.h"
+#include "../../core/ProjectContext.h"
+#include "../RegistryDiagnostics.h"
 #include "../import/ImportTypes.h"
 #include "../import/ModelSourceMeta.h"
 #include "../import/ModelAssetDeletionService.h"
@@ -11,8 +14,12 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <atomic>
+#include <memory>
+#include <functional>
 
-namespace nexus::assets {
+namespace sentwin::assets {
+struct EnvironmentAsset;
 
 enum class ArtifactLifecycleState : uint8_t {
     Valid,
@@ -35,12 +42,49 @@ struct PersistentArtifactEntry {
     ArtifactLifecycleState state = ArtifactLifecycleState::Valid;
 };
 
+// Discovery/identity cache in the existing Registry, not proof of file validity.
+struct RegistryFileFingerprint {
+    uint64_t bytes = 0, meta_bytes = 0;
+    int64_t modified = 0, meta_modified = 0;
+    std::string uuid, source_uuid, content_hash;
+    std::vector<std::string> owned_artifacts;
+    uint32_t format_version = 0;
+    bool valid = true;
+    auto operator<=>(const RegistryFileFingerprint&) const = default;
+};
+struct RegistryVerificationControl {
+    std::atomic_bool cancelled{false};
+    std::atomic_uint64_t visited{0}, parsed{0};
+    std::string audit_after;
+    uint32_t audit_limit = 0;
+    std::function<void(uint64_t)> on_progress; // synchronous recovery only
+};
+struct RegistryVerificationReport {
+    diagnostics::Report phases;
+    uint64_t checked = 0, source_parsed = 0, meta_parsed = 0, identity_parsed = 0, dependencies_rebuilt = 0;
+    bool changed = false, cancelled = false;
+    std::vector<std::string> issues;
+    std::vector<std::filesystem::path> needs_metadata;
+    std::vector<std::string> source_content_changes, artifact_content_changes;
+    std::string audit_after;
+};
+
 class PersistentArtifactRegistry {
 public:
-    static constexpr uint32_t kVersion = 1;
+    static constexpr uint32_t kVersion = 2;
 
     bool load(const std::filesystem::path& path, std::string* error = nullptr);
-    bool save(const std::filesystem::path& path, std::string* error = nullptr) const;
+    bool save(const std::filesystem::path& path, std::string* error = nullptr,
+        const std::function<bool()>& can_publish = {}) const;
+    bool startup_index_valid(const core::ProjectContext& context) const;
+    const AssetRegistry& indexed_sources() const { return indexed_sources_; }
+    const AssetRegistry& indexed_artifacts() const { return indexed_artifacts_; }
+    // Called on a private worker-owned copy. Full repair is explicit; ordinary
+    // verification reuses per-file identity/ownership/dependency records.
+    bool verify_index(const core::ProjectContext& context, bool full_repair, bool allow_metadata_creation,
+        const std::shared_ptr<RegistryVerificationControl>& control, RegistryVerificationReport& report,
+        const AssetRegistry* known_sources = nullptr);
+    bool resolve_missing_source_metadata(const core::ProjectContext&, const std::filesystem::path&, std::string* error);
     void update_model_import(
         const ModelSourceMeta& meta,
         const ModelImportResult& result);
@@ -62,6 +106,9 @@ public:
         std::string_view source_uuid) const;
     void remove(const std::set<std::string>& uuids);
     void upsert(PersistentArtifactEntry entry);
+    // Narrow import publication: update the SAME startup identity index for
+    // one source + five cooked files, without scanning unrelated assets.
+    bool index_imported_environment(const core::ProjectContext&, const EnvironmentAsset&, std::string* error);
     bool reconcile(
         const std::filesystem::path& artifact_root,
         std::string* error = nullptr);
@@ -90,6 +137,11 @@ private:
     std::map<std::string, PersistentArtifactEntry> entries_;
     std::map<std::string, std::set<std::string>> dependents_by_uuid_;
     std::map<std::string, ArtifactLifecycleState> source_states_;
+    std::string indexed_project_uuid_, indexed_clock_;
+    std::filesystem::path indexed_asset_root_, indexed_artifact_root_;
+    bool index_complete_ = false;
+    AssetRegistry indexed_sources_, indexed_artifacts_;
+    std::map<std::string, RegistryFileFingerprint> indexed_files_;
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

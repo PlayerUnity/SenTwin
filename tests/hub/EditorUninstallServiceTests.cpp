@@ -12,18 +12,18 @@ void touch(const std::filesystem::path& path) {
 }
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     const auto root = std::filesystem::temp_directory_path() /
-        "NexusEditorUninstallServiceTests";
+        "SenTwinEditorUninstallServiceTests";
     std::filesystem::remove_all(root);
     const auto editors = root / "Editors";
     EditorInstallation managed;
     managed.editor_id.value = "managed";
     managed.editor_version = "0.1.0";
     managed.installation_root = editors / "0.1.0";
-    managed.editor_executable = managed.installation_root / "NexusEditor.exe";
+    managed.editor_executable = managed.installation_root / "SenTwinEditor.exe";
     managed.managed_installation = true;
-    managed.integrity_marker = ".nexus-editor-complete";
+    managed.integrity_marker = ".sentwin-editor-complete";
     touch(managed.editor_executable);
     touch(managed.installation_root / managed.integrity_marker);
     assert(EditorUninstallService::validate(managed, editors, {}, false).success);

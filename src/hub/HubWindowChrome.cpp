@@ -8,7 +8,7 @@
 #include <cmath>
 #include <algorithm>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 constexpr wchar_t frame_property[] = L"HubClientFrame";
 struct ClientFrame { WNDPROC original; float dpi; bool maximize_pressed = false; };
@@ -121,7 +121,7 @@ bool apply_hub_window_chrome(void* native_window, bool dark) {
 }
 }
 #else
-namespace nexus::hub {
+namespace sentwin::hub {
 bool apply_hub_window_chrome(void*, bool) { return false; }
 bool extend_hub_window_content(void*, float) { return false; }
 }

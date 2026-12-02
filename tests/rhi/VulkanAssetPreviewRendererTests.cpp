@@ -6,7 +6,7 @@
 
 namespace {
 
-using namespace nexus::rhi::vulkan::preview;
+using namespace sentwin::rhi::vulkan::preview;
 
 template <typename T>
 T fake_handle(std::uintptr_t value) {
@@ -59,7 +59,7 @@ void test_bounds_fit_camera() {
             assert(std::isfinite(camera.projection[column][row]));
         }
     assert(!fit_preview_camera(Aabb::invalid()).valid);
-    nexus::editor::preview::ModelPreviewCameraSettings orbit{true,45,15,1};
+    sentwin::editor::preview::ModelPreviewCameraSettings orbit{true,45,15,1};
     const auto rotated=orbit_preview_camera(bounds,orbit);assert(rotated.valid && rotated.position!=camera.position);
     orbit.distance_scale=.5f;const auto zoomed=orbit_preview_camera(bounds,orbit);
     assert(glm::length(zoomed.position-zoomed.target)<glm::length(rotated.position-rotated.target));
@@ -67,6 +67,50 @@ void test_bounds_fit_camera() {
     orbit.distance_scale=0;assert(!orbit_preview_camera(bounds,orbit).valid);
     assert(!orbit_preview_camera(Aabb::invalid(),orbit).valid);
     assert(!fit_preview_camera(Aabb(glm::vec3(1.0f), glm::vec3(1.0f))).valid);
+}
+
+void test_prepared_geometry_admission_and_retry() {
+    uint32_t attempts=0;
+    for(int i=0;i<120;++i)assert(VulkanAssetPreviewRenderer::allow_deferred_attempt(attempts));
+    for(int i=0;i<1000;++i)assert(!VulkanAssetPreviewRenderer::allow_deferred_attempt(attempts));
+    assert(attempts==120);
+    using namespace sentwin::editor::preview;
+    struct Source final:IModelPreviewAssetSource {
+        ModelPreviewPayload payload;
+        std::optional<ModelPreviewIndex> read_index(std::string_view uuid,std::string&)override {
+            ModelPreviewIndex i;i.model_uuid=uuid;i.bounds=payload.bounds;i.chunk_count=i.mesh_count=1;return i;
+        }
+        ModelPreviewLoadResult read_lowest_complete_lod(const ModelPreviewIndex&)override {
+            return {ModelPreviewLoadStatus::Ready,std::make_shared<ModelPreviewPayload>(payload),{}};
+        }
+    };
+    auto source=std::make_shared<Source>();source->payload.bounds=Aabb(glm::vec3(-1),glm::vec3(1));
+    source->payload.complete_outline=true;ModelPreviewDrawItem draw;draw.mesh_uuid="mesh";draw.vertices.resize(3);draw.indices={0,1,2};
+    source->payload.draws.push_back(draw);ModelPreviewProvider provider(source);
+    AssetPreviewRequest request;request.key={"project","model",1,AssetPreviewType::Model,128,128};
+    request.asset_type=sentwin::assets::AssetType::Model;request.request_generation=7;
+    const auto result=provider.prepare_cpu(request);assert(result.ready_for_gpu());
+    const auto prepared=std::dynamic_pointer_cast<const ModelPreviewPayload>(result.render_payload);
+    const auto exact=prepared->gpu_upload_bytes();VulkanAssetPreviewBudget budget;budget.maximum_upload_bytes_per_frame=exact;
+    VulkanAssetPreviewRenderer renderer(std::make_unique<FakeBackend>(),budget);size_t bytes=0;
+    assert(renderer.admit_model_geometry(*prepared,bytes,&request.key,7).success() && bytes==exact);
+    for(int i=0;i<200;++i) {
+        renderer.begin_frame();assert(renderer.reserve_gpu_work(exact));
+        assert(renderer.admit_model_geometry(*prepared,bytes,&request.key,7).status==PreviewRenderStatus::BudgetExceeded);
+    }
+    assert(renderer.statistics().full_geometry_validations==0);
+    renderer.begin_frame();assert(renderer.admit_model_geometry(*prepared,bytes,&request.key,8).success()); // camera-only generation
+    auto stale=request.key;++stale.artifact_generation;
+    assert(renderer.admit_model_geometry(*prepared,bytes,&stale,8).status==PreviewRenderStatus::InvalidBounds);
+    assert(renderer.admit_model_geometry(*prepared,bytes,&request.key,6).status==PreviewRenderStatus::InvalidBounds);
+    auto sliced=*prepared;sliced.draws[0].indices[0]=999;
+    assert(renderer.admit_model_geometry(sliced,bytes,&request.key,7).status==PreviewRenderStatus::InvalidBounds);
+    assert(renderer.statistics().full_geometry_validations==1); // editable base copies lose the certificate
+    auto oversized=source->payload;oversized.draws[0].indices.push_back(0);
+    assert(renderer.admit_model_geometry(oversized,bytes).status==PreviewRenderStatus::RequestTooLarge);
+    assert(renderer.statistics().full_geometry_validations==1); // oversize rejected before any further full validation
+    budget.maximum_gpu_geometry_bytes=exact-1;VulkanAssetPreviewRenderer too_small(std::make_unique<FakeBackend>(),budget);
+    assert(too_small.admit_model_geometry(*prepared,bytes,&request.key,7).status==PreviewRenderStatus::RequestTooLarge);
 }
 
 void test_size_classes_reuse_and_delayed_retirement() {
@@ -146,6 +190,21 @@ void test_gpu_work_and_image_budgets() {
 } // namespace
 
 int main() {
+    test_prepared_geometry_admission_and_retry();
+    {
+        auto backend=std::make_unique<FakeBackend>();auto* observed=backend.get();
+        VulkanAssetPreviewBudget budget;budget.maximum_gpu_image_bytes=512u*512u*8u;
+        VulkanAssetPreviewRenderer renderer(std::move(backend),budget);
+        assert(renderer.initialize(fake_handle<VkPhysicalDevice>(1),fake_handle<VkDevice>(2)).success());
+        PreviewGpuOutput large,small;assert(renderer.acquire(512,false,large).success());
+        renderer.mark_used(large.handle,3);assert(renderer.retire(large.handle,1));
+        assert(renderer.acquire(64,false,small).status==PreviewRenderStatus::BudgetExceeded);
+        assert(renderer.collect_retired(2)==0 && renderer.collect_retired(3)==1);
+        assert(renderer.acquire(64,false,small).success()); // evict only a completed wrong-size pool entry
+        assert(renderer.statistics().evicted==1 && renderer.statistics().gpu_image_bytes==64u*64u*8u && observed->destroyed==1);
+        renderer.shutdown(true);
+        assert(observed->destroyed==2);
+    }
     {
         VulkanAssetPreviewRenderer renderer(std::make_unique<FakeBackend>());
         assert(renderer.initialize(fake_handle<VkPhysicalDevice>(1),fake_handle<VkDevice>(2)).success());

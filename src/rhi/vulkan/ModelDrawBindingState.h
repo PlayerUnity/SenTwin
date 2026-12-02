@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 // Value-only, command-buffer-local geometry state. A new submission scope
 // starts unknown: chunk offsets must not be mistaken for page offsets.
@@ -50,4 +50,4 @@ bool emit_model_draw_bindings(ModelDrawBindingPhase phase, Emit&& emit) {
     return true;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

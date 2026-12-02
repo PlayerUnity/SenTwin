@@ -3,7 +3,7 @@
 #include "EngineVersionCompatibility.h"
 #include "../hub/EditorManifest.h"
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 EditorStartupValidationResult fail(EditorStartupValidationError error,
     std::string message, std::filesystem::path path = {}) {
@@ -28,13 +28,8 @@ EditorStartupValidationResult EditorStartupValidator::validate_installation(
         result.message = "Development Compatibility manifest information accepted";
         return result;
     }
-#ifdef _WIN32
-    constexpr auto platform = hub::EditorPlatform::Windows;
-    constexpr auto architecture = hub::EditorArchitecture::X64;
-#else
-    constexpr auto platform = hub::EditorPlatform::Linux;
-    constexpr auto architecture = hub::EditorArchitecture::Unknown;
-#endif
+    constexpr auto platform = hub::current_editor_platform();
+    constexpr auto architecture = hub::current_editor_architecture();
     const auto manifest = hub::EditorManifestLoader::load(
         editor.installation_root, platform, architecture);
     if (!manifest.success())
@@ -44,7 +39,7 @@ EditorStartupValidationResult EditorStartupValidator::validate_installation(
             manifest.message, manifest.manifest_file);
     if (manifest.manifest.editor_version != current_editor_version())
         return fail(EditorStartupValidationError::EditorVersionMismatch,
-            "EditorManifest version does not match NexusEditor binary",
+            "EditorManifest version does not match SenTwinEditor binary",
             manifest.manifest_file);
     return {};
 }
@@ -62,4 +57,4 @@ EditorStartupValidationResult EditorStartupValidator::validate_project(
     return {};
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

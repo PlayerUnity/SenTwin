@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "project_uuid": "8f21d3a0-7000-4000-8000-000000009001",
+  "target": "WindowsX64",
+  "product_name": "SenTwin Scene Switch Demo",
+  "window": {
+    "width": 1280,
+    "height": 720
+  },
+  "startup_scene_uuid": "8f21d3a0-7000-4000-8000-00000000a001",
+  "scenes": [
+    {
+      "asset_uuid": "8f21d3a0-7000-4000-8000-00000000a001",
+      "relative_path": "Assets/Scenes/A.scene",
+      "enabled": true
+    },
+    {
+      "asset_uuid": "8f21d3a0-7000-4000-8000-00000000b001",
+      "relative_path": "Assets/Scenes/B.scene",
+      "enabled": true
+    }
+  ]
+}

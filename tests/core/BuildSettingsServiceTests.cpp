@@ -17,8 +17,8 @@
 #endif
 
 namespace {
-using namespace nexus::core;
-using namespace nexus::assets;
+using namespace sentwin::core;
+using namespace sentwin::assets;
 bool require(bool condition, const char* message) {
     if (!condition) std::cerr << "FAILED: " << message << '\n';
     return condition;
@@ -49,7 +49,7 @@ bool no_temporary_files(const ProjectContext& project) {
 int main() {
     bool passed = true;
     const auto root = std::filesystem::temp_directory_path() /
-        path_from_utf8("Nexus 构建设置 " + generate_asset_uuid());
+        path_from_utf8("SenTwin 构建设置 " + generate_asset_uuid());
     try {
         auto a = project(root / path_from_utf8("项目甲"), "project-a");
         auto b = project(root / path_from_utf8("项目乙"), "project-b");

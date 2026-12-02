@@ -1,9 +1,10 @@
 #include "../../src/rhi/vulkan/VulkanBufferPagePool.h"
 #include "../../src/rhi/vulkan/GpuMesh.h"
+#include "../../src/core/FrameDiagnostics.h"
 
 #include <iostream>
 
-using namespace nexus::rhi::vulkan;
+using namespace sentwin::rhi::vulkan;
 
 namespace {
 
@@ -97,6 +98,33 @@ int main() {
         pool.validate_range(chunk_b.vertex_range),
         "Multiple Chunks did not share one Page with distinct Ranges");
     GpuBufferRange out_of_bounds = chunk_a.vertex_range;
+    const std::array batch{
+        GpuAllocationValidation{vertex_a->handle, vertex_a->range},
+        GpuAllocationValidation{vertex_a->handle, vertex_a->range},
+        GpuAllocationValidation{vertex_b->handle, vertex_b->range},
+        GpuAllocationValidation{index->handle, index->range}};
+    namespace fd = sentwin::core::diagnostics;
+    fd::state.active = true;
+    fd::state.counters.fill(0);
+    {
+        fd::ResidencyDetails details;
+        passed &= require(pool.validate_allocations(batch) == batch.size(),
+            "Batch rejected valid shared-page allocations");
+    }
+    passed &= require(fd::state.counters[static_cast<size_t>(fd::Counter::ResidencyLockCount)] == 2 &&
+        fd::state.counters[static_cast<size_t>(fd::Counter::ResidencyPageProbes)] == 2 &&
+        fd::state.counters[static_cast<size_t>(fd::Counter::ResidencyAllocationReuse)] == 1,
+        "Batch did not merge locks, adjacent page lookup and repeated allocation resolution");
+    fd::state.active = false;
+    auto forged_batch = batch;
+    ++forged_batch[1].range.generation;
+    passed &= require(pool.validate_allocations(forged_batch) == 1,
+        "Same handle reuse bypassed expected Range identity comparison");
+    forged_batch = batch;
+    forged_batch[2].range.alignment = 0;
+    passed &= require(pool.validate_allocations(forged_batch) == 2,
+        "Batch accepted invalid Range alignment");
+    passed &= require(pool.validate_allocations({}) == 0, "Empty batch failed");
     for (int iteration = 0; iteration < 100; ++iteration)
         passed &= require(pool.validate_allocation(vertex_a->handle, vertex_a->range),
             "Repeated fresh validation rejected an unchanged allocation");
@@ -126,6 +154,8 @@ int main() {
         !pool.validate_allocation(vertex_a->handle, vertex_a->range) &&
         !pool.resolve(vertex_a->handle),
         "Released Chunk Range remained accessible");
+    passed &= require(pool.validate_allocations(batch) == 0,
+        "Batch retained previous-call validity after release");
     const auto fragmented =
         pool.statistics(VulkanBufferPageType::Vertex);
     passed &= require(
@@ -179,6 +209,8 @@ int main() {
     passed &= require(replacement && pool.validate_allocation(replacement->handle, replacement->range) &&
         !pool.validate_allocation(previous_index.handle, previous_index.range),
         "Offset reuse revived a retired allocation generation");
+    passed &= require(pool.validate_allocations(batch) == 0,
+        "Batch revived an old identity after page removal and reuse");
     passed &= require(replacement && pool.release(replacement->handle),
         "Could not retire replacement allocation");
     passed &= require(
@@ -187,6 +219,8 @@ int main() {
         "Vulkan Buffer Page initialization/shutdown leaked resources");
     passed &= require(!pool.validate_allocation(previous_index.handle, previous_index.range),
         "Shutdown retained allocation validation state");
+    passed &= require(pool.validate_allocations(batch) == 0,
+        "Batch retained validation state across shutdown");
 
     VulkanBufferPagePool default_pool;
     const auto defaults = VulkanBufferPagePool::default_config();

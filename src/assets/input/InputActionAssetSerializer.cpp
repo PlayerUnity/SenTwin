@@ -14,11 +14,11 @@
 #include <Windows.h>
 #endif
 
-namespace nexus::assets {
+namespace sentwin::assets {
 namespace {
 using Json = nlohmann::json;
-using namespace nexus::input;
-using nexus::core::ProjectContext;
+using namespace sentwin::input;
+using sentwin::core::ProjectContext;
 
 std::filesystem::path absolute_normal(const std::filesystem::path& path) {
     std::error_code error;
@@ -132,7 +132,8 @@ Json document(const ProjectContext& project, const InputActionAsset& asset) {
 
 InputActionAsset read_document(const ProjectContext& project, const Json& root) {
     if (!root.is_object() || (root.value("asset_type", std::string{}) != "InputAction" &&
-            root.value("asset_type", std::string{}) != "Nexus.InputAction"))
+            root.value("asset_type", std::string{}) != "SenTwin.InputAction" &&
+            root.value("asset_type", std::string{}) != "\x4e\x65\x78\x75\x73.InputAction"))
         throw std::runtime_error("Not an Input Action Asset");
     const auto version = root.at("format_version").get<std::uint32_t>();
     if (version != InputActionAssetSerializer::kFormatVersion)
@@ -429,4 +430,4 @@ InputActionAsset make_default_input_action_asset(std::string asset_uuid) {
     return asset;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

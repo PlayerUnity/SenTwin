@@ -13,12 +13,12 @@
 namespace {
 
 using namespace std::chrono_literals;
-using nexus::editor::ScriptCompileJobState;
-using nexus::editor::ScriptCompilationService;
+using sentwin::editor::ScriptCompileJobState;
+using sentwin::editor::ScriptCompilationService;
 
 struct TemporaryDirectory {
     std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("nexus-script-service-" + std::to_string(
+        ("sentwin-script-service-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()));
     TemporaryDirectory() { std::filesystem::create_directories(path); }
     ~TemporaryDirectory() {
@@ -34,28 +34,28 @@ void require(bool condition, const char* message) {
     }
 }
 
-nexus::assets::AssetRegistry make_registry(
+sentwin::assets::AssetRegistry make_registry(
     const std::filesystem::path& assets_root) {
-    nexus::assets::AssetRegistry registry;
+    sentwin::assets::AssetRegistry registry;
     const auto source = assets_root / L"脚本" / L"玩家.cs";
     std::filesystem::create_directories(source.parent_path());
     std::ofstream(source) << "public sealed class Player {}";
-    nexus::assets::AssetRegistryEntry entry;
+    sentwin::assets::AssetRegistryEntry entry;
     entry.handle.uuid = "script-player";
-    entry.type = nexus::assets::AssetType::CSharpScript;
+    entry.type = sentwin::assets::AssetType::CSharpScript;
     entry.relative_path = source.lexically_relative(assets_root);
     entry.file_size = std::filesystem::file_size(source);
     entry.last_write_time = std::filesystem::last_write_time(source);
     std::string error;
     require(registry.apply_created(entry, &error) ==
-        nexus::assets::AssetRegistrationResult::Added,
+        sentwin::assets::AssetRegistrationResult::Added,
         "C# source registry setup failed");
     return registry;
 }
 
 void wait_until_settled(
     ScriptCompilationService& service,
-    const nexus::assets::AssetRegistry& registry) {
+    const sentwin::assets::AssetRegistry& registry) {
     for (int attempt = 0; attempt < 1000; ++attempt) {
         service.update(registry);
         const auto state = service.state();
@@ -80,16 +80,16 @@ int main() {
     std::filesystem::create_directories(temp);
     const auto registry = make_registry(assets);
 
-    nexus::core::ProjectContext project;
+    sentwin::core::ProjectContext project;
     project.project_uuid = "project-tests";
     project.project_root = temporary.path;
     project.assets_root = assets;
     project.library_root = library;
     project.temp_root = temp;
-    nexus::core::EditorRuntimeContext editor;
+    sentwin::core::EditorRuntimeContext editor;
     editor.managed_assemblies_root = temporary.path / "Managed";
     editor.script_compiler_executable = temporary.path / "Tools" /
-        "Nexus.ScriptCompiler.exe";
+        "SenTwin.ScriptCompiler.exe";
 
     auto now = std::chrono::steady_clock::now();
     std::atomic_int runs{0};
@@ -98,8 +98,8 @@ int main() {
     std::atomic_uint64_t requested_generation{0};
     std::thread::id runner_thread;
     std::mutex runner_mutex;
-    const auto runner = [&](const nexus::editor::ScriptCompileRequest& request,
-                            const nexus::editor::ScriptCompileJob::CancellationToken& cancellation) {
+    const auto runner = [&](const sentwin::editor::ScriptCompileRequest& request,
+                            const sentwin::editor::ScriptCompileJob::CancellationToken& cancellation) {
         ++runs;
         requested_generation.store(request.compile_generation);
         {
@@ -108,7 +108,7 @@ int main() {
         }
         while (block.load() && !cancellation.cancelled())
             std::this_thread::sleep_for(1ms);
-        nexus::editor::ScriptCompileResult result;
+        sentwin::editor::ScriptCompileResult result;
         if (cancellation.cancelled()) {
             result.cancelled = true;
             return result;
@@ -133,7 +133,7 @@ int main() {
     int publications = 0;
     ScriptCompilationService service(runner, [&] { return now; });
     service.configure(editor, project, 41,
-        [&](const nexus::editor::ScriptCompileResult& result, std::string*) {
+        [&](const sentwin::editor::ScriptCompileResult& result, std::string*) {
             ++publications;
             return result.project_uuid == project.project_uuid &&
                 result.project_generation == 41 &&
@@ -164,8 +164,8 @@ int main() {
         "Compilation metrics were not retained");
     const auto completed_task = service.task_view();
     require(completed_task &&
-        completed_task->task_type == nexus::editor::EditorTaskType::ScriptCompilation &&
-        completed_task->state == nexus::editor::EditorTaskState::Completed,
+        completed_task->task_type == sentwin::editor::EditorTaskType::ScriptCompilation &&
+        completed_task->state == sentwin::editor::EditorTaskState::Completed,
         "Background Tasks view did not expose completion");
 
     block.store(true);
@@ -196,7 +196,7 @@ int main() {
     const auto closing_task = service.task_view();
     require(closing_task &&
             closing_task->state ==
-                nexus::editor::EditorTaskState::CancelRequested &&
+                sentwin::editor::EditorTaskState::CancelRequested &&
             closing_task->display_name.find("closing") != std::string::npos,
         "Project close was not visible in Background Tasks");
     block.store(false);
@@ -208,7 +208,7 @@ int main() {
 
     fail.store(true);
     service.configure(editor, project, 42,
-        [&](const nexus::editor::ScriptCompileResult&, std::string*) {
+        [&](const sentwin::editor::ScriptCompileResult&, std::string*) {
             ++publications;
             return true;
         });
@@ -219,7 +219,7 @@ int main() {
         service.diagnostics().size() == 1 && publications == 2 &&
         service.script_diagnostics().size() == 1 &&
         service.script_diagnostics().front().category ==
-            nexus::runtime::ScriptDiagnosticCategory::CompileError &&
+            sentwin::runtime::ScriptDiagnosticCategory::CompileError &&
         service.script_diagnostics().front().source.asset_uuid ==
             "script-player" &&
         service.script_diagnostics().front().source.line == 3 &&
@@ -231,7 +231,7 @@ int main() {
     std::ofstream(library / "ScriptAssemblies" / "ScriptManifest.json",
         std::ios::binary | std::ios::trunc) << R"({"generation":5})";
     service.configure(editor, project, 43,
-        [&](const nexus::editor::ScriptCompileResult&, std::string*) {
+        [&](const sentwin::editor::ScriptCompileResult&, std::string*) {
             ++publications;
             return true;
         });
@@ -255,7 +255,7 @@ int main() {
     }
     require(service.waiting_for_stop() && publications == old_publications &&
         service.script_compilation_snapshot().compile_generation == old_published &&
-        service.task_view()->state == nexus::editor::EditorTaskState::Waiting && !service.task_view()->progress_known,
+        service.task_view()->state == sentwin::editor::EditorTaskState::Waiting && !service.task_view()->progress_known,
         "Play compilation overwrote active catalog or showed fake progress");
     service.set_runtime_active(false);
     service.update(registry);

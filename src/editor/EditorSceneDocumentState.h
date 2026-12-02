@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class EditorSceneDocumentState {
 public:
@@ -35,4 +35,4 @@ private:
     bool explicitly_modified_ = false;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

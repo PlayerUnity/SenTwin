@@ -4,11 +4,12 @@
 
 #include <filesystem>
 #include <string>
+#include <optional>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
-inline constexpr uint32_t kModelSourceMetaVersion = 2;
+inline constexpr uint32_t kModelSourceMetaVersion = 4;
 // Version 9 locks generated LOD borders so independently simplified Chunks
 // remain watertight. Existing model Artifacts must be reimported.
 inline constexpr uint32_t kAssimpMeshImporterVersion = 9;
@@ -33,6 +34,11 @@ struct ModelSourceMeta {
     uint32_t importer_version = kAssimpMeshImporterVersion;
     std::string source_hash;
     std::string settings_hash;
+    // Conservative host target for the current raw geometry/texture pipeline.
+    // Cross-target cooking must supply a separate target identity in future.
+    std::string target_platform;
+    std::optional<MeshImportSettings> import_settings;
+    std::vector<ModelTextureSource> texture_sources;
     uint32_t model_artifact_version = 1;
     uint32_t mesh_artifact_version = 6;
     uint32_t material_artifact_version = 1;
@@ -42,6 +48,8 @@ struct ModelSourceMeta {
     std::vector<std::string> mesh_artifact_uuids;
     std::vector<std::string> material_artifact_uuids;
     std::vector<std::string> texture_artifact_uuids;
+    // Retains decoded texture identities when processing is disabled temporarily.
+    std::map<std::string, std::string> texture_identity_map;
 
     bool validate(std::string* error = nullptr) const;
 };
@@ -78,6 +86,7 @@ std::string calculate_model_file_hash(
     std::string* error = nullptr);
 std::string calculate_model_settings_hash(
     const MeshImportSettings& settings);
+std::string model_import_target_platform();
 bool evaluate_model_reimport(
     const std::filesystem::path& source_path,
     const MeshImportSettings& settings,
@@ -85,4 +94,4 @@ bool evaluate_model_reimport(
     ModelReimportCheck& check,
     std::string* error = nullptr);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

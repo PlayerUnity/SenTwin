@@ -21,7 +21,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 enum class VisibilityViewKind : uint8_t {
     Scene,
@@ -126,6 +126,8 @@ public:
         VkDevice device,
         GpuUploadQueue& upload_queue);
     void shutdown();
+    // CPU integration tests use the existing upload queue/page-pool test backend.
+    void init_for_testing(GpuUploadQueue& upload_queue);
 
     ChunkResidencyManager& chunk_residency_manager() {
         return chunk_residency_manager_;
@@ -135,7 +137,7 @@ public:
     }
 
     void update(const VulkanVisibilityFrameInput& input);
-    void register_preload(std::shared_ptr<GpuMesh> mesh);
+    void register_preload(std::shared_ptr<GpuMesh> mesh, uint64_t scene_scope = 0);
     void unregister_preload(const std::string& mesh_uuid);
     const VisibleDrawList& build_visible_draw_list(
         const SceneRenderData& scene,
@@ -202,7 +204,11 @@ private:
         chunk_last_visible_frames_;
     std::unordered_map<std::string, uint64_t>
         chunk_load_requested_frames_;
-    std::unordered_map<std::string, std::shared_ptr<GpuMesh>>
+    struct PreloadRequest {
+        std::shared_ptr<GpuMesh> mesh;
+        uint64_t scene_scope = 0;
+    };
+    std::unordered_map<std::string, PreloadRequest>
         preload_requests_;
     float scene_camera_speed_ = 0.0f;
     float game_camera_speed_ = 0.0f;
@@ -225,4 +231,4 @@ private:
     double visibility_build_ms_ = 0.0;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

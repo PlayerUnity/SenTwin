@@ -5,7 +5,7 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct HierarchyPrefabSaveRequest {
     EditorCommandScope scope;
@@ -35,4 +35,4 @@ EditorCommandResult validate_hierarchy_prefab_save_request(
     return EditorCommandResult::ok();
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

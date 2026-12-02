@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 
 enum class TaskGroup { Running, Completed, Failed, Cancelled };
@@ -221,4 +221,4 @@ void EditorBackgroundTasksPanel::draw_status_bar(
     ImGui::PopStyleVar(2);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

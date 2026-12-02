@@ -13,7 +13,7 @@
 #include <set>
 
 namespace {
-using namespace nexus;
+using namespace sentwin;
 
 void touch(const std::filesystem::path& path) {
     std::filesystem::create_directories(path.parent_path());
@@ -25,17 +25,17 @@ void make_editor(const std::filesystem::path& root,
     std::filesystem::create_directories(root / "assets/editor");
     std::filesystem::create_directories(root / "shaders");
     std::filesystem::create_directories(root / "Templates");
-    touch(root / "NexusEditor.exe");
-    touch(root / ".nexus-editor-complete");
+    touch(root / "SenTwinEditor.exe");
+    touch(root / ".sentwin-editor-complete");
     std::ofstream(root / "EditorManifest.json", std::ios::binary) <<
         "{\"FormatVersion\":1,\"EditorId\":\"" << id <<
         "\",\"EditorVersion\":\"" << version <<
         "\",\"Platform\":\"windows\",\"Architecture\":\"x64\"," 
-        "\"Executable\":\"NexusEditor.exe\",\"BuildType\":\"Release\"," 
+        "\"Executable\":\"SenTwinEditor.exe\",\"BuildType\":\"Release\","
         "\"BuildCommit\":\"test\",\"MinimumHubVersion\":\"0.1.0\"," 
         "\"DotNetRuntimeVersion\":\"10.0.9\",\"ScriptApiVersion\":\"1.0.0\","
         "\"RequiredDirectories\":[\"assets/editor\",\"shaders\",\"Templates\"],"
-        "\"IntegrityMarker\":\".nexus-editor-complete\"}";
+        "\"IntegrityMarker\":\".sentwin-editor-complete\"}";
 }
 
 core::ProjectLoadResult make_project(const std::filesystem::path& root,
@@ -70,9 +70,9 @@ core::ProjectLoadResult make_project(const std::filesystem::path& root,
 }
 
 int main() {
-    using namespace nexus;
+    using namespace sentwin;
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus Multi Editor 两项目隔离 Tests";
+        L"SenTwin Multi Editor 两项目隔离 Tests";
     std::filesystem::remove_all(root);
     const auto editors = root / "Hub/Editors";
     make_editor(editors / "0.1.0", "editor-010", "0.1.0");

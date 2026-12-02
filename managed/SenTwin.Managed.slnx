@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="SenTwin.ScriptCore/SenTwin.ScriptCore.csproj" />
+  <Project Path="SenTwin.ScriptHost/SenTwin.ScriptHost.csproj" />
+  <Project Path="SenTwin.ScriptTests/SenTwin.ScriptTests.csproj" />
+  <Project Path="../tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.csproj" />
+</Solution>

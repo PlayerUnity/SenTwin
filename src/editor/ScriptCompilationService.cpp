@@ -29,7 +29,7 @@ bool csharp_or_meta(const std::filesystem::path& path) {
 }
 
 std::uint64_t next_published_generation(
-    const nexus::core::ProjectContext& project_context) noexcept {
+    const sentwin::core::ProjectContext& project_context) noexcept {
     try {
         const auto manifest_path = project_context.library_root /
             "ScriptAssemblies" / "ScriptManifest.json";
@@ -60,7 +60,7 @@ std::uint64_t next_published_generation(
 
 } // namespace
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 ScriptCompilationService::ScriptCompilationService(
     ScriptCompileJob::Runner runner,
@@ -75,8 +75,8 @@ ScriptCompilationService::~ScriptCompilationService() {
 }
 
 void ScriptCompilationService::configure(
-    const nexus::core::EditorRuntimeContext& editor_context,
-    const nexus::core::ProjectContext& project_context,
+    const sentwin::core::EditorRuntimeContext& editor_context,
+    const sentwin::core::ProjectContext& project_context,
     std::uint64_t project_generation,
     ArtifactPublisher artifact_publisher) {
     if (job_.busy()) job_.request_cancel();
@@ -177,7 +177,7 @@ void ScriptCompilationService::request_compile() {
 }
 
 void ScriptCompilationService::update(
-    const nexus::assets::AssetRegistry& source_registry) {
+    const sentwin::assets::AssetRegistry& source_registry) {
     if (auto result = job_.take_result()) finish(std::move(*result));
     if (!runtime_active_ && deferred_result_ && !source_events_pending_) {
         auto result = std::move(*deferred_result_); deferred_result_.reset();
@@ -190,7 +190,7 @@ void ScriptCompilationService::update(
 }
 
 void ScriptCompilationService::start_pending(
-    const nexus::assets::AssetRegistry& source_registry) {
+    const sentwin::assets::AssetRegistry& source_registry) {
     visible_state_ = ScriptCompileJobState::CollectingSources;
     ScriptCompileRequest request;
     request.project_uuid = project_context_.project_uuid;
@@ -202,16 +202,17 @@ void ScriptCompilationService::start_pending(
         (std::to_string(request.compile_generation) + "-" +
          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     request.script_core_assembly =
-        editor_context_.managed_assemblies_root / "Nexus.ScriptCore.dll";
+        editor_context_.managed_assemblies_root / "SenTwin.ScriptCore.dll";
     request.previous_manifest = script_compilation_snapshot().manifest_path;
     request.compiler_executable = editor_context_.script_compiler_executable;
+    request.dotnet_root = editor_context_.dotnet_root;
 #ifdef NDEBUG
     request.build_configuration = "Release";
 #else
     request.build_configuration = "Debug";
 #endif
     for (const auto& entry : source_registry.entries()) {
-        if (entry.type != nexus::assets::AssetType::CSharpScript ||
+        if (entry.type != sentwin::assets::AssetType::CSharpScript ||
             entry.missing)
             continue;
         request.sources.push_back({
@@ -231,11 +232,11 @@ void ScriptCompilationService::start_pending(
         visible_state_ = ScriptCompileJobState::Failed;
         last_error_ = error;
         { std::scoped_lock lock(snapshot_mutex_); published_snapshot_.latest_failed = true; published_snapshot_.latest_diagnostic = error; }
-        NEXUS_ERROR("C# Script compilation could not be queued: {}", error);
+        SENTWIN_ERROR("C# Script compilation could not be queued: {}", error);
         return;
     }
     visible_state_ = ScriptCompileJobState::Queued;
-    NEXUS_TRACE(
+    SENTWIN_TRACE(
         "C# Script compilation queued ProjectUuid='{}' ProjectGeneration={} CompileGeneration={}",
         project_context_.project_uuid, project_generation_,
         active_compile_generation_);
@@ -251,7 +252,7 @@ bool ScriptCompilationService::current_result(
 
 void ScriptCompilationService::finish(ScriptCompileResult result) {
     if (!current_result(result)) {
-        NEXUS_TRACE(
+        SENTWIN_TRACE(
             "Discarded stale C# Script compilation ProjectUuid='{}' ProjectGeneration={} CompileGeneration={}",
             result.project_uuid, result.project_generation,
             result.compile_generation);
@@ -263,12 +264,12 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
     script_diagnostics_.clear();
     script_diagnostics_.reserve(diagnostics_.size());
     for (const auto& compiler : diagnostics_) {
-        nexus::runtime::ScriptDiagnostic diagnostic;
+        sentwin::runtime::ScriptDiagnostic diagnostic;
         diagnostic.category =
-            nexus::runtime::ScriptDiagnosticCategory::CompileError;
+            sentwin::runtime::ScriptDiagnosticCategory::CompileError;
         diagnostic.severity = compiler.severity == "Warning"
-            ? nexus::runtime::ScriptDiagnosticSeverity::Warning
-            : nexus::runtime::ScriptDiagnosticSeverity::Error;
+            ? sentwin::runtime::ScriptDiagnosticSeverity::Warning
+            : sentwin::runtime::ScriptDiagnosticSeverity::Error;
         diagnostic.summary = compiler.message;
         diagnostic.detail = compiler.message;
         diagnostic.source.asset_uuid = compiler.asset_uuid;
@@ -282,10 +283,10 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
         script_diagnostics_.push_back(std::move(diagnostic));
     }
     if (result.cancelled) {
-        nexus::runtime::ScriptDiagnostic diagnostic;
+        sentwin::runtime::ScriptDiagnostic diagnostic;
         diagnostic.category =
-            nexus::runtime::ScriptDiagnosticCategory::Cancelled;
-        diagnostic.severity = nexus::runtime::ScriptDiagnosticSeverity::Info;
+            sentwin::runtime::ScriptDiagnosticCategory::Cancelled;
+        diagnostic.severity = sentwin::runtime::ScriptDiagnosticSeverity::Info;
         diagnostic.summary = "C# Script compilation was cancelled";
         diagnostic.detail = result.error;
         diagnostic.generation = result.compile_generation;
@@ -296,7 +297,7 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
     }
     if (!result.success) {
         if (result.sources_changed) {
-            NEXUS_TRACE("Discarded script output whose source content changed during compilation");
+            SENTWIN_TRACE("Discarded script output whose source content changed during compilation");
             // The source monitor/queued events schedule the latest version.
             // Do not spin compiling an unregistered/missing-metadata source.
         }
@@ -309,24 +310,24 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
             published_snapshot_.latest_failed = true;
             published_snapshot_.latest_diagnostic = last_error_;
         }
-        NEXUS_ERROR(
+        SENTWIN_ERROR(
             "C# Script compilation failed: {} diagnostic(s). See Trace log for details. {}",
             diagnostics_.size(), last_error_);
         for (const auto& diagnostic : diagnostics_) {
-            NEXUS_TRACE(
+            SENTWIN_TRACE(
                 "C# diagnostic AssetUuid='{}' Path='{}' Line={} Column={} Code='{}' Severity='{}' Message='{}'",
                 diagnostic.asset_uuid, diagnostic.path.string(),
                 diagnostic.line, diagnostic.column, diagnostic.error_code,
                 diagnostic.severity, diagnostic.message);
         }
         if (diagnostics_.empty())
-            NEXUS_TRACE("C# Script compilation failure detail: {}", last_error_);
+            SENTWIN_TRACE("C# Script compilation failure detail: {}", last_error_);
         return;
     }
     visible_state_ = ScriptCompileJobState::Publishing;
     if (runtime_active_) {
         deferred_result_ = std::move(result);
-        NEXUS_INFO("C# Script compilation completed; waiting for Stop before applying.");
+        SENTWIN_INFO("C# Script compilation completed; waiting for Stop before applying.");
         return;
     }
     std::string publish_error;
@@ -336,7 +337,7 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
         last_error_ = publish_error.empty()
             ? "Cannot update Script assembly ArtifactRegistry entry"
             : publish_error;
-        NEXUS_ERROR("C# Script compilation publication failed: {}", last_error_);
+        SENTWIN_ERROR("C# Script compilation publication failed: {}", last_error_);
         { std::scoped_lock lock(snapshot_mutex_);
           published_snapshot_.latest_failed = true; published_snapshot_.latest_diagnostic = last_error_; }
         return;
@@ -356,7 +357,7 @@ void ScriptCompilationService::finish(ScriptCompileResult result) {
         published_snapshot_.available = true;
         published_snapshot_.latest_failed = false;
     }
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "C# Script compilation completed: CompileMs={:.2f} SourceCount={} OutputBytes={} DiagnosticCount={}",
         metrics_.compile_ms, metrics_.source_count, metrics_.output_bytes,
         metrics_.diagnostic_count);
@@ -431,4 +432,4 @@ ScriptCompilationService::script_compilation_snapshot() const {
     return published_snapshot_;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

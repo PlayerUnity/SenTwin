@@ -5,7 +5,7 @@
 #include "../scene/ComponentSnapshot.h"
 #include "../scene/GameObjectId.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class IComponentPropertyCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
@@ -13,23 +13,23 @@ public:
     virtual EditorCommandResult validate_component_property(
         const GameObjectId& object_id,
         ComponentType component_type,
-        nexus::scene::ComponentPropertyId property_id,
-        const nexus::scene::ComponentPropertyValue& value) const = 0;
+        sentwin::scene::ComponentPropertyId property_id,
+        const sentwin::scene::ComponentPropertyValue& value) const = 0;
     virtual EditorCommandResult write_component_property(
         const GameObjectId& object_id,
         ComponentType component_type,
-        nexus::scene::ComponentPropertyId property_id,
-        const nexus::scene::ComponentPropertyValue& value) = 0;
+        sentwin::scene::ComponentPropertyId property_id,
+        const sentwin::scene::ComponentPropertyValue& value) = 0;
     virtual EditorCommandResult validate_script_component_snapshot(
         const GameObjectId&,
-        const nexus::scene::ScriptSnapshot&) const {
+        const sentwin::scene::ScriptSnapshot&) const {
         return EditorCommandResult::failed(
             "Script component snapshots are unsupported by this resolver",
             EditorCommandError::InternalError);
     }
     virtual EditorCommandResult write_script_component_snapshot(
         const GameObjectId&,
-        const nexus::scene::ScriptSnapshot&) {
+        const sentwin::scene::ScriptSnapshot&) {
         return EditorCommandResult::failed(
             "Script component snapshots are unsupported by this resolver",
             EditorCommandError::InternalError);
@@ -44,9 +44,9 @@ public:
         std::uint64_t scene_generation,
         GameObjectId game_object_id,
         ComponentType component_type,
-        nexus::scene::ComponentPropertyId property_id,
-        nexus::scene::ComponentPropertyValue before,
-        nexus::scene::ComponentPropertyValue after,
+        sentwin::scene::ComponentPropertyId property_id,
+        sentwin::scene::ComponentPropertyValue before,
+        sentwin::scene::ComponentPropertyValue after,
         std::string merge_key = {},
         EditorCommandClock::time_point timestamp = EditorCommandClock::now());
     ComponentPropertyCommand(
@@ -55,8 +55,8 @@ public:
         std::uint64_t scene_generation,
         GameObjectId game_object_id,
         std::string script_property_id,
-        nexus::scene::ScriptSnapshot before,
-        nexus::scene::ScriptSnapshot after,
+        sentwin::scene::ScriptSnapshot before,
+        sentwin::scene::ScriptSnapshot after,
         std::string merge_key = {},
         EditorCommandClock::time_point timestamp = EditorCommandClock::now());
 
@@ -72,16 +72,16 @@ public:
     bool has_effect() const noexcept override;
     std::size_t estimated_memory_bytes() const noexcept override;
 
-    const nexus::scene::ComponentPropertyValue& before() const noexcept {
+    const sentwin::scene::ComponentPropertyValue& before() const noexcept {
         return before_;
     }
-    const nexus::scene::ComponentPropertyValue& after() const noexcept {
+    const sentwin::scene::ComponentPropertyValue& after() const noexcept {
         return after_;
     }
-    const nexus::scene::ScriptSnapshot* script_before() const noexcept {
+    const sentwin::scene::ScriptSnapshot* script_before() const noexcept {
         return script_mode_ ? &script_before_ : nullptr;
     }
-    const nexus::scene::ScriptSnapshot* script_after() const noexcept {
+    const sentwin::scene::ScriptSnapshot* script_after() const noexcept {
         return script_mode_ ? &script_after_ : nullptr;
     }
 
@@ -90,7 +90,7 @@ private:
         const EditorCommandContext& context) const;
     EditorCommandResult validate_and_apply(
         EditorCommandContext& context,
-        const nexus::scene::ComponentPropertyValue& value) const;
+        const sentwin::scene::ComponentPropertyValue& value) const;
     IComponentPropertyCommandTargetResolver* resolver(
         EditorCommandContext& context) const;
 
@@ -99,13 +99,13 @@ private:
     std::uint64_t scene_generation_ = 0;
     GameObjectId game_object_id_;
     ComponentType component_type_ = ComponentType::Unknown;
-    nexus::scene::ComponentPropertyId property_id_;
-    nexus::scene::ComponentPropertyValue before_;
-    nexus::scene::ComponentPropertyValue after_;
+    sentwin::scene::ComponentPropertyId property_id_;
+    sentwin::scene::ComponentPropertyValue before_;
+    sentwin::scene::ComponentPropertyValue after_;
     bool script_mode_ = false;
     std::string script_property_id_;
-    nexus::scene::ScriptSnapshot script_before_;
-    nexus::scene::ScriptSnapshot script_after_;
+    sentwin::scene::ScriptSnapshot script_before_;
+    sentwin::scene::ScriptSnapshot script_after_;
 };
 
 // One gesture/history entry for the two persistent Rect properties. Each
@@ -117,9 +117,9 @@ public:
         glm::vec2 after_position, glm::vec2 after_size, std::string key)
         : id_(std::move(id)), scope_(context.command_scope()),
           position_(context.project_id, context.scene_id, context.scene_generation, id_, ComponentType::UIRect,
-            nexus::scene::ComponentPropertyId::UIRectAnchoredPosition, before_position, after_position, key),
+            sentwin::scene::ComponentPropertyId::UIRectAnchoredPosition, before_position, after_position, key),
           size_(context.project_id, context.scene_id, context.scene_generation, id_, ComponentType::UIRect,
-            nexus::scene::ComponentPropertyId::UIRectSizeDelta, before_size, after_size, key) {
+            sentwin::scene::ComponentPropertyId::UIRectSizeDelta, before_size, after_size, key) {
         metadata_ = position_.metadata(); metadata_.name = "Resize UI Rect";
     }
     const EditorCommandMetadata& metadata() const noexcept override { return metadata_; }
@@ -151,4 +151,4 @@ private:
     EditorCommandMetadata metadata_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

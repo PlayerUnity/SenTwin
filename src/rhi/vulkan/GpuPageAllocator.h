@@ -7,10 +7,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <vector>
 #include <unordered_map>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct GpuPageId {
     uint32_t value = 0;
@@ -49,6 +50,12 @@ struct GpuBufferRange {
         return page_id.valid() && size > 0 && alignment > 0 &&
             generation != 0;
     }
+};
+
+// Value-only query. Validation results never survive the allocator lock.
+struct GpuAllocationValidation {
+    GpuAllocationHandle handle;
+    GpuBufferRange range;
 };
 
 struct GpuPageStatistics {
@@ -135,6 +142,8 @@ public:
     std::optional<GpuBufferRange> resolve(
         const GpuAllocationHandle& handle) const;
     bool validate_range(const GpuBufferRange& range) const;
+    // Returns first invalid query, or queries.size(). Fresh validation per call.
+    size_t validate_allocations(std::span<const GpuAllocationValidation> queries) const;
     std::optional<GpuPageStatistics> page_statistics(GpuPageId id) const;
     GpuPageAllocatorStatistics statistics() const;
     void clear();
@@ -150,4 +159,4 @@ private:
     std::unordered_map<uint32_t, size_t> page_positions_;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

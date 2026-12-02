@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "normal_surface.glsl"
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_color;
@@ -23,6 +25,7 @@ layout(location = 3) out vec4 v_material_factors;
 layout(location = 4) out vec2 v_texcoord0;
 layout(location = 5) out vec2 v_texcoord1;
 layout(location = 6) out vec3 v_world_position;
+layout(location = 7) flat out float v_transform_parity;
 
 layout(binding = 0) uniform UniformBufferObject {
     mat4 view;
@@ -33,6 +36,7 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 shadow_light_direction;
     vec4 shadow_parameters;
     vec4 shadow_state;
+    vec4 camera_position;
 } ubo;
 
 layout(push_constant) uniform PushConstantObject {
@@ -54,7 +58,8 @@ void main() {
     vec4 world_position = model * vec4(in_position, 1.0);
     gl_Position = ubo.projection * ubo.view * world_position;
     v_color = in_color;
-    v_normal = normalize((normal_matrix * vec4(in_normal, 0.0)).xyz);
+    v_normal = sentwin_safe_normalize((normal_matrix * vec4(in_normal, 0.0)).xyz, vec3(0.0));
+    v_transform_parity = sentwin_transform_parity(mat3(model));
     v_base_color = instanced ? instance_base_color : object.base_color;
     v_material_factors = instanced
         ? instance_material_factors

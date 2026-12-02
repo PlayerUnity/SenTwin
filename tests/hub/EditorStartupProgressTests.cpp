@@ -5,8 +5,8 @@
 
 void require(bool value, const char* text) { if (!value) throw std::runtime_error(text); }
 int main() {
-    namespace s = nexus::core::startup;
-    using namespace nexus::hub;
+    namespace s = sentwin::core::startup;
+    using namespace sentwin::hub;
     const auto root = std::filesystem::temp_directory_path() /
         (L"启动 状态-" + std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(root);
@@ -36,6 +36,22 @@ int main() {
     { std::ofstream damaged(path); damaged << "{broken"; }
     require(!s::read(path, read), "corrupt status rejected");
     require(!s::write(root / "missing" / "startup.json", initial), "write failure reported");
+    {
+        // The final read runs even without another Hub poll, and preserves
+        // the matching terminal message rather than an older progress phase.
+        read = {initial.token, initial.project, "failed", "Startup failed", "last diagnostic", pid};
+        auto watch = EditorStartupWatch(path, initial.token, initial.project, pid);
+        require(s::write(path, read), "write final failure");
+        watch.request_final_read();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        auto snapshot = watch.snapshot();
+        while (!snapshot.finished && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            snapshot = watch.snapshot();
+        }
+        require(snapshot.finished && snapshot.status && snapshot.status->detail == "last diagnostic",
+            "final failure read preserves detail");
+    }
     std::filesystem::remove(path);
     std::filesystem::remove(root);
     std::cout << "Startup progress tests passed\n";

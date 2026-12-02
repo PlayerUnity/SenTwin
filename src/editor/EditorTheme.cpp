@@ -1,4 +1,5 @@
 #include "EditorTheme.h"
+#include "../math/ColorSpace.h"
 
 #include <array>
 #include <cmath>
@@ -17,7 +18,7 @@ ImVec4 mix(const ImVec4& a, const ImVec4& b, float amount) {
 ImVec4 srgb(unsigned rgb, float alpha = 1.0f) {
     const auto linear = [](unsigned byte) {
         const float value = static_cast<float>(byte) / 255.0f;
-        return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+        return sentwin::math::srgb_to_linear(value);
     };
     return {linear((rgb >> 16) & 255), linear((rgb >> 8) & 255), linear(rgb & 255), alpha};
 }
@@ -195,6 +196,32 @@ void EditorTheme::apply(float dpi_scale) {
 }
 
 void EditorTheme::apply_infernux_style() { apply(1.0f); }
+void EditorTheme::draw_missing_asset_warning(
+    const char* asset_type,
+    const std::string& uuid,
+    const char* fallback) {
+    ImGui::PushStyleColor(
+        ImGuiCol_ChildBg,
+        EditorTheme::color(EditorTheme::ColorToken::WarningBackground));
+    ImGui::PushStyleColor(
+        ImGuiCol_Border,
+        EditorTheme::color(EditorTheme::ColorToken::Warning));
+
+
+    ImGui::BeginChild(
+        "MissingAssetWarning",
+        ImVec2(0.0f, EditorTheme::metrics().warning_height),
+        ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::TextColored(
+        EditorTheme::color(EditorTheme::ColorToken::Warning),
+        "Missing %s",
+        asset_type);
+    ImGui::TextWrapped("UUID: %s", uuid.empty() ? "<empty>" : uuid.c_str());
+    ImGui::TextWrapped("Fallback: %s", fallback);
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+}
+
 bool EditorTheme::section_header(const char* label, ImGuiTreeNodeFlags flags) {
     ImGui::PushStyleColor(ImGuiCol_Header, color(ColorToken::Raised));
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, color(ColorToken::Hover));

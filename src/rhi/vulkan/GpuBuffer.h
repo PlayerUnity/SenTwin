@@ -2,7 +2,7 @@
 
 #include "../../VulkanCommon.h"
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 class GpuBuffer {
 public:
@@ -41,4 +41,4 @@ private:
     VkDeviceSize size_ = 0;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

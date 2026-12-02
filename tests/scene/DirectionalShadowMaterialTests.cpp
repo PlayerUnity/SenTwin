@@ -10,7 +10,7 @@ bool require(bool value, const char* message) {
 }
 
 int main() {
-    using namespace nexus::scene;
+    using namespace sentwin::scene;
     bool passed = true;
     SceneDirectionalLightRenderData light;
     light.game_object_id = GameObjectId::from_string("light");

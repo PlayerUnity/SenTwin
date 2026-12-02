@@ -1,13 +1,13 @@
 #include "SetModelReferenceCommand.h"
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 SetModelReferenceCommand::SetModelReferenceCommand(
     std::string project_uuid, std::string scene_id,
     std::uint64_t scene_generation, GameObjectId game_object_id,
-    nexus::scene::AssetReferenceSlot model_slot,
-    nexus::scene::AssetReferenceValue before,
-    nexus::scene::AssetReferenceValue after)
+    sentwin::scene::AssetReferenceSlot model_slot,
+    sentwin::scene::AssetReferenceValue before,
+    sentwin::scene::AssetReferenceValue after)
     : project_uuid_(std::move(project_uuid)), scene_generation_(scene_generation),
       game_object_id_(std::move(game_object_id)), model_slot_(model_slot),
       before_(std::move(before)), after_(std::move(after)) {
@@ -30,16 +30,16 @@ EditorCommandResult SetModelReferenceCommand::validate_scope(const EditorCommand
             context.command_scope()); !result.success) return result;
     if (!game_object_id_.valid())
         return EditorCommandResult::failed("Model reference target GameObjectId is invalid", EditorCommandError::TargetMissing);
-    if (model_slot_.asset_type != nexus::scene::AssetReferenceType::Model)
+    if (model_slot_.asset_type != sentwin::scene::AssetReferenceType::Model)
         return EditorCommandResult::failed("Model command received a non-Model reference slot", EditorCommandError::InvalidProperty);
     return EditorCommandResult::ok();
 }
 EditorCommandResult SetModelReferenceCommand::apply(
-    EditorCommandContext& context, const nexus::scene::AssetReferenceValue& value) {
+    EditorCommandContext& context, const sentwin::scene::AssetReferenceValue& value) {
     if (auto scope = validate_scope(context); !scope.success) return scope;
     auto* target = dynamic_cast<ISetModelReferenceCommandTargetResolver*>(context.target_resolver);
     if (!target) return EditorCommandResult::failed("Model reference command resolver is unavailable");
     if (auto valid = target->validate_model_reference(game_object_id_, model_slot_, value); !valid.success) return valid;
     return target->switch_model_reference(game_object_id_, model_slot_, value, &request_generation_);
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -19,7 +19,7 @@ bool close(float lhs, float rhs) {
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
 
     CameraComponent camera;

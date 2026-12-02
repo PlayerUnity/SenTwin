@@ -1,7 +1,7 @@
 # C# Input Action API
 
-Nexus C# scripts read gameplay input through `Nexus.ScriptCore.Input` during a
-`NexusBehaviour` lifecycle callback. The API reads the immutable action snapshot
+SenTwin C# scripts read gameplay input through `SenTwin.ScriptCore.Input` during a
+`SenTwinBehaviour` lifecycle callback. The API reads the immutable action snapshot
 created once for the current Runtime tick; scripts do not poll GLFW, ImGui or the
 operating system directly.
 
@@ -25,7 +25,7 @@ private readonly InputActionReference move =
 Vector2 movement = Input.ReadVector2(move);
 ```
 
-Missing actions return `false`, `0`, or `Vector2.Zero`. Nexus emits one warning
+Missing actions return `false`, `0`, or `Vector2.Zero`. SenTwin emits one warning
 for the same missing identity during a Play Session instead of logging every
 frame. An invalid `InputActionReference` throws
 `InvalidInputActionReferenceException`. Calling Input outside a behavior callback

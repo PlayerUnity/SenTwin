@@ -4,7 +4,7 @@
 #include <iostream>
 #include <glm/gtc/matrix_transform.hpp>
 
-using namespace nexus::rhi::vulkan;
+using namespace sentwin::rhi::vulkan;
 
 namespace {
 
@@ -122,11 +122,11 @@ int main() {
     passed &= require(observed->destroy_count == 2,
         "shutdown is idempotent and destroys each resource once");
 
-    nexus::scene::ShadowCasterList casters;
-    const auto key_a = nexus::scene::ShadowCasterKey{
+    sentwin::scene::ShadowCasterList casters;
+    const auto key_a = sentwin::scene::ShadowCasterKey{
         GameObjectId::from_string("primitive"), "mesh:primitive:cube",
-        nexus::scene::kWholeMeshShadowChunkIndex};
-    const auto key_b = nexus::scene::ShadowCasterKey{
+        sentwin::scene::kWholeMeshShadowChunkIndex};
+    const auto key_b = sentwin::scene::ShadowCasterKey{
         GameObjectId::from_string("chunk-instance"), "mesh:model", 3};
     casters.casters.push_back({key_a});
     casters.casters.push_back({key_b});

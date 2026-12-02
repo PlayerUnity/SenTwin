@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 
 namespace {
 
@@ -25,7 +26,7 @@ bool finite(const glm::vec3& value) {
 
 template<typename Allocate>
 bool tracked_buffer_allocation(
-    nexus::rhi::vulkan::GpuUploadQueue& upload_queue,
+    sentwin::rhi::vulkan::GpuUploadQueue& upload_queue,
     Allocate&& allocate) {
     const auto started_at = std::chrono::steady_clock::now();
     const bool result = allocate();
@@ -35,7 +36,7 @@ bool tracked_buffer_allocation(
     return result;
 }
 
-std::vector<glm::vec3> mesh_normals(const nexus::assets::MeshAsset& mesh) {
+std::vector<glm::vec3> mesh_normals(const sentwin::assets::MeshAsset& mesh) {
     if (!mesh.geometry.vertices.normals.empty()) {
         return mesh.geometry.vertices.normals;
     }
@@ -65,7 +66,7 @@ std::vector<glm::vec3> mesh_normals(const nexus::assets::MeshAsset& mesh) {
 }
 
 bool build_vertices(
-    const nexus::assets::MeshAsset& mesh,
+    const sentwin::assets::MeshAsset& mesh,
     std::vector<Vertex>& vertices,
     std::string* error) {
     const auto& streams = mesh.geometry.vertices;
@@ -107,7 +108,7 @@ bool build_vertices(
 
 } // namespace
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct GpuMesh::ChunkResource {
     struct Slot {
@@ -158,10 +159,14 @@ struct GpuMeshletRecord {
 };
 
 namespace {
+std::atomic<uint64_t> gpu_mesh_topology_epoch{1};
 uint64_t next_gpu_mesh_identity() {
     static std::atomic<uint64_t> next{1};
     return next.fetch_add(1, std::memory_order_relaxed);
 }
+}
+uint64_t GpuMesh::topology_epoch() {
+    return gpu_mesh_topology_epoch.load(std::memory_order_relaxed);
 }
 GpuMesh::GpuMesh() : resource_identity_(next_gpu_mesh_identity()) {}
 
@@ -174,7 +179,7 @@ bool GpuMesh::upload(
     VkDevice device,
     VkCommandPool command_pool,
     VkQueue transfer_queue,
-    const nexus::assets::MeshAsset& cpu_mesh,
+    const sentwin::assets::MeshAsset& cpu_mesh,
     std::string* error) {
     std::string validation_error;
     if (!cpu_mesh.validate(&validation_error)) {
@@ -214,14 +219,16 @@ bool GpuMesh::upload(
         return false;
     }
 
+    upload_activity_->allocation_added(vertex_buffer_.size()+index_buffer_.size());
     source_handle_ = cpu_mesh.handle;
+    metadata_ = sentwin::assets::make_mesh_render_metadata(cpu_mesh);
     name_ = cpu_mesh.name;
     texcoord_set_count_ =
         cpu_mesh.geometry.vertices.texcoord1.empty() ? 1u : 2u;
     vertex_count_ = static_cast<uint32_t>(vertices.size());
     index_count_ = static_cast<uint32_t>(cpu_mesh.geometry.indices.size());
     submeshes_.reserve(cpu_mesh.submeshes.size());
-    for (const nexus::assets::SubMesh& source : cpu_mesh.submeshes) {
+    for (const sentwin::assets::SubMesh& source : cpu_mesh.submeshes) {
         submeshes_.push_back(GpuSubMesh{
             source.first_index,
             source.index_count,
@@ -231,7 +238,7 @@ bool GpuMesh::upload(
         });
     }
     chunks_.reserve(cpu_mesh.chunks.size());
-    for (const nexus::assets::MeshChunk& source : cpu_mesh.chunks) {
+    for (const sentwin::assets::MeshChunk& source : cpu_mesh.chunks) {
         GpuMeshChunk chunk{
             source.first_index,
             source.index_count,
@@ -240,7 +247,7 @@ bool GpuMesh::upload(
             source.material_ref,
             source.bounds,
         };
-        for (const nexus::assets::MeshChunk::Lod& lod : source.lods) {
+        for (const sentwin::assets::MeshChunk::Lod& lod : source.lods) {
             chunk.lods.push_back({
                 lod.level,
                 static_cast<uint32_t>(
@@ -251,7 +258,7 @@ bool GpuMesh::upload(
         }
         chunks_.push_back(std::move(chunk));
     }
-    NEXUS_INFO("GpuMesh uploaded: '{}' ({} vertices, {} indices, {} submeshes)",
+    SENTWIN_INFO("GpuMesh uploaded: '{}' ({} vertices, {} indices, {} submeshes)",
         name_, vertex_count_, index_count_, submeshes_.size());
     return true;
 }
@@ -261,7 +268,7 @@ bool GpuMesh::enqueue_upload(
     VkDevice device,
     GpuUploadQueue& upload_queue,
     VulkanBufferPagePool& page_pool,
-    const nexus::assets::MeshAsset& cpu_mesh,
+    const sentwin::assets::MeshAsset& cpu_mesh,
     std::string* error) {
     std::string validation_error;
     if (!cpu_mesh.validate(&validation_error)) {
@@ -286,13 +293,14 @@ bool GpuMesh::enqueue_upload(
     destroy();
     page_pool_ = &page_pool;
     source_handle_ = cpu_mesh.handle;
+    metadata_ = sentwin::assets::make_mesh_render_metadata(cpu_mesh);
     name_ = cpu_mesh.name;
     texcoord_set_count_ =
         cpu_mesh.geometry.vertices.texcoord1.empty() ? 1u : 2u;
     vertex_count_ = static_cast<uint32_t>(vertices.size());
     index_count_ = static_cast<uint32_t>(cpu_mesh.geometry.indices.size());
     submeshes_.reserve(cpu_mesh.submeshes.size());
-    for (const nexus::assets::SubMesh& source : cpu_mesh.submeshes) {
+    for (const sentwin::assets::SubMesh& source : cpu_mesh.submeshes) {
         submeshes_.push_back(GpuSubMesh{
             source.first_index,
             source.index_count,
@@ -311,7 +319,7 @@ bool GpuMesh::enqueue_upload(
         VkDeviceSize total_chunk_index_bytes = 0;
         chunks_.reserve(cpu_mesh.chunks.size());
         chunk_resources_.reserve(cpu_mesh.chunks.size());
-        for (const nexus::assets::MeshChunk& source : cpu_mesh.chunks) {
+        for (const sentwin::assets::MeshChunk& source : cpu_mesh.chunks) {
             auto resource = std::make_shared<ChunkResource>();
             std::unordered_map<uint32_t, uint32_t> local_vertices;
             std::vector<Vertex> chunk_vertices;
@@ -344,7 +352,7 @@ bool GpuMesh::enqueue_upload(
                 source.material_ref,
                 source.bounds,
             };
-            for (const nexus::assets::MeshChunk::Lod& lod : source.lods) {
+            for (const sentwin::assets::MeshChunk::Lod& lod : source.lods) {
                 const uint32_t lod_vertex_base =
                     static_cast<uint32_t>(meshlet_vertex_remaps.size());
                 const uint32_t lod_primitive_base =
@@ -366,7 +374,7 @@ bool GpuMesh::enqueue_upload(
                     lod.index_count,
                     lod.geometric_error,
                 };
-                for (const nexus::assets::MeshChunk::Meshlet& meshlet :
+                for (const sentwin::assets::MeshChunk::Meshlet& meshlet :
                      lod.meshlets) {
                     meshlet_records.push_back({
                         lod_vertex_base + meshlet.vertex_offset,
@@ -459,6 +467,10 @@ bool GpuMesh::enqueue_upload(
                         outline_vertices.push_back(vertices.at(global));
                     outline_indices.push_back(found->second);
                 }
+                // Moving a vector does not preserve its source size. Save the
+                // draw metadata before transferring immutable payload ownership.
+                const uint32_t outline_index_count = static_cast<uint32_t>(outline_indices.size());
+                const uint32_t outline_vertex_count = static_cast<uint32_t>(outline_vertices.size());
                 resource->vertex_bytes =
                     GpuUploadPayload::from_vector(
                         std::make_shared<std::vector<Vertex>>(
@@ -472,15 +484,13 @@ bool GpuMesh::enqueue_upload(
                 resource->meshlet_primitive_bytes = {};
                 GpuMeshChunk outline = chunk;
                 outline.first_index = 0;
-                outline.index_count =
-                    static_cast<uint32_t>(outline_indices.size());
-                outline.unique_vertex_count =
-                    static_cast<uint32_t>(outline_vertices.size());
+                outline.index_count = outline_index_count;
+                outline.unique_vertex_count = outline_vertex_count;
                 outline.lods.clear();
                 outline.lods.push_back({
                     lowest->level,
                     0,
-                    static_cast<uint32_t>(outline_indices.size()),
+                    outline_index_count,
                     lowest->geometric_error,
                     {},
                 });
@@ -501,11 +511,13 @@ bool GpuMesh::enqueue_upload(
              ++chunk_index) {
             if (!allocate_and_upload_chunk(
                     chunk_index, upload_queue, error)) {
-                destroy();
+                // A previous slot/chunk may already be queued. Preserve its
+                // allocation records until completion/drain; the typed upload
+                // lease keeps a rejected shared candidate alive until then.
                 return false;
             }
         }
-        NEXUS_TRACE(
+        SENTWIN_TRACE(
             "GpuMesh paged layout prepared: '{}' "
             "chunks={}, vertices={}, vertexBytes={}, indexBytes={}, "
             "initialUpload={}",
@@ -541,6 +553,7 @@ bool GpuMesh::enqueue_upload(
         return false;
     }
 
+    upload_activity_->allocation_added(vertex_buffer_.size()+index_buffer_.size());
     auto vertex_data =
         std::make_shared<std::vector<std::byte>>(static_cast<size_t>(vertex_bytes));
     auto index_data =
@@ -567,11 +580,13 @@ bool GpuMesh::enqueue_upload(
         index_buffer_.handle(),
         std::move(index_data),
         name_ + " indices");
+    upload_activity_->track(vertex_upload_,weak_from_this().lock());
+    upload_activity_->track(index_upload_,weak_from_this().lock());
     if (upload_failed()) {
         set_error(error, upload_error());
         return false;
     }
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "GpuMesh queued for asynchronous upload: '{}' "
         "({} vertices, {} indices, {} submeshes)",
         name_,
@@ -607,6 +622,7 @@ bool GpuMesh::allocate_and_upload_chunk(
             slot.allocation =
                 page_pool_->allocate(type, bytes.size, alignment, error);
             if (!slot.allocation) return false;
+            upload_activity_->allocation_added(slot.allocation->range.size);
             range = slot.allocation->range;
             return true;
         };
@@ -652,6 +668,7 @@ bool GpuMesh::allocate_and_upload_chunk(
                 label,
                 chunk_resources_[chunk_index],
                 slot.allocation->range.offset);
+            upload_activity_->track(slot.upload,weak_from_this().lock());
             return slot.upload && !slot.upload->failed;
         };
     chunk.residency = GpuMeshChunk::ResidencyState::Uploading;
@@ -740,6 +757,7 @@ bool GpuMesh::begin_chunk_detail_upgrade(
             slot.allocation =
                 page_pool_->allocate(type, bytes.size, alignment, error);
             if (!slot.allocation) return false;
+            upload_activity_->allocation_added(slot.allocation->range.size);
             range = slot.allocation->range;
             return true;
         };
@@ -750,8 +768,8 @@ bool GpuMesh::begin_chunk_detail_upgrade(
                  &resource.upgrade_meshlet,
                  &resource.upgrade_meshlet_vertex_remap,
                  &resource.upgrade_meshlet_primitive}) {
-            if (slot->allocation)
-                page_pool_->release(slot->allocation->handle);
+            if (slot->allocation && page_pool_->release(slot->allocation->handle))
+                upload_activity_->allocation_removed(slot->allocation->range.size);
             *slot = {};
         }
         resource.upgrade_vertex_range = {};
@@ -806,6 +824,7 @@ bool GpuMesh::begin_chunk_detail_upgrade(
                     " full " + suffix,
                 chunk_resources_[chunk_index],
                 slot.allocation->range.offset);
+            upload_activity_->track(slot.upload,weak_from_this().lock());
             return slot.upload && !slot.upload->failed;
         };
     if (!enqueue(
@@ -875,13 +894,15 @@ void GpuMesh::update_chunk_detail_upgrade(size_t chunk_index) const {
     retire(resource.meshlet);
     retire(resource.meshlet_vertex_remap);
     retire(resource.meshlet_primitive);
-    resource.vertex = std::move(resource.upgrade_vertex);
-    resource.index = std::move(resource.upgrade_index);
-    resource.meshlet = std::move(resource.upgrade_meshlet);
+    // std::optional's move leaves the source engaged. Clear transferred slots
+    // explicitly so old upgrade records cannot masquerade as duplicate owners.
+    resource.vertex = std::exchange(resource.upgrade_vertex,{});
+    resource.index = std::exchange(resource.upgrade_index,{});
+    resource.meshlet = std::exchange(resource.upgrade_meshlet,{});
     resource.meshlet_vertex_remap =
-        std::move(resource.upgrade_meshlet_vertex_remap);
+        std::exchange(resource.upgrade_meshlet_vertex_remap,{});
     resource.meshlet_primitive =
-        std::move(resource.upgrade_meshlet_primitive);
+        std::exchange(resource.upgrade_meshlet_primitive,{});
     GpuMeshChunk full = resource.full_chunk;
     full.vertex_range = resource.upgrade_vertex_range;
     full.index_range = resource.upgrade_index_range;
@@ -901,6 +922,8 @@ void GpuMesh::update_chunk_detail_upgrade(size_t chunk_index) const {
         resource.full_meshlet_primitive_bytes;
     resource.staged_outline = false;
     resource.upgrade_complete = true;
+    // Promotion replaces LOD descriptors without replacing the GpuMesh identity.
+    gpu_mesh_topology_epoch.fetch_add(1, std::memory_order_relaxed);
 }
 
 uint32_t GpuMesh::request_full_detail(
@@ -954,8 +977,15 @@ GpuMeshChunkReleaseResult GpuMesh::release_chunk_ranges(
         [&](ChunkResource::Slot& slot, GpuBufferRange& range) {
             if (!slot.allocation) return;
             if (slot.upload && !slot.upload->complete) return;
+            // Failed chunks/upgrades need this too: their normal residency
+            // poll may already have stopped after seeing the first failure.
+            if (!slot.pending_accounted) {
+                page_pool_->complete_pending_upload(slot.allocation->handle.page_id);
+                slot.pending_accounted=true;
+            }
             const uint64_t bytes = slot.allocation->range.size;
             if (!page_pool_->release(slot.allocation->handle)) return;
+            upload_activity_->allocation_removed(bytes);
             ++result.range_count;
             result.bytes += bytes;
             slot = {};
@@ -1017,20 +1047,28 @@ uint32_t GpuMesh::chunk_allocation_count(size_t chunk_index) const {
 }
 
 void GpuMesh::destroy() {
+    // Empty -> uploaded metadata is also observable by a previously bound mesh.
+    // Both upload entry points call destroy before installing their descriptors.
+    gpu_mesh_topology_epoch.fetch_add(1, std::memory_order_relaxed);
     resource_identity_ = next_gpu_mesh_identity();
     for (size_t index = 0; index < chunk_resources_.size(); ++index)
         release_chunk_ranges(index);
+    upload_activity_->allocation_removed(index_buffer_.size()+vertex_buffer_.size());
     index_buffer_.destroy();
     vertex_buffer_.destroy();
     source_handle_ = {};
     name_.clear();
     vertex_count_ = 0;
     index_count_ = 0;
+    metadata_.reset();
     texcoord_set_count_ = 1;
     staged_outline_ = false;
     submeshes_.clear();
     chunks_.clear();
     chunk_resources_.clear();
+    // Stale allocator handles can have been invalidated externally. These are
+    // recorded bytes, not the allocator's used_bytes; no records survive destroy.
+    upload_activity_->discard_allocation_records();
     vertex_upload_.reset();
     index_upload_.reset();
     page_pool_ = nullptr;
@@ -1039,9 +1077,9 @@ void GpuMesh::destroy() {
 void GpuMesh::bind(VkCommandBuffer command_buffer) const {
     const VkBuffer vertex_buffer = vertex_buffer_.handle();
     const VkDeviceSize offset = 0;
-    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelVertexBind);
+    sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelVertexBind);
     vkCmdBindVertexBuffers(command_buffer, 0, 1, &vertex_buffer, &offset);
-    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelIndexBind);
+    sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelIndexBind);
     vkCmdBindIndexBuffer(
         command_buffer, index_buffer_.handle(), 0, VK_INDEX_TYPE_UINT32);
 }
@@ -1053,9 +1091,9 @@ void GpuMesh::bind_chunk(
     const GpuMeshChunk& chunk = chunks_[chunk_index];
     const VkBuffer vertex_buffer = chunk.vertex_range.buffer;
     const VkDeviceSize offset = chunk.vertex_range.offset;
-    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelVertexBind);
+    sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelVertexBind);
     vkCmdBindVertexBuffers(command_buffer, 0, 1, &vertex_buffer, &offset);
-    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelIndexBind);
+    sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelIndexBind);
     vkCmdBindIndexBuffer(
         command_buffer,
         chunk.index_range.buffer,
@@ -1064,7 +1102,7 @@ void GpuMesh::bind_chunk(
 }
 
 void GpuMesh::draw(VkCommandBuffer command_buffer) const {
-    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelDrawCalls);
+    sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelDrawCalls);
     vkCmdDrawIndexed(command_buffer, index_count_, 1, 0, 0, 0);
 }
 
@@ -1073,7 +1111,7 @@ void GpuMesh::draw_submesh(
     size_t submesh_index) const {
     if (submesh_index >= submeshes_.size()) return;
     const GpuSubMesh& submesh = submeshes_[submesh_index];
-    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelDrawCalls);
+    sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelDrawCalls);
     vkCmdDrawIndexed(
         command_buffer,
         submesh.index_count,
@@ -1093,7 +1131,7 @@ void GpuMesh::draw_chunk(
         lod_level < chunk.lods.size()
         ? &chunk.lods[lod_level]
         : nullptr;
-    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelDrawCalls);
+    sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelDrawCalls);
     vkCmdDrawIndexed(
         command_buffer,
         lod_level == 0
@@ -1119,7 +1157,7 @@ void GpuMesh::draw_chunk_instanced(
         lod_level < chunk.lods.size()
         ? &chunk.lods[lod_level]
         : nullptr;
-    nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ModelDrawCalls);
+    sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ModelDrawCalls);
     vkCmdDrawIndexed(
         command_buffer,
         lod_level == 0
@@ -1146,9 +1184,42 @@ bool GpuMesh::valid() const {
         upload_complete() && !upload_failed();
 }
 
+GpuMeshDiagnosticSnapshot GpuMesh::diagnostic_snapshot() const {
+    GpuMeshDiagnosticSnapshot result;
+    const auto ticket=[&](const std::shared_ptr<GpuUploadTicket>& t) {
+        if(!t)return;
+        result.incomplete_tickets+=!t->complete;
+        result.failed_tickets+=t->failed && !t->cancelled;
+        result.cancelled_tickets+=t->cancelled;
+    };
+    const auto slot=[&](const ChunkResource::Slot& s) {
+        if(s.allocation)result.recorded_allocation_bytes+=s.allocation->range.size;
+        ticket(s.upload);
+    };
+    for(const auto& c:chunks_) {
+        switch(c.residency) {
+        case GpuMeshChunk::ResidencyState::Unloaded:++result.unloaded_chunks;break;
+        case GpuMeshChunk::ResidencyState::Uploading:++result.uploading_chunks;break;
+        case GpuMeshChunk::ResidencyState::Resident:++result.resident_chunks;break;
+        case GpuMeshChunk::ResidencyState::Failed:++result.failed_chunks;break;
+        }
+    }
+    for(const auto& c:chunk_resources_) {
+        for(const auto* s:{&c->vertex,&c->index,&c->meshlet,&c->meshlet_vertex_remap,&c->meshlet_primitive,
+                &c->upgrade_vertex,&c->upgrade_index,&c->upgrade_meshlet,&c->upgrade_meshlet_vertex_remap,&c->upgrade_meshlet_primitive})slot(*s);
+        for(const auto& s:c->retired_slots)slot(s);
+    }
+    ticket(vertex_upload_);ticket(index_upload_);
+    result.recorded_allocation_bytes+=vertex_buffer_.size()+index_buffer_.size();
+    return result;
+}
+
 bool GpuMesh::upload_complete() const {
+    namespace fd = sentwin::core::diagnostics;
+    fd::count(fd::Counter::MeshUploadCompleteCalls);
     if (!chunk_resources_.empty()) {
         for (size_t index = 0; index < chunk_resources_.size(); ++index) {
+            fd::count(fd::Counter::MeshUploadChunkVisit);
             update_chunk_upload_state(index);
             if (chunks_[index].residency !=
                 GpuMeshChunk::ResidencyState::Resident) return false;
@@ -1196,7 +1267,7 @@ std::string GpuMesh::upload_error() const {
 bool GpuMesh::validate_chunk_ranges(
     size_t chunk_index,
     std::string* error) const {
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope range_profile(fd::Stage::ResidencyRange, fd::residency_details);
     if (!page_pool_ || chunk_index >= chunks_.size() ||
         chunk_index >= chunk_resources_.size()) {
@@ -1205,32 +1276,34 @@ bool GpuMesh::validate_chunk_ranges(
     }
     const GpuMeshChunk& chunk = chunks_[chunk_index];
     const ChunkResource& resource = *chunk_resources_[chunk_index];
-    const auto validate =
-        [&](const ChunkResource::Slot& slot,
-            const GpuBufferRange& range,
-            const char* label) {
-            if (!slot.allocation) return !range.valid();
-            if (fd::residency_details) fd::count(fd::Counter::ResidencyRangeChecks);
-            const bool valid =
-                page_pool_->validate_allocation(slot.allocation->handle, range);
-            if (!valid)
-                set_error(error,
-                    std::string("GpuMesh Chunk ") + label +
-                    " Range is stale or out of bounds");
-            return valid;
-        };
-    return validate(
-               resource.vertex, chunk.vertex_range, "Vertex") &&
-        validate(resource.index, chunk.index_range, "Index") &&
-        validate(resource.meshlet, chunk.meshlet_range, "Meshlet") &&
-        validate(
-            resource.meshlet_vertex_remap,
-            chunk.meshlet_vertex_remap_range,
-            "MeshletVertexRemap") &&
-        validate(
-            resource.meshlet_primitive,
-            chunk.meshlet_primitive_range,
-            "MeshletPrimitive");
+    const std::array slots{&resource.vertex, &resource.index, &resource.meshlet,
+        &resource.meshlet_vertex_remap, &resource.meshlet_primitive};
+    const std::array ranges{&chunk.vertex_range, &chunk.index_range, &chunk.meshlet_range,
+        &chunk.meshlet_vertex_remap_range, &chunk.meshlet_primitive_range};
+    constexpr std::array labels{"Vertex", "Index", "Meshlet", "MeshletVertexRemap", "MeshletPrimitive"};
+    std::array<GpuAllocationValidation, 5> queries;
+    std::array<const char*, 5> query_labels;
+    size_t count = 0;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (!slots[i]->allocation) {
+            if (ranges[i]->valid()) {
+                set_error(error, std::string("GpuMesh Chunk ") + labels[i] + " has no allocation");
+                return false;
+            }
+            continue;
+        }
+        queries[count] = {slots[i]->allocation->handle, *ranges[i]};
+        query_labels[count++] = labels[i];
+    }
+    const size_t invalid = page_pool_->validate_allocations(std::span(queries.data(), count));
+    if (fd::residency_details)
+        fd::count(fd::Counter::ResidencyRangeChecks, invalid < count ? invalid + 1 : count);
+    if (invalid < count) {
+        set_error(error, std::string("GpuMesh Chunk ") + query_labels[invalid] +
+            " Range is stale or out of bounds");
+        return false;
+    }
+    return true;
 }
 
 bool GpuMesh::set_chunk_resident(
@@ -1280,7 +1353,7 @@ bool GpuMesh::set_chunk_resident(
             release_chunk_ranges(chunk_index);
         if (release_result) *release_result = released;
         if (released.released_anything()) {
-            NEXUS_TRACE(
+            SENTWIN_TRACE(
                 "Chunk Page ranges released: mesh='{}' chunk={} "
                 "ranges={} bytes={}",
                 name_,
@@ -1301,7 +1374,7 @@ bool GpuMesh::set_chunk_resident(
     (void)device;
     if (!allocate_and_upload_chunk(chunk_index, upload_queue, error))
         return false;
-    NEXUS_TRACE(
+    SENTWIN_TRACE(
         "Chunk load queued: mesh='{}' chunk={} bytes={}",
         name_,
         chunk_index,
@@ -1310,10 +1383,19 @@ bool GpuMesh::set_chunk_resident(
 }
 
 bool GpuMesh::chunk_resident(size_t chunk_index) const {
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     if (chunk_index >= chunk_resources_.size()) return false;
     fd::Scope state_profile(fd::Stage::ResidencyState, fd::residency_details);
     const auto before = chunks_[chunk_index].residency;
+    if (fd::residency_details) {
+        using State = GpuMeshChunk::ResidencyState;
+        switch (before) {
+        case State::Resident: fd::count(fd::Counter::ResidencyResidentVisit); break;
+        case State::Uploading: fd::count(fd::Counter::ResidencyPendingVisit); break;
+        case State::Failed: fd::count(fd::Counter::ResidencyFailedVisit); break;
+        default: fd::count(fd::Counter::ResidencyUnloadedVisit); break;
+        }
+    }
     update_chunk_upload_state(chunk_index);
     if (fd::residency_details && before != chunks_[chunk_index].residency)
         fd::count(fd::Counter::ResidencyStateChanges);
@@ -1388,7 +1470,7 @@ std::unique_ptr<GpuMesh> GpuMeshUploader::upload(
     VkDevice device,
     VkCommandPool command_pool,
     VkQueue transfer_queue,
-    const nexus::assets::MeshAsset& cpu_mesh,
+    const sentwin::assets::MeshAsset& cpu_mesh,
     std::string* error) {
     auto mesh = std::make_unique<GpuMesh>();
     if (!mesh->upload(
@@ -1399,4 +1481,4 @@ std::unique_ptr<GpuMesh> GpuMeshUploader::upload(
     return mesh;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

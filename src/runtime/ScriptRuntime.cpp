@@ -1,12 +1,12 @@
 #include "ScriptRuntime.h"
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 void apply_script_load_result(
-    nexus::scene::ScriptComponent& component,
+    sentwin::scene::ScriptComponent& component,
     const ScriptLoadResult& result,
     std::uint64_t expected_request_generation) {
-    using State = nexus::scene::ScriptRuntimeState;
+    using State = sentwin::scene::ScriptRuntimeState;
     if (result.request_generation != expected_request_generation ||
         result.status == ScriptResultStatus::GenerationExpired) {
         component.set_runtime_status(State::Expired, result.diagnostic);
@@ -28,7 +28,7 @@ namespace {
 class ScriptBehaviorAdapter final : public IRuntimeBehavior {
 public:
     ScriptBehaviorAdapter(std::shared_ptr<IScriptModule> module,
-        nexus::scene::ScriptComponent component,
+        sentwin::scene::ScriptComponent component,
         std::shared_ptr<IScriptBehaviorFactory> factory,
         std::uint64_t expected_generation)
         : module_(std::move(module)), component_(std::move(component)),
@@ -61,35 +61,39 @@ public:
     RuntimeBehaviorResult on_disable(RuntimeBehaviorContext& c) override { return invoke(ScriptLifecycleCallback::Disable, c); }
     RuntimeBehaviorResult on_ui_pointer_event(RuntimeBehaviorContext& c,
         const ui::UIPointerEvent& event) override {
-        if (event.type != ui::UIPointerEventType::Click)
+        const auto callback=event.type==ui::UIPointerEventType::Click?ScriptLifecycleCallback::UIButtonClick:
+            event.type==ui::UIPointerEventType::TextChanged?ScriptLifecycleCallback::UIInputFieldChanged:
+            event.type==ui::UIPointerEventType::TextEndEdit?ScriptLifecycleCallback::UIInputFieldEndEdit:ScriptLifecycleCallback::UIInputFieldSubmit;
+        if (event.type != ui::UIPointerEventType::Click && event.type!=ui::UIPointerEventType::TextChanged &&
+            event.type!=ui::UIPointerEventType::TextEndEdit && event.type!=ui::UIPointerEventType::TextSubmit)
             return RuntimeBehaviorResult::no_change();
         c.ui_pointer_event = &event;
-        const auto result = invoke(ScriptLifecycleCallback::UIButtonClick, c);
+        const auto result = invoke(callback, c);
         c.ui_pointer_event = nullptr;
         return result;
     }
     RuntimeBehaviorResult on_collision_enter(RuntimeBehaviorContext& c,
-        const nexus::physics::PhysicsContactEvent& e) override {
+        const sentwin::physics::PhysicsContactEvent& e) override {
         return invoke_contact(ScriptLifecycleCallback::CollisionEnter, c, e);
     }
     RuntimeBehaviorResult on_collision_stay(RuntimeBehaviorContext& c,
-        const nexus::physics::PhysicsContactEvent& e) override {
+        const sentwin::physics::PhysicsContactEvent& e) override {
         return invoke_contact(ScriptLifecycleCallback::CollisionStay, c, e);
     }
     RuntimeBehaviorResult on_collision_exit(RuntimeBehaviorContext& c,
-        const nexus::physics::PhysicsContactEvent& e) override {
+        const sentwin::physics::PhysicsContactEvent& e) override {
         return invoke_contact(ScriptLifecycleCallback::CollisionExit, c, e);
     }
     RuntimeBehaviorResult on_trigger_enter(RuntimeBehaviorContext& c,
-        const nexus::physics::PhysicsContactEvent& e) override {
+        const sentwin::physics::PhysicsContactEvent& e) override {
         return invoke_contact(ScriptLifecycleCallback::TriggerEnter, c, e);
     }
     RuntimeBehaviorResult on_trigger_stay(RuntimeBehaviorContext& c,
-        const nexus::physics::PhysicsContactEvent& e) override {
+        const sentwin::physics::PhysicsContactEvent& e) override {
         return invoke_contact(ScriptLifecycleCallback::TriggerStay, c, e);
     }
     RuntimeBehaviorResult on_trigger_exit(RuntimeBehaviorContext& c,
-        const nexus::physics::PhysicsContactEvent& e) override {
+        const sentwin::physics::PhysicsContactEvent& e) override {
         return invoke_contact(ScriptLifecycleCallback::TriggerExit, c, e);
     }
     RuntimeBehaviorResult on_destroy(RuntimeBehaviorContext& c) override {
@@ -104,7 +108,7 @@ public:
 private:
     RuntimeBehaviorResult invoke_contact(ScriptLifecycleCallback callback,
         RuntimeBehaviorContext& context,
-        const nexus::physics::PhysicsContactEvent& event) {
+        const sentwin::physics::PhysicsContactEvent& event) {
         context.physics_contact = &event;
         auto result = invoke(callback, context);
         context.physics_contact = nullptr;
@@ -125,7 +129,7 @@ private:
     }
 
     std::shared_ptr<IScriptModule> module_;
-    nexus::scene::ScriptComponent component_;
+    sentwin::scene::ScriptComponent component_;
     std::shared_ptr<IScriptBehaviorFactory> factory_;
     std::uint64_t expected_generation_ = 0;
     ScriptInstanceHandle handle_;
@@ -135,7 +139,7 @@ private:
 
 std::unique_ptr<IRuntimeBehavior> create_script_behavior_adapter(
     std::shared_ptr<IScriptModule> module,
-    nexus::scene::ScriptComponent component,
+    sentwin::scene::ScriptComponent component,
     std::uint64_t expected_generation,
     std::string* diagnostic) {
     if (!module || expected_generation == 0 ||
@@ -154,4 +158,4 @@ std::unique_ptr<IRuntimeBehavior> create_script_behavior_adapter(
         expected_generation);
 }
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

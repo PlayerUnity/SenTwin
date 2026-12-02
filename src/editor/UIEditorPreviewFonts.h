@@ -2,7 +2,7 @@
 #include "UIEditorPreview.h"
 #include <future>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 // Workers own paths, never ProjectContext/Scene addresses. Stale results are
 // discarded, and drawing only performs a non-blocking completion check.
 class UIEditorPreviewFonts {

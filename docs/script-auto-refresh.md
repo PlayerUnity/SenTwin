@@ -1,5 +1,8 @@
 # C# 自动刷新与安全生效（2026-10-16）
 
+2026-10-25：后续 InputField 桥接已将数字 ABI 升为 6；当前版本校验引用统一常量。
+下文“版本 5”描述历史批次，当前功能见 [模拟 UI 示例](runtime-ui-mock-account-demo.md)。
+
 ## 根因与行为
 
 原来的 ScriptCompilationService 只响应项目资产事件。外部编辑器保存 `.cs` 没有产生事件，Play Enter 也没有比较源码和 DLL 的内容哈希。
@@ -37,7 +40,7 @@
 
 ## 验证记录
 
-NexusEditor Debug 构建成功。选定 CTest **10/10** 通过（含 ManagedRuntime fixture）：Managed、NativeManaged ABI、Play Enter Preflight、ProjectAssetEventQueue、ScriptSourceMonitor、ScriptCompilationService、真实 ScriptCompileJob 集成、ComponentPropertyRegistry、CSharpScriptRuntime。
+SenTwinEditor Debug 构建成功。选定 CTest **10/10** 通过（含 ManagedRuntime fixture）：Managed、NativeManaged ABI、Play Enter Preflight、ProjectAssetEventQueue、ScriptSourceMonitor、ScriptCompilationService、真实 ScriptCompileJob 集成、ComponentPropertyRegistry、CSharpScriptRuntime。
 
 新增覆盖：Unicode/空格路径、同时间戳/同尺寸修改、原子保存、原地文件改名（File ID）、带 meta 的目录改名、缺失 meta、删除、焦点/Play 强制补查、无变化不重编译、Project Scope 过期、重复保存防抖、编译中更新取消、Play 中延迟发布、Stop 应用、事件提交期间不编译、源/DLL 不一致与损坏、真实隔离目录编译及失败不覆盖旧 DLL。
 
@@ -52,7 +55,7 @@ NexusEditor Debug 构建成功。选定 CTest **10/10** 通过（含 ManagedRunt
 | 修复保存 | 10:12:37 自动成功；10:13:33 输出 `RECOVERED_AUTO_REFRESH`，无需重新挂载 |
 | 绑定与历史 | 同一对象 ID、AssetUuid、ScriptTypeId 保持；日志 Undo/Redo 均为 0，Scene 标题未变脏，没有保存测试 Scene |
 
-记录日志：`build/script-auto-refresh-20261016/Logs/NexusEditor-20261016-101008.log`。
+记录日志：`build/script-auto-refresh-20261016/Logs/SenTwinEditor-20261016-101008.log`。
 原 `build/script-workflow-smoke-20261015/Assets/Scripts/UIMananger.cs` 未修改，SHA-256 仍为 `DA4EC22BADF0839350C4745143769453EC89CC17C0B007702DB2AEB379704FB3`。
 
 未真实人工验证：VS/Rider 保存按钮和长时间高频保存、项目切换 UI、中文项目路径的完整 Editor UI 流程、全套新建/删除/移动 UI、带非空脚本属性的迁移 UI。以上由部分自动测试覆盖，不等于完整 UI 验收。本轮创建与挂载使用预置数据，没有重做创建菜单/拖拽挂载验收。
@@ -75,4 +78,4 @@ NexusEditor Debug 构建成功。选定 CTest **10/10** 通过（含 ManagedRunt
 
 不会自动排队启动 Play；等待检查或编译后必须由用户再次点击运行。此 UI 改动不修改程序集发布、Scene 或 Undo 规则。
 
-本轮反馈 UI 验证：NexusEditor Debug 构建成功，相关 CTest 9/9 通过（含 ManagedRuntime fixture）。在独立测试项目的真实窗口确认底部状态可见、顶部文字移除、首次 Play 检查完成后仍未运行、错误计数按钮聚焦 Console 并展开 CS1002 诊断、源码按钮通过系统关联打开 VS Code 的 RefreshProbe.cs、修复后自动恢复成功状态。错误由文件工具临时制造，源文件已恢复，未保存测试 Scene。日志为 `build/script-auto-refresh-20261016/Logs/NexusEditor-20261016-104052.log`。多 DPI、不同外部 IDE 行号跳转不属于本轮已验收范围。
+本轮反馈 UI 验证：SenTwinEditor Debug 构建成功，相关 CTest 9/9 通过（含 ManagedRuntime fixture）。在独立测试项目的真实窗口确认底部状态可见、顶部文字移除、首次 Play 检查完成后仍未运行、错误计数按钮聚焦 Console 并展开 CS1002 诊断、源码按钮通过系统关联打开 VS Code 的 RefreshProbe.cs、修复后自动恢复成功状态。错误由文件工具临时制造，源文件已恢复，未保存测试 Scene。日志为 `build/script-auto-refresh-20261016/Logs/SenTwinEditor-20261016-104052.log`。多 DPI、不同外部 IDE 行号跳转不属于本轮已验收范围。

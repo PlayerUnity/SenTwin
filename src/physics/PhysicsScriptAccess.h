@@ -4,7 +4,7 @@
 
 class Scene;
 
-namespace nexus::physics {
+namespace sentwin::physics {
 class PhysicsRuntimeSession;
 
 // Installed only for the duration of a RuntimeBehavior callback phase. It is
@@ -27,4 +27,4 @@ private:
     Scene& scene_;
     PhysicsRuntimeSession& session_;
 };
-} // namespace nexus::physics
+} // namespace sentwin::physics

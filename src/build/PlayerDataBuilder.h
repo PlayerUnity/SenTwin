@@ -4,7 +4,7 @@
 #include "../runtime/ScriptAssemblyCatalog.h"
 #include <functional>
 
-namespace nexus::build {
+namespace sentwin::build {
 enum class PlayerDataBuildPhase { PreparingInputs, WritingOutput, ValidatingOutput };
 struct PlayerRuntimeFileInput {
     std::filesystem::path source; // Explicit published runtime file, no directory scanning.
@@ -40,4 +40,4 @@ public:
     // Worker-only transactional data preparation. No exe/native DLL staging, compiler or UI.
     static PlayerDataBuildResult build(const PlayerDataBuildRequest& request, std::stop_token cancellation = {});
 };
-} // namespace nexus::build
+} // namespace sentwin::build

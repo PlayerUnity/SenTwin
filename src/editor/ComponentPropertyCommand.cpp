@@ -3,7 +3,7 @@
 #include <functional>
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 ComponentPropertyCommand::ComponentPropertyCommand(
     std::string project_uuid,
@@ -11,9 +11,9 @@ ComponentPropertyCommand::ComponentPropertyCommand(
     std::uint64_t scene_generation,
     GameObjectId game_object_id,
     ComponentType component_type,
-    nexus::scene::ComponentPropertyId property_id,
-    nexus::scene::ComponentPropertyValue before,
-    nexus::scene::ComponentPropertyValue after,
+    sentwin::scene::ComponentPropertyId property_id,
+    sentwin::scene::ComponentPropertyValue before,
+    sentwin::scene::ComponentPropertyValue after,
     std::string merge_key,
     EditorCommandClock::time_point timestamp)
     : project_uuid_(std::move(project_uuid)),
@@ -35,15 +35,15 @@ ComponentPropertyCommand::ComponentPropertyCommand(
     std::uint64_t scene_generation,
     GameObjectId game_object_id,
     std::string script_property_id,
-    nexus::scene::ScriptSnapshot before,
-    nexus::scene::ScriptSnapshot after,
+    sentwin::scene::ScriptSnapshot before,
+    sentwin::scene::ScriptSnapshot after,
     std::string merge_key,
     EditorCommandClock::time_point timestamp)
     : project_uuid_(std::move(project_uuid)),
       scene_generation_(scene_generation),
       game_object_id_(std::move(game_object_id)),
       component_type_(ComponentType::Script),
-      property_id_(nexus::scene::ComponentPropertyId::BehaviorEnabled),
+      property_id_(sentwin::scene::ComponentPropertyId::BehaviorEnabled),
       before_(false), after_(false), script_mode_(true),
       script_property_id_(std::move(script_property_id)),
       script_before_(std::move(before)), script_after_(std::move(after)) {
@@ -140,15 +140,15 @@ ComponentPropertyCommand::merge_identity() const {
 
 bool ComponentPropertyCommand::has_effect() const noexcept {
     if (script_mode_)
-        return !nexus::scene::script_snapshot_equal(
+        return !sentwin::scene::script_snapshot_equal(
             script_before_, script_after_);
-    return !nexus::scene::component_property_values_equal(before_, after_);
+    return !sentwin::scene::component_property_values_equal(before_, after_);
 }
 
 std::size_t ComponentPropertyCommand::estimated_memory_bytes() const noexcept {
     const auto value_bytes = [](const auto& value) {
         const auto* text = std::get_if<std::string>(&value);
-        const auto* asset = std::get_if<nexus::scene::ComponentAssetUuid>(&value);
+        const auto* asset = std::get_if<sentwin::scene::ComponentAssetUuid>(&value);
         return text ? text->capacity() : asset ? asset->uuid.capacity() : 0u;
     };
     return sizeof(*this) + project_uuid_.capacity() +
@@ -156,8 +156,8 @@ std::size_t ComponentPropertyCommand::estimated_memory_bytes() const noexcept {
         metadata_.merge_key.capacity() + game_object_id_.value().capacity() +
         value_bytes(before_) + value_bytes(after_) +
         script_property_id_.capacity() +
-        nexus::scene::estimate_memory_bytes(script_before_) +
-        nexus::scene::estimate_memory_bytes(script_after_);
+        sentwin::scene::estimate_memory_bytes(script_before_) +
+        sentwin::scene::estimate_memory_bytes(script_after_);
 }
 
 EditorCommandResult ComponentPropertyCommand::validate_scope(
@@ -174,7 +174,7 @@ EditorCommandResult ComponentPropertyCommand::validate_scope(
 
 EditorCommandResult ComponentPropertyCommand::validate_and_apply(
     EditorCommandContext& context,
-    const nexus::scene::ComponentPropertyValue& value) const {
+    const sentwin::scene::ComponentPropertyValue& value) const {
     if (auto scope = validate_scope(context); !scope.success) return scope;
     auto* target = resolver(context);
     if (target == nullptr)
@@ -200,4 +200,4 @@ IComponentPropertyCommandTargetResolver* ComponentPropertyCommand::resolver(
         context.target_resolver);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

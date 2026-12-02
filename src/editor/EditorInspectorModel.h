@@ -8,7 +8,7 @@
 class CameraComponent;
 class DirectionalLightComponent;
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct CameraDrawerData {
     float field_of_view_degrees = 45.0f;
@@ -50,4 +50,4 @@ InspectorAssetState inspector_asset_state(
     const std::string& resolved_uuid,
     bool loading = false);
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

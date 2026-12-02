@@ -20,9 +20,8 @@ void ModelInitialCoverage::configure(
         ? InitialCoverageMode::VisibleLowLodOutline
         : InitialCoverageMode::CompleteLod0;
     for (const InitialCoverageChunk& chunk : chunks) {
-        if (mode_ == InitialCoverageMode::VisibleLowLodOutline &&
-            !chunk.initially_visible)
-            continue;
+        // Camera visibility is not model completeness. Hidden/offscreen chunks
+        // must not disappear from the initial whole-model publication gate.
         requirements_.insert_or_assign(
             key(chunk.mesh_uuid, chunk.chunk_index),
             Requirement{

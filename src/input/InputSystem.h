@@ -4,7 +4,7 @@
 #include "InputRouter.h"
 #include "PlatformInputBackend.h"
 
-namespace nexus::input {
+namespace sentwin::input {
 
 // Foundation coordinator. It is intentionally not installed into EditorLayer yet.
 class InputSystem {
@@ -24,6 +24,7 @@ public:
 
     [[nodiscard]] const InputDeviceState& device_snapshot() const noexcept { return snapshot_; }
     [[nodiscard]] InputRouter& router() noexcept { return router_; }
+    ITextEditingPlatform* text_editing_platform() noexcept { return backend_.text_editing_platform(); }
     [[nodiscard]] InputActionRuntime& actions() noexcept { return actions_; }
 
 private:
@@ -34,4 +35,4 @@ private:
     bool frame_open_ = false;
 };
 
-} // namespace nexus::input
+} // namespace sentwin::input

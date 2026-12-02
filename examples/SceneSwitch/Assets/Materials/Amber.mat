@@ -1,0 +1,30 @@
+{
+  "asset_type": "Material",
+  "format_version": 4,
+  "uuid": "8f21d3a0-7000-4000-8000-00000000d003",
+  "name": "Amber",
+  "material": {
+    "base_color": [
+      1,
+      0.34,
+      0.025
+    ],
+    "roughness": 0.65,
+    "metallic": 0.05,
+    "texture_slot": "",
+    "opacity": 1,
+    "alpha_mode": 0,
+    "alpha_cutoff": 0.5,
+    "double_sided": false,
+    "use_vertex_colors": false,
+    "textures": [],
+    "emissive_color": [
+      0,
+      0,
+      0
+    ],
+    "emissive_intensity": 0,
+    "normal_scale": 1,
+    "occlusion_strength": 1
+  }
+}

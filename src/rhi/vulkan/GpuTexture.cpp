@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <memory>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 void set_error(std::string* error, const std::string& message) {
@@ -18,6 +18,7 @@ VkFormat vulkan_texture_format(assets::PixelFormat format) {
     switch (format) {
     case assets::PixelFormat::Rgba8Unorm: return VK_FORMAT_R8G8B8A8_UNORM;
     case assets::PixelFormat::Rgba8Srgb: return VK_FORMAT_R8G8B8A8_SRGB;
+    case assets::PixelFormat::Rgba16Float: return VK_FORMAT_R16G16B16A16_SFLOAT;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -52,12 +53,20 @@ std::shared_ptr<TextureUploadTicket> GpuTexture::enqueue_upload(
         return nullptr;
     }
     const VkFormat format = vulkan_texture_format(texture.format);
+    const bool cube=texture.dimension==assets::TextureDimension::TextureCube;
     if (format == VK_FORMAT_UNDEFINED ||
-        texture.dimension != assets::TextureDimension::Texture2D ||
-        texture.array_layers != 1) {
-        set_error(error, "GpuTexture currently supports single-layer RGBA8 Texture2D assets");
+        (texture.dimension != assets::TextureDimension::Texture2D && !cube) ||
+        texture.array_layers != (cube?6u:1u)) {
+        set_error(error, "GpuTexture supports RGBA8/RGBA16F 2D or six-face Cube assets");
         return nullptr;
     }
+    uint32_t max_mips=1;for(auto n=std::max(texture.width,texture.height);n>1;n>>=1)++max_mips;
+    if(texture.mip_count>max_mips){set_error(error,"Texture mip count exceeds extent");return nullptr;}
+    for(const auto& mip:texture.mip_levels)if(mip.byte_size!=uint64_t(mip.width)*mip.height*(texture.format==assets::PixelFormat::Rgba16Float?8u:4u)){
+        set_error(error,"Texture texel byte size mismatch");return nullptr;}
+    VkFormatProperties fp{};vkGetPhysicalDeviceFormatProperties(physical_device,format,&fp);
+    const auto features=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if((fp.optimalTilingFeatures&features)!=features){set_error(error,"Texture format lacks sampled/linear/transfer support");return nullptr;}
 
     destroy();
     device_ = device;
@@ -67,7 +76,7 @@ std::shared_ptr<TextureUploadTicket> GpuTexture::enqueue_upload(
             VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-            image_, memory_, texture.mip_count);
+            image_, memory_, texture.mip_count, texture.array_layers,cube?VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT:0);
 
         std::vector<GpuImageUploadRegion> regions;
         regions.reserve(texture.mip_levels.size());
@@ -83,7 +92,7 @@ std::shared_ptr<TextureUploadTicket> GpuTexture::enqueue_upload(
 
         image_view_ = create_vulkan_image_view(
             device, image_, format, VK_IMAGE_ASPECT_COLOR_BIT,
-            texture.mip_count);
+            texture.mip_count,texture.array_layers,cube?VK_IMAGE_VIEW_TYPE_CUBE:VK_IMAGE_VIEW_TYPE_2D);
         VkSamplerCreateInfo sampler_info{};
         sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         sampler_info.magFilter = texture.sampler.mag_filter ==
@@ -116,6 +125,8 @@ std::shared_ptr<TextureUploadTicket> GpuTexture::enqueue_upload(
         check_vk(vkCreateSampler(device, &sampler_info, nullptr, &sampler_),
             "Failed to create texture sampler");
         source_handle_ = texture.handle;
+        format_ = texture.format;
+        dimension_ = texture.dimension;
         auto bytes = std::make_shared<std::vector<std::byte>>(
             texture.data);
         auto result = std::make_shared<TextureUploadTicket>();
@@ -156,6 +167,7 @@ void GpuTexture::destroy() {
     memory_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
     source_handle_ = {};
+    format_ = assets::PixelFormat::Unknown;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

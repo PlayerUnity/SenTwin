@@ -4,13 +4,13 @@
 #include <cstdint>
 #include <string_view>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class HubLanguage : uint8_t { ZhCN, EnUS };
 
 enum class HubTextId : uint16_t {
     Installs,
-    ManageNexusEditorVersionsAvailableToThis,
+    ManageSenTwinEditorVersionsAvailableToThis,
     Locate,
     InstallEditor,
     EditorPackagesAndDownloadServiceAreNot,
@@ -20,13 +20,13 @@ enum class HubTextId : uint16_t {
     WindowsX64ValueMBCurrent,
     CheckTheEditorPathInHubRuntimeContext,
     VersionManagement,
-    NexusHubCurrentlyUsesTheBundledLocal,
+    SenTwinHubCurrentlyUsesTheBundledLocal,
     EngineVersionCompatibilityIsStillCheckedBeforeLaunchIncompatible,
-    ManageRegisteredNexusEditorInstallations,
+    ManageRegisteredSenTwinEditorInstallations,
     LocateEditor,
     InstallLocalZIP,
     NoEditorInstallationsFound,
-    InstallOrLocateNexusEditorBeforeOpening,
+    InstallOrLocateSenTwinEditorBeforeOpening,
     Valid,
     MissingOrDamaged,
     Default,
@@ -45,7 +45,7 @@ enum class HubTextId : uint16_t {
     Settings,
     HubPreferencesUpdatesAndProjectIndependentInformation,
     Language,
-    ChooseTheNexusHubInterfaceLanguage,
+    ChooseTheSenTwinHubInterfaceLanguage,
     Appearance,
     SwitchBetweenDarkAndLightHubThemes,
     Dark,
@@ -64,9 +64,9 @@ enum class HubTextId : uint16_t {
     ATemporaryDevelopmentEditorCandidateIsActive,
     DevelopmentMode,
     HubUpdate,
-    ThisVersionShipsWithNexusOnlineUpdates,
+    ThisVersionShipsWithSenTwinOnlineUpdates,
     CheckForUpdates,
-    AboutNexusHub,
+    AboutSenTwinHub,
     LocalProjectManagementAndEditorLauncherFor,
     HubVersionValue,
     CurrentEditorValue,
@@ -141,4 +141,4 @@ public:
     static constexpr size_t text_count() { return static_cast<size_t>(HubTextId::Count); }
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

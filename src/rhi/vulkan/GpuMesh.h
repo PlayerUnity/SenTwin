@@ -2,15 +2,17 @@
 
 #include "GpuBuffer.h"
 #include "GpuUploadQueue.h"
+#include "GpuMeshUploadActivity.h"
 #include "VulkanBufferPagePool.h"
 #include "../../VulkanMesh.h"
 #include "../../assets/model/ModelMeshAsset.h"
+#include "../../assets/model/MeshRenderMetadata.h"
 
 #include <memory>
 #include <string>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct GpuSubMesh {
     uint32_t first_index = 0;
@@ -75,7 +77,12 @@ struct GpuMeshChunkLodState {
     bool lod_failed(size_t lod) const { return lod >= lod_count || failed; }
 };
 
-class GpuMesh {
+struct GpuMeshDiagnosticSnapshot {
+    uint64_t unloaded_chunks=0, uploading_chunks=0, resident_chunks=0, failed_chunks=0;
+    uint64_t incomplete_tickets=0, failed_tickets=0, cancelled_tickets=0, recorded_allocation_bytes=0;
+};
+
+class GpuMesh : public std::enable_shared_from_this<GpuMesh> {
 public:
     GpuMesh();
     ~GpuMesh();
@@ -88,14 +95,14 @@ public:
         VkDevice device,
         VkCommandPool command_pool,
         VkQueue transfer_queue,
-        const nexus::assets::MeshAsset& cpu_mesh,
+        const sentwin::assets::MeshAsset& cpu_mesh,
         std::string* error = nullptr);
     bool enqueue_upload(
         VkPhysicalDevice physical_device,
         VkDevice device,
         GpuUploadQueue& upload_queue,
         VulkanBufferPagePool& page_pool,
-        const nexus::assets::MeshAsset& cpu_mesh,
+        const sentwin::assets::MeshAsset& cpu_mesh,
         std::string* error = nullptr);
     void destroy();
 
@@ -115,7 +122,11 @@ public:
         uint32_t first_instance) const;
 
     const AssetHandle& source_handle() const { return source_handle_; }
+    const std::shared_ptr<const sentwin::assets::MeshRenderMetadata>& metadata() const { return metadata_; }
     uint64_t resource_identity() const { return resource_identity_; }
+    // Descriptor topology/LOD metadata is immutable between upload/destroy.
+    // This notification does not advance for residency or upload completion.
+    static uint64_t topology_epoch();
     const std::string& name() const { return name_; }
     uint32_t vertex_count() const { return vertex_count_; }
     uint32_t index_count() const { return index_count_; }
@@ -132,6 +143,12 @@ public:
     const std::vector<GpuMeshChunk>& chunks() const { return chunks_; }
     bool valid() const;
     bool upload_complete() const;
+    void observe_uploads(const std::shared_ptr<GpuMeshUploadListener>& listener,const std::shared_ptr<GpuMesh>& owner) {
+        upload_activity_->subscribe(listener,owner);
+    }
+    // Explicit diagnostic pass only: does not poll/advance uploads, validate ranges,
+    // wait for GPU or change residency. Pool.used_bytes remains the allocator authority.
+    GpuMeshDiagnosticSnapshot diagnostic_snapshot() const;
     bool upload_failed() const;
     std::string upload_error() const;
     bool validate_chunk_ranges(
@@ -178,6 +195,7 @@ private:
     void update_chunk_detail_upgrade(size_t chunk_index) const;
     GpuMeshChunkReleaseResult release_chunk_ranges(size_t chunk_index);
     AssetHandle source_handle_;
+    std::shared_ptr<const sentwin::assets::MeshRenderMetadata> metadata_;
     std::string name_;
     GpuBuffer vertex_buffer_;
     GpuBuffer index_buffer_;
@@ -192,6 +210,7 @@ private:
     std::shared_ptr<GpuUploadTicket> index_upload_;
     bool staged_outline_ = false;
     uint64_t resource_identity_ = 0;
+    std::shared_ptr<GpuMeshUploadActivity> upload_activity_=std::make_shared<GpuMeshUploadActivity>();
 };
 
 class GpuMeshUploader {
@@ -201,8 +220,8 @@ public:
         VkDevice device,
         VkCommandPool command_pool,
         VkQueue transfer_queue,
-        const nexus::assets::MeshAsset& cpu_mesh,
+        const sentwin::assets::MeshAsset& cpu_mesh,
         std::string* error = nullptr);
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

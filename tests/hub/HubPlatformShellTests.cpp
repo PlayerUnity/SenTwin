@@ -11,9 +11,9 @@ void require(bool value, const char* message) {
 }
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     const auto root = (std::filesystem::temp_directory_path() /
-        L"Nexus Hub Shell 中文 Tests").lexically_normal();
+        L"SenTwin Hub Shell 中文 Tests").lexically_normal();
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
     const auto project_file = (root / L"数字 孪生.project").lexically_normal();

@@ -3,19 +3,19 @@
 #include "IEditorCommand.h"
 #include "../scene/AssetReference.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class ISetMeshReferenceCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
 public:
     virtual EditorCommandResult validate_mesh_reference(
         const GameObjectId& object_id,
-        const nexus::scene::AssetReferenceSlot& slot,
-        const nexus::scene::AssetReferenceValue& value) const = 0;
+        const sentwin::scene::AssetReferenceSlot& slot,
+        const sentwin::scene::AssetReferenceValue& value) const = 0;
     virtual EditorCommandResult write_mesh_reference(
         const GameObjectId& object_id,
-        const nexus::scene::AssetReferenceSlot& slot,
-        const nexus::scene::AssetReferenceValue& value) = 0;
+        const sentwin::scene::AssetReferenceSlot& slot,
+        const sentwin::scene::AssetReferenceValue& value) = 0;
 };
 
 class SetMeshReferenceCommand final : public IEditorCommand {
@@ -23,9 +23,9 @@ public:
     SetMeshReferenceCommand(
         std::string project_uuid, std::string scene_id,
         std::uint64_t scene_generation, GameObjectId game_object_id,
-        nexus::scene::AssetReferenceSlot mesh_slot,
-        nexus::scene::AssetReferenceValue before,
-        nexus::scene::AssetReferenceValue after);
+        sentwin::scene::AssetReferenceSlot mesh_slot,
+        sentwin::scene::AssetReferenceValue before,
+        sentwin::scene::AssetReferenceValue after);
 
     const EditorCommandMetadata& metadata() const noexcept override {
         return metadata_;
@@ -39,7 +39,7 @@ public:
 private:
     EditorCommandResult apply(
         EditorCommandContext& context,
-        const nexus::scene::AssetReferenceValue& value) const;
+        const sentwin::scene::AssetReferenceValue& value) const;
     EditorCommandResult validate_scope(
         const EditorCommandContext& context) const;
 
@@ -47,9 +47,9 @@ private:
     std::string project_uuid_;
     std::uint64_t scene_generation_ = 0;
     GameObjectId game_object_id_;
-    nexus::scene::AssetReferenceSlot mesh_slot_;
-    nexus::scene::AssetReferenceValue before_;
-    nexus::scene::AssetReferenceValue after_;
+    sentwin::scene::AssetReferenceSlot mesh_slot_;
+    sentwin::scene::AssetReferenceValue before_;
+    sentwin::scene::AssetReferenceValue after_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -2,10 +2,10 @@
 
 #include "RuntimeBehaviorRegistry.h"
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 inline constexpr const char* kRotatorBehaviorTypeId =
-    "nexus.builtin.rotator";
+    "sentwin.builtin.rotator";
 inline constexpr const char* kRotatorAngularVelocityProperty =
     "angular_velocity";
 inline constexpr const char* kRotatorUseLocalSpaceProperty =
@@ -14,4 +14,4 @@ inline constexpr const char* kRotatorUseLocalSpaceProperty =
 RuntimeBehaviorRegistryResult register_builtin_runtime_behaviors(
     RuntimeBehaviorRegistry& registry);
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

@@ -14,12 +14,12 @@ public:
 
     UIRectComponent() : Component(ComponentType::UIRect) {}
 
-    const nexus::runtime::ui::UiRectData& data() const noexcept { return data_; }
-    bool set_data(const nexus::runtime::ui::UiRectData& value) noexcept {
-        const auto finite = [](nexus::runtime::ui::UiVec2 v) {
+    const sentwin::runtime::ui::UiRectData& data() const noexcept { return data_; }
+    bool set_data(const sentwin::runtime::ui::UiRectData& value) noexcept {
+        const auto finite = [](sentwin::runtime::ui::UiVec2 v) {
             return std::isfinite(v.x) && std::isfinite(v.y);
         };
-        const auto normalized = [&](nexus::runtime::ui::UiVec2 v) {
+        const auto normalized = [&](sentwin::runtime::ui::UiVec2 v) {
             return finite(v) && v.x >= 0.0f && v.x <= 1.0f &&
                 v.y >= 0.0f && v.y <= 1.0f;
         };
@@ -52,7 +52,7 @@ public:
     }
 
 private:
-    nexus::runtime::ui::UiRectData data_{};
+    sentwin::runtime::ui::UiRectData data_{};
     bool dirty_ = true;
     std::uint64_t layout_generation_ = 1;
 };

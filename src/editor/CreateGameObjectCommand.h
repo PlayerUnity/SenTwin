@@ -5,7 +5,7 @@
 
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class ICreateGameObjectCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
@@ -50,4 +50,4 @@ private:
     GameObjectId previous_selection_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -5,7 +5,7 @@
 #include <optional>
 #include <string>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 enum class SceneComponentMutationStatus : std::uint8_t {
     Success,
@@ -36,4 +36,4 @@ struct SceneComponentMutationResult {
     }
 };
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

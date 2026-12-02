@@ -1,7 +1,11 @@
 #include "PrefabAssetSerializer.h"
+#include "../../scene/ModelMaterialOverridesJson.h"
+#include "../../scene/UICanvasSerialization.h"
+#include "../../scene/UIInputFieldSerialization.h"
 #include "PrefabAssetIdentity.h"
 
 #include <nlohmann/json.hpp>
+#include "../../scene/LocalLightSerialization.h"
 
 #include <chrono>
 #include <fstream>
@@ -12,10 +16,10 @@
 #include <Windows.h>
 #endif
 
-namespace nexus::assets {
+namespace sentwin::assets {
 namespace {
 using Json = nlohmann::json;
-using namespace nexus::scene;
+using namespace sentwin::scene;
 
 bool fail(std::string* error, const std::string& message) {
     if (error) *error = message;
@@ -118,6 +122,7 @@ Json component_json(const ComponentSnapshot& snapshot) {
                 {"texture_slot", value.material.texture_slot}};
         } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
             item["type"] = "Model"; item["model_uuid"] = value.model_ref.uuid;
+            item["material_overrides"]=model_material_overrides_json(value.material_overrides);
         } else if constexpr (std::is_same_v<T, CameraSnapshot>) {
             item["type"] = "Camera";
             item["field_of_view_degrees"] = value.field_of_view_degrees;
@@ -133,6 +138,9 @@ Json component_json(const ComponentSnapshot& snapshot) {
             item["shadow_normal_bias"] = value.shadow_normal_bias;
             item["shadow_distance"] = value.shadow_distance;
             item["shadow_resolution"] = value.shadow_resolution;
+        } else if constexpr (std::is_same_v<T, PointLightSnapshot> || std::is_same_v<T, SpotLightSnapshot>) {
+            item = local_light_to_json(value.data);
+            item["version"] = value.version;
         } else if constexpr (std::is_same_v<T, BoxColliderSnapshot> ||
                              std::is_same_v<T, SphereColliderSnapshot>) {
             item["type"] = std::is_same_v<T, BoxColliderSnapshot>
@@ -149,7 +157,7 @@ Json component_json(const ComponentSnapshot& snapshot) {
             else
                 item["radius"] = value.radius;
         } else if constexpr (std::is_same_v<T, UIRectSnapshot>) {
-            const auto vec = [](nexus::runtime::ui::UiVec2 v) {
+            const auto vec = [](sentwin::runtime::ui::UiVec2 v) {
                 return Json::array({v.x, v.y});
             };
             item["type"] = "UIRect";
@@ -186,6 +194,9 @@ Json component_json(const ComponentSnapshot& snapshot) {
             item["wrap"] = value.data.wrap;
             item["clip"] = value.data.clip;
             item["raycast_target"] = value.data.raycast_target;
+        } else if constexpr (std::is_same_v<T, UIInputFieldSnapshot>) {
+            item = input_field_to_json(value.data);
+            item["version"] = value.version;
         } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
             item["type"] = "UIButton";
             item["data_version"] = value.data_version;
@@ -197,15 +208,16 @@ Json component_json(const ComponentSnapshot& snapshot) {
                 item["state_colors"].push_back(Json::array({c.r, c.g, c.b, c.a}));
         } else if constexpr (std::is_same_v<T, UICanvasSnapshot>) {
             item["type"] = "UICanvas";
-            item["data_version"] = value.data_version;
+            item["data_version"] = UICanvasComponent::kDataVersion;
             item["enabled"] = value.data.enabled;
             item["reference_resolution"] = Json::array({
                 value.data.reference_resolution.x, value.data.reference_resolution.y});
             item["scale_mode"] = value.data.scale_mode ==
-                nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize
+                sentwin::runtime::ui::UiCanvasScaleMode::ConstantPixelSize
                 ? "ConstantPixelSize" : "ScaleWithScreenSize";
             item["match_width_or_height"] = value.data.match_width_or_height;
             item["sort_order"] = value.data.sort_order;
+            write_canvas_world_fields(item, value.data);
         } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
             item["type"] = "Rigidbody";
             item["motion_type"] = value.motion_type == RigidbodyMotionType::Kinematic
@@ -274,6 +286,7 @@ ComponentSnapshot read_component(const Json& source) {
         ModelSnapshot value;
         value.version = version;
         value.model_ref.uuid = source.at("model_uuid").get<std::string>();
+        value.material_overrides=read_model_material_overrides(source);
         return value;
     }
     if (type == "Camera") {
@@ -297,6 +310,10 @@ ComponentSnapshot read_component(const Json& source) {
         value.shadow_resolution = source.at("shadow_resolution").get<std::uint32_t>();
         return value;
     }
+    if (type == "PointLight")
+        return PointLightSnapshot{local_light_from_json<PointLightData>(source), version};
+    if (type == "SpotLight")
+        return SpotLightSnapshot{local_light_from_json<SpotLightData>(source), version};
     if (type == "BoxCollider" || type == "SphereCollider") {
         ColliderSnapshotCommon common;
         common.enabled = source.at("enabled").get<bool>();
@@ -340,13 +357,19 @@ ComponentSnapshot read_component(const Json& source) {
             throw std::runtime_error("Invalid UI Text color");
         value.data.color = {color.at(0).get<float>(), color.at(1).get<float>(),
             color.at(2).get<float>(), color.at(3).get<float>()};
-        value.data.horizontal_align = static_cast<nexus::runtime::ui::UiTextHorizontalAlign>(
+        value.data.horizontal_align = static_cast<sentwin::runtime::ui::UiTextHorizontalAlign>(
             source.value("horizontal_align", 0));
-        value.data.vertical_align = static_cast<nexus::runtime::ui::UiTextVerticalAlign>(
+        value.data.vertical_align = static_cast<sentwin::runtime::ui::UiTextVerticalAlign>(
             source.value("vertical_align", 0));
         value.data.wrap = source.value("wrap", true);
         value.data.clip = source.value("clip", true);
         value.data.raycast_target = source.value("raycast_target", false);
+        return value;
+    }
+    if (type == "UIInputField") {
+        UIInputFieldSnapshot value;
+        value.version = source.value("version", kComponentSnapshotVersion);
+        value.data = input_field_from_json(source);
         return value;
     }
     if (type == "UIButton") {
@@ -373,12 +396,12 @@ ComponentSnapshot read_component(const Json& source) {
         UIRectSnapshot value;
         value.version = version;
         value.data_version = source.value("data_version", UIRectComponent::kDataVersion);
-        const auto vec = [&](const char* key, nexus::runtime::ui::UiVec2 fallback) {
+        const auto vec = [&](const char* key, sentwin::runtime::ui::UiVec2 fallback) {
             if (!source.contains(key)) return fallback;
             const auto& item = source.at(key);
             if (!item.is_array() || item.size() != 2)
                 throw std::runtime_error("Invalid UI Rect vector");
-            return nexus::runtime::ui::UiVec2{item.at(0).get<float>(), item.at(1).get<float>()};
+            return sentwin::runtime::ui::UiVec2{item.at(0).get<float>(), item.at(1).get<float>()};
         };
         value.data.enabled = source.value("enabled", true);
         value.data.anchor_min = vec("anchor_min", value.data.anchor_min);
@@ -393,7 +416,7 @@ ComponentSnapshot read_component(const Json& source) {
     if (type == "UICanvas") {
         UICanvasSnapshot value;
         value.version = version;
-        value.data_version = source.value("data_version", UICanvasComponent::kDataVersion);
+        value.data_version = source.value("data_version", 1u);
         value.data.enabled = source.value("enabled", true);
         const auto& resolution = source.at("reference_resolution");
         if (!resolution.is_array() || resolution.size() != 2)
@@ -402,12 +425,15 @@ ComponentSnapshot read_component(const Json& source) {
             resolution.at(0).get<float>(), resolution.at(1).get<float>()};
         const auto scale = source.value("scale_mode", std::string{"ScaleWithScreenSize"});
         if (scale == "ConstantPixelSize")
-            value.data.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ConstantPixelSize;
+            value.data.scale_mode = sentwin::runtime::ui::UiCanvasScaleMode::ConstantPixelSize;
         else if (scale == "ScaleWithScreenSize")
-            value.data.scale_mode = nexus::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize;
+            value.data.scale_mode = sentwin::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize;
         else throw std::runtime_error("Invalid UI Canvas scale_mode");
         value.data.match_width_or_height = source.value("match_width_or_height", 0.5f);
         value.data.sort_order = source.value("sort_order", 0);
+        if (!read_canvas_world_fields(source, value.data_version, value.data))
+            throw std::runtime_error("Invalid UI Canvas world settings or version");
+        value.data_version = UICanvasComponent::kDataVersion;
         return value;
     }
     if (type == "Rigidbody") {
@@ -489,7 +515,8 @@ Json document_json(const PrefabData& data) {
 
 PrefabData read_document(const Json& root) {
     if (!root.is_object() || (root.at("asset_type") != "Prefab" &&
-            root.at("asset_type") != "Nexus.Prefab"))
+            root.at("asset_type") != "SenTwin.Prefab" &&
+            root.at("asset_type") != "\x4e\x65\x78\x75\x73.Prefab"))
         throw std::runtime_error("Not a Prefab document");
     PrefabData data;
     data.version = root.at("format_version").get<std::uint32_t>();
@@ -635,4 +662,4 @@ bool PrefabAssetSerializer::deserialize_from_utf8(std::string_view bytes,
     } catch (const std::exception& e) { return fail(error, e.what()); }
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

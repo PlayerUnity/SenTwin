@@ -1,0 +1,70 @@
+{
+  "geometry": {
+    "inspector": [
+      320.0,
+      0.0,
+      680.0,
+      1200.0
+    ],
+    "locations": {
+      "##GameObjectName": [
+        450.0,
+        28.0
+      ],
+      "##InspectorObjectActive": [
+        336.0,
+        28.0
+      ],
+      "...": [
+        982.0,
+        684.0
+      ],
+      "Add Component": [
+        336.0,
+        688.0
+      ],
+      "FOV": [
+        336.0,
+        404.0
+      ],
+      "Intensity": [
+        336.0,
+        584.0
+      ],
+      "Select Material...": [
+        336.0,
+        284.0
+      ],
+      "TransformPosition.X": [
+        421.0,
+        118.0
+      ]
+    }
+  },
+  "state": {
+    "active": false,
+    "box_collider": false,
+    "dirty": true,
+    "edit_active": false,
+    "fov": 47.400001525878906,
+    "id": "10000000-0000-4000-8000-000000000001",
+    "intensity": 2.200000047683716,
+    "material": "ui-material",
+    "name": "Renamed Equipment",
+    "next_revision": 10,
+    "position": [
+      1.399999976158142,
+      2.0,
+      3.0
+    ],
+    "redo": 0,
+    "revision": 9,
+    "scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "selection": "10000000-0000-4000-8000-000000000001",
+    "undo": 8
+  }
+}

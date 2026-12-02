@@ -46,4 +46,4 @@
 
 ## 自动验证
 
-`NexusPlayerBuildPreflightTests` 覆盖有效项目与 Scene 顺序、中文路径、Scene UUID 改名恢复、缺失/禁用 Startup、损坏与未来格式、重复对象/循环层级、组件属性损坏、Missing Asset、Artifact 依赖闭包与循环去重、Input Action 格式、脚本失败/待完成/内容过期、不安全输出路径、空输出目录、版本、取消与旧项目/旧 Generation 结果。预检不产生输出文件。
+`SenTwinPlayerBuildPreflightTests` 覆盖有效项目与 Scene 顺序、中文路径、Scene UUID 改名恢复、缺失/禁用 Startup、损坏与未来格式、重复对象/循环层级、组件属性损坏、Missing Asset、Artifact 依赖闭包与循环去重、Input Action 格式、脚本失败/待完成/内容过期、不安全输出路径、空输出目录、版本、取消与旧项目/旧 Generation 结果。预检不产生输出文件。

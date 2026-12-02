@@ -5,7 +5,10 @@
 
 class VulkanOffscreenRenderTarget {
 public:
-    void init(VulkanContext* context, uint32_t width, uint32_t height, bool enable_readback = false);
+    void init(VulkanContext* context, uint32_t width, uint32_t height, bool enable_readback = false,
+        VkFormat color_format = VK_FORMAT_R8G8B8A8_UNORM,
+        VulkanOffscreenRenderTarget* depth_owner = nullptr);
+    static VkFormat supported_hdr_format(VulkanContext* context);
     void cleanup();
     void recreate(uint32_t width, uint32_t height);
     // Caller must have completed all GPU uses (including ImGui texture users).
@@ -37,6 +40,7 @@ private:
 private:
     VulkanContext* context_ = nullptr;
     bool enable_readback_ = false;
+    VulkanOffscreenRenderTarget* depth_owner_ = nullptr; // renderer-owned, outlives borrowed framebuffer
     VkExtent2D extent_{};
     VkFormat color_format_ = VK_FORMAT_R8G8B8A8_UNORM;
     VkFormat depth_format_ = VK_FORMAT_UNDEFINED;

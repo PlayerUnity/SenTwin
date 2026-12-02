@@ -12,11 +12,11 @@ bool require(bool condition, const char* message) {
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
 
     EditorPlayModeController controller;
-    passed &= require(controller.state() == EditorPlayState::Edit,
+    passed &= require(controller.state() == EditorPlayState::Edit && controller.is_editing(),
         "Controller did not start in Edit");
 
     const auto invalid_pause = controller.request_pause();
@@ -27,25 +27,25 @@ int main() {
         "Invalid Pause did not preserve state/event history or diagnostic");
 
     passed &= require(controller.request_enter().success() &&
-            controller.state() == EditorPlayState::EnteringPlay,
+            controller.state() == EditorPlayState::EnteringPlay && !controller.is_editing(),
         "Edit -> EnteringPlay failed");
     const std::uint64_t enter_sequence = controller.event_sequence();
     passed &= require(controller.request_enter().no_change() &&
             controller.event_sequence() == enter_sequence,
         "Repeated Enter was not idempotent");
     passed &= require(controller.complete_enter().success() &&
-            controller.state() == EditorPlayState::Playing,
+            controller.state() == EditorPlayState::Playing && !controller.is_editing(),
         "EnteringPlay -> Playing failed");
     passed &= require(controller.complete_enter().no_change(),
         "Repeated enter completion was not idempotent");
 
     passed &= require(controller.request_pause().success() &&
-            controller.state() == EditorPlayState::Paused,
+            controller.state() == EditorPlayState::Paused && !controller.is_editing(),
         "Playing -> Paused failed");
     passed &= require(controller.request_pause().no_change(),
         "Repeated Pause was not idempotent");
     passed &= require(controller.request_step().success() &&
-            controller.state() == EditorPlayState::Stepping,
+            controller.state() == EditorPlayState::Stepping && !controller.is_editing(),
         "Paused -> Stepping failed");
     passed &= require(controller.request_step().no_change(),
         "Repeated Step was not idempotent");
@@ -61,7 +61,7 @@ int main() {
         "Repeated Resume was not idempotent");
 
     passed &= require(controller.request_exit().success() &&
-            controller.state() == EditorPlayState::ExitingPlay,
+            controller.state() == EditorPlayState::ExitingPlay && !controller.is_editing(),
         "Playing -> ExitingPlay failed");
     const std::uint64_t exit_sequence = controller.event_sequence();
     passed &= require(controller.request_exit().no_change() &&
@@ -71,6 +71,7 @@ int main() {
     passed &= require(
         restore_failure.status == EditorPlayRequestStatus::Failed &&
             controller.state() == EditorPlayState::RestoreFailed &&
+            !controller.is_editing() &&
             controller.last_error() == "snapshot corrupt",
         "Restore failure state/error was not retained");
     passed &= require(controller.fail_restore("ignored").no_change() &&
@@ -82,7 +83,7 @@ int main() {
     passed &= require(controller.retry_restore().no_change(),
         "Repeated restore retry was not idempotent");
     passed &= require(controller.complete_exit().success() &&
-            controller.state() == EditorPlayState::Edit &&
+            controller.state() == EditorPlayState::Edit && controller.is_editing() &&
             controller.last_error().empty(),
         "Successful restore did not return to clean Edit state");
     passed &= require(controller.complete_exit().no_change(),
@@ -93,7 +94,7 @@ int main() {
     const auto enter_failure = controller.fail_enter("preflight blocked");
     passed &= require(
         enter_failure.status == EditorPlayRequestStatus::Failed &&
-            controller.state() == EditorPlayState::Edit &&
+            controller.state() == EditorPlayState::Edit && controller.is_editing() &&
             controller.last_error() == "preflight blocked",
         "Enter failure did not return safely to Edit");
 

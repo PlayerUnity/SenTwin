@@ -1,17 +1,153 @@
 #include "editor/UIEditorPreviewFonts.h"
 #include "editor/UIEditorViewport.h"
+#include "editor/UIEditorOverlapMenu.h"
 #include "input/InputRouter.h"
 #include <iostream>
 #include <thread>
 
-using namespace nexus::runtime::ui;
-using namespace nexus::editor;
+using namespace sentwin::runtime::ui;
+using namespace sentwin::editor;
 int main() {
     bool ok = true;
     const auto check = [&](bool value, const char* message) {
         if (!value) { std::cerr << message << '\n'; ok = false; }
     };
     const auto id = [](const char* value) { return GameObjectId::from_string(value); };
+    {
+        UiLayoutSceneSnapshot pick_scene{"project", "pick-scene", 1};
+        UiLayoutNodeSnapshot canvas; canvas.id = id("pick-canvas"); canvas.canvas = UiCanvasData{};
+        canvas.canvas->reference_resolution = {320, 240};
+        canvas.canvas->scale_mode = UiCanvasScaleMode::ScaleWithScreenSize;
+        UiLayoutNodeSnapshot container; container.id = id("pick-container"); container.parent_id = canvas.id;
+        container.rect = UiRectData{}; container.rect->size_delta = {320, 240};
+        auto button = container; button.id = id("pick-button"); button.parent_id = container.id;
+        button.rect->size_delta = {160, 80};
+        auto label = button; label.id = id("pick-label"); label.parent_id = button.id;
+        label.rect->anchor_min = {0, 0}; label.rect->anchor_max = {1, 1}; label.rect->size_delta = {};
+        auto separate = button; separate.id = id("pick-separate"); separate.parent_id = container.id;
+        separate.sibling_index = 1; separate.rect->size_delta = {40, 40};
+        separate.rect->anchored_position = {-130, 0};
+        pick_scene.nodes = {canvas, container, button, label, separate};
+        std::vector<UiSolidRectVisual> visuals{{button.id, {1, 1, 1, 1}}, {separate.id, {1, 1, 1, 1}}};
+        visuals[0].raycast_target = false;
+        UiTextVisual label_visual; label_visual.game_object_id = label.id; label_visual.data.utf8_text = "Button";
+        std::vector<UiTextVisual> labels{label_visual};
+        UIEditorPreview picks;
+        const auto query = [&](UiVec2 pixel) {
+            const auto candidates = picks.hit_test_candidates(pixel, "project", "pick-scene", 1);
+            check(picks.hit_test(pixel, "project", "pick-scene", 1) ==
+                (candidates.empty() ? GameObjectId{} : candidates.front()), "Candidate front changed single-target picking");
+            return candidates;
+        };
+        const auto update = [&] { picks.update(pick_scene, canvas.id, {320, 240}, visuals, labels, nullptr); };
+        update();
+        const std::vector<GameObjectId> button_hits{label.id, button.id};
+        check(query({160, 120}) == button_hits, "Stretched Button Text and Button must both hit, Text first");
+        UIEditorOverlapMenu menu;
+        const UIEditorPickScope pick_scope{"project", "pick-scene", 1};
+        const UIEditorPickView pick_view{canvas.id, {}, {320, 240}, {320, 240}};
+        const auto menu_hits = query({160, 120});
+        check(menu.open(pick_scope, pick_view, {160, 120}, {160, 120}, menu_hits, 0, true), "Real preview candidates did not open menu");
+        const auto chosen = menu.confirm(button.id, pick_scope, &pick_view, menu_hits, 0, true);
+        check(chosen && chosen->candidates == button_hits && chosen->target == button.id,
+            "Menu changed actual picker candidates or added Parent/Canvas");
+        check(query({30, 120}) == std::vector<GameObjectId>{separate.id}, "Non-overlapping candidate was lost or polluted");
+        check(query({310, 230}).empty(), "Nonvisual Parent/Canvas was appended to candidates");
+        // Several controls on one object must not consume several cycling steps.
+        visuals.push_back({button.id, {1, 1, 1, 1}, 9});
+        visuals.push_back(visuals.front());
+        update();
+        check(query({160, 120}) == button_hits, "Image/Text or duplicate visual IDs were not deduplicated");
+        auto front = button; front.id = id("pick-front"); front.sibling_index = 2;
+        pick_scene.nodes.push_back(front);
+        visuals.insert(visuals.begin(), {front.id, {1, 1, 1, 1}, -20});
+        update();
+        const std::vector<GameObjectId> layered{front.id, label.id, button.id};
+        check(query({160, 120}) == layered, "Sibling/subtree order must dominate per-object control order");
+        std::reverse(visuals.begin(), visuals.end());
+        std::reverse(pick_scene.nodes.begin(), pick_scene.nodes.end());
+        update();
+        const auto layout_generation = picks.layout.layout_generation();
+        for (int repeat = 0; repeat < 5; ++repeat)
+            check(query({160, 120}) == layered, "Candidate order depended on visual/snapshot input order");
+        check(picks.layout.layout_generation() == layout_generation, "Candidate query rebuilt the layout");
+        std::reverse(pick_scene.nodes.begin(), pick_scene.nodes.end());
+        pick_scene.nodes.pop_back(); // front
+        update(); // stale visuals deliberately remain
+        check(query({160, 120}) == button_hits, "Deleted object survived in candidates through stale visuals");
+        // The returned vector is value-only, so refreshing the preview cannot dangle its IDs.
+        const auto old_candidates = query({160, 120});
+        pick_scene.nodes.erase(pick_scene.nodes.begin() + 3); // label
+        update();
+        check(query({160, 120}) == std::vector<GameObjectId>{button.id} && old_candidates == button_hits,
+            "Deletion left a candidate or invalidated an owned result's storage");
+        pick_scene.nodes.insert(pick_scene.nodes.begin() + 3, label);
+        pick_scene.nodes[3].active = false; // EditorHidden is captured through the same active flag.
+        update();
+        check(query({160, 120}) == std::vector<GameObjectId>{button.id}, "Hidden/inactive Text remained a candidate");
+        pick_scene.nodes[3].active = true;
+        pick_scene.nodes[2].rect->enabled = false;
+        update();
+        check(query({160, 120}).empty(), "Disabled Rect subtree remained selectable");
+        pick_scene.nodes[2].rect->enabled = true;
+        pick_scene.nodes[0].canvas->enabled = false;
+        update();
+        check(query({160, 120}).empty(), "Disabled Canvas retained candidates");
+        pick_scene.nodes[0].canvas->enabled = true;
+        for (auto& visual : visuals) if (visual.game_object_id == button.id) visual.color.a = 0;
+        update();
+        check(query({160, 120}) == std::vector<GameObjectId>{label.id},
+            "Transparent Parent was appended instead of keeping only the visible Text");
+        labels[0].data.enabled = false;
+        update();
+        check(query({160, 120}).empty(), "Disabled Text remained a candidate");
+        labels[0].data.enabled = true;
+        for (auto& visual : visuals) if (visual.game_object_id == button.id) visual.color.a = 1;
+        update();
+        check(picks.hit_test_candidates({160, 120}, "other-project", "pick-scene", 1).empty() &&
+            picks.hit_test_candidates({160, 120}, "project", "other-scene", 1).empty() &&
+            picks.hit_test_candidates({160, 120}, "project", "pick-scene", 2).empty() &&
+            picks.hit_test_candidates({160, 120}, "", "pick-scene", 1).empty() &&
+            picks.hit_test_candidates({NAN, 120}, "project", "pick-scene", 1).empty(),
+            "Invalid Scope or nonfinite point produced candidates");
+        // Reuse actual scaled/rotated layout and ancestor clipping, not Rect AABBs.
+        pick_scene.nodes[2].rect->rotation_degrees = 37;
+        pick_scene.nodes[3].rect->size_delta = {80, 80}; // extends beyond its parent, must be clipped
+        picks.update(pick_scene, canvas.id, {640, 480}, visuals, labels, nullptr);
+        const auto button_draw = std::find_if(picks.images.begin(), picks.images.end(),
+            [&](const auto& draw) { return draw.game_object_id == button.id; });
+        check(button_draw != picks.images.end(), "Scaled/rotated Button draw missing");
+        if (button_draw != picks.images.end()) {
+            const auto& draw = *button_draw;
+            const auto center = draw.transform.apply({320, 240});
+            check(query(center) == button_hits, "Scaled/rotated candidate identities differ from visuals");
+            check(query(draw.transform.apply({490, 240})).empty(), "Overflowing child escaped rotated ancestor clip");
+            check(query({640, 240}).empty(), "Point outside the Canvas viewport produced candidates");
+            check(query({draw.clip_rect.min.x + .5f, draw.clip_rect.min.y + .5f}).empty(),
+                "Rotated clip AABB was mistaken for its polygon");
+            for (float dpi : {1.f, 1.5f, 2.f}) {
+                UIEditorViewport viewport;
+                const UiVec2 placement{800, -80}, window_origin{73, 41};
+                viewport.resize_workspace({1000, 700}, {placement, {640, 480}}, dpi);
+                viewport.fit_bounds({placement, {640, 480}});
+                viewport.zoom_at({500, 350}, 2);
+                viewport.pan({17, -9});
+                const auto screen = viewport.to_screen({center.x + placement.x, center.y + placement.y});
+                const UiVec2 mouse{screen.x + window_origin.x, screen.y + window_origin.y};
+                const auto world = viewport.to_canvas({mouse.x - window_origin.x, mouse.y - window_origin.y});
+                check(query({world.x - placement.x, world.y - placement.y}) == button_hits,
+                    "Viewport/placement/DPI mapping changed the candidate set");
+            }
+        }
+        pick_scene.scene_identity = "new-pick-scene"; ++pick_scene.scene_generation;
+        picks.update(pick_scene, canvas.id, {640, 480}, visuals, labels, nullptr);
+        check(query({320, 240}).empty() &&
+            picks.hit_test_candidates({320, 240}, "project", "new-pick-scene", 2) == button_hits,
+            "Scene switch retained previous candidate Scope");
+        picks.clear();
+        check(picks.hit_test_candidates({320, 240}, "project", "new-pick-scene", 2).empty(),
+            "Clear retained candidate geometry");
+    }
     {
         UiLayoutSceneSnapshot rotated_scene{"project", "rotation-scene", 1};
         UiLayoutNodeSnapshot canvas; canvas.id = id("rotation-canvas"); canvas.canvas = UiCanvasData{};
@@ -105,7 +241,7 @@ int main() {
     UiTextVisual text; text.game_object_id = child.id; text.data.utf8_text = "中文 Text";
     text.data.font_ref.uuid = "missing-font";
     const std::vector<UiTextVisual> texts{text};
-    auto font = RuntimeFontFace::load(std::filesystem::path(NEXUS_TEST_FONT_ROOT) / "Inter-Regular.otf");
+    auto font = RuntimeFontFace::load(std::filesystem::path(SENTWIN_TEST_FONT_ROOT) / "Inter-Regular.otf");
     auto cjk = RuntimeFontFace::load("C:/Windows/Fonts/simhei.ttf");
     check(font != nullptr, "Packaged default font missing");
     if (!font) return 1;
@@ -214,8 +350,8 @@ int main() {
     check(preview.items.empty(), "Zero resolution drew pixels");
 
     UIEditorPreviewFonts loader;
-    nexus::runtime::RuntimeResourcePaths sources;
-    sources.font_root = NEXUS_TEST_FONT_ROOT;
+    sentwin::runtime::RuntimeResourcePaths sources;
+    sources.font_root = SENTWIN_TEST_FONT_ROOT;
     auto stale_sources = sources; stale_sources.font_root = "C:/missing-old-project-font-root";
     loader.request("scope-A", stale_sources, {});
     for (int n = 0; n < 300 && !loader.atlas; ++n) {
@@ -319,19 +455,30 @@ int main() {
     check(!view.resize({0, 0}, {800, 600}, 1), "Zero workspace accepted");
     const auto stable_origin = view.origin(); view.pan({NAN, 0});
     check(view.origin() == stable_origin, "Invalid pan polluted state");
-    nexus::input::InputDeviceState device; device.set_window_focused(true);
-    device.add_scroll_delta({0, 1}); device.set_key(nexus::input::NexusKey::Space, true);
-    nexus::input::InputRoutingFrameContext routing;
+    sentwin::input::InputDeviceState device; device.set_window_focused(true);
+    device.add_scroll_delta({0, 1}); device.set_key(sentwin::input::SenTwinKey::Space, true);
+    sentwin::input::InputRoutingFrameContext routing;
     routing.editor_window_valid = true; routing.game_view_visible = true; routing.game_view_focused = true;
     routing.game_view_size_valid = true; routing.play_active = true; routing.play_session_generation = 1;
     routing.cursor_locked = true; routing.editor_workspace_input_captured = true;
-    nexus::input::InputRouter router;
+    sentwin::input::InputRouter router;
     auto blocked = router.route_frame(device, routing);
     check(!blocked.runtime_allowed && !blocked.ui_pointer_allowed && !blocked.editor_shortcuts_allowed,
         "UI Editor navigation leaked to Game/shortcuts");
-    check(blocked.runtime.scroll_delta().y == 0 && !blocked.runtime.key_down(nexus::input::NexusKey::Space),
+    check(blocked.runtime.scroll_delta().y == 0 && !blocked.runtime.key_down(sentwin::input::SenTwinKey::Space),
         "UI Editor wheel/Space leaked into Runtime snapshot");
     routing.editor_workspace_input_captured = false;
     check(router.route_frame(device, routing).runtime_allowed, "Game route did not resume");
+    {
+        UiLayoutSceneSnapshot world{"project","world-editor",1,{}};
+        UiLayoutNodeSnapshot root;root.id=id("world-root");root.canvas=UiCanvasData{};
+        root.canvas->render_mode=UiCanvasRenderMode::WorldSpace;root.canvas->world_size={800,600};
+        root.canvas->reference_resolution={1920,1080};
+        UiLayoutNodeSnapshot button;button.id=id("world-button");button.parent_id=root.id;
+        button.rect=UiRectData{};button.rect->size_delta={160,80};world.nodes={root,button};
+        UIEditorPreview preview;const std::array visuals{UiSolidRectVisual{button.id,{1,1,1,1}}};
+        preview.update(world,root.id,canvas_design_size(*root.canvas),visuals,{},nullptr);
+        check(preview.hit_test({400,300},"project","world-editor",1)==button.id,"World design preview uses World Size, not Overlay resolution");
+    }
     return ok ? 0 : 1;
 }

@@ -10,12 +10,12 @@ void require(bool value, const char* message) {
 }
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     HubErrorPresenter presenter(2);
-    presenter.set_log_file("C:/Nexus/Hub.log");
+    presenter.set_log_file("C:/SenTwin/Hub.log");
 
-    nexus::core::ProjectLoadResult load;
-    load.error = nexus::core::ProjectLoadError::ProjectFileMissing;
+    sentwin::core::ProjectLoadResult load;
+    load.error = sentwin::core::ProjectLoadError::ProjectFileMissing;
     load.message = "Project file is missing";
     load.related_path = "C:/Projects/Missing.project";
     presenter.present(load);
@@ -28,8 +28,8 @@ int main() {
                 std::string::npos,
         "Project load error was not presented correctly");
 
-    nexus::core::ProjectCreationResult creation;
-    creation.error = nexus::core::ProjectCreationError::InvalidProjectName;
+    sentwin::core::ProjectCreationResult creation;
+    creation.error = sentwin::core::ProjectCreationError::InvalidProjectName;
     creation.message = "Project name is invalid";
     presenter.present(creation);
     EditorLaunchResult launch;
@@ -38,7 +38,7 @@ int main() {
     presenter.present(launch);
     require(presenter.errors().size() == 2,
         "Error retention limit was not enforced");
-    require(presenter.errors().back().log_file == "C:/Nexus/Hub.log",
+    require(presenter.errors().back().log_file == "C:/SenTwin/Hub.log",
         "Hub log path was not attached to the error");
     const auto id = presenter.errors().back().error_id;
     require(presenter.dismiss(id) && presenter.errors().size() == 1,

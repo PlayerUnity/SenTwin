@@ -3,7 +3,7 @@
 ## 范围和口径
 
 本步只增加可关闭的计时与计数，没有修改导入、资源引用缓存、Chunk/LOD、
-可见性、绘制决策或 GPU 退休规则。继续使用 `NEXUS_FRAME_DIAGNOSTICS=1`，
+可见性、绘制决策或 GPU 退休规则。继续使用 `SENTWIN_FRAME_DIAGNOSTICS=1`，
 Trace 每5秒报告，不新增逐帧Console消息。关闭时不读计时时钟、不格式化报告。
 各 Scope 是独占时间；子阶段从父阶段扣除。完整帧所有阶段和残差相加，测试检查
 不丢失/重复时间、热路径零堆分配、计数数量和5秒报告限制。
@@ -40,7 +40,7 @@ Descriptor命中/未命中/GPU更新。轻量touch只更新CPU使用帧，不做
 
 ## 第一轮真实 sx1
 
-日志 `D:/pro/Demo/Logs/NexusEditor-20261014-172656.log`。
+日志 `D:/pro/Demo/Logs/SenTwinEditor-20261014-172656.log`。
 Demo/New Scene.scene，模型UUID `486a4f97-fa57-5ffe-adf4-52ef19cdaf6c`，13625 Node，
 7161 Mesh；RTX 3060 Laptop，Debug，VK_LAYER_KHRONOS_validation。
 真实窗口已确认Render Ready。1920×1032窗口，Scene约572×600，Game645×506。
@@ -112,7 +112,7 @@ Debug+Validation可能放大Vulkan调用成本。Release或关闭Validation的�
 
 ## 最终计时边界复核
 
-日志 `D:/pro/Demo/Logs/NexusEditor-20261014-213324.log`，21:35:22静止双视口7帧。
+日志 `D:/pro/Demo/Logs/SenTwinEditor-20261014-213324.log`，21:35:22静止双视口7帧。
 沿用用户移动后的观察相机；Game诊断UI关闭（画面约645×563），可见集合不同，
 不能与第一轮7495条目的数字比较成优化收益。
 
@@ -181,8 +181,8 @@ Game 约645×563，诊断 UI 关闭，静止双视口；没有操作相机、修
 哈希，也未控制其他系统进程，因此不能称为严格硬件隔离基准。
 
 基线先增加相同实际调用计数再构建，未先优化；日志为
-`D:/pro/Demo/Logs/NexusEditor-20261014-215043.log`。
-优化日志为 `D:/pro/Demo/Logs/NexusEditor-20261014-215451.log`。
+`D:/pro/Demo/Logs/SenTwinEditor-20261014-215043.log`。
+优化日志为 `D:/pro/Demo/Logs/SenTwinEditor-20261014-215451.log`。
 两次日志均明确启用 `VK_LAYER_KHRONOS_validation`。
 
 代表窗口：基线21:53:06，7帧；优化21:58:03，8帧。低 FPS 下每个5秒窗口样本少，

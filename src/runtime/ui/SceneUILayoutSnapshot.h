@@ -7,7 +7,7 @@
 
 #include <unordered_map>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 // Capture only values and stable IDs. This adapter does not create a second UI
 // object tree and does not retain a Scene or Component address.
@@ -46,4 +46,4 @@ inline UiLayoutSceneSnapshot capture_scene_ui_layout_snapshot(
     return result;
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

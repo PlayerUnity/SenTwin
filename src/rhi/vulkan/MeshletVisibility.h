@@ -5,7 +5,7 @@
 
 #include <string>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 enum class MeshletVisibilityResult : uint8_t {
     Visible,
@@ -25,4 +25,4 @@ MeshletVisibilityResult evaluate_meshlet_visibility(
     const Frustum* frustum,
     bool double_sided);
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

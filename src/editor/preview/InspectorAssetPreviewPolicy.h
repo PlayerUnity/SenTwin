@@ -4,7 +4,7 @@
 #include <cmath>
 #include <optional>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 // Separate Inspector camera/display settings from Project's static generation 1,
 // including when both consumers happen to request the same size class.
 inline constexpr uint64_t InspectorPreviewSettingsGeneration = 2;

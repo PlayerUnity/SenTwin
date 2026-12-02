@@ -14,7 +14,7 @@
 #include <windows.h>
 #endif
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 const char* platform_name(EditorPlatform value) {
@@ -106,10 +106,10 @@ int HubApplication::run() {
         if (directory_error)
             return fail("Cannot initialize Hub logs: " +
                 directory_error.message(), 1);
-        Log::init(runtime_context_.hub_logs_root, "NexusHub");
+        Log::init(runtime_context_.hub_logs_root, "SenTwinHub");
         log_initialized_ = true;
         error_presenter_.set_log_file(Log::trace_log_path());
-        NEXUS_INFO("Hub.Startup: lifecycle started log='{}'",
+        SENTWIN_INFO("Hub.Startup: lifecycle started log='{}'",
             core::path_to_utf8(Log::trace_log_path()));
         if (!runtime_context_.valid(&error) ||
             !runtime_context_.ensure_writable_directories(&error))
@@ -120,9 +120,10 @@ int HubApplication::run() {
         auto registry_load = EditorInstallationRegistry::load(
             runtime_context_.editor_installation_registry_file);
         editor_registry_ = std::move(registry_load.registry);
+        editor_registry_.validate_all(current_editor_platform(), current_editor_architecture());
         if (settings_.automatic_editor_scan) {
             const auto scanned = EditorInstallationScanner::scan(
-                runtime_context_.editors_root);
+                runtime_context_.editors_root, current_editor_platform(), current_editor_architecture());
             reconcile_editor_installations(editor_registry_, scanned);
         }
         if (runtime_context_.development_editor_candidate) {
@@ -151,7 +152,7 @@ int HubApplication::run() {
         const auto recent_result = project_controller_.load(
             runtime_context_.user_data.recent_projects_file);
         if (recent_result.damaged) {
-            NEXUS_WARN(
+            SENTWIN_WARN(
                 "Hub.RecentProjects: damaged configuration ignored: {}",
                 recent_result.error);
             add_notice(
@@ -159,7 +160,7 @@ int HubApplication::run() {
                 "Recent projects could not be loaded",
                 "The saved recent-project list is damaged. Hub started with an empty list.");
         }
-        NEXUS_INFO("Hub.RecentProjects: loaded count={} file='{}'",
+        SENTWIN_INFO("Hub.RecentProjects: loaded count={} file='{}'",
             project_controller_.projects().size(),
             core::path_to_utf8(runtime_context_.user_data.recent_projects_file));
 
@@ -168,9 +169,9 @@ int HubApplication::run() {
         window_created_ = true;
         HubUiInitialization ui_initialization;
         auto hub_font_root = runtime_context_.hub_resources_root / "fonts";
-#ifdef NEXUS_DEVELOPMENT_ROOT
+#ifdef SENTWIN_DEVELOPMENT_ROOT
         if (runtime_context_.development_compatibility)
-            hub_font_root = std::filesystem::path(NEXUS_DEVELOPMENT_ROOT) / "assets/hub/fonts";
+            hub_font_root = std::filesystem::path(SENTWIN_DEVELOPMENT_ROOT) / "assets/hub/fonts";
 #endif
         ui_initialization.font_file = hub_font_root / "SourceHanSansSC-Medium.otf";
         ui_initialization.dark_theme = settings_.dark_theme;
@@ -183,23 +184,23 @@ int HubApplication::run() {
         task_queue_.submit(HubTaskType::TemplateScan,
             "Scan Project templates", true,
             [template_root](HubTaskContext& context) {
-                NEXUS_INFO("Hub.TemplateScan: started root='{}'",
+                SENTWIN_INFO("Hub.TemplateScan: started root='{}'",
                     core::path_to_utf8(template_root));
                 context.report_progress(0.1f);
                 if (context.cancellation_requested()) {
-                    NEXUS_INFO("Hub.TemplateScan: cancelled");
+                    SENTWIN_INFO("Hub.TemplateScan: cancelled");
                     return HubTaskExecutionResult{false, "Cancelled"};
                 }
                 const auto templates = ProjectTemplateCatalog::scan(template_root);
                 context.report_progress(1.0f);
-                NEXUS_INFO("Hub.TemplateScan: completed templates={}",
+                SENTWIN_INFO("Hub.TemplateScan: completed templates={}",
                     templates.size());
                 return templates.empty()
                     ? HubTaskExecutionResult{false, "No Project templates found"}
                     : HubTaskExecutionResult{};
             });
 
-        NEXUS_INFO(
+        SENTWIN_INFO(
             "Hub.Startup: ready recentProjects={} templates={}",
             project_controller_.projects().size(),
             project_templates_.size());
@@ -230,6 +231,7 @@ int HubApplication::run() {
             frame.editor_startup_project = startup_launch_.name;
             frame.editor_startup_stage = startup_launch_.stage;
             frame.editor_startup_detail = startup_launch_.detail;
+            frame.editor_startup_watch = startup_launch_.watch;
             frame.editor_startup_seconds = startup_launch_.elapsed;
             frame.create_project = create_project_;
             frame.project_templates = &project_templates_;
@@ -258,8 +260,8 @@ int HubApplication::run() {
         final_settings.automatic_editor_scan = settings_.automatic_editor_scan;
         safe_shutdown();
         if (!save_settings(final_settings, &error))
-            NEXUS_WARN("Hub.Settings: save failed: {}", error);
-        NEXUS_INFO("Hub.Startup: lifecycle completed normally");
+            SENTWIN_WARN("Hub.Settings: save failed: {}", error);
+        SENTWIN_INFO("Hub.Startup: lifecycle completed normally");
         Log::shutdown();
         log_initialized_ = false;
         return 0;
@@ -290,7 +292,7 @@ HubApplication::WindowSettings HubApplication::load_settings() const {
         if (settings.width < 640 || settings.height < 400)
             throw std::runtime_error("window size is outside the supported range");
     } catch (const std::exception& exception) {
-        NEXUS_WARN("Hub.Settings: damaged settings; defaults used: {}",
+        SENTWIN_WARN("Hub.Settings: damaged settings; defaults used: {}",
             exception.what());
         return {};
     }
@@ -443,14 +445,14 @@ void HubApplication::process_project_operations() {
         validation_task_id_ = task_queue_.begin_external(
             HubTaskType::ProjectValidation, "Validate Project", true,
             [this] { project_controller_.clear_selection(); });
-        NEXUS_INFO("Hub.ProjectValidation: started activeJobs={}",
+        SENTWIN_INFO("Hub.ProjectValidation: started activeJobs={}",
             validation_count);
     }
     else if (validation_count == 0 && validation_task_id_ != 0) {
         task_queue_.update_external(validation_task_id_,
             HubTaskState::Completed, 1.0f);
         validation_task_id_ = 0;
-        NEXUS_INFO("Hub.ProjectValidation: completed");
+        SENTWIN_INFO("Hub.ProjectValidation: completed");
     }
     if (auto relocation = project_controller_.take_relocation_result()) {
         switch (relocation->status) {
@@ -475,7 +477,7 @@ void HubApplication::process_project_operations() {
         case HubProjectRelocationStatus::Failed: {
             const auto& failure = relocation->candidate;
             error_presenter_.present(failure);
-            NEXUS_ERROR("Locate Project failed [{}]: {} path='{}' reason='{}'",
+            SENTWIN_ERROR("Locate Project failed [{}]: {} path='{}' reason='{}'",
                 core::project_load_error_name(failure.error),
                 relocation->error_message,
                 core::path_to_utf8(failure.related_path),
@@ -504,7 +506,7 @@ void HubApplication::process_project_operations() {
             if (project_controller_.add_project(opened->load_result, &error)) {
                 status_text_ = "Project added: " +
                     opened->load_result.context.project_name;
-                NEXUS_INFO("Hub.RecentProjects: updated uuid='{}' path='{}'",
+                SENTWIN_INFO("Hub.RecentProjects: updated uuid='{}' path='{}'",
                     opened->load_result.context.project_uuid,
                     core::path_to_utf8(
                         opened->load_result.context.project_file));
@@ -518,7 +520,7 @@ void HubApplication::process_project_operations() {
             const auto& failure = opened->load_result;
             status_text_ = "Open Existing Project failed";
             error_presenter_.present(failure);
-            NEXUS_ERROR("Project load failed [{}]: {} path='{}' reason='{}'",
+            SENTWIN_ERROR("Project load failed [{}]: {} path='{}' reason='{}'",
                 core::project_load_error_name(failure.error), failure.message,
                 core::path_to_utf8(failure.related_path),
                 failure.underlying_error);
@@ -568,7 +570,7 @@ void HubApplication::process_project_operations() {
                 "The Project was created, but could not be added to Recent Projects: " + error);
         status_text_ = "Project created: " +
             completed->creation.context.project_name;
-        NEXUS_INFO("Hub.ProjectCreation: transaction committed project='{}'",
+        SENTWIN_INFO("Hub.ProjectCreation: transaction committed project='{}'",
             core::path_to_utf8(completed->creation.context.project_file));
         if (create_project_.launch_editor_after_create) {
             if (const auto* creation_editor = editor_registry_.find_by_id(
@@ -594,7 +596,7 @@ void HubApplication::process_project_operations() {
         create_project_.can_create = true;
         status_text_ = "Project creation failed";
         error_presenter_.present(failure);
-        NEXUS_ERROR("Hub.ProjectCreation: transaction failed stage={} error={} path='{}' reason='{}'",
+        SENTWIN_ERROR("Hub.ProjectCreation: transaction failed stage={} error={} path='{}' reason='{}'",
             hub_project_creation_stage_name(failure.stage),
             static_cast<unsigned>(failure.error),
             core::path_to_utf8(failure.related_path), failure.underlying_error);
@@ -612,7 +614,7 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
     }
     if (actions.rescan_editors_requested) {
         const auto scanned = EditorInstallationScanner::scan(
-            runtime_context_.editors_root);
+            runtime_context_.editors_root, current_editor_platform(), current_editor_architecture());
         reconcile_editor_installations(editor_registry_, scanned);
         editor_registry_.save();
         rebuild_editor_installation_view_models();
@@ -734,13 +736,8 @@ void HubApplication::handle_ui_actions(const HubUiActions& actions) {
         const auto root = platform_.choose_editor_directory(
             &selection_error);
         if (root) {
-#ifdef _WIN32
-            constexpr auto required_platform = EditorPlatform::Windows;
-            constexpr auto required_architecture = EditorArchitecture::X64;
-#else
-            constexpr auto required_platform = EditorPlatform::Linux;
-            constexpr auto required_architecture = EditorArchitecture::Unknown;
-#endif
+            constexpr auto required_platform = current_editor_platform();
+            constexpr auto required_architecture = current_editor_architecture();
             if (locate_editor_task_id_ != 0) {
                 status_text_ = "Editor validation is already running";
             } else {
@@ -1226,8 +1223,10 @@ bool HubApplication::launch_editor(const core::ProjectContext& project,
         startup_launch_.name = project.project_name;
         startup_launch_.stage = "Starting Editor";
         startup_launch_.started = std::chrono::steady_clock::now();
+        startup_launch_.watch = std::make_shared<EditorStartupWatch>(status_file,
+            token, project.project_uuid, result.process_id);
         status_text_ = "Starting Editor: " + project.project_name;
-        NEXUS_INFO("Hub.EditorProcess: launched pid={} executable='{}' project='{}'",
+        SENTWIN_INFO("Hub.EditorProcess: launched pid={} executable='{}' project='{}'",
             result.process_id,
             core::path_to_utf8(result.editor_executable),
             core::path_to_utf8(project.project_file));
@@ -1278,7 +1277,7 @@ bool HubApplication::launch_editor(const core::ProjectContext& project,
     error_presenter_.present(result);
     status_text_ = incompatible ? "Project cannot be opened by this Editor" :
         "Editor launch failed";
-    NEXUS_ERROR("Hub.EditorProcess: launch failed [{}] executable='{}' project='{}' systemError='{}'",
+    SENTWIN_ERROR("Hub.EditorProcess: launch failed [{}] executable='{}' project='{}' systemError='{}'",
         editor_launch_error_name(result.error),
         core::path_to_utf8(result.editor_executable),
         core::path_to_utf8(project.project_file), result.system_error);
@@ -1312,7 +1311,7 @@ void HubApplication::refresh_create_project_preview() {
         create_project_.validation_field = HubCreateProjectField::Template;
         if (project_template != nullptr) {
             error_presenter_.present(*project_template);
-            NEXUS_ERROR("Hub.TemplateScan: template unavailable id='{}' root='{}' reason='{}'",
+            SENTWIN_ERROR("Hub.TemplateScan: template unavailable id='{}' root='{}' reason='{}'",
                 project_template->template_id,
                 core::path_to_utf8(project_template->template_root),
                 project_template->error_message);
@@ -1370,13 +1369,10 @@ void HubApplication::add_notice(
 void HubApplication::poll_editor_startup() {
     if (!startup_launch_.active) return;
     auto& launch = startup_launch_;
+    const auto snapshot = launch.watch->snapshot();
     const auto now = std::chrono::steady_clock::now();
     launch.elapsed = std::chrono::duration<double>(now - launch.started).count();
-    std::optional<core::startup::Status> status;
-    if (startup_read_.valid()) {
-        if (startup_read_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-            try { status = startup_read_.get(); } catch (...) {}
-    } else if (now < launch.next_poll) return;
+    const auto& status = snapshot.status;
     const bool running = std::any_of(editor_launch_service_.processes().begin(),
         editor_launch_service_.processes().end(), [&](const auto& p) {
             return p.process_id == launch.pid && p.state == EditorProcessState::Running;
@@ -1385,29 +1381,21 @@ void HubApplication::poll_editor_startup() {
     // before removing the channel, so a final diagnostic is not discarded.
     const bool has_failure = status && core::startup::matches(*status, launch.token, launch.project, launch.pid) &&
         status->state == "failed";
-    if (!running && !has_failure) {
-        if (startup_read_.valid()) return;
-        if (!launch.exit_rechecked) {
-            launch.exit_rechecked = true;
-            const auto path = launch.status_file;
-            startup_read_ = std::async(std::launch::async, [path]() -> std::optional<core::startup::Status> {
-                core::startup::Status result;
-                if (core::startup::read(path, result)) return result;
-                return std::nullopt;
-            });
-            return;
-        }
+    if (!running && !has_failure && !snapshot.finished) {
+        launch.watch->request_final_read();
+        return;
     }
     if (status && core::startup::matches(*status, launch.token, launch.project, launch.pid)) {
         if (launch.stage != status->stage) {
             launch.stage = status->stage;
-            NEXUS_INFO("Hub.EditorStartup: pid={} project='{}' phase='{}' elapsed={:.2f}s",
+            SENTWIN_INFO("Hub.EditorStartup: pid={} project='{}' phase='{}' elapsed={:.2f}s",
                 launch.pid, launch.project, launch.stage, launch.elapsed);
         }
         launch.detail = status->detail;
     }
     const auto outcome = startup_outcome(status, launch.token, launch.project, launch.pid, running, launch.elapsed);
     if (outcome != StartupOutcome::Waiting) {
+        launch.watch->stop();
         launch.active = false;
         launch.failed = outcome != StartupOutcome::Ready;
         if (outcome == StartupOutcome::Exited)
@@ -1421,9 +1409,13 @@ void HubApplication::poll_editor_startup() {
             launch.failed ? 0.f : 1.f, launch.detail);
         if (launch.failed) {
             add_notice(HubNoticeSeverity::Error, "Editor startup failed", launch.detail);
-            NEXUS_ERROR("Hub.EditorStartup: pid={} phase='{}' reason='{}' status='{}'",
+            SENTWIN_ERROR("Hub.EditorStartup: pid={} phase='{}' reason='{}' status='{}'",
                 launch.pid, launch.stage, launch.detail, core::path_to_utf8(launch.status_file));
-        } else NEXUS_INFO("Hub.EditorStartup: ready pid={} elapsed={:.2f}s", launch.pid, launch.elapsed);
+        } else {
+            const auto observed = std::chrono::duration<double>(snapshot.observed - launch.started).count();
+            SENTWIN_INFO("Hub.EditorStartup: ready pid={} elapsed={:.2f}s statusObserved={:.2f}s",
+                launch.pid, launch.elapsed, observed);
+        }
         if (Log::core()) Log::core()->flush();
         // Only remove exact files owned by this request after no writer remains,
         // or after its terminal ready/failure record has been consumed.
@@ -1436,20 +1428,12 @@ void HubApplication::poll_editor_startup() {
         }
         return;
     }
-    if (startup_read_.valid() || now < launch.next_poll) return;
-    launch.next_poll = now + std::chrono::milliseconds(200);
-    const auto path = launch.status_file;
-    startup_read_ = std::async(std::launch::async, [path]() -> std::optional<core::startup::Status> {
-        core::startup::Status result;
-        if (core::startup::read(path, result)) return result;
-        return std::nullopt;
-    });
 }
 
 void HubApplication::safe_shutdown() {
     // Editor owns its startup and will show itself even when the Hub closes.
     // Do not delete its live channel or terminate its process.
-    if (startup_read_.valid()) startup_read_.wait();
+    if (startup_launch_.watch) startup_launch_.watch->stop();
     task_queue_.shutdown();
     if (ui_initialized_) {
         platform_.shutdown_ui();
@@ -1462,7 +1446,7 @@ void HubApplication::safe_shutdown() {
 }
 
 int HubApplication::fail(const std::string& message, int exit_code) {
-    if (log_initialized_) NEXUS_ERROR("Hub.Startup: fatal error: {}", message);
+    if (log_initialized_) SENTWIN_ERROR("Hub.Startup: fatal error: {}", message);
     safe_shutdown();
     if (log_initialized_) {
         Log::shutdown();
@@ -1472,4 +1456,4 @@ int HubApplication::fail(const std::string& message, int exit_code) {
     return exit_code;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

@@ -1,6 +1,8 @@
 #pragma once
 #include "HierarchyReparentDropPolicy.h"
 #include "../scene/Transform.h"
+#include "../math/Ray.h"
+#include "../math/CoordinateQuery.h"
 #include <glm/gtc/matrix_inverse.hpp>
 #include <array>
 #include <cstring>
@@ -8,7 +10,7 @@
 #include <optional>
 #include <string_view>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 // Versioned in-process drag ABI. No filesystem path or native pointer.
 struct ModelAssetDrag {
     uint32_t version = 1;
@@ -39,7 +41,7 @@ inline std::optional<ModelAssetDrag> read_model_asset_drag(const void* data,size
 }
 struct ModelDropLocation { GameObjectId parent; size_t index=0; };
 inline ModelDropLocation model_hierarchy_drop_location(const GameObjectId& target,
-    const nexus::scene::GameObjectHierarchyLocation& location, size_t children,
+    const sentwin::scene::GameObjectHierarchyLocation& location, size_t children,
     size_t roots,HierarchyReparentDropZone zone) {
     if(zone==HierarchyReparentDropZone::RootEnd) return {{},roots};
     if(zone==HierarchyReparentDropZone::Onto) return {target,children};
@@ -48,19 +50,13 @@ inline ModelDropLocation model_hierarchy_drop_location(const GameObjectId& targe
 inline bool finite_position(const glm::vec3& value) {
     return std::isfinite(value.x)&&std::isfinite(value.y)&&std::isfinite(value.z);
 }
-struct ModelDropRay { glm::vec3 origin; glm::vec3 direction; };
+using ModelDropRay = sentwin::math::Ray;
 inline std::optional<ModelDropRay> model_drop_ray(const glm::mat4& view_projection,
     glm::vec2 normalized_mouse) {
     if(!std::isfinite(normalized_mouse.x)||!std::isfinite(normalized_mouse.y)||
         normalized_mouse.x<0||normalized_mouse.y<0||normalized_mouse.x>1||normalized_mouse.y>1||
         !std::isfinite(glm::determinant(view_projection))||std::abs(glm::determinant(view_projection))<1e-12f) return {};
-    auto inverse=glm::inverse(view_projection);
-    glm::vec4 near=inverse*glm::vec4(normalized_mouse*2.0f-1.0f,0,1);
-    glm::vec4 far=inverse*glm::vec4(normalized_mouse*2.0f-1.0f,1,1);
-    if(std::abs(near.w)<1e-7f||std::abs(far.w)<1e-7f) return {};
-    glm::vec3 a=glm::vec3(near)/near.w,b=glm::vec3(far)/far.w;
-    if(!finite_position(a)||!finite_position(b)||glm::length(b-a)<1e-7f) return {};
-    return ModelDropRay{a,glm::normalize(b-a)};
+    return sentwin::math::viewport_ray_from_view_projection(view_projection, {normalized_mouse}).value;
 }
 inline glm::vec3 model_drop_fallback(const ModelDropRay& ray) {
     if(std::abs(ray.direction.y)>1e-6f) {
@@ -69,4 +65,4 @@ inline glm::vec3 model_drop_fallback(const ModelDropRay& ray) {
     }
     return ray.origin+ray.direction*10.0f;
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

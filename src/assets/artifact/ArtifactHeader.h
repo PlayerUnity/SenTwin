@@ -3,13 +3,14 @@
 #include "../registry/AssetRegistryEntry.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 inline constexpr std::array<char, 8> kArtifactMagic{
     'N', 'E', 'X', 'U', 'S', 'A', 'R', 'T'};
@@ -51,6 +52,7 @@ struct ArtifactFileReadMetrics {
     uint64_t read_call_count = 0;
     uint64_t read_bytes = 0;
     double file_read_milliseconds = 0.0;
+    double lock_wait_milliseconds = 0.0;
     bool cache_hit = false;
 };
 
@@ -60,6 +62,10 @@ struct ArtifactFileSnapshot {
     std::filesystem::file_time_type last_write_time{};
     std::array<uint8_t, 32> content_hash{};
     std::shared_ptr<const std::vector<uint8_t>> bytes;
+    // The token owns only read-session state, not GPU/Scene resources.
+    std::shared_ptr<const std::atomic<uint64_t>> generation;
+    uint64_t observed_generation = 0;
+    bool current() const { return !generation || generation->load() == observed_generation; }
 };
 
 bool acquire_artifact_file_snapshot(
@@ -91,9 +97,11 @@ void invalidate_artifact_file_cache(
 bool read_artifact_identity(
     const std::filesystem::path& path,
     ArtifactIdentity& identity,
-    std::string* error = nullptr);
+    std::string* error = nullptr,
+    uint64_t maximum_metadata_bytes = UINT64_MAX,
+    std::vector<uint8_t>* metadata_output = nullptr);
 
 uint16_t artifact_asset_type_code(AssetType type);
 AssetType asset_type_from_artifact_code(uint16_t code);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

@@ -5,7 +5,7 @@
 
 #include <functional>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class EditorInstallationStage : uint8_t {
     Verifying,
@@ -44,4 +44,4 @@ public:
 
 const char* editor_installation_stage_name(EditorInstallationStage stage);
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

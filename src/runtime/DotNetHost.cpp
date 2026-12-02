@@ -20,14 +20,14 @@
 #include <dlfcn.h>
 #endif
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 namespace {
 
 constexpr std::int32_t HostIncompatibleConfig =
     static_cast<std::int32_t>(0x800080A5u);
 constexpr std::int32_t FrameworkMissingFailure =
     static_cast<std::int32_t>(0x80008096u);
-using managed_entry_point_fn = int (NEXUS_MANAGED_ABI_CALL*)();
+using managed_entry_point_fn = int (SENTWIN_MANAGED_ABI_CALL*)();
 
 DotNetHostResult failed(
     DotNetHostError error, std::string diagnostic,
@@ -202,7 +202,7 @@ DotNetHostResult DotNetHost::initialize(
             impl_->bridge.abi_version() != requested_bridge_abi_version) {
             return failed(DotNetHostError::VersionMismatch,
                 "CoreCLR is already initialized with a different host runtime or bridge ABI",
-                NexusManagedBridgeStatus_AbiVersionMismatch);
+                SenTwinManagedBridgeStatus_AbiVersionMismatch);
         }
         return {DotNetHostError::None, 0,
             "CoreCLR is already initialized", true};
@@ -212,27 +212,27 @@ DotNetHostResult DotNetHost::initialize(
         !std::filesystem::is_directory(context.dotnet_root))
         return failed(DotNetHostError::RuntimeMissing,
             "Host-specified .NET Runtime root is missing: " +
-            nexus::core::path_to_utf8(context.dotnet_root));
+            sentwin::core::path_to_utf8(context.dotnet_root));
     if (!std::filesystem::is_directory(
             context.dotnet_root / "shared" / "Microsoft.NETCore.App"))
         return failed(DotNetHostError::RuntimeMissing,
             "Host-specified CoreCLR shared framework is missing: " +
-            nexus::core::path_to_utf8(context.dotnet_root));
+            sentwin::core::path_to_utf8(context.dotnet_root));
     if (!context.hostfxr_path.is_absolute() ||
         !std::filesystem::is_regular_file(context.hostfxr_path))
         return failed(DotNetHostError::HostFxrMissing,
             "Host-specified hostfxr is missing: " +
-            nexus::core::path_to_utf8(context.hostfxr_path));
+            sentwin::core::path_to_utf8(context.hostfxr_path));
     if (!context.script_host_runtime_config.is_absolute() ||
         !std::filesystem::is_regular_file(context.script_host_runtime_config))
         return failed(DotNetHostError::RuntimeConfigInvalid,
             "Script Host runtimeconfig is missing: " +
-            nexus::core::path_to_utf8(context.script_host_runtime_config));
+            sentwin::core::path_to_utf8(context.script_host_runtime_config));
     if (!context.script_host_assembly.is_absolute() ||
         !std::filesystem::is_regular_file(context.script_host_assembly))
         return failed(DotNetHostError::AssemblyMissing,
             "Script Host assembly is missing: " +
-            nexus::core::path_to_utf8(context.script_host_assembly));
+            sentwin::core::path_to_utf8(context.script_host_assembly));
 
     std::int32_t resolve_status = 0;
     const auto resolved_hostfxr = resolve_hostfxr_with_nethost(
@@ -244,12 +244,12 @@ DotNetHostResult DotNetHost::initialize(
     if (!same_file(resolved_hostfxr, context.hostfxr_path))
         return failed(DotNetHostError::VersionMismatch,
             "nethost resolved a hostfxr outside the Host-selected hostfxr: " +
-            nexus::core::path_to_utf8(resolved_hostfxr));
+            sentwin::core::path_to_utf8(resolved_hostfxr));
 
     if (!impl_->hostfxr_library.load(context.hostfxr_path))
         return failed(DotNetHostError::HostFxrMissing,
             "Cannot load Host-specified hostfxr: " +
-            nexus::core::path_to_utf8(context.hostfxr_path));
+            sentwin::core::path_to_utf8(context.hostfxr_path));
 
     const auto initialize = impl_->hostfxr_library.symbol<
         hostfxr_initialize_for_runtime_config_fn>(
@@ -314,9 +314,9 @@ DotNetHostResult DotNetHost::initialize(
 
     constexpr const char_t* type_name =
 #ifdef _WIN32
-        L"Nexus.ScriptHost.NativeEntryPoints, Nexus.ScriptHost";
+        L"SenTwin.ScriptHost.NativeEntryPoints, SenTwin.ScriptHost";
 #else
-        "Nexus.ScriptHost.NativeEntryPoints, Nexus.ScriptHost";
+        "SenTwin.ScriptHost.NativeEntryPoints, SenTwin.ScriptHost";
 #endif
     void* ping = nullptr;
     const std::int32_t ping_status = impl_->load_assembly(
@@ -353,7 +353,7 @@ DotNetHostResult DotNetHost::initialize(
                 ? version_status : bridge_entry_status);
         impl_->reset_host_state();
         return failed(DotNetHostError::EntryPointMissing,
-            "Nexus.ScriptHost Ping, Version, or InitializeBridge entry point is missing" +
+            "SenTwin.ScriptHost Ping, Version, or InitializeBridge entry point is missing" +
             status_suffix(status), status);
     }
 
@@ -364,20 +364,20 @@ DotNetHostResult DotNetHost::initialize(
     if (impl_->version_result != ExpectedHostAbiVersion) {
         impl_->reset_host_state();
         return failed(DotNetHostError::VersionMismatch,
-            "Nexus.ScriptHost ABI version does not match the native Editor");
+            "SenTwin.ScriptHost ABI version does not match the native Editor");
     }
     if (impl_->ping_result != ExpectedPingValue) {
         impl_->reset_host_state();
         return failed(DotNetHostError::InternalError,
-            "Nexus.ScriptHost Ping returned an unexpected value");
+            "SenTwin.ScriptHost Ping returned an unexpected value");
     }
 
     const auto bridge_result = impl_->bridge.initialize(
-        reinterpret_cast<NexusManagedBridgeInitializeFn>(initialize_bridge),
+        reinterpret_cast<SenTwinManagedBridgeInitializeFn>(initialize_bridge),
         requested_bridge_abi_version);
     if (!bridge_result.success()) {
         const auto error = bridge_result.status ==
-            NexusManagedBridgeStatus_AbiVersionMismatch
+            SenTwinManagedBridgeStatus_AbiVersionMismatch
             ? DotNetHostError::VersionMismatch
             : DotNetHostError::InternalError;
         const auto status = bridge_result.status;
@@ -452,4 +452,4 @@ const char* dotnet_host_error_name(DotNetHostError error) noexcept {
     return "InternalError";
 }
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

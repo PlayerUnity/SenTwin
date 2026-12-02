@@ -12,7 +12,7 @@ bool require(bool condition, const char* message) {
     return condition;
 }
 bool contains(
-    const std::vector<const nexus::editor::ComponentDescriptor*>& values,
+    const std::vector<const sentwin::editor::ComponentDescriptor*>& values,
     ComponentType type) {
     return std::ranges::any_of(values, [type](const auto* descriptor) {
         return descriptor && descriptor->component_type == type;
@@ -21,13 +21,13 @@ bool contains(
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     static_assert(!std::is_pointer_v<ComponentDescriptor>);
     static_assert(static_cast<std::uint32_t>(
         ComponentStableTypeId::Camera) == 0x00040001);
 
-    passed &= require(component_descriptors().size() == 15,
+    passed &= require(component_descriptors().size() == 18,
         "Registry must contain the registered component set including UI Button");
     constexpr std::array transform_for_ui{ComponentType::Transform};
     constexpr std::array transform_rect{ComponentType::Transform,

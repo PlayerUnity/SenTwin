@@ -31,7 +31,7 @@ std::optional<uint32_t> find_memory_type(
 
 } // namespace
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 const char* vulkan_buffer_page_type_name(VulkanBufferPageType type) {
     switch (type) {
@@ -279,7 +279,7 @@ bool VulkanBufferPagePool::release(
 
 std::optional<GpuBufferRange> VulkanBufferPagePool::resolve(
     const GpuAllocationHandle& handle) const {
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope lock_profile(fd::Stage::ResidencyPoolLock, fd::residency_details);
     std::scoped_lock lock(mutex_);
     lock_profile.finish();
@@ -288,7 +288,7 @@ std::optional<GpuBufferRange> VulkanBufferPagePool::resolve(
 
 bool VulkanBufferPagePool::validate_range(
     const GpuBufferRange& range) const {
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope lock_profile(fd::Stage::ResidencyPoolLock, fd::residency_details);
     std::scoped_lock lock(mutex_);
     lock_profile.finish();
@@ -297,20 +297,19 @@ bool VulkanBufferPagePool::validate_range(
 
 bool VulkanBufferPagePool::validate_allocation(
     const GpuAllocationHandle& handle, const GpuBufferRange& range) const {
-    namespace fd = nexus::core::diagnostics;
+    const GpuAllocationValidation query{handle, range};
+    return validate_allocations(std::span(&query, 1)) == 1;
+}
+
+size_t VulkanBufferPagePool::validate_allocations(
+    std::span<const GpuAllocationValidation> queries) const {
+    if (queries.empty()) return 0;
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope lock_profile(fd::Stage::ResidencyPoolLock, fd::residency_details);
+    if (fd::residency_details) fd::count(fd::Counter::ResidencyLockCount);
     std::scoped_lock lock(mutex_);
     lock_profile.finish();
-    if (!initialized_ || !range.valid()) return false;
-    const auto resolved = allocator_.resolve(handle);
-    // resolve checks current allocation state, bounds and generation; no cached
-    // validity survives release, page removal or offset reuse.
-    const bool valid = resolved && resolved->page_id == range.page_id &&
-        resolved->buffer == range.buffer && resolved->offset == range.offset &&
-        resolved->size == range.size && resolved->generation == range.generation;
-    if (resolved && !valid && fd::residency_details)
-        fd::count(fd::Counter::ResidencyRangeMismatch);
-    return valid;
+    return initialized_ ? allocator_.validate_allocations(queries) : 0;
 }
 
 bool VulkanBufferPagePool::add_pending_upload(GpuPageId id) {
@@ -505,6 +504,6 @@ VulkanBufferPagePool::find_page(GpuPageId id) const {
     return found == pages_.end() ? nullptr : &*found;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan
 
 

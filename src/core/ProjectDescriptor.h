@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class ProjectDescriptorLoadError : uint8_t {
     None,
@@ -54,4 +54,4 @@ public:
         std::string* error = nullptr);
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

@@ -20,7 +20,7 @@
 #include <Windows.h>
 #endif
 
-namespace nexus::assets {
+namespace sentwin::assets {
 namespace {
 
 PrefabCreationResult fail(PrefabCreationStatus status, std::string user_error,
@@ -144,7 +144,7 @@ bool atomically_publish_new(const std::filesystem::path& temporary,
 } // namespace
 
 PrefabCreationResult PrefabCreationService::create(
-    const nexus::core::ProjectContext& project,
+    const sentwin::core::ProjectContext& project,
     const Scene& scene,
     const GameObjectId& root_id,
     const std::filesystem::path& requested_path,
@@ -209,7 +209,7 @@ PrefabCreationResult PrefabCreationService::create(
         while (registry_scan.registry.contains_uuid(asset_uuid.uuid));
     }
 
-    auto built = nexus::scene::PrefabDataBuilder::build(
+    auto built = sentwin::scene::PrefabDataBuilder::build(
         scene, root_id, asset_uuid);
     if (!built.success())
         return fail(PrefabCreationStatus::BuildFailed,
@@ -241,7 +241,7 @@ PrefabCreationResult PrefabCreationService::create(
                 "写入 Prefab 临时文件失败。", temporary.string());
     }
 
-    nexus::scene::PrefabData verified;
+    sentwin::scene::PrefabData verified;
     if (!PrefabAssetSerializer::load(temporary, verified, &serializer_error) ||
         verified.asset_uuid != asset_uuid)
         return fail(PrefabCreationStatus::VerificationFailed,
@@ -262,4 +262,4 @@ PrefabCreationResult PrefabCreationService::create(
     return result;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

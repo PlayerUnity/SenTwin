@@ -3,10 +3,10 @@
 #include <cstdint>
 
 struct GLFWwindow;
-namespace nexus::input { class IPlatformInputBackend; }
+namespace sentwin::input { class IPlatformInputBackend; }
 
 struct WindowDesc {
-    const char* title = "Nexus Engine";
+    const char* title = "SenTwin";
     uint32_t width = 1280;
     uint32_t height = 720;
     bool resizable = true;
@@ -30,7 +30,7 @@ public:
     virtual void wait_events() = 0;
     virtual void framebuffer_size(uint32_t& width, uint32_t& height) const = 0;
     virtual GLFWwindow* native_handle() const = 0;
-    virtual nexus::input::IPlatformInputBackend* input_backend() noexcept = 0;
+    virtual sentwin::input::IPlatformInputBackend* input_backend() noexcept = 0;
 
     virtual void set_user_data(void* user_data) = 0;
     virtual void set_resize_callback(ResizeCallback callback) = 0;

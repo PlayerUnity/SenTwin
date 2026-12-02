@@ -6,7 +6,7 @@
 #include <type_traits>
 #include <unordered_set>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 
 void collect_ids(const GameObjectSubtreeNodeSnapshot& node,
@@ -113,7 +113,8 @@ bool same_component(
                 left_value.material.metallic == right_value->material.metallic &&
                 left_value.material.texture_slot == right_value->material.texture_slot;
         } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
-            return left_value.model_ref == right_value->model_ref;
+            return left_value.model_ref == right_value->model_ref &&
+                left_value.material_overrides == right_value->material_overrides;
         } else if constexpr (std::is_same_v<T, CameraSnapshot>) {
             return left_value.field_of_view_degrees == right_value->field_of_view_degrees &&
                 left_value.near_plane == right_value->near_plane &&
@@ -127,6 +128,8 @@ bool same_component(
                 left_value.shadow_normal_bias == right_value->shadow_normal_bias &&
                 left_value.shadow_distance == right_value->shadow_distance &&
                 left_value.shadow_resolution == right_value->shadow_resolution;
+        } else if constexpr (std::is_same_v<T, PointLightSnapshot> || std::is_same_v<T, SpotLightSnapshot>) {
+            return left_value.data == right_value->data;
         } else if constexpr (std::is_same_v<T, BehaviorSnapshot>) {
             if (left_value.behavior_type_id != right_value->behavior_type_id ||
                 left_value.enabled != right_value->enabled ||
@@ -194,6 +197,8 @@ bool same_component(
                 a.color == b.color && a.horizontal_align == b.horizontal_align &&
                 a.vertical_align == b.vertical_align && a.wrap == b.wrap &&
                 a.clip == b.clip && a.raycast_target == b.raycast_target;
+        } else if constexpr (std::is_same_v<T, UIInputFieldSnapshot>) {
+            return left_value.data_version == right_value->data_version && left_value.data == right_value->data;
         } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
             return left_value.data_version == right_value->data_version &&
                 left_value.data == right_value->data;
@@ -201,11 +206,7 @@ bool same_component(
             const auto& a = left_value.data;
             const auto& b = right_value->data;
             return left_value.data_version == right_value->data_version &&
-                a.enabled == b.enabled &&
-                a.reference_resolution == b.reference_resolution &&
-                a.scale_mode == b.scale_mode &&
-                a.match_width_or_height == b.match_width_or_height &&
-                a.sort_order == b.sort_order;
+                a == b;
         } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
             return left_value.motion_type == right_value->motion_type &&
                 left_value.mass == right_value->mass &&
@@ -405,4 +406,4 @@ std::optional<ClonedGameObjectSubtreeSnapshot> clone_subtree_snapshot(
     return result;
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

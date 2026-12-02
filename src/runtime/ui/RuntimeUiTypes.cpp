@@ -3,7 +3,7 @@
 #include <cmath>
 #include <type_traits>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 namespace {
 bool finite(UiVec2 value) noexcept {
     return std::isfinite(value.x) && std::isfinite(value.y);
@@ -50,6 +50,12 @@ bool validate_authoring_record(const UiAuthoringRecord& record) noexcept {
                 value.font_size <= 256.0f && value.utf8_text.size() <= 65536 &&
                 static_cast<int>(value.horizontal_align) <= 2 &&
                 static_cast<int>(value.vertical_align) <= 2 && valid_color(value.color);
+        } else if constexpr (std::is_same_v<T, UiInputFieldData>) {
+            return value.initial_text.size() <= 65536 && value.placeholder.size() <= 65536 &&
+                (!value.password || value.initial_text.empty()) && value.max_graphemes <= 65536 &&
+                std::isfinite(value.padding) && value.padding >= 0 && value.padding <= 256 &&
+                std::isfinite(value.font_size) && value.font_size >= 1 && value.font_size <= 256 &&
+                valid_color(value.text_color) && valid_color(value.background_color);
         } else {
             for (const auto color : value.state_colors)
                 if (!valid_color(color)) return false;
@@ -58,4 +64,4 @@ bool validate_authoring_record(const UiAuthoringRecord& record) noexcept {
     }, record.value);
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

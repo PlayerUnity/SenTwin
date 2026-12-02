@@ -20,12 +20,12 @@ void touch(const std::filesystem::path& path) {
 } // namespace
 
 int main() {
-    using nexus::core::path_to_utf8;
-    using nexus::hub::HubProjectController;
-    using nexus::hub::HubProjectValidationState;
+    using sentwin::core::path_to_utf8;
+    using sentwin::hub::HubProjectController;
+    using sentwin::hub::HubProjectValidationState;
 
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus Hub Controller \u4e2d\u6587 Tests";
+        L"SenTwin Hub Controller \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
     const auto recent_file = root / "User/RecentProjects.json";
     const auto newest_file = root / L"\u6570\u5b57\u5b6a\u751f/Factory.project";
@@ -92,7 +92,7 @@ int main() {
     assert(std::filesystem::is_regular_file(older_file));
     assert(controller.projects().size() == 2);
 
-    nexus::core::ProjectLoadResult added;
+    sentwin::core::ProjectLoadResult added;
     added.success = true;
     added.context.project_name = "Added";
     added.context.project_uuid = "55555555-5555-5555-5555-555555555555";
@@ -111,13 +111,13 @@ int main() {
     assert(missing_after_refresh != controller.projects().end());
     assert(!missing_after_refresh->path_available);
 
-    nexus::core::ProjectDescriptor relocated_descriptor;
+    sentwin::core::ProjectDescriptor relocated_descriptor;
     relocated_descriptor.project_name = "Missing";
     relocated_descriptor.project_uuid = uuid_missing;
     relocated_descriptor.engine_version = "0.1.0";
     const auto relocated_file = root / "Relocated/Missing.project";
     std::filesystem::create_directories(relocated_file.parent_path());
-    assert(nexus::core::ProjectDescriptorSerializer::save(
+    assert(sentwin::core::ProjectDescriptorSerializer::save(
         relocated_file, relocated_descriptor, &error));
     for (const auto& directory : {
              relocated_descriptor.assets_directory,
@@ -147,7 +147,7 @@ int main() {
     assert(relocated->path_available);
     const auto relocation_result = controller.take_relocation_result();
     assert(relocation_result && relocation_result->status ==
-        nexus::hub::HubProjectRelocationStatus::Relocated);
+        sentwin::hub::HubProjectRelocationStatus::Relocated);
     const auto relocated_recent = std::find_if(
         controller.recent_projects().entries().begin(),
         controller.recent_projects().entries().end(),
@@ -155,14 +155,14 @@ int main() {
     assert(relocated_recent != controller.recent_projects().entries().end());
     assert(relocated_recent->last_opened_time == 15);
 
-    nexus::core::ProjectDescriptor other_descriptor;
+    sentwin::core::ProjectDescriptor other_descriptor;
     other_descriptor.project_name = "Another Project";
     other_descriptor.project_uuid =
         "99999999-9999-4999-8999-999999999999";
     other_descriptor.engine_version = "0.1.0";
     const auto other_file = root / "Another/Another.project";
     std::filesystem::create_directories(other_file.parent_path());
-    assert(nexus::core::ProjectDescriptorSerializer::save(
+    assert(sentwin::core::ProjectDescriptorSerializer::save(
         other_file, other_descriptor, &error));
     for (const auto& directory : {other_descriptor.assets_directory,
              other_descriptor.library_directory,
@@ -182,7 +182,7 @@ int main() {
     controller.poll_validation_results();
     const auto mismatch = controller.take_relocation_result();
     assert(mismatch && mismatch->status ==
-        nexus::hub::HubProjectRelocationStatus::UuidMismatch);
+        sentwin::hub::HubProjectRelocationStatus::UuidMismatch);
     assert(mismatch->candidate.context.project_uuid ==
         other_descriptor.project_uuid);
     const auto original_after_mismatch = std::find_if(

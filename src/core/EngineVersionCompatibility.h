@@ -6,7 +6,7 @@
 #include <charconv>
 #include "BuildVersion.h"
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class EngineVersionCompatibility : uint8_t {
     Compatible,
@@ -82,16 +82,16 @@ inline EngineVersionCompatibilityResult check_engine_version_compatibility(
         return result;
     }
     if (project.major != editor.major || project.minor != editor.minor) {
-        result.reason = "Project major/minor version is incompatible with this NexusEditor";
+        result.reason = "Project major/minor version is incompatible with this SenTwinEditor";
         return result;
     }
     if (project.patch != editor.patch) {
         result.compatibility = EngineVersionCompatibility::Warning;
-        result.reason = "Project patch version differs from this NexusEditor";
+        result.reason = "Project patch version differs from this SenTwinEditor";
         return result;
     }
     result.compatibility = EngineVersionCompatibility::Compatible;
-    result.reason = "Project and NexusEditor versions match";
+    result.reason = "Project and SenTwinEditor versions match";
     return result;
 }
 
@@ -118,7 +118,7 @@ inline EngineVersionCompatibilityResult check_editor_version_range(
             return result;
         }
         if (less(editor, minimum)) {
-            result.reason = "Template requires Nexus Editor " +
+            result.reason = "Template requires SenTwin Editor " +
                 std::string(minimum_version) + " or newer";
             return result;
         }
@@ -130,14 +130,14 @@ inline EngineVersionCompatibilityResult check_editor_version_range(
             return result;
         }
         if (less(maximum, editor)) {
-            result.reason = "Template supports Nexus Editor up to " +
+            result.reason = "Template supports SenTwin Editor up to " +
                 std::string(maximum_version);
             return result;
         }
     }
     result.compatibility = EngineVersionCompatibility::Compatible;
-    result.reason = "Template supports the selected Nexus Editor";
+    result.reason = "Template supports the selected SenTwin Editor";
     return result;
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

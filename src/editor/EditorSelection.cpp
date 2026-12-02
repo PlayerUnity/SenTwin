@@ -10,6 +10,7 @@ void EditorSelection::select(const GameObjectId& id, bool additive) {
         if (!additive) clear();
         return;
     }
+    ++change_serial_;
     if (!additive) selected_ids_.clear();
     if (!contains(id)) selected_ids_.push_back(id);
     primary_id_ = id;
@@ -49,6 +50,7 @@ void EditorSelection::select_model_node(
 }
 
 void EditorSelection::remove(const GameObjectId& id) {
+    if (contains(id) || (model_node_ && model_node_->game_object_id == id)) ++change_serial_;
     selected_ids_.erase(
         std::remove(selected_ids_.begin(), selected_ids_.end(), id),
         selected_ids_.end());
@@ -62,6 +64,7 @@ void EditorSelection::remove(const GameObjectId& id) {
 }
 
 void EditorSelection::clear() {
+    if (!selected_ids_.empty() || primary_id_.valid() || model_node_) ++change_serial_;
     selected_ids_.clear();
     primary_id_ = {};
     model_node_.reset();

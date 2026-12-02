@@ -4,7 +4,7 @@
 
 #include <chrono>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 ProjectValidationJob::ProjectValidationJob(Validator validator)
     : validator_(std::move(validator)) {
@@ -66,7 +66,7 @@ ProjectValidationResult ProjectValidationJob::run(
     ticket->state_.store(
         ProjectValidationJobState::Validating, std::memory_order_release);
     if (Log::core())
-        NEXUS_INFO("Hub.ProjectValidation: worker started uuid='{}' path='{}' generation={}",
+        SENTWIN_INFO("Hub.ProjectValidation: worker started uuid='{}' path='{}' generation={}",
             result.request.project_uuid,
             core::path_to_utf8(result.request.project_file),
             result.request.generation);
@@ -79,7 +79,7 @@ ProjectValidationResult ProjectValidationJob::run(
             : ProjectValidationJobState::Failed;
     ticket->state_.store(result.state, std::memory_order_release);
     if (Log::core())
-        NEXUS_INFO("Hub.ProjectValidation: worker finished uuid='{}' state={} error={}",
+        SENTWIN_INFO("Hub.ProjectValidation: worker finished uuid='{}' state={} error={}",
             result.request.project_uuid,
             static_cast<unsigned>(result.state),
             core::project_load_error_name(result.load_result.error));
@@ -94,4 +94,4 @@ bool project_validation_result_is_current(
         result.request.project_uuid == selected_project_uuid;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

@@ -5,11 +5,11 @@
 #include <algorithm>
 #include <cmath>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 namespace {
 
 template <typename T>
-T property_or(const nexus::scene::BehaviorComponent& component,
+T property_or(const sentwin::scene::BehaviorComponent& component,
     std::string_view id, T fallback) {
     for (const auto& property : component.serialized_properties()) {
         if (property.property_id == id) {
@@ -22,7 +22,7 @@ T property_or(const nexus::scene::BehaviorComponent& component,
 
 class MoverBehavior final : public IRuntimeBehavior {
 public:
-    explicit MoverBehavior(const nexus::scene::BehaviorComponent& component)
+    explicit MoverBehavior(const sentwin::scene::BehaviorComponent& component)
         : speed_(property_or(component, kMoverMoveSpeedProperty, 1.0f)),
           direction_(property_or(component, kMoverDirectionProperty,
               glm::vec3(0.0f, 0.0f, 1.0f))),
@@ -63,7 +63,7 @@ private:
 
 class SpawnerBehavior final : public IRuntimeBehavior {
 public:
-    explicit SpawnerBehavior(const nexus::scene::BehaviorComponent& component)
+    explicit SpawnerBehavior(const sentwin::scene::BehaviorComponent& component)
         : spawn_on_start_(property_or(
               component, kSpawnerSpawnOnStartProperty, true)),
           interval_(std::max(0.001f, property_or(
@@ -116,7 +116,7 @@ RuntimeBehaviorRegistryResult register_builtin_validation_behaviors(
     mover.stable_behavior_type_id = {kMoverBehaviorTypeId};
     mover.display_name = "Mover (Built-in Validation)";
     mover.category = "Built-in Validation";
-    mover.factory = [](const nexus::scene::BehaviorComponent& component) {
+    mover.factory = [](const sentwin::scene::BehaviorComponent& component) {
         return std::make_unique<MoverBehavior>(component);
     };
     mover.property_descriptors = {
@@ -133,17 +133,17 @@ RuntimeBehaviorRegistryResult register_builtin_validation_behaviors(
     spawner.stable_behavior_type_id = {kSpawnerBehaviorTypeId};
     spawner.display_name = "Spawner (Built-in Validation)";
     spawner.category = "Built-in Validation";
-    spawner.factory = [](const nexus::scene::BehaviorComponent& component) {
+    spawner.factory = [](const sentwin::scene::BehaviorComponent& component) {
         return std::make_unique<SpawnerBehavior>(component);
     };
     spawner.property_descriptors = {
         {kSpawnerSpawnOnStartProperty, BehaviorPropertyValueType::Bool, true},
         {kSpawnerSpawnIntervalProperty, BehaviorPropertyValueType::Float, 1.0f,
-            nexus::scene::BehaviorPropertyValue{0.001f}},
+            sentwin::scene::BehaviorPropertyValue{0.001f}},
         {kSpawnerMaxCountProperty, BehaviorPropertyValueType::Int,
-            std::int32_t{10}, nexus::scene::BehaviorPropertyValue{std::int32_t{0}}},
+            std::int32_t{10}, sentwin::scene::BehaviorPropertyValue{std::int32_t{0}}},
     };
     return registry.register_behavior(std::move(spawner));
 }
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

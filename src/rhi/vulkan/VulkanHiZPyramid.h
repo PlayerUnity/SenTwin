@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 class VulkanHiZPyramid {
 public:
@@ -14,12 +14,12 @@ public:
         VulkanContext* context,
         VkExtent2D extent,
         VkImageView depth_view,
-        const std::filesystem::path& shader_root);
+        const std::filesystem::path& shader_root, uint32_t queue_family=UINT32_MAX);
     void recreate(VkExtent2D extent, VkImageView depth_view);
     void cleanup();
     // Establish the descriptor's GENERAL layout even before depth history is valid.
     void record_prepare(VkCommandBuffer command_buffer);
-    void record_build(
+    bool record_build(
         VkCommandBuffer command_buffer,
         uint32_t image_index);
 
@@ -33,6 +33,7 @@ public:
     double last_build_milliseconds() const {
         return last_build_milliseconds_;
     }
+    bool last_build_time_valid() const {return last_build_time_valid_;}
 
 private:
     void cleanup_resources(bool preserve_pipeline);
@@ -58,7 +59,9 @@ private:
     VkQueryPool timestamp_query_pool_ = VK_NULL_HANDLE;
     std::vector<bool> timestamp_pending_;
     float timestamp_period_nanoseconds_ = 1.0f;
+    uint32_t queue_family_=UINT32_MAX;unsigned timestamp_bits_=0;
+    bool last_build_time_valid_=false;
     double last_build_milliseconds_ = 0.0;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

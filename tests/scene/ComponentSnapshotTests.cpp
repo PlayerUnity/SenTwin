@@ -25,7 +25,7 @@ bool require(bool condition, const char* message) {
 } // namespace
 
 int main() {
-    using namespace nexus::scene;
+    using namespace sentwin::scene;
     bool passed = true;
 
     static_assert(!std::is_pointer_v<TransformSnapshot>);
@@ -112,7 +112,7 @@ int main() {
         restored_canvas.data().sort_order == -3,
         "Canvas snapshot restore lost data");
     auto invalid_canvas = UICanvasSnapshot{};
-    invalid_canvas.data_version = 2;
+    invalid_canvas.data_version = 3;
     passed &= require(!validate_component_snapshot(invalid_canvas).success,
         "Future Canvas data version was accepted");
     static_assert(!std::is_pointer_v<BehaviorSnapshot>);

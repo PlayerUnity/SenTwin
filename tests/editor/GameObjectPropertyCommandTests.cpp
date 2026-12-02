@@ -10,39 +10,39 @@
 namespace {
 
 class GameObjectResolver final :
-    public nexus::editor::IGameObjectPropertyCommandTargetResolver {
+    public sentwin::editor::IGameObjectPropertyCommandTargetResolver {
 public:
-    nexus::editor::EditorCommandResult rename_game_object(
+    sentwin::editor::EditorCommandResult rename_game_object(
         const GameObjectId& id,
         const std::string& name) override {
         GameObject* object = objects.find(id);
         if (object == nullptr)
-            return nexus::editor::EditorCommandResult::failed("missing object");
+            return sentwin::editor::EditorCommandResult::failed("missing object");
         object->set_name(name);
         ++scene_sync_count;
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
-    nexus::editor::EditorCommandResult set_game_object_active(
+    sentwin::editor::EditorCommandResult set_game_object_active(
         const GameObjectId& id,
         bool active) override {
         GameObject* object = objects.find(id);
         if (object == nullptr)
-            return nexus::editor::EditorCommandResult::failed("missing object");
+            return sentwin::editor::EditorCommandResult::failed("missing object");
         object->set_active(active);
         ++scene_sync_count;
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
-    nexus::editor::EditorCommandResult set_game_object_layer(
+    sentwin::editor::EditorCommandResult set_game_object_layer(
         const GameObjectId& id, std::uint8_t layer) override {
         GameObject* object = objects.find(id);
         if (!object)
-            return nexus::editor::EditorCommandResult::failed("missing object");
+            return sentwin::editor::EditorCommandResult::failed("missing object");
         if (!object->set_layer(layer))
-            return nexus::editor::EditorCommandResult::failed("invalid layer");
+            return sentwin::editor::EditorCommandResult::failed("invalid layer");
         ++scene_sync_count;
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
     GameObjectContainer objects;
@@ -58,7 +58,7 @@ bool check(bool value, const char* message) {
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     GameObjectResolver resolver;
     GameObject& parent = resolver.objects.create(

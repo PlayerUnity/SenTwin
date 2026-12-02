@@ -6,7 +6,7 @@
 #include <string>
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 // Compatibility aliases: authoring controller stays Editor-only.
 using runtime::SceneIdentity;
@@ -100,4 +100,4 @@ private:
     bool exit_started_ = false;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

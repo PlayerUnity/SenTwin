@@ -5,12 +5,12 @@
 #include <fstream>
 
 namespace {
-using namespace nexus::hub;
+using namespace sentwin::hub;
 
 EditorInstallation editor(const std::filesystem::path& root,
     std::string id, std::string version, bool valid = true) {
     std::filesystem::create_directories(root);
-    const auto executable = root / "NexusEditor.exe";
+    const auto executable = root / "SenTwinEditor.exe";
     if (valid) std::ofstream(executable).put('\0');
     EditorInstallation result;
     result.editor_id.value = std::move(id);
@@ -25,9 +25,9 @@ EditorInstallation editor(const std::filesystem::path& root,
 }
 
 int main() {
-    using namespace nexus;
+    using namespace sentwin;
     const auto root = std::filesystem::temp_directory_path() /
-        "NexusEditorVersionResolverTests";
+        "SenTwinEditorVersionResolverTests";
     std::filesystem::remove_all(root);
     hub::EditorInstallationRegistry registry(root / "InstalledEditors.json");
     std::string error;

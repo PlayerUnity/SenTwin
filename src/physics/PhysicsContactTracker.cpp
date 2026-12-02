@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <tuple>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 PhysicsContactTracker::Key PhysicsContactTracker::key_for(PhysicsContactSample& sample) {
     Key key{sample.body_a, sample.body_b, sample.subshape_a, sample.subshape_b};
@@ -113,4 +113,4 @@ void PhysicsContactTracker::clear() noexcept {
     generation_ = {};
 }
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

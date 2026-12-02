@@ -6,7 +6,7 @@
 #include <string>
 #include <cstdint>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class IGameObjectPropertyCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
@@ -107,4 +107,4 @@ private:
     std::uint8_t after_ = 0;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

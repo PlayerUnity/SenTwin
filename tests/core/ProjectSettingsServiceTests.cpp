@@ -14,11 +14,11 @@ bool require(bool condition, const char* message) {
 } // namespace
 
 int main() {
-    using namespace nexus::core;
+    using namespace sentwin::core;
     bool passed = true;
     std::error_code filesystem_error;
     const auto root = std::filesystem::temp_directory_path() /
-        std::filesystem::u8path("Nexus 项目设置测试");
+        std::filesystem::u8path("SenTwin 项目设置测试");
     std::filesystem::remove_all(root, filesystem_error);
 
     ProjectContext context;
@@ -43,6 +43,7 @@ int main() {
     settings.color_space = ProjectColorSpace::Gamma;
     settings.import_defaults.lod_count = 3;
     settings.import_defaults.use_vertex_colors = true;
+    settings.import_defaults.import_external_textures = false;
     settings.project_unit = ProjectUnit::Millimeters;
     std::string error;
     passed &= require(
@@ -57,6 +58,7 @@ int main() {
         loaded.settings.color_space == ProjectColorSpace::Gamma &&
         loaded.settings.import_defaults.lod_count == 3 &&
         loaded.settings.import_defaults.use_vertex_colors &&
+        !loaded.settings.import_defaults.import_external_textures &&
         loaded.settings.project_unit == ProjectUnit::Millimeters,
         "saved project settings must round-trip");
     passed &= require(
@@ -79,6 +81,17 @@ int main() {
         }
     }
 
+    {
+        std::ifstream legacy_input(ProjectSettingsService::settings_path(context));
+        std::string legacy((std::istreambuf_iterator<char>(legacy_input)), {});
+        legacy_input.close();
+        const auto version = legacy.find("\"format_version\": 2");
+        if (version != std::string::npos) legacy.replace(version, 19, "\"format_version\": 1");
+        { std::ofstream output(ProjectSettingsService::settings_path(context)); output << legacy; }
+        loaded = ProjectSettingsService::load(context);
+        passed &= require(loaded.loaded() && loaded.settings.format_version == ProjectSettings::kFormatVersion,
+            "Legacy project defaults did not migrate in memory");
+    }
     {
         std::ofstream damaged(
             ProjectSettingsService::settings_path(context),

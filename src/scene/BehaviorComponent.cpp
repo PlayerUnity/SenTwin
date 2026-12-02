@@ -2,7 +2,7 @@
 
 #include <type_traits>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 BehaviorComponent::BehaviorComponent()
     : Component(ComponentType::Behavior) {}
@@ -60,4 +60,4 @@ bool behavior_property_value_equal(
     }, left);
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

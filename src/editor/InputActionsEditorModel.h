@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class InputActionsCloseDecision : std::uint8_t { Save, Discard, Cancel };
 
@@ -74,4 +74,4 @@ private:
     mutable std::vector<InputActionsEditorWarning> validation_cache_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

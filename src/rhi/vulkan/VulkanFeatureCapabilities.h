@@ -1,6 +1,6 @@
 #pragma once
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct MultiDrawIndirectCapability {
     bool supported = false;
@@ -23,4 +23,4 @@ constexpr DrawIndirectCountCapability resolve_draw_indirect_count_capability(
     return {supported, supported && requested};
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

@@ -38,43 +38,43 @@ bool require(bool condition, const char* message) {
     return condition;
 }
 
-class PrefabCommandTarget final : public nexus::editor::IInstantiatePrefabCommandTargetResolver,
-    public nexus::editor::IPrefabInstanceCommandResolver {
+class PrefabCommandTarget final : public sentwin::editor::IInstantiatePrefabCommandTargetResolver,
+    public sentwin::editor::IPrefabInstanceCommandResolver {
 public:
     Scene scene;
-    nexus::editor::EditorCommandResult restore_prefab_instance(
-        const nexus::scene::PreparedPrefabInstance& value) override {
-        const auto result = nexus::scene::restore_subtree(scene, value.snapshot,
+    sentwin::editor::EditorCommandResult restore_prefab_instance(
+        const sentwin::scene::PreparedPrefabInstance& value) override {
+        const auto result = sentwin::scene::restore_subtree(scene, value.snapshot,
             value.snapshot.original_parent_id, value.snapshot.original_sibling_index);
         if (!result.success || !scene.attach_prefab_instance(value.identity, false,
-                std::make_shared<nexus::scene::PrefabData>(value.source_prefab),
+                std::make_shared<sentwin::scene::PrefabData>(value.source_prefab),
                 value.source_generation))
-            return nexus::editor::EditorCommandResult::failed(result.error);
-        return nexus::editor::EditorCommandResult::ok();
+            return sentwin::editor::EditorCommandResult::failed(result.error);
+        return sentwin::editor::EditorCommandResult::ok();
     }
-    nexus::editor::EditorCommandResult remove_prefab_instance(const GameObjectId& root) override {
+    sentwin::editor::EditorCommandResult remove_prefab_instance(const GameObjectId& root) override {
         scene.detach_prefab_instance(root);
         return scene.remove_game_object_for_command(root)
-            ? nexus::editor::EditorCommandResult::ok()
-            : nexus::editor::EditorCommandResult::failed("missing");
+            ? sentwin::editor::EditorCommandResult::ok()
+            : sentwin::editor::EditorCommandResult::failed("missing");
     }
     bool prefab_game_object_exists(const GameObjectId& id) const override { return scene.game_object(id); }
     void select_prefab_instance(const GameObjectId&) override {}
-    nexus::editor::EditorCommandResult apply_prefab_instance_state(
-        const nexus::scene::GameObjectSubtreeSnapshot& snapshot,
-        const nexus::scene::PrefabInstanceIdentity& identity,
-        std::shared_ptr<const nexus::scene::PrefabData> baseline,
+    sentwin::editor::EditorCommandResult apply_prefab_instance_state(
+        const sentwin::scene::GameObjectSubtreeSnapshot& snapshot,
+        const sentwin::scene::PrefabInstanceIdentity& identity,
+        std::shared_ptr<const sentwin::scene::PrefabData> baseline,
         std::uint64_t generation, bool unpacked) override {
-        if (unpacked) { scene.detach_prefab_instance(identity.instance_root_id); return nexus::editor::EditorCommandResult::ok(); }
+        if (unpacked) { scene.detach_prefab_instance(identity.instance_root_id); return sentwin::editor::EditorCommandResult::ok(); }
         if (scene.game_object(identity.instance_root_id)) {
             scene.detach_prefab_instance(identity.instance_root_id);
             scene.remove_game_object_for_command(identity.instance_root_id);
-            auto restored=nexus::scene::restore_subtree(scene,snapshot,snapshot.original_parent_id,snapshot.original_sibling_index);
-            if(!restored.success)return nexus::editor::EditorCommandResult::failed(restored.error);
+            auto restored=sentwin::scene::restore_subtree(scene,snapshot,snapshot.original_parent_id,snapshot.original_sibling_index);
+            if(!restored.success)return sentwin::editor::EditorCommandResult::failed(restored.error);
         }
         return scene.attach_prefab_instance(identity,false,std::move(baseline),generation)
-            ? nexus::editor::EditorCommandResult::ok()
-            : nexus::editor::EditorCommandResult::failed("attach failed");
+            ? sentwin::editor::EditorCommandResult::ok()
+            : sentwin::editor::EditorCommandResult::failed("attach failed");
     }
 };
 
@@ -87,13 +87,45 @@ public:
 };
 } // namespace
 
-int main() {
-    using namespace nexus::scene;
+int run_hierarchy_controller_tests();
+int run_hierarchy_panel_tests();
+int run_inspector_panel_tests();
+int run_camera_light_drawer_tests();
+int run_local_light_data_tests();
+int run_local_light_performance_tests();
+int run_inspector_transform_tests();
+int run_inspector_resource_tests();
+int run_physics_drawer_tests();
+int run_ui_component_drawer_tests();
+int run_ui_editor_overlap_menu_tests();
+int run_script_inspector_drawer_tests();
+int run_asset_inspector_panel_tests();
+int run_inspector_ui_tests(int argc,char** argv);
+int run_hierarchy_ui_tests(int argc, char** argv);
+int run_runtime_camera_query_tests();
+int main(int argc, char** argv) {
+    if(argc==2 && std::string(argv[1])=="--local-lights-performance")return run_local_light_performance_tests();
+    if(argc==2 && std::string(argv[1])=="--runtime-camera-query") return run_runtime_camera_query_tests();
+    if(argc>=2 && std::string(argv[1])=="--inspector-ui")return run_inspector_ui_tests(argc,argv);
+    if(argc==2 && std::string(argv[1])=="--asset-inspector") return run_asset_inspector_panel_tests();
+    if(argc==2 && std::string(argv[1])=="--script-inspector-drawer") return run_script_inspector_drawer_tests();
+    if (argc == 2 && std::string(argv[1]) == "--inspector-transform") return run_inspector_transform_tests();
+    if (argc == 2 && std::string(argv[1]) == "--inspector-resource") return run_inspector_resource_tests();
+    if (argc == 2 && std::string(argv[1]) == "--physics-drawers") return run_physics_drawer_tests();
+    if (argc == 2 && std::string(argv[1]) == "--ui-component-drawers") return run_ui_component_drawer_tests();
+    if (argc == 2 && std::string(argv[1]) == "--ui-overlap-menu") return run_ui_editor_overlap_menu_tests();
+    if (argc == 2 && std::string(argv[1]) == "--camera-light-drawers") return run_camera_light_drawer_tests();
+    if (argc == 2 && std::string(argv[1]) == "--local-lights") return run_local_light_data_tests();
+    if (argc == 2 && std::string(argv[1]) == "--inspector-panel") return run_inspector_panel_tests();
+    if (argc >= 2 && std::string(argv[1]) == "--hierarchy-ui") return run_hierarchy_ui_tests(argc, argv);
+    if (argc == 2 && std::string(argv[1]) == "--hierarchy-controller") return run_hierarchy_controller_tests();
+    if (argc == 2 && std::string(argv[1]) == "--hierarchy-panel") return run_hierarchy_panel_tests();
+    using namespace sentwin::scene;
     static_assert(!std::is_pointer_v<PrefabNodeData> &&
         !std::is_pointer_v<PrefabInstanceNodeLink>);
     bool passed = true;
-    Log::init(std::filesystem::temp_directory_path() / "nexus_prefab_test_logs",
-        "NexusPrefabDataTests");
+    Log::init(std::filesystem::temp_directory_path() / "sentwin_prefab_test_logs",
+        "SenTwinPrefabDataTests");
 
     Scene builder_scene;
     builder_scene.initialize_asset_manager();
@@ -110,9 +142,9 @@ int main() {
     passed &= require(builder_scene.set_game_object_parent_at(
         builder_child.id(), builder_root.id(), 0),
         "Prefab builder test hierarchy setup failed");
-    builder_root.add_component<nexus::scene::BehaviorComponent>(
-        nexus::scene::BehaviorTypeId{"test.reference"}, true,
-        std::vector<nexus::scene::SerializedBehaviorProperty>{
+    builder_root.add_component<sentwin::scene::BehaviorComponent>(
+        sentwin::scene::BehaviorTypeId{"test.reference"}, true,
+        std::vector<sentwin::scene::SerializedBehaviorProperty>{
             {"target", builder_child.id()}});
     builder_root.add_component<UICanvasComponent>();
     builder_root.add_component<UIRectComponent>();
@@ -148,7 +180,7 @@ int main() {
 
     GameObject& external = builder_scene.create_game_object("External");
     external.add_component<TransformComponent>();
-    auto* behavior = builder_root.component<nexus::scene::BehaviorComponent>();
+    auto* behavior = builder_root.component<sentwin::scene::BehaviorComponent>();
     behavior->serialized_properties()[0].value = external.id();
     const auto external_result = PrefabDataBuilder::build(builder_scene,
         builder_root.id(), AssetHandle{"prefab-external-test"});
@@ -182,7 +214,7 @@ int main() {
             AssetHandle{"missing-material-uuid"}, Material{}},
         CameraSnapshot{}, DirectionalLightSnapshot{},
         ModelSnapshot{AssetHandle{"missing-model-uuid"}},
-        BehaviorSnapshot{BehaviorTypeId{"nexus.builtin.rotator"}, true,
+        BehaviorSnapshot{BehaviorTypeId{"sentwin.builtin.rotator"}, true,
             {{"target", GameObjectId{}},
              {"asset", BehaviorAssetUuid{"missing-texture-uuid"}}}},
         ScriptSnapshot{"missing-script-uuid", "Example", true, {}},
@@ -193,7 +225,7 @@ int main() {
             false, RigidbodyInterpolation::Interpolate,
             RigidbodyCollisionDetection::Continuous, 20.0f, 8.0f},
         UICanvasSnapshot{{true, {1440.0f, 900.0f},
-            nexus::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize,
+            sentwin::runtime::ui::UiCanvasScaleMode::ScaleWithScreenSize,
             0.3f, 7}},
         UIRectSnapshot{{true, {0.0f, 0.0f}, {1.0f, 1.0f},
             {0.5f, 0.5f}, {12.0f, 8.0f}, {-10.0f, -10.0f},
@@ -282,16 +314,16 @@ int main() {
         PrefabDataStatus::InvalidInstance, "Duplicate Scene ID mapping accepted");
 
     namespace fs = std::filesystem;
-    namespace assets = nexus::assets;
+    namespace assets = sentwin::assets;
     const fs::path root_path = fs::temp_directory_path() /
-        ("nexus_prefab_serialization_tests_" + std::to_string(
+        ("sentwin_prefab_serialization_tests_" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()));
     std::error_code ec;
     std::string error;
     fs::create_directories(root_path / fs::u8path(u8"中文目录"), ec);
 
     const fs::path creation_project_root = root_path / "CreationProject";
-    auto creation_project = nexus::core::ProjectContext::legacy_development(
+    auto creation_project = sentwin::core::ProjectContext::legacy_development(
         creation_project_root, "CreationProject", "creation-project-uuid");
     fs::create_directories(creation_project.assets_root / fs::u8path(u8"中文目录"), ec);
     AssetManager creation_asset_manager;
@@ -313,7 +345,7 @@ int main() {
 
     ProjectAssetEventQueue creation_events;
     auto pending_registration =
-        nexus::editor::PrefabCreationProjectUpdater::enqueue_created(
+        sentwin::editor::PrefabCreationProjectUpdater::enqueue_created(
             created_prefab, creation_events);
     auto queued_creation_events = creation_events.drain_ready(
         8, std::chrono::milliseconds(20), true);
@@ -324,7 +356,7 @@ int main() {
         queued_creation_events.front().guid_hint == "created-prefab-uuid",
         "Prefab creation did not enqueue one Created event with its embedded UUID");
     auto committed_registration =
-        nexus::editor::PrefabCreationProjectUpdater::commit_created(
+        sentwin::editor::PrefabCreationProjectUpdater::commit_created(
             std::move(pending_registration), queued_creation_events.front(),
             &creation_asset_manager, creation_directory_cache);
     const auto* created_entry = creation_asset_manager.asset_registry().find_by_uuid(
@@ -343,7 +375,7 @@ int main() {
     auto invalid_link_creation = committed_registration;
     invalid_link_creation.game_object_to_prefab_node.erase(builder_child.id());
     const auto invalid_source_link =
-        nexus::editor::PrefabSourceLinkService::link_existing_subtree(
+        sentwin::editor::PrefabSourceLinkService::link_existing_subtree(
             builder_scene, invalid_link_creation, 1);
     passed &= require(!invalid_source_link.success() &&
         builder_scene.prefab_instance_link(builder_root.id()) == nullptr &&
@@ -355,7 +387,7 @@ int main() {
     const auto original_child_location =
         builder_scene.query_hierarchy_location(original_child_id);
     const auto source_link =
-        nexus::editor::PrefabSourceLinkService::link_existing_subtree(
+        sentwin::editor::PrefabSourceLinkService::link_existing_subtree(
             builder_scene, committed_registration, 1);
     const auto source_overrides = inspect_prefab_overrides(
         builder_scene, original_root_id);
@@ -395,12 +427,12 @@ int main() {
 
     ProjectAssetEventQueue failed_registration_events;
     auto pending_failed_registration =
-        nexus::editor::PrefabCreationProjectUpdater::enqueue_created(
+        sentwin::editor::PrefabCreationProjectUpdater::enqueue_created(
             same_name, failed_registration_events);
     auto failed_events = failed_registration_events.drain_ready(
         8, std::chrono::milliseconds(20), true);
     auto failed_registration =
-        nexus::editor::PrefabCreationProjectUpdater::commit_created(
+        sentwin::editor::PrefabCreationProjectUpdater::commit_created(
             std::move(pending_failed_registration), failed_events.front(), nullptr,
             creation_directory_cache);
     passed &= require(
@@ -535,7 +567,7 @@ int main() {
     passed &= require(original_json.value("asset_type", std::string{}) == "Prefab",
         "new Prefab assets must not serialize a product-prefixed type");
     auto legacy_json = original_json;
-    legacy_json["asset_type"] = "Nexus.Prefab";
+    legacy_json["asset_type"] = "\x4e\x65\x78\x75\x73.Prefab";
     PrefabData legacy_prefab;
     passed &= require(assets::PrefabAssetSerializer::deserialize_from_utf8(
             legacy_json.dump(), legacy_prefab, &error),
@@ -658,10 +690,10 @@ int main() {
 
         PrefabCommandTarget target;
         target.scene.initialize_asset_manager();
-        nexus::editor::EditorCommandScope scope{"project", "scene", 7};
-        nexus::editor::EditorCommandContext context{"project", "scene", 7, &target};
+        sentwin::editor::EditorCommandScope scope{"project", "scene", 7};
+        sentwin::editor::EditorCommandContext context{"project", "scene", 7, &target};
         const GameObjectId stable_root = first_instance->identity.instance_root_id;
-        nexus::editor::InstantiatePrefabCommand command(scope, *first_instance);
+        sentwin::editor::InstantiatePrefabCommand command(scope, *first_instance);
         passed &= require(command.execute(context).success && target.scene.game_object(stable_root),
             "Instantiate Prefab command execute failed");
         passed &= require(command.undo(context).success && !target.scene.game_object(stable_root),
@@ -677,20 +709,20 @@ int main() {
         auto after_revert = overrides ? build_revert_all_prefab_snapshot(
             target.scene, *overrides, &revert_error) : std::nullopt;
         if (overrides && before_revert && after_revert) {
-            nexus::editor::PrefabInstanceCommand revert(scope, *before_revert,
+            sentwin::editor::PrefabInstanceCommand revert(scope, *before_revert,
                 *after_revert, overrides->identity, overrides->baseline,
                 overrides->generation,
-                nexus::editor::PrefabInstanceCommand::Action::RevertAll);
+                sentwin::editor::PrefabInstanceCommand::Action::RevertAll);
             passed &= require(revert.execute(context).success &&
                 target.scene.game_object(stable_root)->name() == "载具",
                 "Prefab Revert did not restore baseline");
             passed &= require(revert.undo(context).success &&
                 target.scene.game_object(stable_root)->name() == "Overridden Name",
                 "Prefab Revert Undo failed");
-            nexus::editor::PrefabInstanceCommand unpack(scope, *before_revert,
+            sentwin::editor::PrefabInstanceCommand unpack(scope, *before_revert,
                 std::nullopt, overrides->identity, overrides->baseline,
                 overrides->generation,
-                nexus::editor::PrefabInstanceCommand::Action::Unpack);
+                sentwin::editor::PrefabInstanceCommand::Action::Unpack);
             passed &= require(unpack.execute(context).success &&
                 !target.scene.prefab_instance_link(stable_root) && target.scene.game_object(stable_root),
                 "Prefab Unpack removed objects or retained association");

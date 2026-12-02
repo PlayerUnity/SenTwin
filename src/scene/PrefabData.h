@@ -9,7 +9,7 @@
 #include <vector>
 #include <memory>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 inline constexpr std::uint32_t kPrefabDataVersion = 1;
 
@@ -86,4 +86,4 @@ PrefabDataResult validate_prefab_instance_identity(
     const PrefabData& data, const PrefabInstanceIdentity& identity);
 std::size_t estimate_prefab_data_bytes(const PrefabData& data) noexcept;
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

@@ -39,9 +39,9 @@ Player 不创建 Editor Undo、Revision 历史或 Stop 恢复用 Authoring Snaps
 上已启用 Khronos Validation，未捕获 VUID/错误。这个窗口包没有 C# 和输入
 资产，C# 与输入闭环由下述独立集成测试验证。
 
-`NexusPlayerSceneSessionTests` 使用 Fake 平台 Backend 驱动真实 InputSystem、
+`SenTwinPlayerSceneSessionTests` 使用 Fake 平台 Backend 驱动真实 InputSystem、
 项目输入资源、内置 Spawner、Jolt 重力/碰撞、Pause/Step 和关闭。
-`NexusPlayerManagedLifecycleTests` 将真实私有 .NET Runtime 放入测试 Data，
+`SenTwinPlayerManagedLifecycleTests` 将真实私有 .NET Runtime 放入测试 Data，
 实际编译项目 C# 并通过 PlayerSceneSession 验证 Awake、Start、FixedUpdate、
 Update、碰撞、异常隔离、Disable/Destroy。不是 Fake Script Host。
 

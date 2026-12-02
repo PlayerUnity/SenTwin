@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class PlayEnterRendererState : std::uint8_t {
     Ready,
@@ -107,4 +107,4 @@ const char* play_background_task_type_name(
 const char* play_enter_renderer_state_name(
     PlayEnterRendererState state) noexcept;
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

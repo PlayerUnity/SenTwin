@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <array>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 
 constexpr std::array<ComponentType, 1> kRequiresTransform{
@@ -13,12 +13,15 @@ constexpr std::array<ComponentType, 2> kRequiresUiRect{
 constexpr std::array<ComponentType, 3> kRequiresUiButton{
     ComponentType::Transform, ComponentType::UIRect, ComponentType::UIImage};
 constexpr std::array<ComponentType, 0> kNoComponentTypes{};
+constexpr std::array<ComponentType, 1> kConflictsInputField{ComponentType::UIInputField};
+constexpr std::array<ComponentType, 3> kConflictsFieldVisual{
+    ComponentType::UIImage, ComponentType::UIText, ComponentType::UIButton};
 constexpr std::array<ComponentType, 1> kConflictsBox{
     ComponentType::BoxCollider};
 constexpr std::array<ComponentType, 1> kConflictsSphere{
     ComponentType::SphereCollider};
 
-constexpr std::array<ComponentDescriptor, 15> kDescriptors{{
+constexpr std::array<ComponentDescriptor, 18> kDescriptors{{
     {ComponentType::Transform, ComponentStableTypeId::Transform,
      "Transform", "Core", false, false, false,
      kNoComponentTypes, kNoComponentTypes},
@@ -27,6 +30,12 @@ constexpr std::array<ComponentDescriptor, 15> kDescriptors{{
      kRequiresTransform, kNoComponentTypes},
     {ComponentType::DirectionalLight, ComponentStableTypeId::DirectionalLight,
      "Directional Light", "Lighting", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::PointLight, ComponentStableTypeId::PointLight,
+     "Point Light", "Lighting", true, true, false,
+     kRequiresTransform, kNoComponentTypes},
+    {ComponentType::SpotLight, ComponentStableTypeId::SpotLight,
+     "Spot Light", "Lighting", true, true, false,
      kRequiresTransform, kNoComponentTypes},
     {ComponentType::MeshRenderer, ComponentStableTypeId::MeshRenderer,
      "Mesh Renderer", "Rendering", true, true, false,
@@ -57,13 +66,16 @@ constexpr std::array<ComponentDescriptor, 15> kDescriptors{{
      kRequiresTransform, kNoComponentTypes},
     {ComponentType::UIImage, ComponentStableTypeId::UIImage,
      "UI Image", "UI", true, true, false,
-     kRequiresUiRect, kNoComponentTypes},
+     kRequiresUiRect, kConflictsInputField},
     {ComponentType::UIText, ComponentStableTypeId::UIText,
      "UI Text", "UI", true, true, false,
-     kRequiresUiRect, kNoComponentTypes},
+     kRequiresUiRect, kConflictsInputField},
+    {ComponentType::UIInputField, ComponentStableTypeId::UIInputField,
+     "UI Input Field", "UI", true, true, false,
+     kRequiresUiRect, kConflictsFieldVisual},
     {ComponentType::UIButton, ComponentStableTypeId::UIButton,
      "UI Button", "UI", true, true, false,
-     kRequiresUiButton, kNoComponentTypes},
+     kRequiresUiButton, kConflictsInputField},
 }};
 
 bool contains(std::span<const ComponentType> components,
@@ -134,4 +146,4 @@ std::vector<const ComponentDescriptor*> enumerate_addable_components(
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

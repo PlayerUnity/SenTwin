@@ -3,22 +3,25 @@
 #include "VulkanVisibilitySystem.h"
 #include "VulkanTextureSystem.h"
 #include "../../editor/SelectionOutline.h"
+#include "../../core/GpuPassDiagnostics.h"
+#include <functional>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 // Editor-only GPU overlay. No persistent Scene ownership or independent asset cache.
 class VulkanSelectionOutline {
 public:
-    void initialize(VulkanContext* context, VulkanOffscreenRenderTarget& scene,
+    void initialize(VulkanContext* context, const VulkanOffscreenRenderTarget& scene,
                     VkDescriptorSetLayout camera, VkDescriptorSetLayout material,
                     const std::filesystem::path& shaders);
-    // Caller completes all in-flight viewport users before resize/cleanup.
-    void resize_after_gpu_completion(VulkanOffscreenRenderTarget& scene);
+    // Caller completes all in-flight viewport users before cleanup.
     void cleanup();
-    uint32_t record(VkCommandBuffer command, VulkanOffscreenRenderTarget& scene,
-                    const VisibleDrawList& draws, const nexus::editor::OutlineSelection& selection,
-                    const glm::mat4& view_projection, VulkanTextureSystem& textures);
+    uint32_t record(VkCommandBuffer command, const VulkanOffscreenRenderTarget& scene,
+                    const VisibleDrawList& draws, const sentwin::editor::OutlineSelection& selection,
+                    const glm::mat4& view_projection, VkDescriptorSet camera,
+                    VulkanTextureSystem& textures,
+                    const std::function<void(sentwin::core::diagnostics::GpuPass, bool)>& marker = {});
 private:
-    void update_images(VulkanOffscreenRenderTarget& scene);
+    void update_images(const VulkanOffscreenRenderTarget& scene);
     VulkanContext* context_ = nullptr;
     VulkanOffscreenRenderTarget mask_;
     VkDescriptorSetLayout image_layout_ = VK_NULL_HANDLE;
@@ -28,5 +31,14 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline mask_pipeline_ = VK_NULL_HANDLE;
     VkPipeline composite_pipeline_ = VK_NULL_HANDLE;
+    // Opt-in diagnostics only; no Scene state, image readback or cross-frame resource ownership.
+    uint32_t diagnostic_view_ = 0; // 0 composite, 1 raw mask, 2 outline on black
+    bool diagnostic_trace_ = false;
+    uint64_t target_generation_ = 0;
+    uint64_t diagnostic_frames_ = 0;
+    uint64_t diagnostic_set_ = 0, diagnostic_resources_ = 0, diagnostic_camera_ = 0;
+    uint64_t diagnostic_set_changes_ = 0, diagnostic_resource_changes_ = 0, diagnostic_camera_changes_ = 0;
+    uint64_t diagnostic_last_report_ms_ = 0;
+    uint32_t diagnostic_reports_ = 0;
 };
 }

@@ -7,7 +7,7 @@
 #include <limits>
 #include <utility>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 void set_error(std::string* error, std::string message) {
@@ -20,6 +20,83 @@ bool protected_from_eviction(const ChunkBudgetDemand& demand) {
 }
 
 } // namespace
+
+void ChunkBudgetWorkingSet::update(size_t index, const ChunkResidencyKey& key,
+    const ChunkBudgetDemand& values) {
+    namespace fd = sentwin::core::diagnostics;
+    fd::count(fd::Counter::BudgetInputVisit);
+    if (index != next_input_++) dirty_ = sort_dirty_ = true;
+    if (index >= inputs_.size()) {
+        inputs_.resize(index + 1);
+        dirty_ = sort_dirty_ = true;
+    }
+    auto& previous = inputs_[index];
+    const bool identity_changed = previous.key != key;
+    const bool priority_changed = previous.priority != values.priority;
+    const bool ordering_changed = previous.bytes != values.bytes ||
+        previous.resident != values.resident ||
+        protected_from_eviction(previous) != protected_from_eviction(values);
+    const bool changed = ordering_changed || identity_changed ||
+        previous.requested != values.requested || previous.loading != values.loading ||
+        previous.failed != values.failed || previous.used_this_frame != values.used_this_frame ||
+        previous.selected != values.selected ||
+        previous.initial_coverage_required != values.initial_coverage_required ||
+        // Timestamps advance for visible/protected resources, but cannot affect
+        // their decision. Always store the latest value for later unprotection.
+        (values.resident && !protected_from_eviction(values) &&
+            previous.last_used_frame != values.last_used_frame);
+    sort_dirty_ |= ordering_changed;
+    dirty_ |= changed;
+    if (changed || priority_changed) fd::count(fd::Counter::BudgetInputChanged);
+    if (!std::isfinite(values.priority) || !std::isfinite(previous.priority)) dirty_ = sort_dirty_ = true;
+    // A priority value can advance with loading age without changing an action.
+    // Threshold eligibility is still checked, and the cached decision metadata
+    // is refreshed in this same traversal (not frozen at the previous priority).
+    if (priority_changed && values.requested && !values.resident &&
+        !protected_from_eviction(values) &&
+        ((previous.priority >= policy_.load_priority_threshold) !=
+         (values.priority >= policy_.load_priority_threshold))) dirty_ = true;
+    if (valid_ && !identity_changed && index < positions_.size())
+        plan_.decisions[positions_[index]].priority = values.priority;
+    if (identity_changed) previous.key = key;
+    previous.bytes = values.bytes;
+    previous.priority = values.priority;
+    previous.last_used_frame = values.last_used_frame;
+    previous.requested = values.requested;
+    previous.resident = values.resident;
+    previous.loading = values.loading;
+    previous.failed = values.failed;
+    previous.used_this_frame = values.used_this_frame;
+    previous.selected = values.selected;
+    previous.initial_coverage_required = values.initial_coverage_required;
+    if (valid_ && !sort_dirty_ && positions_.size() == inputs_.size()) {
+        const auto before = [&](size_t l, size_t r) {
+            const auto& left = inputs_[l]; const auto& right = inputs_[r];
+            if (protected_from_eviction(left) != protected_from_eviction(right))
+                return protected_from_eviction(left);
+            if (left.priority != right.priority) return left.priority > right.priority;
+            if (left.resident != right.resident) return left.resident;
+            if (left.bytes != right.bytes) return left.bytes < right.bytes;
+            return l < r; // stable_sort starts with the canonical input indices.
+        };
+        const size_t position = positions_[index];
+        // Updates are sequential. Check an adjacent pair only when both new
+        // values have arrived; every pair is visited once without another scan,
+        // a working-set hash or any pointer escaping the Scene-owned cache.
+        if (position && order_[position-1] < index && !before(order_[position-1],index))
+            dirty_ = sort_dirty_ = true;
+        if (position+1 < order_.size() && order_[position+1] < index && !before(index,order_[position+1]))
+            dirty_ = sort_dirty_ = true;
+    }
+}
+
+void ChunkBudgetWorkingSet::finish_inputs(size_t size) {
+    if (next_input_ && next_input_ != size) dirty_ = sort_dirty_ = true;
+    if (inputs_.size() != size) {
+        inputs_.resize(size);
+        dirty_ = sort_dirty_ = true;
+    }
+}
 
 const ChunkBudgetDecision* ChunkBudgetPlan::find(
     const ChunkResidencyKey& key) const {
@@ -359,13 +436,57 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
     std::vector<ChunkBudgetDemand> demands,
     uint64_t frame,
     const ChunkBudgetPolicy& policy) const {
+    std::vector<size_t> order;
+    uint64_t next_recheck_frame = UINT64_MAX;
+    return build_budget_plan(demands, frame, policy, order, true, next_recheck_frame);
+}
+
+const ChunkBudgetPlan& ChunkResidencyManager::plan_budget(
+    ChunkBudgetWorkingSet& working, uint64_t frame,
+    const ChunkBudgetPolicy& policy, bool force_rebuild) const {
+    namespace fd = sentwin::core::diagnostics;
+    const bool policy_changed = working.policy_.gpu_mesh_budget_bytes != policy.gpu_mesh_budget_bytes ||
+        working.policy_.cooldown_frames != policy.cooldown_frames ||
+        working.policy_.load_priority_threshold != policy.load_priority_threshold ||
+        working.policy_.unload_priority_threshold != policy.unload_priority_threshold;
+    const bool time_changed = working.valid_ &&
+        (frame < working.evaluated_frame_ || frame >= working.next_recheck_frame_);
+    if (policy_changed) fd::count(fd::Counter::BudgetPolicyMiss);
+    if (time_changed) fd::count(fd::Counter::BudgetCooldownMiss);
+    working.reused_ = working.valid_ && !working.dirty_ && !policy_changed &&
+        !time_changed && !force_rebuild;
+    if (working.reused_) {
+        fd::count(fd::Counter::BudgetPlanReuse);
+        working.next_input_ = 0;
+        return working.plan_;
+    }
+    fd::count(fd::Counter::BudgetPlanRebuild);
+    working.plan_ = build_budget_plan(working.inputs_, frame, policy, working.order_,
+        working.sort_dirty_ || force_rebuild, working.next_recheck_frame_, &working.positions_);
+    working.policy_ = policy;
+    working.evaluated_frame_ = frame;
+    working.dirty_ = working.sort_dirty_ = false;
+    working.valid_ = true;
+    working.next_input_ = 0;
+    return working.plan_;
+}
+
+ChunkBudgetPlan ChunkResidencyManager::build_budget_plan(
+    const std::vector<ChunkBudgetDemand>& demands, uint64_t frame,
+    const ChunkBudgetPolicy& policy, std::vector<size_t>& demand_order,
+    bool sort_required, uint64_t& next_recheck_frame, std::vector<size_t>* positions) const {
+    namespace fd = sentwin::core::diagnostics;
+    next_recheck_frame = UINT64_MAX;
     ChunkBudgetPlan plan;
     plan.statistics.budget_bytes = policy.gpu_mesh_budget_bytes;
     plan.decisions.reserve(demands.size());
     plan.decision_indices.reserve(demands.size());
-    std::vector<size_t> demand_order(demands.size());
+    if (positions) positions->resize(demands.size());
+    if (sort_required) {
+    demand_order.resize(demands.size());
     std::iota(demand_order.begin(), demand_order.end(), 0);
-    nexus::core::diagnostics::Scope sort_profile(nexus::core::diagnostics::Stage::BudgetSort);
+    fd::count(fd::Counter::BudgetSortItems, demands.size());
+    sentwin::core::diagnostics::Scope sort_profile(sentwin::core::diagnostics::Stage::BudgetSort);
     std::stable_sort(
         demand_order.begin(), demand_order.end(),
         [&](size_t left_index, size_t right_index) {
@@ -384,9 +505,12 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
             return left.bytes < right.bytes;
         });
     sort_profile.finish();
+    }
 
     uint64_t selected_bytes = 0;
     for (size_t demand_index : demand_order) {
+        if (positions) (*positions)[demand_index] = plan.decisions.size();
+        fd::count(fd::Counter::BudgetDecisionVisit);
         const ChunkBudgetDemand& demand = demands[demand_index];
         ChunkBudgetDecision decision{
             demand.key,
@@ -449,6 +573,13 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
                 decision.action = ChunkBudgetAction::KeepResident;
                 selected_bytes += demand.bytes;
                 ++plan.statistics.resident;
+                // Only an otherwise evictable resident can change its decision
+                // just by time advancing. Schedule the exact cooldown boundary.
+                if (!decision.protected_from_eviction && !cooled) {
+                    const uint64_t deadline = policy.cooldown_frames > UINT64_MAX - demand.last_used_frame
+                        ? UINT64_MAX : demand.last_used_frame + policy.cooldown_frames;
+                    next_recheck_frame = std::min(next_recheck_frame, deadline);
+                }
             }
         } else if (demand.requested) {
             decision.action = ChunkBudgetAction::BudgetBlocked;
@@ -461,4 +592,4 @@ ChunkBudgetPlan ChunkResidencyManager::plan_budget(
     return plan;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

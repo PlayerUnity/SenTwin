@@ -1,7 +1,7 @@
 #pragma once
 #include "HubPlatform.h"
 
-namespace nexus::hub {
+namespace sentwin::hub {
 enum class HubInstallationDisplayState { Pending, Available, Missing, Damaged };
 inline HubInstallationDisplayState installation_display_state(EditorInstallationValidationState state) {
     using S = EditorInstallationValidationState;
@@ -18,4 +18,4 @@ struct HubInstallsPageStats {
 };
 // Draw registry/task snapshots only. No filesystem validation or service invocation.
 HubInstallsPageStats draw_installs_content(const HubUiFrame& frame, HubUiActions& actions, HubLanguage language);
-} // namespace nexus::hub
+} // namespace sentwin::hub

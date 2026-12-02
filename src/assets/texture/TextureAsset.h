@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class TextureDimension : uint8_t {
     Texture2D,
@@ -108,4 +108,11 @@ bool pixel_format_is_srgb(PixelFormat format);
 bool texture_usage_requires_srgb(TextureUsage usage);
 bool texture_usage_requires_linear(TextureUsage usage);
 
-} // namespace nexus::assets
+// Current runtime RGBA8 sampling contract. This never mutates an Artifact or
+// silently reinterprets a shared image. Other formats need explicit support.
+inline constexpr bool rgba8_texture_matches_sampling(PixelFormat format, ColorSpace sampling) {
+    return (sampling == ColorSpace::Srgb && format == PixelFormat::Rgba8Srgb) ||
+        (sampling == ColorSpace::Linear && format == PixelFormat::Rgba8Unorm);
+}
+
+} // namespace sentwin::assets

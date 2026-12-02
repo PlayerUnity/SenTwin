@@ -1,11 +1,12 @@
 #include "TexturePreviewProvider.h"
+#include "../../math/ColorSpace.h"
 #include <stb_image.h>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <memory>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 std::pair<float,float> fit_texture_preview_thumbnail(uint32_t width,uint32_t height,float box) noexcept {
     if(!width || !height || !std::isfinite(box) || box<=0)return {0.f,0.f};
     const float scale=std::min(box/width,box/height);
@@ -23,7 +24,7 @@ float display_hdr(float v, bool srgb) {
     v=std::isfinite(v)?std::max(v,0.0f):0.0f;
     v=v/(1+v);
     if(!srgb) return v;
-    return v<=0.0031308f?12.92f*v:1.055f*std::pow(v,1/2.4f)-0.055f;
+    return sentwin::math::linear_to_srgb(v);
 }
 }
 TexturePreviewProvider::TexturePreviewProvider(std::string project,
@@ -64,6 +65,7 @@ AssetPreviewCpuResult TexturePreviewProvider::prepare_artifact_pixels(
             (channels==4?t.data[src+3]:std::byte{255}):t.data[src+(channels==1?0:std::min(c,channels-1))];
     }
     auto metadata=std::make_shared<TexturePreviewMetadata>();
+    metadata->asset_name=t.name;
     metadata->source_width=t.width; metadata->source_height=t.height; metadata->mip_count=t.mip_count;
     metadata->selected_mip=mip->mip_level; metadata->usage=t.usage; metadata->source_format=t.format;
     metadata->color_space=texture_usage_requires_linear(t.usage)?ColorSpace::Linear:t.color_space;
@@ -77,6 +79,11 @@ AssetPreviewCpuResult TexturePreviewProvider::prepare_cpu(const AssetPreviewRequ
     auto found=locations_.find(r.key.asset_uuid);
     if(found==locations_.end()) return failure(r,AssetPreviewErrorType::AssetMissing,"Texture UUID is not registered.");
     const auto& loc=found->second;
+    if(!loc.artifact_path.empty()&&loc.source_path.empty()) {
+        std::error_code ec;
+        if(!std::filesystem::exists(loc.artifact_path,ec)&&!ec)
+            return failure(r,AssetPreviewErrorType::ArtifactMissing,"Texture Artifact is missing; semantic default remains active.");
+    }
     assets::TextureAsset texture; std::string error;
     if(!loc.artifact_path.empty() && reader_ && reader_(loc.artifact_path,texture,&error)) {
         auto out=prepare_artifact_pixels(r,texture);

@@ -7,10 +7,10 @@
 #define NOMINMAX
 #include <windows.h>
 
-namespace nexus::player {
+namespace sentwin::player {
 namespace {
 PlayerStartupResult error(PlayerStartupStatus status, std::string message, const std::filesystem::path& path = {}) {
-    if (!path.empty()) message += "\nPath: " + nexus::core::path_to_utf8(path);
+    if (!path.empty()) message += "\nPath: " + sentwin::core::path_to_utf8(path);
     return {status, std::move(message), path};
 }
 bool inside(const std::filesystem::path& path, const std::filesystem::path& root) {
@@ -30,7 +30,7 @@ PlayerStartupResult parse_player_command_line(std::span<const std::wstring> argu
             candidate.build_output = arguments[i];
             if (!candidate.build_output.is_absolute())
                 return error(PlayerStartupStatus::InvalidArguments, "Relative build output paths are not accepted.", candidate.build_output);
-        } else return error(PlayerStartupStatus::InvalidArguments, "Unknown or repeated argument. Run NexusPlayer --help.");
+        } else return error(PlayerStartupStatus::InvalidArguments, "Unknown or repeated argument. Run SenTwinPlayer --help.");
     }
     if ((candidate.help || candidate.version) && arguments.size() != 1)
         return error(PlayerStartupStatus::InvalidArguments, "--help and --version must be used alone.");
@@ -100,7 +100,7 @@ PlayerStartupResult resolve_player_runtime_context(const std::filesystem::path& 
                     return error(PlayerStartupStatus::InvalidManifest, "Invalid published Script Runtime version/generation.");
             }
         }
-        if (manifest.at("EngineVersion").get<std::string>() != nexus::build::EngineVersion)
+        if (manifest.at("EngineVersion").get<std::string>() != sentwin::build::EngineVersion)
             return error(PlayerStartupStatus::VersionMismatch, "Player output EngineVersion does not match this executable.", candidate.manifest_path);
         candidate.product_name = manifest.at("ProductName").get<std::string>();
         candidate.window_width = manifest.at("WindowWidth").get<unsigned>();
@@ -111,14 +111,15 @@ PlayerStartupResult resolve_player_runtime_context(const std::filesystem::path& 
             return error(PlayerStartupStatus::InvalidManifest, "Invalid product name or initial window size.", candidate.manifest_path);
         if (!std::filesystem::is_directory(candidate.data_root) || !inside(candidate.data_root, candidate.content_root))
             return error(PlayerStartupStatus::DataMissing, "Data directory is missing or escapes the Player output.", candidate.data_root);
-        for (const char* shader : {"mesh.vert.spv", "mesh.frag.spv",
+        for (const char* shader : {"mesh.vert.spv", "mesh.frag.spv", "mesh_point_shadow.frag.spv",
                 "procedural_sky.vert.spv", "procedural_sky.frag.spv",
                 "grid.vert.spv", "grid.frag.spv",
                 "runtime_ui_rect.vert.spv", "runtime_ui_rect.frag.spv",
+                "runtime_ui_world.vert.spv",
                 "runtime_ui_text.vert.spv", "runtime_ui_text.frag.spv",
                 "runtime_ui_texture.vert.spv", "runtime_ui_texture.frag.spv",
-                "shadow_depth.vert.spv", "hiz_build.comp.spv", "occlusion_cull.comp.spv",
-                "player_present.vert.spv", "player_present.frag.spv"}) {
+                "shadow_depth.vert.spv", "spot_shadow_depth.vert.spv", "spot_shadow_depth.frag.spv", "hiz_build.comp.spv", "occlusion_cull.comp.spv",
+                "player_present.vert.spv", "player_present.frag.spv", "view_display.frag.spv"}) {
             if (!candidate.scene_mode && std::string_view(shader) != "mesh.vert.spv" &&
                 std::string_view(shader) != "mesh.frag.spv") continue;
             const auto path = candidate.shader_root / shader;
@@ -138,7 +139,7 @@ PlayerStartupResult resolve_player_runtime_context(const std::filesystem::path& 
         if (!candidate.dotnet_runtime_version.empty()) {
             const auto path = candidate.binary_root / "nethost.dll";
             if (!std::filesystem::is_regular_file(path) || !inside(path, candidate.binary_root))
-                return error(PlayerStartupStatus::DependencyMissing, "Packaged ScriptRuntime requires nethost.dll beside NexusPlayer.exe.", path);
+                return error(PlayerStartupStatus::DependencyMissing, "Packaged ScriptRuntime requires nethost.dll beside SenTwinPlayer.exe.", path);
             candidate.runtime_dependencies.push_back(path);
         }
         for (const char* file : {"glfw3.dll", "vulkan-1.dll",
@@ -165,7 +166,7 @@ std::filesystem::path player_executable_path() {
     std::vector<wchar_t> buffer(512);
     for (;;) {
         const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-        if (!length) throw std::runtime_error("Windows could not locate NexusPlayer.exe.");
+        if (!length) throw std::runtime_error("Windows could not locate SenTwinPlayer.exe.");
         if (length < buffer.size()) return std::filesystem::path(std::wstring(buffer.data(), length));
         if (buffer.size() >= 32768) throw std::runtime_error("Player executable path exceeds Windows limits.");
         buffer.resize(buffer.size() * 2);
@@ -173,15 +174,16 @@ std::filesystem::path player_executable_path() {
 }
 std::string_view player_startup_status_name(PlayerStartupStatus status) noexcept {
     switch (status) {
-#define NEXUS_PLAYER_STATUS(name) case PlayerStartupStatus::name: return #name;
-        NEXUS_PLAYER_STATUS(Success) NEXUS_PLAYER_STATUS(InvalidArguments) NEXUS_PLAYER_STATUS(InvalidRoot)
-        NEXUS_PLAYER_STATUS(ManifestMissing) NEXUS_PLAYER_STATUS(InvalidManifest) NEXUS_PLAYER_STATUS(VersionMismatch)
-        NEXUS_PLAYER_STATUS(DataMissing) NEXUS_PLAYER_STATUS(ShaderMissing) NEXUS_PLAYER_STATUS(DependencyMissing)
-        NEXUS_PLAYER_STATUS(InternalError)
-        NEXUS_PLAYER_STATUS(StartupSceneMissing) NEXUS_PLAYER_STATUS(InvalidScene)
-        NEXUS_PLAYER_STATUS(InvalidAssetIndex) NEXUS_PLAYER_STATUS(UserDataUnavailable)
-#undef NEXUS_PLAYER_STATUS
+#define SENTWIN_PLAYER_STATUS(name) case PlayerStartupStatus::name: return #name;
+        SENTWIN_PLAYER_STATUS(Success) SENTWIN_PLAYER_STATUS(InvalidArguments) SENTWIN_PLAYER_STATUS(InvalidRoot)
+        SENTWIN_PLAYER_STATUS(ManifestMissing) SENTWIN_PLAYER_STATUS(InvalidManifest) SENTWIN_PLAYER_STATUS(VersionMismatch)
+        SENTWIN_PLAYER_STATUS(DataMissing) SENTWIN_PLAYER_STATUS(ShaderMissing) SENTWIN_PLAYER_STATUS(DependencyMissing)
+        SENTWIN_PLAYER_STATUS(InternalError)
+        SENTWIN_PLAYER_STATUS(StartupSceneMissing) SENTWIN_PLAYER_STATUS(InvalidScene)
+        SENTWIN_PLAYER_STATUS(InvalidAssetIndex) SENTWIN_PLAYER_STATUS(UserDataUnavailable)
+        SENTWIN_PLAYER_STATUS(SceneUnavailable)
+#undef SENTWIN_PLAYER_STATUS
     }
     return "InternalError";
 }
-} // namespace nexus::player
+} // namespace sentwin::player

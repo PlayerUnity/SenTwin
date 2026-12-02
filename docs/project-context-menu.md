@@ -5,7 +5,7 @@
 The Windows Project panel follows the common folder/file/background workflow
 described in the [Unity Project window manual](https://docs.unity3d.com/cn/current/Manual/ProjectView.html)
 and the local Infernux ProjectPanel / project_file_ops workflow. Implementations
-remain Nexus C++/ImGui; no Python source or foreign asset system is copied.
+remain SenTwin C++/ImGui; no Python source or foreign asset system is copied.
 
 Supported actions:
 
@@ -85,7 +85,7 @@ Automated tests do not replace these real UI checks.
 
 ### Verification on 2026-10-15
 
-- NexusEditor Debug build: successful (Release not rebuilt in this task).
+- SenTwinEditor Debug build: successful (Release not rebuilt in this task).
 - Related CTest: 8/8 passed, 9.48 seconds: PlatformShell, ModelArtifact,
   ModelDeleteLifecycle, ProjectPanelState, AssetGridLayout, ProjectDirectoryCache,
   ProjectAssetEventQueue, InputActionsEditorModel.

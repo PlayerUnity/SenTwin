@@ -7,7 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <algorithm>
-using namespace nexus::rhi::vulkan;
+using namespace sentwin::rhi::vulkan;
 namespace {
 int validation_errors=0;
 int loader_errors=0;
@@ -22,23 +22,23 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debug_callback(VkDebugUtilsMessageSeverityFlagBit
 }
 void require(VkResult result) {if(result!=VK_SUCCESS)throw std::runtime_error("Vulkan call failed: "+std::to_string(result));}
 void check(bool value) {if(!value)throw std::runtime_error("Real preview lifecycle assertion failed");}
-class PixelProvider final:public nexus::editor::preview::IAssetPreviewProvider {
+class PixelProvider final:public sentwin::editor::preview::IAssetPreviewProvider {
 public:
-    nexus::editor::preview::AssetPreviewType preview_type()const noexcept override {
-        return nexus::editor::preview::AssetPreviewType::Texture;
+    sentwin::editor::preview::AssetPreviewType preview_type()const noexcept override {
+        return sentwin::editor::preview::AssetPreviewType::Texture;
     }
     std::string_view provider_name()const noexcept override{return "Real upload lifecycle fixture";}
-    nexus::editor::preview::AssetPreviewCpuResult prepare_cpu(
-        const nexus::editor::preview::AssetPreviewRequest& request)override {
-        nexus::editor::preview::AssetPreviewCpuResult result;
+    sentwin::editor::preview::AssetPreviewCpuResult prepare_cpu(
+        const sentwin::editor::preview::AssetPreviewRequest& request)override {
+        sentwin::editor::preview::AssetPreviewCpuResult result;
         result.key=request.key;result.request_generation=request.request_generation;
         result.width=result.height=8;result.rgba8_pixels.resize(8*8*4,std::byte{128});
-        result.state=nexus::editor::preview::AssetPreviewState::ReadyForGpu;return result;
+        result.state=sentwin::editor::preview::AssetPreviewState::ReadyForGpu;return result;
     }
 };
 }
 int main() try {
-    Log::init(std::filesystem::absolute("texture-preview-validation-logs"),"NexusTexturePreviewValidation");
+    Log::init(std::filesystem::absolute("texture-preview-validation-logs"),"SenTwinTexturePreviewValidation");
     uint32_t count=0;require(vkEnumerateInstanceLayerProperties(&count,nullptr));
     std::vector<VkLayerProperties> layers(count);require(vkEnumerateInstanceLayerProperties(&count,layers.data()));
     const char* layer="VK_LAYER_KHRONOS_validation";
@@ -82,9 +82,9 @@ int main() try {
         std::vector<std::shared_ptr<GpuTexture>> textures;
         std::vector<std::shared_ptr<TextureUploadTicket>> tickets;
         for(int i=0;i<3;++i) {
-            nexus::assets::TextureAsset asset;asset.handle.uuid="preview:"+std::to_string(i);
+            sentwin::assets::TextureAsset asset;asset.handle.uuid="preview:"+std::to_string(i);
             asset.name="Validation texture preview";asset.width=asset.height=8;
-            asset.format=nexus::assets::PixelFormat::Rgba8Srgb;asset.color_space=nexus::assets::ColorSpace::Srgb;
+            asset.format=sentwin::assets::PixelFormat::Rgba8Srgb;asset.color_space=sentwin::assets::ColorSpace::Srgb;
             asset.data.resize(8*8*4,std::byte{128});asset.mip_levels={{8,8,1,0,0,0,asset.data.size()}};
             auto texture=std::make_shared<GpuTexture>();
             auto ticket=texture->enqueue_upload(physical,device,uploads,asset,&error);
@@ -121,20 +121,20 @@ int main() try {
         // Exercise the production bridge with REAL upload tickets, not simulated completion.
         // Invalidated uploads must retain their Images/Memory until the shared queue completes.
         {
-            using namespace nexus::editor::preview;
+            using namespace sentwin::editor::preview;
             auto registry=std::make_shared<AssetPreviewRegistry>();
-            registry->register_provider(nexus::assets::AssetType::Texture,std::make_shared<PixelProvider>());
+            registry->register_provider(sentwin::assets::AssetType::Texture,std::make_shared<PixelProvider>());
             AssetPreviewService service(registry);service.activate_project("lifecycle",1);
             std::vector<std::weak_ptr<GpuTexture>> live_images;
             std::vector<std::weak_ptr<TextureUploadTicket>> live_tickets;
             int binds=0;
             TexturePreviewGpuBridge bridge({
                 [&](AssetPreviewCpuResult result,std::string& upload_error)->PreviewGpuUpload {
-                    nexus::assets::TextureAsset asset;asset.handle.uuid=result.key.asset_uuid;
+                    sentwin::assets::TextureAsset asset;asset.handle.uuid=result.key.asset_uuid;
                     asset.name="Real preview lifecycle texture";
                     asset.width=result.width;asset.height=result.height;
-                    asset.format=nexus::assets::PixelFormat::Rgba8Srgb;
-                    asset.color_space=nexus::assets::ColorSpace::Srgb;
+                    asset.format=sentwin::assets::PixelFormat::Rgba8Srgb;
+                    asset.color_space=sentwin::assets::ColorSpace::Srgb;
                     asset.data=std::move(result.rgba8_pixels);
                     asset.mip_levels={{asset.width,asset.height,1,0,0,0,asset.data.size()}};
                     auto image=std::make_shared<GpuTexture>();
@@ -147,7 +147,7 @@ int main() try {
             });
             auto enqueue=[&](const char* uuid) {
                 AssetPreviewRequest request;request.key={"lifecycle",uuid,1,AssetPreviewType::Texture,8,8,1};
-                request.asset_type=nexus::assets::AssetType::Texture;request.request_generation=1;
+                request.asset_type=sentwin::assets::AssetType::Texture;request.request_generation=1;
                 request.project_lifecycle_operation_token=1;
                 service.query_or_schedule(request);check(service.wait_for_idle(std::chrono::seconds(2)));
                 service.begin_frame();service.pump_cpu_completions();

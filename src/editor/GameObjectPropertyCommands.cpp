@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 
 IGameObjectPropertyCommandTargetResolver* resolver(
@@ -155,4 +155,4 @@ EditorCommandResult SetGameObjectLayerCommand::apply(EditorCommandContext& conte
     return target->set_game_object_layer(game_object_id_, layer);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

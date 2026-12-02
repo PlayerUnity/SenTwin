@@ -5,7 +5,7 @@
 #include "EditorAssetIcons.h"
 #include "../runtime/RuntimeResourcePaths.h"
 
-namespace nexus::core {
+namespace sentwin::core {
 
 struct EditorRuntimeContext {
     std::filesystem::path installation_root;
@@ -32,8 +32,8 @@ struct EditorRuntimeContext {
         const std::filesystem::path& development_script_compiler = {});
 
     bool valid(std::string* error = nullptr) const;
-    nexus::runtime::RuntimeResourcePaths runtime_resources() const {
-        nexus::runtime::RuntimeResourcePaths result;
+    sentwin::runtime::RuntimeResourcePaths runtime_resources() const {
+        sentwin::runtime::RuntimeResourcePaths result;
         result.installation_root = installation_root;
         result.shader_root = shader_root;
         result.font_root = font_root;
@@ -45,6 +45,9 @@ struct EditorRuntimeContext {
         result.script_host_runtime_config = script_host_runtime_config;
 #ifdef _WIN32
         result.development_cjk_fallback = "C:/Windows/Fonts/simhei.ttf";
+#elif defined(__linux__)
+        result.development_cjk_fallback = font_root.parent_path().parent_path() /
+            "hub/fonts/SourceHanSansSC-Medium.otf";
 #endif
         return result;
     }
@@ -56,4 +59,4 @@ struct EditorRuntimeContext {
     bool required_resources_available(std::string* error = nullptr) const;
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

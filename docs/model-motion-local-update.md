@@ -2,7 +2,7 @@
 
 ## 已确认的瓶颈，不预设Transform问题
 
-第五步真实sx1日志`D:/pro/Demo/Logs/NexusEditor-20261015-090444.log`，
+第五步真实sx1日志`D:/pro/Demo/Logs/SenTwinEditor-20261015-090444.log`，
 09:16:25双视口移动窗口只有2帧，P50/P95/Max完整帧1049.332/1151.026/1151.026ms。
 对应独占阶段：Transform/Bounds 3.684/3.919ms、候选构建276.254/337.122ms、
 材料准备282.485/286.194ms、批次准备158.356/161.324ms、实例更新25.718/26.093ms。
@@ -43,7 +43,7 @@ VulkanBufferPagePool、SceneRestoreTransaction。
 
 ## 真实验证状态
 
-新版本日志`D:/pro/Demo/Logs/NexusEditor-20261015-092948.log`。
+新版本日志`D:/pro/Demo/Logs/SenTwinEditor-20261015-092948.log`。
 测试Scene保持原SHA256 `7F07867E653C9E74F34E5B9D4C9FFCE993DFB5D8CDE50D8D909AC6CFE2807D81`。
 用户上次将Scene/Game改为同组标签，初始仅Scene可见；旧双视口移动数据不是本轮
 等条件A/B。用户完成镜头移动/缩放并确认“移动完成”。运行中窗口从1920×1032

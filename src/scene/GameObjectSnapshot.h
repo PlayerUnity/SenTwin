@@ -6,6 +6,8 @@
 #include "../PrimitiveMeshFactory.h"
 #include "../assets/AssetHandle.h"
 #include "../runtime/ui/RuntimeUiTypes.h"
+#include "LocalLightData.h"
+#include "ModelMaterialSlot.h"
 
 #include <cstddef>
 #include <optional>
@@ -23,6 +25,8 @@ enum class GameObjectSnapshotKind : uint8_t {
     UIImage,
     UIText,
     UIButton,
+    PointLight,
+    SpotLight,
 };
 
 struct PrimitiveComponentSnapshot {
@@ -42,7 +46,7 @@ struct DirectionalLightComponentSnapshot {
     float intensity = 1.0f;
 };
 
-struct ModelComponentSnapshot { AssetHandle model_ref; };
+struct ModelComponentSnapshot { AssetHandle model_ref; ModelMaterialOverrides material_overrides; };
 
 struct GameObjectSnapshot {
     GameObjectId id;
@@ -58,11 +62,13 @@ struct GameObjectSnapshot {
     std::optional<PrimitiveComponentSnapshot> primitive;
     std::optional<CameraComponentSnapshot> camera;
     std::optional<DirectionalLightComponentSnapshot> directional_light;
+    std::optional<sentwin::scene::PointLightData> point_light;
+    std::optional<sentwin::scene::SpotLightData> spot_light;
     std::optional<ModelComponentSnapshot> model;
-    std::optional<nexus::runtime::ui::UiCanvasData> ui_canvas;
-    std::optional<nexus::runtime::ui::UiRectData> ui_rect;
-    std::optional<nexus::runtime::ui::UiImageData> ui_image;
-    std::optional<nexus::runtime::ui::UiTextData> ui_text;
-    std::optional<nexus::runtime::ui::UiButtonData> ui_button;
+    std::optional<sentwin::runtime::ui::UiCanvasData> ui_canvas;
+    std::optional<sentwin::runtime::ui::UiRectData> ui_rect;
+    std::optional<sentwin::runtime::ui::UiImageData> ui_image;
+    std::optional<sentwin::runtime::ui::UiTextData> ui_text;
+    std::optional<sentwin::runtime::ui::UiButtonData> ui_button;
     std::vector<GameObjectSnapshot> children;
 };

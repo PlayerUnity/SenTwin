@@ -1,6 +1,6 @@
 #include "InputDeviceState.h"
 
-namespace nexus::input {
+namespace sentwin::input {
 
 void InputDeviceState::begin_frame() {
     previous_keys_ = current_keys_;
@@ -46,6 +46,14 @@ InputDeviceState InputDeviceState::neutralized_keyboard() const {
     return result;
 }
 
+InputDeviceState InputDeviceState::suppress_controls(const KeyState& keys, const MouseState& mouse, bool clear_transients) const {
+    InputDeviceState result = *this;
+    for (std::size_t i = 0; i < keys.size(); ++i) if (keys[i]) result.current_keys_[i] = result.previous_keys_[i] = false;
+    for (std::size_t i = 0; i < mouse.size(); ++i) if (mouse[i]) result.current_mouse_[i] = result.previous_mouse_[i] = false;
+    if (clear_transients) { result.mouse_delta_ = {}; result.scroll_delta_ = {}; result.text_input_.clear(); }
+    return result;
+}
+
 InputDeviceState InputDeviceState::without_button_edges() const {
     InputDeviceState result = *this;
     result.previous_keys_ = result.current_keys_;
@@ -53,7 +61,7 @@ InputDeviceState InputDeviceState::without_button_edges() const {
     return result;
 }
 
-InputDeviceState InputDeviceState::without_mouse_button(NexusMouseButton button) const {
+InputDeviceState InputDeviceState::without_mouse_button(SenTwinMouseButton button) const {
     InputDeviceState result = *this;
     const auto index = static_cast<std::size_t>(button);
     if (index < result.current_mouse_.size()) {
@@ -63,13 +71,13 @@ InputDeviceState InputDeviceState::without_mouse_button(NexusMouseButton button)
     return result;
 }
 
-bool InputDeviceState::set_key(NexusKey key, bool down) noexcept {
+bool InputDeviceState::set_key(SenTwinKey key, bool down) noexcept {
     if (!valid_key(key)) return false;
     current_keys_[static_cast<std::size_t>(key)] = down;
     return true;
 }
 
-bool InputDeviceState::set_mouse_button(NexusMouseButton button, bool down) noexcept {
+bool InputDeviceState::set_mouse_button(SenTwinMouseButton button, bool down) noexcept {
     const auto index = static_cast<std::size_t>(button);
     if (index >= current_mouse_.size()) return false;
     current_mouse_[index] = down;
@@ -111,25 +119,25 @@ InputButtonPhase InputDeviceState::phase(bool current, bool previous) noexcept {
     return InputButtonPhase::Up;
 }
 
-InputButtonPhase InputDeviceState::key_phase(NexusKey key) const noexcept {
+InputButtonPhase InputDeviceState::key_phase(SenTwinKey key) const noexcept {
     if (!valid_key(key)) return InputButtonPhase::Up;
     const auto index = static_cast<std::size_t>(key);
     return phase(current_keys_[index], previous_keys_[index]);
 }
 
-InputButtonPhase InputDeviceState::mouse_button_phase(NexusMouseButton button) const noexcept {
+InputButtonPhase InputDeviceState::mouse_button_phase(SenTwinMouseButton button) const noexcept {
     const auto index = static_cast<std::size_t>(button);
     if (index >= current_mouse_.size()) return InputButtonPhase::Up;
     return phase(current_mouse_[index], previous_mouse_[index]);
 }
 
-bool InputDeviceState::key_down(NexusKey key) const noexcept {
+bool InputDeviceState::key_down(SenTwinKey key) const noexcept {
     return valid_key(key) && current_keys_[static_cast<std::size_t>(key)];
 }
 
-bool InputDeviceState::mouse_button_down(NexusMouseButton button) const noexcept {
+bool InputDeviceState::mouse_button_down(SenTwinMouseButton button) const noexcept {
     const auto index = static_cast<std::size_t>(button);
     return index < current_mouse_.size() && current_mouse_[index];
 }
 
-} // namespace nexus::input
+} // namespace sentwin::input

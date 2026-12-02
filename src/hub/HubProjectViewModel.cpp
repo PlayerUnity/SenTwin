@@ -6,7 +6,7 @@
 #include <cctype>
 #include <unordered_set>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 std::filesystem::path normalized_absolute(
@@ -77,4 +77,4 @@ std::vector<HubProjectViewModel> HubProjectViewModelBuilder::build(
     return result;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

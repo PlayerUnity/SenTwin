@@ -6,7 +6,7 @@
 #include <type_traits>
 #include <unordered_set>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 namespace {
 
 template <typename T>
@@ -22,9 +22,9 @@ RuntimeBehaviorRegistryResult failed(
 }
 
 bool in_range(
-    const nexus::scene::BehaviorPropertyValue& value,
-    const std::optional<nexus::scene::BehaviorPropertyValue>& minimum,
-    const std::optional<nexus::scene::BehaviorPropertyValue>& maximum) {
+    const sentwin::scene::BehaviorPropertyValue& value,
+    const std::optional<sentwin::scene::BehaviorPropertyValue>& minimum,
+    const std::optional<sentwin::scene::BehaviorPropertyValue>& maximum) {
     return std::visit([&](const auto& item) {
         using T = std::decay_t<decltype(item)>;
         if constexpr (std::is_same_v<T, std::int32_t> ||
@@ -59,7 +59,7 @@ const RuntimeBehaviorPropertyDescriptor* find_property(
 } // namespace
 
 BehaviorPropertyValueType behavior_property_value_type(
-    const nexus::scene::BehaviorPropertyValue& value) noexcept {
+    const sentwin::scene::BehaviorPropertyValue& value) noexcept {
     return std::visit([](const auto& item) {
         using T = std::decay_t<decltype(item)>;
         if constexpr (std::is_same_v<T, bool>)
@@ -115,13 +115,13 @@ RuntimeBehaviorRegistryResult RuntimeBehaviorRegistry::register_behavior(
 }
 
 const RuntimeBehaviorDescriptor* RuntimeBehaviorRegistry::find(
-    const nexus::scene::BehaviorTypeId& type_id) const noexcept {
+    const sentwin::scene::BehaviorTypeId& type_id) const noexcept {
     const auto found = descriptors_.find(type_id.value);
     return found == descriptors_.end() ? nullptr : &found->second;
 }
 
 RuntimeBehaviorRegistryResult RuntimeBehaviorRegistry::validate_component(
-    const nexus::scene::BehaviorComponent& component) const {
+    const sentwin::scene::BehaviorComponent& component) const {
     const RuntimeBehaviorDescriptor* descriptor = find(
         component.behavior_type_id());
     if (!descriptor)
@@ -130,7 +130,7 @@ RuntimeBehaviorRegistryResult RuntimeBehaviorRegistry::validate_component(
                 component.behavior_type_id().value);
 
     std::unordered_set<std::string> property_ids;
-    for (const nexus::scene::SerializedBehaviorProperty& property :
+    for (const sentwin::scene::SerializedBehaviorProperty& property :
          component.serialized_properties()) {
         if (!property_ids.insert(property.property_id).second)
             return failed(RuntimeBehaviorRegistryStatus::InvalidProperties,
@@ -152,8 +152,8 @@ RuntimeBehaviorRegistryResult RuntimeBehaviorRegistry::validate_component(
 }
 
 RuntimeBehaviorFactoryResult RuntimeBehaviorRegistry::create_instance(
-    const nexus::scene::BehaviorTypeId& type_id,
-    const nexus::scene::BehaviorComponent& component) const noexcept {
+    const sentwin::scene::BehaviorTypeId& type_id,
+    const sentwin::scene::BehaviorComponent& component) const noexcept {
     const RuntimeBehaviorDescriptor* descriptor = find(type_id);
     if (!descriptor)
         return {{RuntimeBehaviorRegistryStatus::MissingType,
@@ -184,9 +184,9 @@ void sort_runtime_behaviors(
     });
 }
 
-} // namespace nexus::runtime
-std::vector<const nexus::runtime::RuntimeBehaviorDescriptor*>
-nexus::runtime::RuntimeBehaviorRegistry::descriptors() const {
+} // namespace sentwin::runtime
+std::vector<const sentwin::runtime::RuntimeBehaviorDescriptor*>
+sentwin::runtime::RuntimeBehaviorRegistry::descriptors() const {
     std::vector<const RuntimeBehaviorDescriptor*> result;
     result.reserve(descriptors_.size());
     for (const auto& [id, descriptor] : descriptors_)

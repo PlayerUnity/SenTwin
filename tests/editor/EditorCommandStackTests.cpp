@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace {
-using namespace nexus::editor;
+using namespace sentwin::editor;
 
 bool require(bool condition, const char* message) {
     if (!condition) std::cerr << message << '\n';
@@ -150,7 +150,7 @@ std::unique_ptr<IEditorCommand> command(
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
 
     const std::array<EditorCommandStatus, 12> unified_statuses{
@@ -192,7 +192,7 @@ int main() {
     EditorCommandContext scene_a{"project-a", "scene-a", 1, &resolver};
     EditorCommandContext scene_b{"project-a", "scene-b", 1, &resolver};
 
-    nexus::assets::AsyncRequestIdentity async_before{
+    sentwin::assets::AsyncRequestIdentity async_before{
         "project-a", "scene-a", 1, 5, 0, "object-a", 4, 12,
         "model:a", 7, 3};
     auto async_after_undo = async_before;
@@ -346,6 +346,19 @@ int main() {
     passed &= require(cancelled.cancel(scene_a).success && resolver.values["object-c"] == 4 &&
         transaction_stack.undo_count() == 0,
         "Transaction cancel did not restore state without adding history");
+
+    EditorTransaction disabled_commit;
+    passed &= require(disabled_commit.begin(
+        command("Rename preview", "scene-a", "disabled-preview", 4, 8, "name:disabled-preview"), scene_a).success,
+        "Disabled-commit preview fixture failed");
+    transaction_stack.set_accepting_commands(false);
+    const auto disabled_result = disabled_commit.commit(transaction_stack, scene_a);
+    passed &= require(!disabled_result.success && disabled_result.category == EditorCommandStatus::Cancelled &&
+        disabled_commit.active() && transaction_stack.undo_count() == 0 && resolver.values["disabled-preview"] == 8,
+        "Preview commit bypassed accepting_commands or lost the pending rollback");
+    passed &= require(disabled_commit.cancel(scene_a).success && resolver.values["disabled-preview"] == 4,
+        "Disabled-commit preview did not cancel safely");
+    transaction_stack.set_accepting_commands(true);
 
     // Capacity evicts the oldest command.
     EditorCommandStack limited(2);

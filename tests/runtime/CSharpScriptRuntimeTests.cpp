@@ -14,7 +14,7 @@
 
 namespace {
 
-using namespace nexus::runtime;
+using namespace sentwin::runtime;
 
 bool require(bool value, const char* message) {
     if (!value) std::cerr << message << '\n';
@@ -23,7 +23,7 @@ bool require(bool value, const char* message) {
 
 struct TemporaryDirectory {
     std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("nexus-csharp-runtime-" + std::to_string(
+        ("sentwin-csharp-runtime-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()));
     TemporaryDirectory() { std::filesystem::create_directories(path); }
     ~TemporaryDirectory() {
@@ -33,11 +33,11 @@ struct TemporaryDirectory {
 };
 
 class CompilationQuery final
-    : public nexus::runtime::IScriptCompilationQuery {
+    : public sentwin::runtime::IScriptCompilationQuery {
 public:
-    nexus::runtime::ScriptCompilationSnapshot
+    sentwin::runtime::ScriptCompilationSnapshot
     script_compilation_snapshot() const override { return snapshot; }
-    nexus::runtime::ScriptCompilationSnapshot snapshot;
+    sentwin::runtime::ScriptCompilationSnapshot snapshot;
     int synchronous_compile_calls = 0;
 };
 
@@ -63,7 +63,7 @@ public:
 
     CSharpHostInstanceResult create_instance(
         const std::string& type_id,
-        const nexus::scene::ScriptComponent&,
+        const sentwin::scene::ScriptComponent&,
         const RuntimeBehaviorContext& context,
         std::uint64_t generation) override {
         ++create_count;
@@ -169,7 +169,7 @@ void publish(
 }
 
 RuntimeBehaviorContext valid_context(Mutation& mutation) {
-    auto input = std::make_shared<nexus::runtime::InputActionSnapshot>();
+    auto input = std::make_shared<sentwin::runtime::InputActionSnapshot>();
     input->project_uuid = "project-csharp";
     input->play_session_generation = 31;
     input->input_generation = 1;
@@ -180,8 +180,8 @@ RuntimeBehaviorContext valid_context(Mutation& mutation) {
     RuntimeBehaviorContext context;
     context.project_uuid = "project-csharp";
     context.scene_identity = {"scene"};
-    context.play_session_generation = nexus::runtime::PlaySessionGeneration{31};
-    context.runtime_epoch = nexus::runtime::RuntimeEpoch{9};
+    context.play_session_generation = sentwin::runtime::PlaySessionGeneration{31};
+    context.runtime_epoch = sentwin::runtime::RuntimeEpoch{9};
     context.game_object_id = GameObjectId::generate();
     context.delta_time = 0.016f;
     context.fixed_delta_time = 0.02f;
@@ -246,7 +246,7 @@ int main() {
         loaded.module->behavior_factory());
     Mutation mutation;
     auto context = valid_context(mutation);
-    nexus::scene::ScriptComponent component(
+    sentwin::scene::ScriptComponent component(
         "asset-player", "game.Player", true, {{"speed", 2.0f}});
     auto invalid_play_context = context;
     invalid_play_context.play_session_generation = {};
@@ -258,7 +258,7 @@ int main() {
     passed &= require(first.success() && second.success() &&
             first.handle != second.handle && host->created_play_session == 31,
         "create_instance() did not validate and preserve Play Session identity");
-    nexus::scene::ScriptComponent wrong_component("other", "game.Player");
+    sentwin::scene::ScriptComponent wrong_component("other", "game.Player");
     passed &= require(!factory->create_instance(
             wrong_component, 7, context).success(),
         "create_instance() accepted a mismatched ScriptComponent identity");
@@ -322,7 +322,7 @@ int main() {
         "old CSharpScriptModule generation did not return AsyncResultExpired");
     auto adapter_factory = std::dynamic_pointer_cast<CSharpScriptBehaviorFactory>(
         replacement.module->behavior_factory());
-    nexus::scene::ScriptComponent adapter_component(
+    sentwin::scene::ScriptComponent adapter_component(
         "asset-player", "game.Player", true, {{"speed", 2.0f}});
     auto adapter = create_script_behavior_adapter(
         replacement.module, std::move(adapter_component), 8);

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 struct ModelAssetDeletionPreview {
     std::string source_uuid;
@@ -43,4 +43,4 @@ public:
         const std::filesystem::path& registry_path) const;
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

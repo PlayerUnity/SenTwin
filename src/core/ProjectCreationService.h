@@ -10,7 +10,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 struct ProjectCreationRequest {
     std::filesystem::path parent_directory;
@@ -72,4 +72,4 @@ public:
     static std::string generate_project_uuid();
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

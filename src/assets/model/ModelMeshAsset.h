@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 struct SubMesh {
     uint32_t first_index = 0;
@@ -70,4 +70,4 @@ struct MeshAsset {
     bool validate(std::string* error = nullptr) const;
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

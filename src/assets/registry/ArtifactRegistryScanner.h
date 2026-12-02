@@ -2,9 +2,9 @@
 
 #include "AssetRegistryScanner.h"
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 AssetRegistryScanResult scan_artifact_registry(
     const std::filesystem::path& artifact_root);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

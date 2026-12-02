@@ -5,7 +5,7 @@
 #include <iostream>
 #include <map>
 
-using namespace nexus::physics;
+using namespace sentwin::physics;
 
 namespace {
 void require(bool condition, const char* message) {
@@ -14,7 +14,7 @@ void require(bool condition, const char* message) {
 
 PhysicsWorldScope scope() {
     return {"project-A", {"scene-A"},
-        nexus::runtime::PlaySessionGeneration(1), nexus::runtime::RuntimeEpoch(1)};
+        sentwin::runtime::PlaySessionGeneration(1), sentwin::runtime::RuntimeEpoch(1)};
 }
 
 struct Identities {

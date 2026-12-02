@@ -9,7 +9,7 @@
 
 namespace {
 
-using namespace nexus::input;
+using namespace sentwin::input;
 
 InputBindingDefinition binding(
     std::string uuid, std::string path,
@@ -124,7 +124,7 @@ int main() {
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
-    using namespace nexus::input;
+    using namespace sentwin::input;
 
     InputActionRuntime runtime;
     std::string error;
@@ -137,11 +137,11 @@ int main() {
     InputDeviceState state;
     state.begin_frame();
     state.set_window_focused(true);
-    state.set_key(NexusKey::Space, true);
-    state.set_key(NexusKey::D, true);
-    state.set_key(NexusKey::W, true);
-    state.set_key(NexusKey::LeftShift, true);
-    state.set_mouse_button(NexusMouseButton::Right, true);
+    state.set_key(SenTwinKey::Space, true);
+    state.set_key(SenTwinKey::D, true);
+    state.set_key(SenTwinKey::W, true);
+    state.set_key(SenTwinKey::LeftShift, true);
+    state.set_mouse_button(SenTwinMouseButton::Right, true);
     state.set_mouse_window_position({400.0f, 300.0f});
     state.add_mouse_delta({0.25f, -0.5f});
     state.add_scroll_delta({0.0f, 2.0f});
@@ -166,14 +166,14 @@ int main() {
     runtime.evaluate(state);
     assert(runtime.is_pressed("action.jump"));
     assert(!runtime.was_pressed_this_frame("action.jump"));
-    state.set_key(NexusKey::Space, false);
+    state.set_key(SenTwinKey::Space, false);
     runtime.evaluate(state);
     assert(runtime.was_released_this_frame("action.jump"));
     assert(runtime.value("action.jump")->state == InputActionRuntimeState::Canceled);
 
     // A second binding performs the same action.
     state.begin_frame();
-    state.set_mouse_button(NexusMouseButton::Left, true);
+    state.set_mouse_button(SenTwinMouseButton::Left, true);
     runtime.evaluate(state);
     assert(runtime.was_pressed_this_frame("action.jump"));
 
@@ -215,13 +215,13 @@ int main() {
 
     InputActionRuntime no_keyboard;
     assert(no_keyboard.set_asset(asset, {false, true}, &error));
-    state.set_mouse_button(NexusMouseButton::Left, false);
+    state.set_mouse_button(SenTwinMouseButton::Left, false);
     no_keyboard.evaluate(state);
     assert(!no_keyboard.is_pressed("action.jump"));
     assert(no_keyboard.value("action.throttle")->state == InputActionRuntimeState::Waiting);
     // Mouse remains a matching device even when Keyboard is absent.
     state.begin_frame();
-    state.set_mouse_button(NexusMouseButton::Left, true);
+    state.set_mouse_button(SenTwinMouseButton::Left, true);
     no_keyboard.evaluate(state);
     assert(no_keyboard.is_pressed("action.jump"));
 

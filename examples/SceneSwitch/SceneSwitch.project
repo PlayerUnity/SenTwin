@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "project_uuid": "8f21d3a0-7000-4000-8000-000000009001",
+  "project_name": "Scene Switch Demo",
+  "engine_version": "0.1.0",
+  "assets_directory": "Assets",
+  "library_directory": "Library",
+  "logs_directory": "Logs",
+  "temp_directory": "Temp",
+  "project_settings_directory": "ProjectSettings"
+}

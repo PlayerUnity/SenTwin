@@ -1,5 +1,13 @@
 # Hierarchy 最终验收记录（2026-10-19）
 
+## 2026-10-22 独立 Panel 自动 UI 补充
+
+真实 HierarchyPanel 已在独立 GLFW/ImGui 窗口中执行鼠标/键盘输入、渲染与截图比较，
+包含 Ctrl/Shift、多选、改名、实际行源拖动换父/上下插入/取消、删除 Undo/Redo 及失败回滚。
+23 个检查点重复三次通过且超容差像素为 0，相关 CTest 18/18；不存在截图遮罩。
+详见 [自动 UI 回归](hierarchy-ui-regression.md)。本结果不覆盖正式 Editor 的 Vulkan/OS 输入路由、
+大型模型和既有跨面板/生命周期组合，不能据此关闭下面未完成的人工验收项。
+
 ## 结论与口径
 
 **当前不能判定整体验收通过。** 最终 Debug 链接和小场景真实鼠标拖动已完成，
@@ -29,7 +37,7 @@
 
 ## 本轮构建和测试
 
-- NexusEditor：2026-10-19 用户关闭旧进程后，最终 Debug 构建成功，Managed 部署与依赖部署完成。
+- SenTwinEditor：2026-10-19 用户关闭旧进程后，最终 Debug 构建成功，Managed 部署与依赖部署完成。
   先前 LNK1168 的程序占用阻碍已解除。
 - MSVC EditorLayer 节数超限的 `/bigobj` 修正已编译验证。
 - 16 项核心 CTest 已重新构建并运行，全部通过：TransformHierarchy、EditorSelection、
@@ -60,12 +68,12 @@ Scene/Project 切换清空观察状态。对象删除后校验 owner；模型源
 
 小场景为独立项目 `build/model-drop-review-20261018/DropReview.project`，
 `Assets/scenes/HierarchyInteractionReview.scene` 文件包含 90 个 GameObject。
-旧运行日志 `NexusEditor-20261018-125511.log` 在 14:33:39–14:33:44 连续 5 次记录：
+旧运行日志 `SenTwinEditor-20261018-125511.log` 在 14:33:39–14:33:44 连续 5 次记录：
 `Hierarchy FlatRows=88 VisibleRows=36`。父对象折叠后两个子对象不计入逻辑展开行。
 这是**旧版小场景裁剪证据**，不是第三轮最终程序验收或新增计时结果。
 
-2026-10-19 的最终程序日志为 `NexusEditor-20261019-090315.log`（小场景）和
-`NexusEditor-20261019-090621.log`（第二独立项目）。小场景 09:04:00.170 的单个 4 秒窗口：
+2026-10-19 的最终程序日志为 `SenTwinEditor-20261019-090315.log`（小场景）和
+`SenTwinEditor-20261019-090621.log`（第二独立项目）。小场景 09:04:00.170 的单个 4 秒窗口：
 571 帧/571 样本，88 逻辑行、36 绘制行，重建 571、复用 0；CPU P50/P95/Max 为
 0.6250/0.7321/1.3811ms。这是指定窗口的分位数，不是全会话合并分位数。
 

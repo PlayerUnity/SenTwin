@@ -27,7 +27,7 @@ float matrix_difference(const glm::mat4& left, const glm::mat4& right) {
 }
 
 int main() {
-    using namespace nexus::scene;
+    using namespace sentwin::scene;
     bool passed = true;
     DirectionalShadowViewBuildInput input;
     input.light.game_object_id = GameObjectId::from_string("light");

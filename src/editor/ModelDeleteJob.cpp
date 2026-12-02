@@ -32,7 +32,8 @@ ModelDeleteJob::~ModelDeleteJob() {
 
 bool ModelDeleteJob::start(
     ModelDeleteJobRequest request,
-    std::string* error) {
+    std::string* error,
+    sentwin::core::diagnostics::TaskOwner diagnostic_owner) {
     if (busy() || future_.valid()) {
         if (error) *error = "A Model delete job is already active";
         return false;
@@ -42,6 +43,7 @@ bool ModelDeleteJob::start(
         return false;
     }
     control_->state.store(ModelDeleteJobState::Queued);
+    control_->diagnostics.queue(sentwin::core::diagnostics::TaskType::ModelDelete, diagnostic_owner);
     try {
         future_ = std::async(
             std::launch::async,
@@ -50,6 +52,7 @@ bool ModelDeleteJob::start(
             std::move(request));
     } catch (const std::exception& exception) {
         control_->state.store(ModelDeleteJobState::Failed);
+        control_->diagnostics.finish(sentwin::core::diagnostics::TaskState::Failed,sentwin::core::diagnostics::TaskReason::DataOrIoError);
         if (error) *error = exception.what();
         return false;
     }
@@ -74,7 +77,10 @@ bool ModelDeleteJob::result_ready() const {
 
 std::optional<ModelDeleteJobResult> ModelDeleteJob::take_result() {
     if (!result_ready()) return std::nullopt;
+    sentwin::core::diagnostics::TaskCommit diagnostic_commit(control_->diagnostics);
     ModelDeleteJobResult result = future_.get();
+    control_->diagnostics.finish(result.success ? sentwin::core::diagnostics::TaskState::Completed : sentwin::core::diagnostics::TaskState::Failed,
+        result.success ? sentwin::core::diagnostics::TaskReason::None : sentwin::core::diagnostics::TaskReason::DataOrIoError);
     control_->state.store(ModelDeleteJobState::Idle);
     return result;
 }
@@ -83,11 +89,14 @@ ModelDeleteJobResult ModelDeleteJob::run(
     std::shared_ptr<Control> control,
     ModelDeleteJobRequest request) {
     ModelDeleteJobResult result;
+    sentwin::core::diagnostics::TaskAttempt diagnostic_attempt(control->diagnostics, [&]() noexcept {
+        return control->state.load() == ModelDeleteJobState::Completed ? sentwin::core::diagnostics::TaskState::AwaitingCommit : sentwin::core::diagnostics::TaskState::Failed;
+    });
     result.source_path = request.source_path;
     try {
         control->state.store(ModelDeleteJobState::Deleting);
         const auto begin = Clock::now();
-        nexus::assets::ModelAssetDeletionService deletion_service;
+        sentwin::assets::ModelAssetDeletionService deletion_service;
         if (request.artifact_root.empty() || request.registry_path.empty()) {
             result.error = "Model delete Project paths are incomplete";
             control->state.store(ModelDeleteJobState::Failed);

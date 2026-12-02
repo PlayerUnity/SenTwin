@@ -24,8 +24,8 @@ bool require(bool condition, const char* message) {
     return condition;
 }
 
-const nexus::scene::SceneAuthoringGameObjectSnapshot* find_object(
-    const nexus::scene::SceneAuthoringSnapshot& snapshot,
+const sentwin::scene::SceneAuthoringGameObjectSnapshot* find_object(
+    const sentwin::scene::SceneAuthoringSnapshot& snapshot,
     const GameObjectId& id) {
     for (const auto& object : snapshot.game_objects)
         if (object.id == id) return &object;
@@ -35,7 +35,7 @@ const nexus::scene::SceneAuthoringGameObjectSnapshot* find_object(
 } // namespace
 
 int main() {
-    using namespace nexus::scene;
+    using namespace sentwin::scene;
     bool passed = true;
 
     Scene scene;
@@ -145,11 +145,11 @@ int main() {
             SceneAuthoringSnapshotStatus::InvalidComponent,
         "GameObject without Transform snapshot was accepted");
 
-    nexus::editor::EditorPlaySessionSnapshot session;
+    sentwin::editor::EditorPlaySessionSnapshot session;
     session.authoring_scene = snapshot;
     session.authoring_identity = {
-        nexus::editor::SceneIdentity{"scene-document:test"},
-        nexus::editor::AuthoringScopeGeneration{7}};
+        sentwin::editor::SceneIdentity{"scene-document:test"},
+        sentwin::editor::AuthoringScopeGeneration{7}};
     session.selection.selected_ids = {child_id};
     session.selection.primary_id = child_id;
     session.revision = {4, 3, 5, 9};

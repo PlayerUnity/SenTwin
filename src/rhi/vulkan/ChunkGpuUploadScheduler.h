@@ -8,7 +8,7 @@
 #include <memory>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct ChunkGpuRanges {
     GpuBufferRange vertex;
@@ -40,7 +40,7 @@ public:
 
     std::shared_ptr<GpuUploadTicket> enqueue(
         ChunkResidencyKey key,
-        nexus::assets::MeshChunkLoadResult result,
+        sentwin::assets::MeshChunkLoadResult result,
         std::string* error = nullptr);
     void process_frame();
     void shutdown();
@@ -73,4 +73,4 @@ private:
     bool shutdown_ = false;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

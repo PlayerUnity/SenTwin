@@ -35,102 +35,102 @@ bool require(bool condition, const char* message) {
 }
 
 class PropertyResolver final :
-    public nexus::editor::IComponentPropertyCommandTargetResolver {
+    public sentwin::editor::IComponentPropertyCommandTargetResolver {
 public:
     explicit PropertyResolver(Scene& scene) : scene_(scene) {}
 
-    nexus::editor::EditorCommandResult validate_component_property(
+    sentwin::editor::EditorCommandResult validate_component_property(
         const GameObjectId& object_id,
         ComponentType component_type,
-        nexus::scene::ComponentPropertyId property_id,
-        const nexus::scene::ComponentPropertyValue& value) const override {
-        return convert(nexus::scene::validate_property_value(
+        sentwin::scene::ComponentPropertyId property_id,
+        const sentwin::scene::ComponentPropertyValue& value) const override {
+        return convert(sentwin::scene::validate_property_value(
             scene_, object_id, component_type, property_id, value));
     }
 
-    nexus::editor::EditorCommandResult write_component_property(
+    sentwin::editor::EditorCommandResult write_component_property(
         const GameObjectId& object_id,
         ComponentType component_type,
-        nexus::scene::ComponentPropertyId property_id,
-        const nexus::scene::ComponentPropertyValue& value) override {
-        return convert(nexus::scene::write_property(
+        sentwin::scene::ComponentPropertyId property_id,
+        const sentwin::scene::ComponentPropertyValue& value) override {
+        return convert(sentwin::scene::write_property(
             scene_, object_id, component_type, property_id, value));
     }
 
-    nexus::editor::EditorCommandResult validate_script_component_snapshot(
+    sentwin::editor::EditorCommandResult validate_script_component_snapshot(
         const GameObjectId& object_id,
-        const nexus::scene::ScriptSnapshot& snapshot) const override {
+        const sentwin::scene::ScriptSnapshot& snapshot) const override {
         const auto* object = scene_.game_object(object_id);
         if (!object)
-            return nexus::editor::EditorCommandResult::failed(
-                "missing object", nexus::editor::EditorCommandError::TargetMissing);
-        if (!object->component<nexus::scene::ScriptComponent>())
-            return nexus::editor::EditorCommandResult::failed(
-                "missing script", nexus::editor::EditorCommandError::ComponentMissing);
-        const auto checked = nexus::scene::validate_component_snapshot(snapshot);
-        return checked.success ? nexus::editor::EditorCommandResult::ok()
-            : nexus::editor::EditorCommandResult::failed(
-                  checked.error, nexus::editor::EditorCommandError::InvalidProperty);
+            return sentwin::editor::EditorCommandResult::failed(
+                "missing object", sentwin::editor::EditorCommandError::TargetMissing);
+        if (!object->component<sentwin::scene::ScriptComponent>())
+            return sentwin::editor::EditorCommandResult::failed(
+                "missing script", sentwin::editor::EditorCommandError::ComponentMissing);
+        const auto checked = sentwin::scene::validate_component_snapshot(snapshot);
+        return checked.success ? sentwin::editor::EditorCommandResult::ok()
+            : sentwin::editor::EditorCommandResult::failed(
+                  checked.error, sentwin::editor::EditorCommandError::InvalidProperty);
     }
 
-    nexus::editor::EditorCommandResult write_script_component_snapshot(
+    sentwin::editor::EditorCommandResult write_script_component_snapshot(
         const GameObjectId& object_id,
-        const nexus::scene::ScriptSnapshot& snapshot) override {
+        const sentwin::scene::ScriptSnapshot& snapshot) override {
         if (auto checked = validate_script_component_snapshot(
                 object_id, snapshot); !checked.success) return checked;
         auto* component = scene_.game_object(object_id)
-            ->component<nexus::scene::ScriptComponent>();
-        const auto restored = nexus::scene::restore_component_snapshot(
+            ->component<sentwin::scene::ScriptComponent>();
+        const auto restored = sentwin::scene::restore_component_snapshot(
             *component, snapshot);
         if (!restored.success)
-            return nexus::editor::EditorCommandResult::failed(restored.error);
+            return sentwin::editor::EditorCommandResult::failed(restored.error);
         scene_.notify_game_object_changed(object_id);
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
 private:
-    static nexus::editor::EditorCommandResult convert(
-        const nexus::scene::ComponentPropertyAccessResult& result) {
-        using Access = nexus::scene::ComponentPropertyAccessError;
-        using Error = nexus::editor::EditorCommandError;
-        if (result.success) return nexus::editor::EditorCommandResult::ok();
+    static sentwin::editor::EditorCommandResult convert(
+        const sentwin::scene::ComponentPropertyAccessResult& result) {
+        using Access = sentwin::scene::ComponentPropertyAccessError;
+        using Error = sentwin::editor::EditorCommandError;
+        if (result.success) return sentwin::editor::EditorCommandResult::ok();
         Error error = Error::InvalidProperty;
         if (result.error_code == Access::ObjectMissing)
             error = Error::TargetMissing;
         else if (result.error_code == Access::ComponentMissing)
             error = Error::ComponentMissing;
-        return nexus::editor::EditorCommandResult::failed(result.error, error);
+        return sentwin::editor::EditorCommandResult::failed(result.error, error);
     }
 
     Scene& scene_;
 };
 
 class ReferenceAdapter final :
-    public nexus::scene::IAssetReferenceRuntimeAdapter {
+    public sentwin::scene::IAssetReferenceRuntimeAdapter {
 public:
-    nexus::scene::AssetReferenceResult material_reference_changed(
-        Scene&, const GameObjectId&, const nexus::scene::AssetReferenceSlot&,
-        const nexus::scene::AssetReferenceValue&,
-        const nexus::scene::AssetReferenceValue& after,
+    sentwin::scene::AssetReferenceResult material_reference_changed(
+        Scene&, const GameObjectId&, const sentwin::scene::AssetReferenceSlot&,
+        const sentwin::scene::AssetReferenceValue&,
+        const sentwin::scene::AssetReferenceValue& after,
         std::uint64_t generation) override {
         material_generation = generation;
-        return nexus::scene::AssetReferenceResult::ok(after);
+        return sentwin::scene::AssetReferenceResult::ok(after);
     }
-    nexus::scene::AssetReferenceResult mesh_reference_changed(
-        Scene&, const GameObjectId&, const nexus::scene::AssetReferenceSlot&,
-        const nexus::scene::AssetReferenceValue&,
-        const nexus::scene::AssetReferenceValue& after,
+    sentwin::scene::AssetReferenceResult mesh_reference_changed(
+        Scene&, const GameObjectId&, const sentwin::scene::AssetReferenceSlot&,
+        const sentwin::scene::AssetReferenceValue&,
+        const sentwin::scene::AssetReferenceValue& after,
         std::uint64_t generation) override {
         mesh_generation = generation;
-        return nexus::scene::AssetReferenceResult::ok(after);
+        return sentwin::scene::AssetReferenceResult::ok(after);
     }
-    nexus::scene::AssetReferenceResult model_reference_changed(
-        Scene&, const GameObjectId&, const nexus::scene::AssetReferenceSlot&,
-        const nexus::scene::AssetReferenceValue&,
-        const nexus::scene::AssetReferenceValue& after,
+    sentwin::scene::AssetReferenceResult model_reference_changed(
+        Scene&, const GameObjectId&, const sentwin::scene::AssetReferenceSlot&,
+        const sentwin::scene::AssetReferenceValue&,
+        const sentwin::scene::AssetReferenceValue& after,
         std::uint64_t generation) override {
         model_generation = generation;
-        return nexus::scene::AssetReferenceResult::ok(after);
+        return sentwin::scene::AssetReferenceResult::ok(after);
     }
     std::uint64_t material_generation = 0;
     std::uint64_t mesh_generation = 0;
@@ -138,41 +138,41 @@ public:
 };
 
 class MaterialCommandResolver final :
-    public nexus::editor::ISetMaterialReferenceCommandTargetResolver {
+    public sentwin::editor::ISetMaterialReferenceCommandTargetResolver {
 public:
     explicit MaterialCommandResolver(Scene& scene) : scene_(scene) {}
 
-    nexus::editor::EditorCommandResult validate_material_reference(
-        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
-        const nexus::scene::AssetReferenceValue& value) const override {
+    sentwin::editor::EditorCommandResult validate_material_reference(
+        const GameObjectId& id, const sentwin::scene::AssetReferenceSlot& slot,
+        const sentwin::scene::AssetReferenceValue& value) const override {
         if (value.uuid == "material:default")
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "Default is runtime-only",
-                nexus::editor::EditorCommandError::InvalidProperty);
-        const auto result = nexus::scene::validate_asset_reference(
+                sentwin::editor::EditorCommandError::InvalidProperty);
+        const auto result = sentwin::scene::validate_asset_reference(
             scene_, id, slot, value);
-        if (result.success) return nexus::editor::EditorCommandResult::ok();
-        auto error = nexus::editor::EditorCommandError::InvalidProperty;
-        if (result.error_code == nexus::scene::AssetReferenceError::ObjectMissing)
-            error = nexus::editor::EditorCommandError::TargetMissing;
+        if (result.success) return sentwin::editor::EditorCommandResult::ok();
+        auto error = sentwin::editor::EditorCommandError::InvalidProperty;
+        if (result.error_code == sentwin::scene::AssetReferenceError::ObjectMissing)
+            error = sentwin::editor::EditorCommandError::TargetMissing;
         else if (result.error_code ==
-                 nexus::scene::AssetReferenceError::ComponentMissing)
-            error = nexus::editor::EditorCommandError::ComponentMissing;
-        return nexus::editor::EditorCommandResult::failed(result.error, error);
+                 sentwin::scene::AssetReferenceError::ComponentMissing)
+            error = sentwin::editor::EditorCommandError::ComponentMissing;
+        return sentwin::editor::EditorCommandResult::failed(result.error, error);
     }
 
-    nexus::editor::EditorCommandResult write_material_reference(
-        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
-        const nexus::scene::AssetReferenceValue& value) override {
-        const auto result = nexus::scene::write_asset_reference(
+    sentwin::editor::EditorCommandResult write_material_reference(
+        const GameObjectId& id, const sentwin::scene::AssetReferenceSlot& slot,
+        const sentwin::scene::AssetReferenceValue& value) override {
+        const auto result = sentwin::scene::write_asset_reference(
             scene_, id, slot, value);
         if (!result.success)
-            return nexus::editor::EditorCommandResult::failed(result.error);
+            return sentwin::editor::EditorCommandResult::failed(result.error);
         if (result.changed &&
             !scene_.resolve_material_reference_binding(id, slot.slot_index))
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "Runtime binding failed");
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
 private:
@@ -180,77 +180,77 @@ private:
 };
 
 class MeshCommandResolver final :
-    public nexus::editor::ISetMeshReferenceCommandTargetResolver {
+    public sentwin::editor::ISetMeshReferenceCommandTargetResolver {
 public:
     explicit MeshCommandResolver(Scene& scene) : scene_(scene) {}
-    nexus::editor::EditorCommandResult validate_mesh_reference(
-        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
-        const nexus::scene::AssetReferenceValue& value) const override {
-        const auto result = nexus::scene::validate_asset_reference(
+    sentwin::editor::EditorCommandResult validate_mesh_reference(
+        const GameObjectId& id, const sentwin::scene::AssetReferenceSlot& slot,
+        const sentwin::scene::AssetReferenceValue& value) const override {
+        const auto result = sentwin::scene::validate_asset_reference(
             scene_, id, slot, value);
-        if (result.success) return nexus::editor::EditorCommandResult::ok();
-        auto error = nexus::editor::EditorCommandError::InvalidProperty;
-        if (result.error_code == nexus::scene::AssetReferenceError::ObjectMissing)
-            error = nexus::editor::EditorCommandError::TargetMissing;
+        if (result.success) return sentwin::editor::EditorCommandResult::ok();
+        auto error = sentwin::editor::EditorCommandError::InvalidProperty;
+        if (result.error_code == sentwin::scene::AssetReferenceError::ObjectMissing)
+            error = sentwin::editor::EditorCommandError::TargetMissing;
         else if (result.error_code ==
-                 nexus::scene::AssetReferenceError::ComponentMissing)
-            error = nexus::editor::EditorCommandError::ComponentMissing;
-        return nexus::editor::EditorCommandResult::failed(result.error, error);
+                 sentwin::scene::AssetReferenceError::ComponentMissing)
+            error = sentwin::editor::EditorCommandError::ComponentMissing;
+        return sentwin::editor::EditorCommandResult::failed(result.error, error);
     }
-    nexus::editor::EditorCommandResult write_mesh_reference(
-        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
-        const nexus::scene::AssetReferenceValue& value) override {
-        const auto write = nexus::scene::write_asset_reference(
+    sentwin::editor::EditorCommandResult write_mesh_reference(
+        const GameObjectId& id, const sentwin::scene::AssetReferenceSlot& slot,
+        const sentwin::scene::AssetReferenceValue& value) override {
+        const auto write = sentwin::scene::write_asset_reference(
             scene_, id, slot, value);
         if (!write.success)
-            return nexus::editor::EditorCommandResult::failed(write.error);
-        if (!write.changed) return nexus::editor::EditorCommandResult::ok();
+            return sentwin::editor::EditorCommandResult::failed(write.error);
+        if (!write.changed) return sentwin::editor::EditorCommandResult::ok();
         const std::uint64_t generation =
             scene_.mesh_reference_request_generation(id) + 1;
         if (!scene_.resolve_mesh_reference_binding(
                 id, slot.slot_index, generation))
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "Mesh runtime binding failed");
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 private:
     Scene& scene_;
 };
 
 class ModelCommandResolver final :
-    public nexus::editor::ISetModelReferenceCommandTargetResolver {
+    public sentwin::editor::ISetModelReferenceCommandTargetResolver {
 public:
     explicit ModelCommandResolver(Scene& scene) : scene_(scene) {}
-    nexus::editor::EditorCommandResult validate_model_reference(
-        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
-        const nexus::scene::AssetReferenceValue& value) const override {
-        const auto result = nexus::scene::validate_asset_reference(
+    sentwin::editor::EditorCommandResult validate_model_reference(
+        const GameObjectId& id, const sentwin::scene::AssetReferenceSlot& slot,
+        const sentwin::scene::AssetReferenceValue& value) const override {
+        const auto result = sentwin::scene::validate_asset_reference(
             scene_, id, slot, value);
-        if (result.success) return nexus::editor::EditorCommandResult::ok();
-        auto error = nexus::editor::EditorCommandError::InvalidProperty;
-        if (result.error_code == nexus::scene::AssetReferenceError::ObjectMissing)
-            error = nexus::editor::EditorCommandError::TargetMissing;
-        else if (result.error_code == nexus::scene::AssetReferenceError::ComponentMissing)
-            error = nexus::editor::EditorCommandError::ComponentMissing;
-        return nexus::editor::EditorCommandResult::failed(result.error, error);
+        if (result.success) return sentwin::editor::EditorCommandResult::ok();
+        auto error = sentwin::editor::EditorCommandError::InvalidProperty;
+        if (result.error_code == sentwin::scene::AssetReferenceError::ObjectMissing)
+            error = sentwin::editor::EditorCommandError::TargetMissing;
+        else if (result.error_code == sentwin::scene::AssetReferenceError::ComponentMissing)
+            error = sentwin::editor::EditorCommandError::ComponentMissing;
+        return sentwin::editor::EditorCommandResult::failed(result.error, error);
     }
-    nexus::editor::EditorCommandResult switch_model_reference(
-        const GameObjectId& id, const nexus::scene::AssetReferenceSlot& slot,
-        const nexus::scene::AssetReferenceValue& value,
+    sentwin::editor::EditorCommandResult switch_model_reference(
+        const GameObjectId& id, const sentwin::scene::AssetReferenceSlot& slot,
+        const sentwin::scene::AssetReferenceValue& value,
         std::uint64_t* generation) override {
-        const auto before = nexus::scene::read_asset_reference(scene_, id, slot);
+        const auto before = sentwin::scene::read_asset_reference(scene_, id, slot);
         if (!before.success || !before.value)
-            return nexus::editor::EditorCommandResult::failed(before.error);
-        if (*before.value == value) return nexus::editor::EditorCommandResult::ok();
+            return sentwin::editor::EditorCommandResult::failed(before.error);
+        if (*before.value == value) return sentwin::editor::EditorCommandResult::ok();
         if (!scene_.detach_model_runtime_for_reference_change(id))
-            return nexus::editor::EditorCommandResult::failed("Detach failed");
-        const auto write = nexus::scene::write_asset_reference(scene_, id, slot, value);
+            return sentwin::editor::EditorCommandResult::failed("Detach failed");
+        const auto write = sentwin::scene::write_asset_reference(scene_, id, slot, value);
         if (!write.success)
-            return nexus::editor::EditorCommandResult::failed(write.error);
+            return sentwin::editor::EditorCommandResult::failed(write.error);
         const auto next = scene_.queue_model_reference_runtime(id);
         if (generation) *generation = next;
-        return next ? nexus::editor::EditorCommandResult::ok()
-                    : nexus::editor::EditorCommandResult::failed("Queue failed");
+        return next ? sentwin::editor::EditorCommandResult::ok()
+                    : sentwin::editor::EditorCommandResult::failed("Queue failed");
     }
 private:
     Scene& scene_;
@@ -258,12 +258,12 @@ private:
 } // namespace
 
 int main() {
-    using namespace nexus::scene;
+    using namespace sentwin::scene;
     bool passed = true;
-    using nexus::editor::AssetReferenceDropAction;
-    using nexus::editor::AssetReferenceDropTarget;
-    using nexus::editor::ProjectAssetDragKind;
-    using nexus::editor::route_asset_reference_drop;
+    using sentwin::editor::AssetReferenceDropAction;
+    using sentwin::editor::AssetReferenceDropTarget;
+    using sentwin::editor::ProjectAssetDragKind;
+    using sentwin::editor::route_asset_reference_drop;
     passed &= require(
         route_asset_reference_drop({ProjectAssetDragKind::Material,
             AssetReferenceDropTarget::InspectorMaterial, true, false, false}) ==
@@ -282,7 +282,7 @@ int main() {
             AssetReferenceDropAction::Reject,
         "Asset reference UI routing accepted an invalid type or target");
     Log::init(std::filesystem::temp_directory_path() /
-              "NexusComponentPropertyRegistryTestLogs");
+              "SenTwinComponentPropertyRegistryTestLogs");
     Scene scene;
     scene.create_empty_scene();
 
@@ -384,7 +384,7 @@ int main() {
         "Directional shadow settings validation or generation propagation failed");
 
     const auto shadow_scene_path = std::filesystem::temp_directory_path() /
-        "NexusDirectionalShadowSettings.scene";
+        "SenTwinDirectionalShadowSettings.scene";
     passed &= require(scene.save_to_file(shadow_scene_path),
         "Directional shadow settings Scene could not be saved");
     Scene reopened_shadow_scene;
@@ -490,21 +490,21 @@ int main() {
             ComponentPropertyId::MeshRendererMaterialReference, 1) == nullptr,
         "Stable asset reference slots or SlotIndex validation are incorrect");
 
-    nexus::assets::AssetRegistry source_registry;
-    nexus::assets::AssetRegistry artifact_registry;
-    nexus::assets::AssetRegistryEntry material_entry;
+    sentwin::assets::AssetRegistry source_registry;
+    sentwin::assets::AssetRegistry artifact_registry;
+    sentwin::assets::AssetRegistryEntry material_entry;
     material_entry.handle.uuid = "uuid-material";
-    material_entry.type = nexus::assets::AssetType::Material;
+    material_entry.type = sentwin::assets::AssetType::Material;
     material_entry.relative_path = "materials/registered.mat";
-    nexus::assets::AssetRegistryEntry texture_entry;
+    sentwin::assets::AssetRegistryEntry texture_entry;
     texture_entry.handle.uuid = "uuid-texture";
-    texture_entry.type = nexus::assets::AssetType::Texture;
+    texture_entry.type = sentwin::assets::AssetType::Texture;
     texture_entry.relative_path = "textures/registered.png";
     passed &= require(
         source_registry.apply_created(material_entry) ==
-            nexus::assets::AssetRegistrationResult::Added &&
+            sentwin::assets::AssetRegistrationResult::Added &&
         source_registry.apply_created(texture_entry) ==
-            nexus::assets::AssetRegistrationResult::Added &&
+            sentwin::assets::AssetRegistrationResult::Added &&
         validate_asset_reference(
             *material_slot, AssetReferenceValue{"uuid-material"},
             source_registry, artifact_registry).success &&
@@ -548,7 +548,7 @@ int main() {
         "Persistent Model UUID write or typed runtime dispatch failed");
 
     const auto scene_path = std::filesystem::temp_directory_path() /
-        "NexusComponentPropertyRegistryScene.scene";
+        "SenTwinComponentPropertyRegistryScene.scene";
     passed &= require(scene.save_to_file(scene_path),
                       "Property coverage Scene could not be saved");
     nlohmann::json saved_scene;
@@ -578,11 +578,11 @@ int main() {
             ComponentPropertyAccessError::ComponentMissing,
         "Missing component access was not rejected safely");
 
-    using nexus::editor::ComponentPropertyCommand;
-    using nexus::editor::EditorCommandClock;
-    using nexus::editor::EditorCommandContext;
-    using nexus::editor::EditorCommandError;
-    using nexus::editor::EditorCommandStack;
+    using sentwin::editor::ComponentPropertyCommand;
+    using sentwin::editor::EditorCommandClock;
+    using sentwin::editor::EditorCommandContext;
+    using sentwin::editor::EditorCommandError;
+    using sentwin::editor::EditorCommandStack;
     PropertyResolver resolver(scene);
     EditorCommandContext context{
         "project", "scene", scene.lifetime_generation(), &resolver};
@@ -612,11 +612,11 @@ int main() {
     // UI Editor gestures use the same real Scene property/command transaction.
     {
         EditorCommandStack resize_stack; resize_stack.set_scope("project", "scene");
-        nexus::editor::EditorEditSession session;
+        sentwin::editor::EditorEditSession session;
         const auto d = rect_owner.component<UIRectComponent>()->data();
         const glm::vec2 pos(d.anchored_position.x,d.anchored_position.y), size(d.size_delta.x,d.size_delta.y);
         const auto make = [&](glm::vec2 p, glm::vec2 s) {
-            return std::make_unique<nexus::editor::UIRectResizeCommand>(context, rect_owner.id(), pos, size, p, s, "ui-resize");
+            return std::make_unique<sentwin::editor::UIRectResizeCommand>(context, rect_owner.id(), pos, size, p, s, "ui-resize");
         };
         const auto begin = [&] { return session.begin_edit({.project_uuid=context.project_id, .scene_id=context.scene_id,
             .scene_generation=context.scene_generation, .game_object_id=rect_owner.id(), .component_type=ComponentType::UIRect,
@@ -626,7 +626,7 @@ int main() {
             resize_stack.undo_count()==1 && resize_stack.undo(context).success &&
             rect_owner.component<UIRectComponent>()->data().anchored_position == d.anchored_position &&
             rect_owner.component<UIRectComponent>()->data().size_delta == d.size_delta && resize_stack.redo(context).success &&
-            rect_owner.component<UIRectComponent>()->data().size_delta == nexus::runtime::ui::UiVec2{240,80},
+            rect_owner.component<UIRectComponent>()->data().size_delta == sentwin::runtime::ui::UiVec2{240,80},
             "Resize position and size did not commit/undo/redo as one gesture");
         passed &= require(resize_stack.undo(context).success && begin() &&
             session.preview_update({},make({25,12},{200,70}),context).success && session.cancel_edit(context).success &&
@@ -650,7 +650,7 @@ int main() {
     {
         EditorCommandStack nudge_stack; nudge_stack.set_scope("project", "scene");
         const auto original = rect_owner.component<UIRectComponent>()->data().anchored_position;
-        const auto time = nexus::editor::EditorCommandClock::now();
+        const auto time = sentwin::editor::EditorCommandClock::now();
         for (int i = 0; i < 20; ++i) {
             passed &= require(nudge_stack.execute(std::make_unique<ComponentPropertyCommand>(context.project_id, context.scene_id,
                 context.scene_generation, rect_owner.id(), ComponentType::UIRect, ComponentPropertyId::UIRectAnchoredPosition,
@@ -670,7 +670,7 @@ int main() {
         passed &= require(nudge_stack.undo(context).success && nudge_stack.undo(context).success,
             "Nudge fixture restore failed");
     }
-    nexus::editor::EditorEditSession drag_session;
+    sentwin::editor::EditorEditSession drag_session;
     {
         EditorCommandStack rotations;
         rotations.set_scope(context.project_id, context.scene_id);
@@ -694,7 +694,7 @@ int main() {
         return drag_session.begin_edit({.project_uuid = context.project_id, .scene_id = context.scene_id,
             .scene_generation = context.scene_generation, .game_object_id = rect_owner.id(),
             .component_type = ComponentType::UIRect, .property_id = ComponentPropertyId::UIRectAnchoredPosition,
-            .merge_key = drag_key, .source = nexus::editor::EditorEditSource::Other, .before_value = drag_before},
+            .merge_key = drag_key, .source = sentwin::editor::EditorEditSource::Other, .before_value = drag_before},
             drag_command(drag_before), context).success;
     };
     passed &= require(begin_drag() &&
@@ -703,14 +703,14 @@ int main() {
         drag_session.preview_update(drag_after, drag_command(drag_after), context).success &&
         drag_stack.undo_count() == 0 && drag_session.commit_edit(drag_stack, context).success &&
         drag_stack.undo_count() == 1 && drag_stack.undo(context).success &&
-        rect_owner.component<UIRectComponent>()->data().anchored_position == nexus::runtime::ui::UiVec2{12, -8} &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position == sentwin::runtime::ui::UiVec2{12, -8} &&
         drag_stack.redo(context).success &&
-        rect_owner.component<UIRectComponent>()->data().anchored_position == nexus::runtime::ui::UiVec2{52, 22},
+        rect_owner.component<UIRectComponent>()->data().anchored_position == sentwin::runtime::ui::UiVec2{52, 22},
         "UI drag must preview then commit exactly one undoable property command");
     passed &= require(drag_stack.undo(context).success && begin_drag() &&
         drag_session.preview_update(drag_after, drag_command(drag_after), context).success &&
         drag_session.cancel_edit(context).success &&
-        rect_owner.component<UIRectComponent>()->data().anchored_position == nexus::runtime::ui::UiVec2{12, -8} &&
+        rect_owner.component<UIRectComponent>()->data().anchored_position == sentwin::runtime::ui::UiVec2{12, -8} &&
         drag_stack.undo_count() == 0, "Escape/focus cancellation must restore Before without history");
     passed &= require(begin_drag() && drag_session.commit_edit(drag_stack, context).success &&
         drag_stack.undo_count() == 0, "No-motion drag added history");
@@ -722,7 +722,7 @@ int main() {
     passed &= require(begin_drag(), "Cannot begin scoped drag");
     auto next_scope = context; next_scope.scene_id = "next-scene"; ++next_scope.scene_generation;
     passed &= require(drag_session.cancel_edit(next_scope).success && !drag_session.active() &&
-        rect_owner.component<UIRectComponent>()->data().anchored_position == nexus::runtime::ui::UiVec2{12, -8},
+        rect_owner.component<UIRectComponent>()->data().anchored_position == sentwin::runtime::ui::UiVec2{12, -8},
         "Expired drag accessed new Scene scope");
     const auto deleted_id = scene.create_game_object("Deleted drag target").id();
     scene.game_object(deleted_id)->add_component<TransformComponent>();
@@ -867,7 +867,7 @@ int main() {
         "UI Canvas accepted invalid mode, resolution, or match value");
 
     const auto manifest_path = std::filesystem::temp_directory_path() /
-        "NexusScriptInspectorManifest.json";
+        "SenTwinScriptInspectorManifest.json";
     {
         nlohmann::json player = {
             {"typeId", "game.Player"}, {"typeName", "Game.Player"},
@@ -891,12 +891,12 @@ int main() {
         std::ofstream output(manifest_path);
         output << manifest.dump(2);
     }
-    nexus::editor::ScriptInspectorManifest inspector_manifest;
+    sentwin::editor::ScriptInspectorManifest inspector_manifest;
     std::string manifest_error;
-    nexus::assets::AssetRegistry script_registry;
-    nexus::assets::AssetRegistryEntry player_source;
+    sentwin::assets::AssetRegistry script_registry;
+    sentwin::assets::AssetRegistryEntry player_source;
     player_source.handle.uuid = "script-player";
-    player_source.type = nexus::assets::AssetType::CSharpScript;
+    player_source.type = sentwin::assets::AssetType::CSharpScript;
     player_source.relative_path = std::filesystem::path(u8"脚本/Player.cs");
     script_registry.apply_created(player_source);
     passed &= require(inspector_manifest.load(manifest_path, &manifest_error) &&
@@ -910,7 +910,7 @@ int main() {
         "Script drop did not resolve the current project's stable source identity");
     auto renamed_script_source = player_source;
     renamed_script_source.relative_path = "Scripts/RenamedFile.cs";
-    passed &= require(script_registry.apply_moved(renamed_script_source) == nexus::assets::AssetRegistrationResult::Updated,
+    passed &= require(script_registry.apply_moved(renamed_script_source) == sentwin::assets::AssetRegistrationResult::Updated,
         "Script source rename failed");
     passed &= require(inspector_manifest.unique_source_type("script-player", script_registry) == player_type,
         "Script file rename broke stable type identity");
@@ -918,25 +918,25 @@ int main() {
     passed &= require(inspector_manifest.unique_source_type("script-player", script_registry) == nullptr,
         "Missing Script was offered as an attachable type");
     script_registry.apply_moved(player_source);
-    nexus::scene::ScriptSnapshot missing_script{
+    sentwin::scene::ScriptSnapshot missing_script{
         "missing-script", "game.Missing", true,
         {{"orphan-id", std::string("preserve me")}}};
     auto bound_script = player_type
-        ? nexus::editor::bind_script_type(
+        ? sentwin::editor::bind_script_type(
               missing_script, *player_type, "script-player")
         : missing_script;
-    nexus::assets::AssetRegistryEntry enemy_source;
+    sentwin::assets::AssetRegistryEntry enemy_source;
     enemy_source.handle.uuid = "script-enemy";
-    enemy_source.type = nexus::assets::AssetType::CSharpScript;
+    enemy_source.type = sentwin::assets::AssetType::CSharpScript;
     enemy_source.relative_path = "Scripts/Enemy.cs";
     script_registry.apply_created(enemy_source);
     const auto* enemy_type = inspector_manifest.find(
         "script-enemy", "game.Enemy");
     const auto replaced_script = enemy_type
-        ? nexus::editor::bind_script_type(
+        ? sentwin::editor::bind_script_type(
               bound_script, *enemy_type, "script-enemy")
         : bound_script;
-    auto cleared_script = nexus::editor::clear_script_binding(bound_script);
+    auto cleared_script = sentwin::editor::clear_script_binding(bound_script);
     passed &= require(player_type &&
         bound_script.script_asset_uuid == "script-player" &&
         bound_script.script_type_id == "game.Player" &&
@@ -959,14 +959,14 @@ int main() {
         std::ofstream output(manifest_path);
         output << ambiguous_manifest.dump();
         output.close();
-        nexus::editor::ScriptInspectorManifest ambiguous_types;
+        sentwin::editor::ScriptInspectorManifest ambiguous_types;
         passed &= require(ambiguous_types.load(manifest_path, &manifest_error) &&
             ambiguous_types.unique_source_type("script-player", script_registry, &script_ambiguous) == nullptr && script_ambiguous,
             "Multi-behaviour source was silently attached to an arbitrary type");
     }
 
     GameObject& script_object = scene.create_game_object("Script Inspector");
-    script_object.add_component<nexus::scene::ScriptComponent>(
+    script_object.add_component<sentwin::scene::ScriptComponent>(
         missing_script.script_asset_uuid, missing_script.script_type_id,
         missing_script.enabled, missing_script.serialized_properties);
     EditorCommandStack script_stack;
@@ -976,15 +976,15 @@ int main() {
             "project", "scene", scene.lifetime_generation(),
             script_object.id(), "binding", missing_script, bound_script,
             "script-binding"), context).success &&
-        script_object.component<nexus::scene::ScriptComponent>()
+        script_object.component<sentwin::scene::ScriptComponent>()
                 ->script_asset_uuid() == "script-player" &&
         script_stack.undo(context).success &&
-        script_object.component<nexus::scene::ScriptComponent>()
+        script_object.component<sentwin::scene::ScriptComponent>()
                 ->script_asset_uuid() == "missing-script" &&
-        script_object.component<nexus::scene::ScriptComponent>()
+        script_object.component<sentwin::scene::ScriptComponent>()
                 ->serialized_properties().size() == 1 &&
         script_stack.redo(context).success &&
-        script_object.component<nexus::scene::ScriptComponent>()
+        script_object.component<sentwin::scene::ScriptComponent>()
                 ->script_type_id() == "game.Player",
         "Script binding command Undo/Redo did not restore the full snapshot");
     passed &= require(
@@ -992,12 +992,12 @@ int main() {
             "project", "scene", scene.lifetime_generation(),
             script_object.id(), "clear", bound_script, cleared_script,
             "script-clear"), context).success &&
-        script_object.component<nexus::scene::ScriptComponent>()
+        script_object.component<sentwin::scene::ScriptComponent>()
                 ->script_asset_uuid().empty() &&
-        script_object.component<nexus::scene::ScriptComponent>()
+        script_object.component<sentwin::scene::ScriptComponent>()
                 ->serialized_properties().size() == 3 &&
         script_stack.undo(context).success &&
-        script_object.component<nexus::scene::ScriptComponent>()
+        script_object.component<sentwin::scene::ScriptComponent>()
                 ->script_asset_uuid() == "script-player",
         "Clearing and undoing a Script binding lost identity or properties");
 
@@ -1005,7 +1005,7 @@ int main() {
     auto dragged_final = bound_script;
     std::get<float>(dragged_once.serialized_properties[1].value) = 4.0f;
     std::get<float>(dragged_final.serialized_properties[1].value) = 7.0f;
-    nexus::editor::EditorTransaction script_drag;
+    sentwin::editor::EditorTransaction script_drag;
     EditorCommandStack script_drag_stack;
     script_drag_stack.set_scope("project", "scene");
     passed &= require(
@@ -1027,7 +1027,7 @@ int main() {
         "Continuous Script value drag did not create exactly one command");
 
     const auto script_scene_path = std::filesystem::temp_directory_path() /
-        "NexusScriptInspectorSaveLoad.scene";
+        "SenTwinScriptInspectorSaveLoad.scene";
     passed &= require(scene.save_to_file(script_scene_path),
         "Script Inspector Scene could not be saved");
     Scene reopened_script_scene;
@@ -1036,7 +1036,7 @@ int main() {
     const auto* reopened_script_object = reopened_script_scene.game_object(
         script_object.id());
     const auto* reopened_script = reopened_script_object
-        ? reopened_script_object->component<nexus::scene::ScriptComponent>()
+        ? reopened_script_object->component<sentwin::scene::ScriptComponent>()
         : nullptr;
     passed &= require(reopened_script &&
         reopened_script->script_asset_uuid() == "script-player" &&
@@ -1168,7 +1168,7 @@ int main() {
             72.0f,
         "Matching property commands did not merge");
 
-    nexus::editor::EditorTransaction drag;
+    sentwin::editor::EditorTransaction drag;
     EditorCommandStack drag_stack;
     drag_stack.set_scope("project", "scene");
     passed &= require(
@@ -1294,9 +1294,9 @@ int main() {
     // Material-reference commands operate on the one real persistent slot in
     // MeshRendererComponent. Model materials remain ModelAsset-owned.
     MaterialCommandResolver material_resolver(scene);
-    nexus::editor::EditorCommandContext material_context{
+    sentwin::editor::EditorCommandContext material_context{
         "project", "scene", scene.lifetime_generation(), &material_resolver};
-    nexus::editor::EditorCommandStack material_history;
+    sentwin::editor::EditorCommandStack material_history;
     material_history.set_scope("project", "scene");
     MaterialAsset red{};
     red.handle.uuid = "material:red";
@@ -1321,7 +1321,7 @@ int main() {
     const auto* command_material_slot = find_asset_reference_slot(
         ComponentType::MeshRenderer,
         ComponentPropertyId::MeshRendererMaterialReference, 0);
-    using nexus::editor::SetMaterialReferenceCommand;
+    using sentwin::editor::SetMaterialReferenceCommand;
     passed &= require(red_asset && blue_asset && command_material_slot,
         "Material command fixtures could not be created");
     const std::uint64_t material_generation_before =
@@ -1397,9 +1397,9 @@ int main() {
         ComponentType::MeshRenderer,
         ComponentPropertyId::MeshRendererMeshReference, 0);
     MeshCommandResolver mesh_resolver(scene);
-    nexus::editor::EditorCommandContext mesh_context{
+    sentwin::editor::EditorCommandContext mesh_context{
         "project", "scene", scene.lifetime_generation(), &mesh_resolver};
-    nexus::editor::EditorCommandStack mesh_history;
+    sentwin::editor::EditorCommandStack mesh_history;
     mesh_history.set_scope("project", "scene");
     GameObject& mesh_a = scene.create_game_object("Mesh A");
     GameObject& mesh_b = scene.create_game_object("Mesh B");
@@ -1414,7 +1414,7 @@ int main() {
     scene.resolve_mesh_reference_binding(mesh_a.id(), 0, 1);
     scene.resolve_mesh_reference_binding(mesh_b.id(), 0, 1);
     const auto shared_cube = mesh_renderer_a->mesh().asset;
-    using nexus::editor::SetMeshReferenceCommand;
+    using sentwin::editor::SetMeshReferenceCommand;
     passed &= require(command_mesh_slot && shared_cube &&
         mesh_renderer_b->mesh().asset == shared_cube,
         "Built-in Cube Mesh was not shared through AssetManager");
@@ -1499,9 +1499,9 @@ int main() {
     const auto* command_model_slot = find_asset_reference_slot(
         ComponentType::Model, ComponentPropertyId::ModelReference, 0);
     ModelCommandResolver model_resolver(scene);
-    nexus::editor::EditorCommandContext model_context{
+    sentwin::editor::EditorCommandContext model_context{
         "project", "scene", scene.lifetime_generation(), &model_resolver};
-    nexus::editor::EditorCommandStack model_history;
+    sentwin::editor::EditorCommandStack model_history;
     model_history.set_scope("project", "scene");
     GameObject& switch_model = scene.create_game_object("Switch Model");
     switch_model.add_component<TransformComponent>();
@@ -1520,7 +1520,7 @@ int main() {
             if (before && context.game_object_id == switch_id)
                 ++detach_notifications;
         });
-    using nexus::editor::SetModelReferenceCommand;
+    using sentwin::editor::SetModelReferenceCommand;
     auto switch_command = std::make_unique<SetModelReferenceCommand>(
         "project", "scene", scene.lifetime_generation(), switch_id,
         *command_model_slot, AssetReferenceValue{"model:a"},
@@ -1618,7 +1618,7 @@ int main() {
     const GameObjectId cleared_model_id = cleared_model.id();
 
     const auto reference_scene_path = std::filesystem::temp_directory_path() /
-        "NexusAssetReferenceRoundTrip.scene";
+        "SenTwinAssetReferenceRoundTrip.scene";
     passed &= require(scene.save_to_file(reference_scene_path),
         "Asset reference Scene could not be saved");
     nlohmann::json reference_json;

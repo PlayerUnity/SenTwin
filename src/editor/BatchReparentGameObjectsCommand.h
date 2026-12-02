@@ -5,17 +5,17 @@
 #include <algorithm>
 #include <unordered_set>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 // All roots share a destination. The destination cannot be inside any root.
 // Preflight runs for ALL roots before mutation. Snapshots are ID/TRS values only.
 class BatchReparentGameObjectsCommand final:public IEditorCommand {
-    struct State {GameObjectId id; nexus::scene::GameObjectHierarchyLocation location;std::optional<Transform> local;};
+    struct State {GameObjectId id; sentwin::scene::GameObjectHierarchyLocation location;std::optional<Transform> local;};
     EditorCommandMetadata metadata_;
     EditorCommandScope scope_;
-    std::vector<nexus::scene::GameObjectReparentRequest> requests_;
+    std::vector<sentwin::scene::GameObjectReparentRequest> requests_;
     std::vector<State> before_,after_;
     static std::optional<std::vector<State>> capture(IReparentGameObjectCommandTargetResolver& target,
-        const std::vector<nexus::scene::GameObjectReparentRequest>& requests) {
+        const std::vector<sentwin::scene::GameObjectReparentRequest>& requests) {
         std::vector<State> result;
         for(const auto& request:requests) {
             const auto location=target.query_reparent_location(request.object_id);
@@ -59,7 +59,7 @@ class BatchReparentGameObjectsCommand final:public IEditorCommand {
         return result;
     }
 public:
-    BatchReparentGameObjectsCommand(EditorCommandScope scope,std::vector<nexus::scene::GameObjectReparentRequest> requests)
+    BatchReparentGameObjectsCommand(EditorCommandScope scope,std::vector<sentwin::scene::GameObjectReparentRequest> requests)
         :scope_(std::move(scope)),requests_(std::move(requests)) {
         metadata_.name="Reparent GameObjects";metadata_.target_scene_id=scope_.scene_identity;
     }

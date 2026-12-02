@@ -6,7 +6,7 @@
 #include <cmath>
 #include <tuple>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 // Cross-frame popup state contains identities and coordinates, never Scene pointers.
 struct UIEditorCreationTarget {
     std::string project, scene;
@@ -86,6 +86,14 @@ public:
     // Authoring picking: full clipped visual Rect, not gameplay RaycastTarget
     // or Button event bubbling. Text children retain their own stable identity.
     GameObjectId hit_test(runtime::ui::UiVec2 canvas_pixel,
+        const std::string& project, const std::string& scene, std::uint64_t generation) const;
+    // Front-to-back, unique IDs from this Canvas's current preview snapshot.
+    // Same coordinate space and eligibility as hit_test; never appends ancestors.
+    // The returned values own no Scene pointers. Do not retain them as authority:
+    // update/clear after source changes and revalidate live IDs/Scope before use.
+    // Workspace mouse -> viewport.to_canvas -> subtract Canvas placement; do not
+    // apply DPI or Canvas scaling again here.
+    std::vector<GameObjectId> hit_test_candidates(runtime::ui::UiVec2 canvas_pixel,
         const std::string& project, const std::string& scene, std::uint64_t generation) const;
     const std::vector<UIEditorGlyphSpan>& glyph_spans(
         const runtime::ui::FontGlyphHandle& glyph, runtime::ui::RuntimeGlyphAtlas& atlas);

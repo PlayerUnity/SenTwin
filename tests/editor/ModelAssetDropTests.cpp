@@ -4,14 +4,14 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
-using namespace nexus::editor;
+using namespace sentwin::editor;
 void check(bool value,const char* message) {
     if(!value) { std::cerr<<"Model drop: "<<message<<'\n'; std::exit(1); }
 }
 bool near(glm::vec3 a,glm::vec3 b) { return glm::length(a-b)<0.001f; }
 int main() {
     // FBX sources are absent from ordinary AssetRegistry. Reproduce that case.
-    using namespace nexus::assets;
+    using namespace sentwin::assets;
     const std::filesystem::path root="E:/Project/Assets";
     std::map<std::string,PersistentArtifactEntry> artifacts;
     PersistentArtifactEntry model;
@@ -46,7 +46,7 @@ int main() {
     check(!make_model_asset_drag("Project A",7,""),"missing source rejected");
     check(!make_model_asset_drag("Project A",7,std::string(128,'x')),"oversized identity rejected");
     const auto parent=GameObjectId::from_string("parent"),target=GameObjectId::from_string("target");
-    nexus::scene::GameObjectHierarchyLocation location; location.parent_id=parent; location.sibling_index=3;
+    sentwin::scene::GameObjectHierarchyLocation location; location.parent_id=parent; location.sibling_index=3;
     auto above=model_hierarchy_drop_location(target,location,2,9,HierarchyReparentDropZone::Above);
     auto below=model_hierarchy_drop_location(target,location,2,9,HierarchyReparentDropZone::Below);
     auto onto=model_hierarchy_drop_location(target,location,2,9,HierarchyReparentDropZone::Onto);

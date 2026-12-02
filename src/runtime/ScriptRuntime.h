@@ -7,7 +7,7 @@
 #include <memory>
 #include <string>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 enum class ScriptResultStatus : std::uint8_t {
     Success,
@@ -65,6 +65,7 @@ enum class ScriptLifecycleCallback : std::uint8_t {
     CollisionEnter, CollisionStay, CollisionExit,
     TriggerEnter, TriggerStay, TriggerExit,
     UIButtonClick,
+    UIInputFieldChanged, UIInputFieldEndEdit, UIInputFieldSubmit,
 };
 
 struct ScriptInstanceResult {
@@ -79,7 +80,7 @@ class IScriptBehaviorFactory {
 public:
     virtual ~IScriptBehaviorFactory() = default;
     virtual ScriptInstanceResult create_instance(
-        const nexus::scene::ScriptComponent& component,
+        const sentwin::scene::ScriptComponent& component,
         std::uint64_t module_generation,
         RuntimeBehaviorContext& context) = 0;
     virtual RuntimeBehaviorResult invoke(
@@ -132,15 +133,15 @@ public:
 
 std::unique_ptr<IRuntimeBehavior> create_script_behavior_adapter(
     std::shared_ptr<IScriptModule> module,
-    nexus::scene::ScriptComponent component,
+    sentwin::scene::ScriptComponent component,
     std::uint64_t expected_generation,
     std::string* diagnostic = nullptr);
 
 // Applies an asynchronous load result to persistent identity without retaining
 // the loaded module. Generation mismatches are always treated as expired.
 void apply_script_load_result(
-    nexus::scene::ScriptComponent& component,
+    sentwin::scene::ScriptComponent& component,
     const ScriptLoadResult& result,
     std::uint64_t expected_request_generation);
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

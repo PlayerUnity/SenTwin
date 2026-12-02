@@ -4,7 +4,7 @@
 #include <charconv>
 #include <system_error>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 std::filesystem::path normalized_absolute(const std::filesystem::path& path) {
@@ -78,6 +78,14 @@ EditorInstallationValidationResult validate_editor_installation(
         return fail(installation,
             EditorInstallationValidationState::PlatformMismatch,
             "Editor platform does not match the required platform");
+#ifdef __linux__
+    const auto executable_permissions = std::filesystem::status(installation.editor_executable, error).permissions();
+    constexpr auto executable_bits = std::filesystem::perms::owner_exec |
+        std::filesystem::perms::group_exec | std::filesystem::perms::others_exec;
+    if (error || (executable_permissions & executable_bits) == std::filesystem::perms::none)
+        return fail(installation, EditorInstallationValidationState::ExecutableMissing,
+            "Editor executable is missing Linux execute permissions");
+#endif
     if (required_architecture != EditorArchitecture::Unknown &&
         installation.architecture != required_architecture)
         return fail(installation,
@@ -91,4 +99,4 @@ EditorInstallationValidationResult validate_editor_installation(
     return {installation.validation_state, {}};
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

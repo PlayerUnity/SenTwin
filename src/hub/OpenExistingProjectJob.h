@@ -5,7 +5,7 @@
 #include <future>
 #include <optional>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class OpenExistingProjectState : uint8_t {
     Idle,
@@ -31,4 +31,4 @@ private:
     std::future<OpenExistingProjectResult> future_;
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

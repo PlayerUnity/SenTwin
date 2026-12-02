@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 std::filesystem::path normalized_absolute(const std::filesystem::path& path) {
     std::error_code error;
@@ -74,4 +74,4 @@ EditorUninstallResult EditorUninstallService::uninstall_validated(
     return {EditorUninstallError::None, {}, validation.installation_root, true};
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

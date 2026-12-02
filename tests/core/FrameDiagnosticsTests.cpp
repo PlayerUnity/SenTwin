@@ -1,4 +1,5 @@
 #include "../../src/core/FrameDiagnostics.h"
+#include "../../src/core/GpuPassDiagnostics.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -14,14 +15,25 @@ void* operator new(std::size_t bytes) {
 void operator delete(void* value) noexcept { std::free(value); }
 void operator delete(void* value, std::size_t) noexcept { std::free(value); }
 
-using namespace nexus::core::diagnostics;
+using namespace sentwin::core::diagnostics;
 bool require(bool value, const char* message) {
     if (!value) std::cerr << message << '\n';
     return value;
 }
 int main() {
     bool passed = true;
-    Window window;
+    for(const auto* name:record_counter_names)passed &= require(name && name[0],"Resource maintenance counter schema contains a gap");
+    for(const auto* name:stage_names)passed &= require(name && name[0],"Resource maintenance stage schema contains a gap");
+    for (uint32_t slot = 0; slot < 3; ++slot) {
+        for (size_t pass = 0; pass < gpu_pass_count; ++pass) {
+            const auto stage = static_cast<GpuPass>(pass);
+            passed &= require(gpu_query_index(slot, stage, false) >= slot * gpu_query_stride &&
+                gpu_query_index(slot, stage, true) < (slot + 1) * gpu_query_stride &&
+                gpu_query_index(slot, stage, true) == gpu_query_index(slot, stage, false) + 1 &&
+                gpu_pass_bit(stage) != 0 && gpu_pass_names[pass][0], "GPU query slots overlap or lack names");
+        }
+    }
+    static Window window;
     std::array<double, stage_count> phases{};
     std::array<uint64_t, counter_count> counts{};
     phases[0] = 2.0;
@@ -30,9 +42,20 @@ int main() {
     const auto summary = window.summary(0);
     passed &= require(summary.p50 == 50 && summary.p95 == 95 && summary.maximum == 100,
         "Nearest-rank frame percentiles are incorrect");
-    passed &= require(window.counters[0] == 100 && window.summary(stage_count).maximum == 98,
+    passed &= require(window.counters[0] == 100 && window.summary(size_t(Stage::Unattributed)+1).maximum == 98,
         "Counters or unattributed residual are incorrect");
-    Window reference_window;
+    {
+        static Window appended_window;
+        std::array<double, stage_count> appended{};
+        appended[size_t(Stage::Events)] = 2;
+        appended[size_t(Stage::Unattributed)] = 99; // already-derived residual is not work
+        appended[size_t(Stage::PointShadowCompare)] = 3;
+        appended_window.record(10, appended, {});
+        passed &= require(appended_window.summary(size_t(Stage::PointShadowCompare)+1).maximum == 3 &&
+            appended_window.summary(size_t(Stage::Unattributed)+1).maximum == 5,
+            "Appending a stage overwrote its duration with the residual or double-counted residual work");
+    }
+    static Window reference_window;
     for (size_t i = 1; i <= 100; ++i) {
         std::array<double, stage_count> split{};
         split[static_cast<size_t>(Stage::References)] = static_cast<double>(i);
@@ -56,9 +79,15 @@ int main() {
     window.reset();
     passed &= require(window.summary(0).maximum == 0 && window.frames == 0,
         "Empty/reset window retained old values");
-    for (size_t i = 1; i <= 300; ++i) window.record(static_cast<double>(i), {}, {});
-    passed &= require(window.size == 256 && window.frames == 300 && window.summary(0).maximum == 300,
+    for (size_t i = 1; i <= Window::capacity + 44; ++i) window.record(static_cast<double>(i), {}, {}, i, Resize);
+    passed &= require(window.size == Window::capacity && window.frames == Window::capacity + 44 &&
+        window.summary(0).maximum == Window::capacity + 44 && window.flags[0] == Resize &&
+        window.frame_ids[0] == Window::capacity + 1 && window.fps() > 0,
         "Rolling capacity or frame count is incorrect");
+    passed &= require(timestamp_milliseconds(250, 4, 8, 1000000) == 10 &&
+        timestamp_milliseconds(10, 20, 64, 1000000) == 10 &&
+        timestamp_milliseconds(0, 1, 0, 1) < 0,
+        "Timestamp wrap or unsupported queue handling is incorrect");
     {
         Frame disabled(false, nullptr);
         Scope scope(Stage::References);

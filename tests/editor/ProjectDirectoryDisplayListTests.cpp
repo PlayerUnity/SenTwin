@@ -9,7 +9,7 @@ int main() {
     int failures = 0;
     auto check = [&](bool value, const char* message) { if (!value) { ++failures; std::cerr << message << '\n'; } };
     const auto root = std::filesystem::temp_directory_path() /
-        ("nexus-display-list-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        ("sentwin-display-list-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     const auto assets = root / "Assets", other = root / "Other";
     std::filesystem::create_directories(assets / "zfolder");
     std::filesystem::create_directories(other);

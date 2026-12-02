@@ -110,7 +110,7 @@ void EditorCamera::update(
         glm::vec3(0.0f, 1.0f, 0.0f)));
 
     if (right_mouse_down && mouse_wheel_delta != 0.0f) {
-        fly_speed_ = nexus::editor::scene_view::adjusted_fly_speed(fly_speed_, mouse_wheel_delta);
+        fly_speed_ = sentwin::editor::scene_view::adjusted_fly_speed(fly_speed_, mouse_wheel_delta);
     } else if (mouse_wheel_delta != 0.0f) {
         position_ += view_forward * mouse_wheel_delta * std::max(fly_speed_, 1.0f) * 0.35f;
     }

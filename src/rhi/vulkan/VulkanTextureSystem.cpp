@@ -1,4 +1,5 @@
 #include "VulkanTextureSystem.h"
+#include "../../core/ResourceCommitBudget.h"
 
 #include "../../assets/AssetManager.h"
 #include "../../assets/artifact/ModelArtifact.h"
@@ -13,7 +14,7 @@
 #include <sstream>
 #include <thread>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 constexpr uint64_t kDescriptorCooldownFrames = 300;
@@ -34,6 +35,10 @@ std::string artifact_hash_string(
 VulkanMaterialGpuUvData material_uv_data(
     const VulkanMaterialTextureDemand& demand) {
     VulkanMaterialGpuUvData result;
+    result.emissive_factor=demand.emissive_factor;
+    result.surface_strengths={
+        std::isfinite(demand.normal_scale)?std::max(0.f,demand.normal_scale):1.f,
+        std::isfinite(demand.occlusion_strength)?std::clamp(demand.occlusion_strength,0.f,1.f):1.f,0,0};
     for (size_t index = 0;
          index < kMaterialTextureSemanticCount;
          ++index) {
@@ -73,6 +78,7 @@ bool VulkanTextureSystem::init(
     GpuUploadQueue& upload_queue,
     ::AssetManager& asset_manager,
     std::string* error) {
+    core::CommitBudgetSuspension lifecycle_budget; // default bootstrap must drain even if called from a host frame
     shutdown();
     artifact_root_ = asset_manager.project_context().artifact_root();
     if (physical_device == VK_NULL_HANDLE ||
@@ -85,6 +91,7 @@ bool VulkanTextureSystem::init(
     device_ = device;
     upload_queue_ = &upload_queue;
     asset_manager_ = &asset_manager;
+    residency_.set_diagnostic_project(sentwin::core::diagnostics::diagnostic_identity(asset_manager.project_context().project_uuid.c_str()));
     try {
         std::array<VkDescriptorSetLayoutBinding, 7> bindings{};
         for (uint32_t binding = 0; binding < 6; ++binding) {
@@ -137,7 +144,7 @@ bool VulkanTextureSystem::init(
                  DefaultTextureKind::Metallic,
                  DefaultTextureKind::Roughness,
                  DefaultTextureKind::Occlusion,
-                 DefaultTextureKind::Emissive}) {
+                 DefaultTextureKind::Emissive,DefaultTextureKind::EnvironmentCube}) {
             const auto texture =
                 assets::create_default_texture_asset(kind);
             if (!cache_texture(texture))
@@ -160,7 +167,7 @@ bool VulkanTextureSystem::init(
         shutdown();
         return false;
     }
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "VulkanTextureSystem initialized: defaults={}, "
         "descriptorProvider=ready",
         gpu_cache_.size());
@@ -173,6 +180,7 @@ void VulkanTextureSystem::shutdown() {
             {}, "Texture upload cancelled during Texture System shutdown");
     }
     pending_uploads_.clear();
+    publication_times_.clear();publication_bytes_=publication_count_=0;
     residency_.clear();
     if (device_ != VK_NULL_HANDLE) {
         for (const auto& [key, entry] : descriptors_) {
@@ -184,6 +192,7 @@ void VulkanTextureSystem::shutdown() {
         }
     }
     descriptors_.clear();
+    descriptor_cursor_.reset();
     descriptor_keys_.clear();
     gpu_cache_.clear();
     retired_textures_.clear();
@@ -208,6 +217,8 @@ void VulkanTextureSystem::shutdown() {
     frame_ = 0;
     scene_generation_ = 0;
     binding_generation_ = 1;
+    residency_generation_ = 1;
+    sampling_mismatches_ = 0;
 }
 
 void VulkanTextureSystem::begin_shutdown() {
@@ -218,25 +229,30 @@ void VulkanTextureSystem::begin_shutdown() {
 
 void VulkanTextureSystem::begin_frame(uint64_t frame) {
     frame_ = frame;
+    residency_.begin_frame(frame);
     constexpr uint64_t kMaximumResourcesPerFrame = 16;
     constexpr uint64_t kMaximumBytesPerFrame =
         64ull * 1024ull * 1024ull;
     uint64_t frame_resources = 0;
     uint64_t frame_bytes = 0;
-    for (auto iterator = retired_textures_.begin();
-         iterator != retired_textures_.end() &&
-         frame_resources < kMaximumResourcesPerFrame;) {
+    const auto retired_checks = std::min<uint64_t>(64, retired_textures_.size());
+    for (uint64_t checked = 0; checked < retired_checks && frame_resources < kMaximumResourcesPerFrame; ++checked) {
+        auto iterator = retired_textures_.begin();
+        sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::TextureRetirementVisit);
         if (iterator->release_after_frame > frame) {
-            ++iterator;
+            retired_textures_.splice(retired_textures_.end(), retired_textures_, iterator);
             continue;
         }
         if (frame_resources > 0 &&
             frame_bytes + iterator->resident_bytes >
                 kMaximumBytesPerFrame)
-            break;
+        {
+            retired_textures_.splice(retired_textures_.end(), retired_textures_, iterator);
+            continue;
+        }
         frame_bytes += iterator->resident_bytes;
         ++frame_resources;
-        iterator = retired_textures_.erase(iterator);
+        retired_textures_.erase(iterator);
     }
     cleanup_resources_ += frame_resources;
     cleanup_bytes_ += frame_bytes;
@@ -244,17 +260,13 @@ void VulkanTextureSystem::begin_frame(uint64_t frame) {
     process_residency();
     collect_unused();
     collect_descriptors();
-    residency_.begin_frame(frame);
 }
 
 void VulkanTextureSystem::notify_scene_changed(
     uint64_t scene_generation) {
-    if (scene_generation_ != 0 &&
-        scene_generation != scene_generation_) {
-        cancel_uploads(
-            {}, "Texture upload cancelled because the Scene changed");
-        residency_.cancel_all();
-    }
+    // Textures are Project shared, not Scene objects. Demand expires by frame;
+    // cancelling all here also cancels live UI/Preview/other-view consumers.
+    // Renderer model requests still validate Scene scope before registration.
     scene_generation_ = scene_generation;
 }
 
@@ -277,21 +289,28 @@ bool VulkanTextureSystem::register_texture(
 }
 
 bool VulkanTextureSystem::cache_texture(
-    const std::shared_ptr<assets::TextureAsset>& texture) {
+    const std::shared_ptr<assets::TextureAsset>& texture,const TextureResidencyKey* expected,uint64_t generation) {
     if (!texture || !texture->handle.valid() ||
         !upload_queue_ || !asset_manager_)
         return false;
-    if (gpu_cache_.contains(texture->handle.uuid)) {
+    if ((texture->color_space == assets::ColorSpace::Srgb) != assets::pixel_format_is_srgb(texture->format)) return false;
+    if(expected&&!residency_.is_current(*expected,generation))return false;
+    if (const auto cached = gpu_cache_.find(texture->handle.uuid); cached != gpu_cache_.end()) {
+        // A UUID has one immutable Artifact interpretation until invalidate.
+        // Never accept a different format by reusing its old GPU allocation.
+        if (cached->second->format() != texture->format || cached->second->dimension()!=texture->dimension) return false;
         residency_.touch(texture->handle.uuid);
         return true;
     }
-    if (std::any_of(
-            pending_uploads_.begin(),
-            pending_uploads_.end(),
-            [&texture](const PendingUpload& pending) {
-                return pending.key.uuid == texture->handle.uuid;
-            }))
-        return true;
+    if (const auto pending = std::find_if(pending_uploads_.begin(), pending_uploads_.end(),
+        [this, &texture](const PendingUpload& pending) {
+            return pending.key.uuid == texture->handle.uuid &&
+                residency_.is_current(pending.key, pending.generation);
+        }); pending != pending_uploads_.end()) return pending->asset->format == texture->format && pending->asset->dimension==texture->dimension;
+
+    // Full mip validation belongs to admission, not every shared cache hit.
+    std::string validation_error;
+    if (!texture->validate(&validation_error)) return false;
 
     TextureResidencyKey key;
     key.uuid = texture->handle.uuid;
@@ -315,12 +334,23 @@ bool VulkanTextureSystem::cache_texture(
     } else {
         key.content_hash = "runtime:" + texture->handle.uuid;
     }
+    if(expected) {
+        // Disk demand knows UUID/version/hash before decode, but does not
+        // select an upload format (Unknown). Keep the original admission key
+        // and generation through the handoff; the validated asset supplies the
+        // concrete image format. An explicitly typed request still must match.
+        if(expected->gpu_format==static_cast<uint32_t>(assets::PixelFormat::Unknown))
+            key.gpu_format=expected->gpu_format;
+        if(*expected!=key || !residency_.mark_uploading(key,generation))return false;
+        return enqueue_upload(key,texture);
+    }
     const auto existing = residency_.find(texture->handle.uuid);
     if (!existing || existing->key != key ||
         existing->state != TextureResidencyState::ReadyForUpload) {
         residency_.register_decoded(key, artifact_path, texture);
     }
-    if (!residency_.mark_uploading(key)) return false;
+    const auto current = residency_.find(key.uuid);
+    if (!current || !residency_.mark_uploading(key, current->generation)) return false;
     return enqueue_upload(key, texture);
 }
 
@@ -328,7 +358,9 @@ bool VulkanTextureSystem::enqueue_upload(
     const TextureResidencyKey& key,
     const std::shared_ptr<assets::TextureAsset>& texture,
     std::optional<TextureEvictionRequest> eviction) {
-    if (!upload_queue_ || !texture) return false;
+    const auto current = residency_.find(key.uuid);
+    if (!upload_queue_ || !texture || !current || current->key != key ||
+        (eviction && !residency_.is_current(key, eviction->generation))) return false;
     auto gpu_texture = std::make_shared<GpuTexture>();
     std::string error;
     auto ticket = gpu_texture->enqueue_upload(
@@ -340,81 +372,110 @@ bool VulkanTextureSystem::enqueue_upload(
                 residency_.mark_resident(
                     key,
                     snapshot->resident_bytes,
-                    snapshot->resident_mip_count);
+                    snapshot->resident_mip_count, current->generation);
             }
         } else {
-            residency_.mark_upload_failed(key, error);
+            residency_.mark_upload_failed(key, error, current->generation);
         }
-        NEXUS_WARN(
+        SENTWIN_WARN(
             "Texture System enqueue failed: uuid='{}': {}",
             key.uuid, error);
         return false;
     }
     pending_uploads_.push_back({
         key, texture, std::move(gpu_texture),
-        std::move(ticket), std::move(eviction)});
-    NEXUS_TRACE(
+        std::move(ticket), std::move(eviction), current->generation});
+    SENTWIN_TRACE(
         "GpuTexture queued: '{}' {}x{} mips={} bytes={}",
         texture->name, texture->width, texture->height,
         texture->mip_count, texture->data.size());
     return true;
 }
 
+void VulkanTextureSystem::erase_pending_upload(std::list<PendingUpload>::iterator it) {
+    if(it->publication_observed){
+        --publication_count_;publication_bytes_-=it->asset->data.capacity();
+        if(auto time=publication_times_.find(it->publication_ready_at);time!=publication_times_.end())publication_times_.erase(time);
+    }
+    pending_uploads_.erase(it);
+}
 void VulkanTextureSystem::poll_uploads() {
-    for (auto iterator = pending_uploads_.begin();
-         iterator != pending_uploads_.end();) {
+    namespace fd = sentwin::core::diagnostics;
+    fd::Scope profile(fd::Stage::TextureUploadPolling);
+    const auto checks = std::min<size_t>(64, pending_uploads_.size());
+    for (size_t checked = 0; checked < checks; ++checked) {
+        auto iterator = pending_uploads_.begin();
+        fd::count(fd::Counter::TextureUploadVisit);
         PendingUpload& pending = *iterator;
         if (!pending.ticket || !pending.ticket->complete()) {
-            ++iterator;
+            pending_uploads_.splice(pending_uploads_.end(), pending_uploads_, iterator);
+            continue;
+        }
+        if (!residency_.is_current(pending.key, pending.generation)) {
+            erase_pending_upload(iterator); // retains ownership until actual completion, never publishes stale data
             continue;
         }
         if (pending.ticket->failed()) {
+            core::CommitStep cleanup(core::CommitLane::Texture,core::CommitReason::Cleanup,0,true);
             if (pending.eviction) {
                 const auto snapshot = residency_.find(pending.key.uuid);
                 if (snapshot) {
                     residency_.mark_resident(
                         pending.key,
                         snapshot->resident_bytes,
-                        snapshot->resident_mip_count);
+                        snapshot->resident_mip_count, pending.generation);
                 }
             } else {
                 residency_.mark_upload_failed(
-                    pending.key, pending.ticket->error());
+                    pending.key, pending.ticket->error(), pending.generation);
             }
-            NEXUS_WARN(
+            SENTWIN_WARN(
                 "Texture GPU upload failed: uuid='{}': {}; "
                 "semantic default remains active",
                 pending.key.uuid, pending.ticket->error());
-            iterator = pending_uploads_.erase(iterator);
+            erase_pending_upload(iterator);
             continue;
         }
+        if(!pending.publication_observed){
+            const auto now=std::chrono::steady_clock::now();
+            try{publication_times_.insert(now);}catch(...){/* optional diagnostic time index; unknown age is N/A */}
+            pending.publication_ready_at=now;pending.publication_observed=true;
+            ++publication_count_;publication_bytes_+=pending.asset->data.capacity();
+        }
+        core::CommitStep publish(core::CommitLane::Texture,core::CommitReason::TexturePublish);
+        if(!publish){pending_uploads_.splice(pending_uploads_.end(),pending_uploads_,iterator);continue;}
         if (pending.eviction) {
-            retire_texture(pending.key.uuid);
+            const auto old = residency_.find(pending.key.uuid);
+            if (!residency_.complete_eviction(*pending.eviction, pending.asset->data.size())) {
+                erase_pending_upload(iterator);
+                continue;
+            }
+            retire_texture(pending.key.uuid, old ? old->resident_bytes : 0);
             gpu_cache_[pending.key.uuid] = pending.texture;
             ++binding_generation_;
-            residency_.complete_eviction(
-                *pending.eviction, pending.asset->data.size());
+            ++residency_generation_;
         } else if (residency_.mark_resident(
                        pending.key,
                        pending.asset->data.size(),
-                       pending.asset->mip_count)) {
+                       pending.asset->mip_count, pending.generation)) {
             gpu_cache_[pending.key.uuid] = pending.texture;
             ++binding_generation_;
+            ++residency_generation_;
         } else {
-            NEXUS_WARN(
+            SENTWIN_WARN(
                 "Texture System rejected stale upload: uuid='{}' "
                 "timelineValue={}",
                 pending.key.uuid,
                 pending.ticket->timeline_value());
-            iterator = pending_uploads_.erase(iterator);
+            erase_pending_upload(iterator);
             continue;
         }
-        NEXUS_TRACE(
+        SENTWIN_TRACE(
             "GpuTexture Resident: '{}' bytes={} timelineValue={}",
             pending.asset->name,
             pending.asset->data.size(),
             pending.ticket->timeline_value());
-        iterator = pending_uploads_.erase(iterator);
+        erase_pending_upload(iterator);
     }
 }
 
@@ -436,23 +497,43 @@ void VulkanTextureSystem::retire_texture(
     uint64_t resident_bytes) {
     const auto found = gpu_cache_.find(uuid);
     if (found == gpu_cache_.end()) return;
+    if (!resident_bytes) {
+        if (const auto snapshot = residency_.find(uuid)) resident_bytes = snapshot->resident_bytes;
+    }
     retired_textures_.push_back({
         std::move(found->second),
         frame_ + kMaxFramesInFlight,
         resident_bytes});
     gpu_cache_.erase(found);
     ++binding_generation_;
+    ++residency_generation_;
 }
 
 void VulkanTextureSystem::process_residency() {
     poll_uploads();
-    for (const auto& ready : residency_.take_ready_uploads()) {
-        if (!cache_texture(ready.asset)) {
-            NEXUS_WARN(
+    for(size_t i=0;i<TextureResidencyManager::kMaximumReadyUploads;++i){
+        if(!residency_.ready_upload_count())break;
+        core::CommitStep upload(core::CommitLane::Texture,core::CommitReason::TextureUpload,residency_.next_ready_bytes());
+        if(!upload)break;
+        // Take exactly one AFTER admission. No ready_taken result can get lost
+        // or stranded by a later budget rejection.
+        const auto batch=residency_.take_ready_uploads(1);
+        if(batch.empty())break;
+        const auto& ready=batch.front();
+        if (!cache_texture(ready.asset,&ready.key,ready.generation)) {
+            SENTWIN_WARN(
                 "Texture Residency upload failed: uuid='{}'; "
                 "semantic default remains active",
                 ready.key.uuid);
+            residency_.mark_upload_failed(ready.key,"Texture GPU registration failed or Artifact generation changed",ready.generation);
         }
+    }
+    if(auto* ledger=core::active_resource_commit_budget){
+        const auto s=residency_.statistics();const auto oldest=publication_times_.empty()?0.:
+            std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-*publication_times_.begin()).count();
+        ledger->observe(core::CommitLane::Texture,s.awaiting_commit_count+publication_count_,s.awaiting_commit_bytes+publication_bytes_,
+            publication_times_.size()!=publication_count_?-1.:std::max(s.oldest_commit_ms,oldest),s.commit_backpressured);
+        if(!s.awaiting_commit_count&&!publication_count_)ledger->idle(core::CommitLane::Texture);
     }
 }
 
@@ -515,15 +596,18 @@ void VulkanTextureSystem::collect_unused() {
 }
 
 void VulkanTextureSystem::collect_descriptors() {
-    for (auto iterator = descriptors_.begin();
-         iterator != descriptors_.end();) {
+    bool collected = false;
+    const auto checks = std::min<size_t>(64, descriptors_.size());
+    uint64_t freed = 0;
+    for (size_t checked = 0; checked < checks && freed < 16; ++checked) {
+        auto iterator = descriptor_cursor_ ? descriptors_.upper_bound(*descriptor_cursor_) : descriptors_.begin();
+        if (iterator == descriptors_.end()) iterator = descriptors_.begin();
+        descriptor_cursor_ = iterator->first;
+        sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::TextureDescriptorVisit);
         DescriptorEntry& entry = iterator->second;
         if (entry.permanent ||
-            entry.last_used_frame +
-                    kDescriptorCooldownFrames +
-                    kMaxFramesInFlight >=
-                frame_) {
-            ++iterator;
+            frame_ <= entry.last_used_frame || frame_ - entry.last_used_frame <=
+                kDescriptorCooldownFrames + kMaxFramesInFlight) {
             continue;
         }
         if (entry.uv_buffer != VK_NULL_HANDLE)
@@ -538,8 +622,12 @@ void VulkanTextureSystem::collect_descriptors() {
                 device_, descriptor_pool_, 1,
                 &entry.descriptor_set);
         }
-        iterator = descriptors_.erase(iterator);
+        descriptors_.erase(iterator);
+        collected = true; ++freed;
     }
+    // Cached CPU batches contain descriptor handles. A hidden view can return
+    // after cooldown even though texture residency itself never changed.
+    if (collected) ++binding_generation_;
 }
 
 void VulkanTextureSystem::request_if_needed(
@@ -552,10 +640,13 @@ void VulkanTextureSystem::request_if_needed(
     if (snapshot && snapshot->state == TextureResidencyState::Failed) {
         const std::string warning_key = texture_ref.uuid + "|failed";
         if (missing_warnings_.insert(warning_key).second)
-            NEXUS_WARN("Texture Artifact load failed: uuid='{}' detail='{}'; default texture remains active",
+            SENTWIN_WARN("Texture Artifact load failed: uuid='{}' detail='{}'; default texture remains active",
                 texture_ref.uuid, snapshot->error);
         return; // Reimport/invalidate, not another request every frame, retries.
     }
+    // Invalid/missing file headers are latched until the existing dependency
+    // invalidation path clears this key; do not synchronously retry per draw.
+    if(missing_warnings_.contains(texture_ref.uuid+"|invalid-artifact"))return;
     if (snapshot && snapshot->state != TextureResidencyState::Unloaded)
         return;
     const auto relative_path =
@@ -565,7 +656,7 @@ void VulkanTextureSystem::request_if_needed(
         const std::string warning_key =
             texture_ref.uuid + "|" + semantic;
         if (missing_warnings_.insert(warning_key).second) {
-            NEXUS_WARN(
+            SENTWIN_WARN(
                 "Missing Asset: type=Texture semantic={} uuid='{}' "
                 "fallback='{}'",
                 semantic, texture_ref.uuid, semantic);
@@ -580,7 +671,7 @@ void VulkanTextureSystem::request_if_needed(
             artifact_path, identity, &error)) {
         const std::string warning_key = texture_ref.uuid + "|invalid-artifact";
         if (missing_warnings_.insert(warning_key).second)
-            NEXUS_WARN("Texture Artifact header invalid: uuid='{}' detail='{}'; default texture remains active",
+            SENTWIN_WARN("Texture Artifact header invalid: uuid='{}' detail='{}'; default texture remains active",
                 texture_ref.uuid, error);
         return;
     }
@@ -596,7 +687,27 @@ VulkanTextureHandle VulkanTextureSystem::request_material(
     const VulkanMaterialTextureDemand& demand) {
     return create_material_handle(demand);
 }
+std::shared_ptr<GpuTexture> VulkanTextureSystem::request_environment_texture(const AssetHandle& ref) {
+    if(!ref.valid())return {};
+    residency_.touch(ref.uuid);
+    request_if_needed(ref,"Environment");
+    const auto found=gpu_cache_.find(ref.uuid);
+    return found==gpu_cache_.end()?nullptr:found->second;
+}
 
+VulkanTextureHandle VulkanTextureSystem::request_shadow_material(const VulkanMaterialTextureDemand& source,bool mask,bool& ready) {
+    VulkanMaterialTextureDemand demand;demand.texture_refs[0]=mask?source.texture_refs[0]:AssetHandle{};
+    demand.texcoord_sets[0]=source.texcoord_sets[0];demand.uv_transforms[0]=source.uv_transforms[0];
+    auto binding=request_material(demand);ready=true;
+    if(mask && demand.texture_refs[0].valid()) {
+        namespace fd=core::diagnostics;
+        if(fd::state.detailed)fd::count(fd::Counter::ShadowAlphaReadyQuery);
+        const auto found=gpu_cache_.find(demand.texture_refs[0].uuid);
+        ready=found!=gpu_cache_.end() && found->second->dimension()==assets::TextureDimension::Texture2D &&
+            assets::rgba8_texture_matches_sampling(found->second->format(),assets::ColorSpace::Srgb);
+    }
+    return binding;
+}
 VulkanUiTextureBinding VulkanTextureSystem::request_ui_image(
     const AssetHandle& texture_ref) {
     VulkanUiTextureBinding result;
@@ -611,16 +722,16 @@ VulkanUiTextureBinding VulkanTextureSystem::request_ui_image(
     const auto* artifact = asset_manager_->artifact_registry().find_by_uuid(
         texture_ref.uuid);
     if (ui_request_traced_.insert(texture_ref.uuid).second)
-        NEXUS_TRACE("Runtime UI Texture request: uuid='{}' Source={} Artifact={} ArtifactMissing={}",
+        SENTWIN_TRACE("Runtime UI Texture request: uuid='{}' Source={} Artifact={} ArtifactMissing={}",
             texture_ref.uuid, source != nullptr, artifact != nullptr,
             artifact ? artifact->missing : true);
-    const auto valid_entry = [](const nexus::assets::AssetRegistryEntry* entry) {
+    const auto valid_entry = [](const sentwin::assets::AssetRegistryEntry* entry) {
         return entry && !entry->missing &&
-            entry->type == nexus::assets::AssetType::Texture;
+            entry->type == sentwin::assets::AssetType::Texture;
     };
     if ((!source && !artifact) ||
         ((source && (source->missing ||
-            source->type != nexus::assets::AssetType::Texture)) &&
+            source->type != sentwin::assets::AssetType::Texture)) &&
          !valid_entry(artifact))) {
         result.handle = fallback_handle_;
         result.state = VulkanUiTextureState::Missing;
@@ -629,13 +740,15 @@ VulkanUiTextureBinding VulkanTextureSystem::request_ui_image(
 
     VulkanMaterialTextureDemand demand;
     demand.texture_refs[0] = texture_ref;
-    result.handle = request_material(demand);
+    // UI images use their Artifact's native interpretation, not a material
+    // color-slot override. Keep World/Overlay Canvas unlit semantics unchanged.
+    result.handle = create_material_handle(demand, false, true);
     if (const auto cpu = residency_.cpu_asset(texture_ref.uuid)) {
         result.width = cpu->width;
         result.height = cpu->height;
     }
-    if (gpu_cache_.contains(texture_ref.uuid))
-        result.state = VulkanUiTextureState::Ready;
+    if (const auto image=gpu_cache_.find(texture_ref.uuid);image!=gpu_cache_.end())
+        result.state = image->second->dimension()==assets::TextureDimension::Texture2D?VulkanUiTextureState::Ready:VulkanUiTextureState::Failed;
     else if (missing_warnings_.contains(texture_ref.uuid + "|invalid-artifact"))
         result.state = VulkanUiTextureState::Failed;
     else if (const auto snapshot = residency_.find(texture_ref.uuid);
@@ -650,7 +763,7 @@ VulkanUiTextureBinding VulkanTextureSystem::request_ui_image(
 void VulkanTextureSystem::touch_descriptor(
     VkDescriptorSet descriptor_set) {
     if (descriptor_set == VK_NULL_HANDLE) return;
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope lookup_profile(fd::Stage::DescriptorLookup);
     const auto key = descriptor_keys_.find(
         reinterpret_cast<uintptr_t>(descriptor_set));
@@ -662,13 +775,18 @@ void VulkanTextureSystem::touch_descriptor(
     if (entry != descriptors_.end()) {
         fd::count(fd::Counter::DescriptorHit);
         entry->second.last_used_frame = frame_;
+        // Cached draw batches still consume these textures every visible frame.
+        // Descriptor use is demand, but cache membership/Undo snapshots are not.
+        for (const auto& ref : entry->second.texture_refs)
+            if (ref.valid()) residency_.touch(ref.uuid);
     } else fd::count(fd::Counter::DescriptorMiss);
 }
 
 VulkanTextureHandle VulkanTextureSystem::create_material_handle(
     const VulkanMaterialTextureDemand& demand,
-    bool permanent) {
-    namespace fd = nexus::core::diagnostics;
+    bool permanent,
+    bool native_base_color_sampling) {
+    namespace fd = sentwin::core::diagnostics;
     fd::Scope material_profile(fd::Stage::MaterialBinding);
     if (!asset_manager_ || descriptor_pool_ == VK_NULL_HANDLE)
         return {};
@@ -695,16 +813,34 @@ VulkanTextureHandle VulkanTextureSystem::create_material_handle(
         const auto found = demand.texture_refs[index].valid()
             ? gpu_cache_.find(demand.texture_refs[index].uuid)
             : gpu_cache_.end();
+        const auto sampling = index == 0 || index == 5
+            ? assets::ColorSpace::Srgb : assets::ColorSpace::Linear;
+        const bool compatible = found != gpu_cache_.end() && found->second->dimension()==assets::TextureDimension::Texture2D &&
+            ((native_base_color_sampling && index == 0) ||
+             assets::rgba8_texture_matches_sampling(found->second->format(), sampling));
+        if (found != gpu_cache_.end() && !compatible) {
+            const std::string warning_key = found->first + "|sampling:" + std::to_string(index);
+            if (missing_warnings_.insert(warning_key).second) {
+                ++sampling_mismatches_;
+                SENTWIN_WARN("Texture sampling mismatch: uuid='{}' semantic={}; semantic default remains active (shared Artifact unchanged)",
+                    found->first, semantics[index]);
+            }
+        }
         const std::string resolved_uuid =
-            found != gpu_cache_.end()
+            compatible
             ? found->first : defaults[index];
         textures[index] =
-            found != gpu_cache_.end()
+            compatible
             ? found->second : gpu_cache_.at(defaults[index]);
         if (!key.empty()) key += '|';
-        key += resolved_uuid + "@" +
-            std::to_string(reinterpret_cast<uintptr_t>(
-                textures[index].get()));
+        // Distinct unresolved demands may share the same semantic fallback,
+        // but must not inherit one another's frame demand. Admission generation
+        // also prevents an allocator-reused GpuTexture address resurrecting a
+        // descriptor for a retired Image.
+        const auto resident = residency_.find(resolved_uuid);
+        key += demand.texture_refs[index].uuid + "=>" + resolved_uuid + "@" +
+            std::to_string(resident ? resident->generation : 0) + ":format=" +
+            std::to_string(static_cast<unsigned>(textures[index]->format()));
     }
     const VulkanMaterialGpuUvData uv_data =
         material_uv_data(demand);
@@ -723,6 +859,7 @@ VulkanTextureHandle VulkanTextureSystem::create_material_handle(
     fd::Scope create_profile(fd::Stage::DescriptorCreate);
 
     DescriptorEntry entry;
+    entry.texture_refs = demand.texture_refs;
     entry.last_used_frame = frame_;
     entry.permanent = permanent;
     VkDescriptorSetAllocateInfo allocate{};
@@ -796,7 +933,8 @@ VulkanTextureSystem::statistics() const {
         retired_textures_.size(),
         descriptors_.size(),
         cleanup_resources_,
-        cleanup_bytes_};
+        cleanup_bytes_,
+        sampling_mismatches_};
 }
 
 std::vector<std::string>
@@ -809,4 +947,4 @@ VulkanTextureSystem::resident_texture_uuids() const {
     return result;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

@@ -148,7 +148,7 @@ bool GameObjectContainer::set_parent_at(
     return apply_reparent({child_id, parent_id, sibling_index, false});
 }
 
-std::optional<nexus::scene::GameObjectHierarchyLocation>
+std::optional<sentwin::scene::GameObjectHierarchyLocation>
 GameObjectContainer::location_of(const GameObjectId& id) const {
     const GameObject* object = find(id);
     if (object == nullptr) return std::nullopt;
@@ -156,20 +156,20 @@ GameObjectContainer::location_of(const GameObjectId& id) const {
         const auto found = std::find(
             parent->children().begin(), parent->children().end(), id);
         if (found == parent->children().end()) return std::nullopt;
-        return nexus::scene::GameObjectHierarchyLocation{
+        return sentwin::scene::GameObjectHierarchyLocation{
             parent->id(), static_cast<size_t>(
                 std::distance(parent->children().begin(), found))};
     }
     const std::vector<GameObjectId> roots = root_ids();
     const auto found = std::find(roots.begin(), roots.end(), id);
     if (found == roots.end()) return std::nullopt;
-    return nexus::scene::GameObjectHierarchyLocation{
+    return sentwin::scene::GameObjectHierarchyLocation{
         {}, static_cast<size_t>(std::distance(roots.begin(), found))};
 }
 
-std::optional<nexus::scene::GameObjectReparentPlan>
+std::optional<sentwin::scene::GameObjectReparentPlan>
 GameObjectContainer::plan_reparent(
-    const nexus::scene::GameObjectReparentRequest& request) const {
+    const sentwin::scene::GameObjectReparentRequest& request) const {
     const auto source = location_of(request.object_id);
     if (!source || !request.object_id.valid() ||
         (request.target_parent_id.valid() &&
@@ -187,27 +187,27 @@ GameObjectContainer::plan_reparent(
     const size_t final_index = std::min(
         request.target_sibling_index, target_count);
 
-    nexus::scene::GameObjectReparentKind kind;
+    sentwin::scene::GameObjectReparentKind kind;
     if (source->parent_id == request.target_parent_id &&
         source->sibling_index == final_index) {
-        kind = nexus::scene::GameObjectReparentKind::NoChange;
+        kind = sentwin::scene::GameObjectReparentKind::NoChange;
     } else if (source->parent_id == request.target_parent_id) {
-        kind = nexus::scene::GameObjectReparentKind::ReorderWithinParent;
+        kind = sentwin::scene::GameObjectReparentKind::ReorderWithinParent;
     } else if (!request.target_parent_id.valid()) {
-        kind = nexus::scene::GameObjectReparentKind::MoveToRoot;
+        kind = sentwin::scene::GameObjectReparentKind::MoveToRoot;
     } else {
-        kind = nexus::scene::GameObjectReparentKind::CrossParent;
+        kind = sentwin::scene::GameObjectReparentKind::CrossParent;
     }
     auto normalized = request;
     normalized.target_sibling_index = final_index;
-    return nexus::scene::GameObjectReparentPlan{
+    return sentwin::scene::GameObjectReparentPlan{
         normalized, *source,
         {request.target_parent_id, final_index}, kind};
 }
 
-std::optional<nexus::scene::GameObjectReparentPlan>
+std::optional<sentwin::scene::GameObjectReparentPlan>
 GameObjectContainer::can_reparent(
-    const nexus::scene::GameObjectReparentRequest& request) {
+    const sentwin::scene::GameObjectReparentRequest& request) {
     auto plan = plan_reparent(request);
     if (!plan || !hierarchy_.can_reparent(
             request.object_id, request.target_parent_id,
@@ -218,11 +218,11 @@ GameObjectContainer::can_reparent(
 }
 
 bool GameObjectContainer::apply_reparent(
-    const nexus::scene::GameObjectReparentRequest& request,
-    nexus::scene::GameObjectReparentPlan* applied_plan) {
+    const sentwin::scene::GameObjectReparentRequest& request,
+    sentwin::scene::GameObjectReparentPlan* applied_plan) {
     const auto plan = can_reparent(request);
     if (!plan) return false;
-    if (plan->kind == nexus::scene::GameObjectReparentKind::NoChange) {
+    if (plan->kind == sentwin::scene::GameObjectReparentKind::NoChange) {
         if (applied_plan) *applied_plan = *plan;
         return true;
     }
@@ -278,7 +278,7 @@ bool GameObjectContainer::active_in_hierarchy(
 }
 
 void GameObjectContainer::update_world_transforms() {
-    nexus::core::diagnostics::Scope profile(nexus::core::diagnostics::Stage::TransformBounds);
+    sentwin::core::diagnostics::Scope profile(sentwin::core::diagnostics::Stage::TransformBounds);
     hierarchy_.update_world_transforms();
 }
 

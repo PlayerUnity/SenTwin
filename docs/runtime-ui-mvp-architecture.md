@@ -17,7 +17,7 @@ Image/Text/Button 绘制数据。Canvas 标题显示名称与参考尺寸；下�
 
 ## 当前实现映射与参考边界
 
-| 职责 | Nexus 当前入口 | Infernux 参考点 | 本阶段选择 |
+| 职责 | SenTwin 当前入口 | Infernux 参考点 | 本阶段选择 |
 | --- | --- | --- | --- |
 | 对象和层级 | `Scene` / `GameObject` / 稳定 `GameObjectId` | `UICanvas` 依附普通 GameObject、元素为其后代 | 不创建平行 UI 树；记录只引用对象 ID |
 | 持久组件 | `ComponentType`、`ComponentSnapshot`、Scene/Prefab Serializer、`ComponentDescriptorRegistry` | Canvas/UI 元素分层与序列化字段 | 先定义纯值；下一阶段再登记真实组件和格式版本 |
@@ -26,7 +26,7 @@ Image/Text/Button 绘制数据。Canvas 标题显示名称与参考尺寸；下�
 | 绘制 | `SceneRenderData` → Vulkan Scene/Game Render Target，Game View 用 ImGui 展示纹理 | 编辑器与运行时绘制后端分开、绘制列表按 Generation 缓存 | 预留 `IRuntimeUiDrawBuilder` / `IRuntimeUiRenderBackend`；以后在 Game Render Target 的独立 2D Pass 叠加，不能仅用 ImGui |
 | C# | `NativeManagedBridge` 的 Play Session/Generation 校验 | UI 点击事件交给脚本 | 本阶段不改 ABI，后续传稳定 GameObjectId 与值事件 |
 
-Infernux 的设计分离了 Canvas 缩放、Rect 收集、UI 事件状态机与绘制分发；Nexus
+Infernux 的设计分离了 Canvas 缩放、Rect 收集、UI 事件状态机与绘制分发；SenTwin
 只借鉴这些职责，不复制 Python 对象生命周期、pybind 或源码。第一版仅规划
 Screen Space Overlay；Camera/World Space、遮罩、复杂文本排版和导航系统延后。
 
@@ -52,7 +52,7 @@ Canvas 数据只负责参考分辨率、缩放与排序；Rect 只负责布局�
 
 Runtime UI 不进入模型 `SceneRenderData`、模型 Picking、Chunk Demand、LOD、
 Meshlet、Hi-Z、RenderProxy 模型 DrawCall 统计。Game View 当前由 ImGui 显示
-渲染纹理；未来 UI Pass 必须产出同一目标里的像素，也能由 NexusPlayer 调用。
+渲染纹理；未来 UI Pass 必须产出同一目标里的像素，也能由 SenTwinPlayer 调用。
 
 ## 身份、生命周期与持久化规则
 
@@ -116,7 +116,7 @@ Swapchain 重建后让布局失效，管线只在 Render Pass 兼容性变化时
 没有额外的 UI GPU Buffer、Descriptor 或持久图片句柄。
 
 `UIRectComponent` 仍是纯布局组件；没有显式视觉生产者时不会自动绘制矩形。
-可选的 `NEXUS_VALIDATE_UI_OVERLAY` 仅用于一次真实 GPU 路径诊断，不是 Scene
+可选的 `SENTWIN_VALIDATE_UI_OVERLAY` 仅用于一次真实 GPU 路径诊断，不是 Scene
 内容。纹理、Text、Button 的视觉生产与交互仍属于后续阶段。
 
 ## 纯色 UIImage 阶段
@@ -199,7 +199,7 @@ Pivot 与父 Rect。将 Game View 设成相同分辨率，或在 ScaleWithScreen
 
 ## UI Editor Resize Handles（2026-10-09）
 
-参考 Infernux 的四角优先/边缘命中、固定对角/对边交互，Nexus 显示四角和
+参考 Infernux 的四角优先/边缘命中、固定对角/对边交互，SenTwin 显示四角和
 四边中点共八个手柄，边框也可命中。手柄大小归 EditorTheme 并随 DPI 缩放，
 不随 Canvas Zoom 改变。只给当前主选中的有效 UIRect 显示，父裁剪外不可见。
 整个手势继续使用上一阶段共享 EditSession 的失焦/隐藏/删除/作用域取消规则；
@@ -252,7 +252,7 @@ Pointer 状态、Scene Dirty 或 Undo 操作。本阶段不支持拖动/缩放�
 ## UI Editor 工作区导航（2026-10-09）
 
 参考本地 Infernux UI Editor 当前主题 5%～200% 上下限、鼠标位置锚定缩放、
-中键与 Space+左键平移。Nexus 仍只观察选中的单一 Canvas：滚轮以指针位置为
+中键与 Space+左键平移。SenTwin 仍只观察选中的单一 Canvas：滚轮以指针位置为
 中心缩放，工具栏提供 Fit Canvas 与 100%。100% 为一个参考像素对应一个
 编辑器屏幕坐标像素；DPI 影响 Fit 留边，不改变 Rect 或 Reference Resolution。
 

@@ -1,6 +1,6 @@
 #include "InputRouter.h"
 
-namespace nexus::input {
+namespace sentwin::input {
 
 void InputRouter::set_enabled(InputRoutingContext context, bool enabled) noexcept {
     enabled_[static_cast<std::size_t>(context)] = enabled;
@@ -58,12 +58,26 @@ const RoutedInputFrame& InputRouter::route_frame(
     last_frame_.scene_view = scene_target ? source : source.neutralized_for_routing();
     last_frame_.game_view = game_target ? source : source.neutralized_for_routing();
     last_frame_.runtime = runtime_target ? source : source.neutralized_for_routing();
+    last_frame_.runtime = last_frame_.runtime.suppress_controls(suppressed_keys_, suppressed_mouse_, clear_scene_transients_once_);
+    // Suppress the release sample as well: it still belongs to A's gesture.
+    for (std::size_t i = 0; i < suppressed_keys_.size(); ++i) suppressed_keys_[i] = suppressed_keys_[i] && source.current_keys()[i];
+    for (std::size_t i = 0; i < suppressed_mouse_.size(); ++i) suppressed_mouse_[i] = suppressed_mouse_[i] && source.current_mouse_buttons()[i];
+    if (runtime_target) {
+        last_frame_.game_view = last_frame_.runtime;
+        clear_scene_transients_once_ = false;
+    }
+    const bool system_chord = source.key_down(SenTwinKey::LeftAlt) || source.key_down(SenTwinKey::RightAlt) ||
+        (!context.runtime_text_uses_super && (source.key_down(SenTwinKey::LeftSuper) || source.key_down(SenTwinKey::RightSuper)));
+    if (context.runtime_text_focus && runtime_target && !context.imgui_text_input_active && !system_chord) {
+        last_frame_.editor_shortcuts_allowed = false;
+        last_frame_.editor = last_frame_.editor.neutralized_keyboard();
+    }
 
     // Text widgets own keyboard input. Editor Ctrl/Super chords also never become gameplay.
-    const bool editor_chord = context.editor_window_valid && (source.key_down(NexusKey::LeftControl) ||
-        source.key_down(NexusKey::RightControl) || source.key_down(NexusKey::LeftSuper) ||
-        source.key_down(NexusKey::RightSuper));
-    if (context.imgui_text_input_active || editor_chord)
+    const bool editor_chord = context.editor_window_valid && (source.key_down(SenTwinKey::LeftControl) ||
+        source.key_down(SenTwinKey::RightControl) || source.key_down(SenTwinKey::LeftSuper) ||
+        source.key_down(SenTwinKey::RightSuper));
+    if (context.imgui_text_input_active || (editor_chord && !context.runtime_text_focus))
         last_frame_.runtime = last_frame_.runtime.neutralized_keyboard();
     if (context.imgui_text_input_active)
         last_frame_.scene_view = last_frame_.scene_view.neutralized_keyboard();
@@ -107,6 +121,12 @@ const RoutedInputFrame& InputRouter::route_player_frame(
     return route_frame(pixels, route);
 }
 
+void InputRouter::suppress_held_controls(const InputDeviceState& source) noexcept {
+    suppressed_keys_ = source.current_keys(); suppressed_mouse_ = source.current_mouse_buttons();
+    clear_scene_transients_once_ = true;
+    invalidate_runtime(RuntimeInputInvalidationReason::SceneChanged);
+}
+
 void InputRouter::invalidate_runtime(RuntimeInputInvalidationReason) noexcept {
     ++input_generation_;
     if (input_generation_ == 0) input_generation_ = 1;
@@ -125,6 +145,7 @@ bool InputRouter::is_current(std::uint64_t input_generation,
 }
 
 void InputRouter::reset() noexcept {
+    suppressed_keys_.fill(false); suppressed_mouse_.fill(false); clear_scene_transients_once_ = false;
     enabled_.fill(false);
     focused_.fill(false);
     invalidate_runtime(RuntimeInputInvalidationReason::Stop);
@@ -133,4 +154,4 @@ void InputRouter::reset() noexcept {
     runtime_was_paused_ = false;
 }
 
-} // namespace nexus::input
+} // namespace sentwin::input

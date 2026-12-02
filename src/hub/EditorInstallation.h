@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct EditorInstallationId {
     std::string value;
@@ -39,6 +39,26 @@ enum class EditorArchitecture : uint8_t {
     X64,
     Arm64,
 };
+
+constexpr EditorPlatform current_editor_platform() noexcept {
+#ifdef _WIN32
+    return EditorPlatform::Windows;
+#elif defined(__linux__)
+    return EditorPlatform::Linux;
+#else
+    return EditorPlatform::Unknown;
+#endif
+}
+
+constexpr EditorArchitecture current_editor_architecture() noexcept {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return EditorArchitecture::Arm64;
+#elif defined(_M_X64) || defined(__x86_64__)
+    return EditorArchitecture::X64;
+#else
+    return EditorArchitecture::Unknown;
+#endif
+}
 
 struct EditorInstallation {
     EditorInstallationId editor_id;
@@ -75,4 +95,4 @@ EditorInstallationValidationResult validate_editor_installation(
     EditorPlatform required_platform = EditorPlatform::Unknown,
     EditorArchitecture required_architecture = EditorArchitecture::Unknown);
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

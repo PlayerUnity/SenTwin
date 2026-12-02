@@ -74,19 +74,23 @@ void VulkanSwapchain::recreate() {
     create_depth_resources();
     create_framebuffers();
 
-    NEXUS_INFO("Swapchain recreated for framebuffer size: {} x {}", width, height);
+    SENTWIN_INFO("Swapchain recreated for framebuffer size: {} x {}", width, height);
 }
 
 VkSurfaceFormatKHR VulkanSwapchain::choose_surface_format(
     const std::vector<VkSurfaceFormatKHR>& available_formats) const {
     for (const VkSurfaceFormatKHR& format : available_formats) {
-        if (format.format == VK_FORMAT_B8G8R8A8_SRGB &&
+        if (format.format == VK_FORMAT_UNDEFINED && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+            return {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+        if ((format.format == VK_FORMAT_B8G8R8A8_SRGB || format.format == VK_FORMAT_R8G8B8A8_SRGB) &&
             format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
             return format;
         }
     }
 
-    return available_formats[0];
+    // An UNORM fallback requires whole-window linear UI composition followed
+    // by explicit encoding. Do not silently double/omit encoding on such devices.
+    throw std::runtime_error("Unsupported SDR surface: SenTwin requires an sRGB attachment and SRGB_NONLINEAR color space");
 }
 
 VkPresentModeKHR VulkanSwapchain::choose_present_mode(
@@ -188,9 +192,9 @@ void VulkanSwapchain::create_swapchain() {
     image_format_ = surface_format.format;
     extent_ = swap_extent;
 
-    NEXUS_INFO("Swapchain created successfully");
-    NEXUS_INFO("Swapchain image count: {}", images_.size());
-    NEXUS_INFO("Swapchain extent: {} x {}", extent_.width, extent_.height);
+    SENTWIN_INFO("Swapchain created successfully");
+    SENTWIN_INFO("Swapchain image count: {}", images_.size());
+    SENTWIN_INFO("Swapchain extent: {} x {}", extent_.width, extent_.height);
 }
 
 void VulkanSwapchain::create_image_views() {
@@ -203,7 +207,7 @@ void VulkanSwapchain::create_image_views() {
             VK_IMAGE_ASPECT_COLOR_BIT);
     }
 
-    NEXUS_INFO("Swapchain image views created successfully");
+    SENTWIN_INFO("Swapchain image views created successfully");
 }
 
 void VulkanSwapchain::create_render_pass() {
@@ -246,8 +250,12 @@ void VulkanSwapchain::create_render_pass() {
     dependency.dstSubpass = 0;
     dependency.srcStageMask =
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dependency.srcAccessMask = 0;
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    // All swapchain framebuffers currently share one depth attachment. Even
+    // DONT_CARE storeOp/UNDEFINED contents require ordering before the next
+    // frame's depth layout transition; image-acquire waits protect color only.
+    dependency.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     dependency.dstStageMask =
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
@@ -273,7 +281,7 @@ void VulkanSwapchain::create_render_pass() {
         context_->device(), &create_info, nullptr, &render_pass_),
         "Failed to create Vulkan render pass");
 
-    NEXUS_INFO("Render pass created successfully");
+    SENTWIN_INFO("Render pass created successfully");
 }
 
 void VulkanSwapchain::create_depth_resources() {
@@ -294,7 +302,7 @@ void VulkanSwapchain::create_depth_resources() {
         depth_format,
         VK_IMAGE_ASPECT_DEPTH_BIT);
 
-    NEXUS_INFO("Depth resources created successfully");
+    SENTWIN_INFO("Depth resources created successfully");
 }
 
 void VulkanSwapchain::create_framebuffers() {
@@ -320,7 +328,7 @@ void VulkanSwapchain::create_framebuffers() {
             "Failed to create Vulkan framebuffer");
     }
 
-    NEXUS_INFO("Framebuffers created successfully");
+    SENTWIN_INFO("Framebuffers created successfully");
 }
 
 VkFormat VulkanSwapchain::find_depth_format() const {

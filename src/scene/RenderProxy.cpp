@@ -43,15 +43,16 @@ ModelRenderProxy extract_model_render_proxy(
     result.render_ready =
         instance != nullptr && instance->render_ready();
     if (instance == nullptr) return result;
+    result.source_resource_binding_version = instance->resource_binding_version();
 
     const auto& instance_nodes = instance->nodes();
     result.nodes.reserve(instance_nodes.size());
     size_t mesh_range_capacity = 0;
     for (const ModelInstanceNode& node : instance_nodes) {
         for (const ModelInstanceMeshBinding& binding : node.meshes) {
-            mesh_range_capacity += binding.gpu_mesh &&
-                    !binding.gpu_mesh->submeshes().empty()
-                ? binding.gpu_mesh->submeshes().size()
+            mesh_range_capacity += binding.metadata &&
+                    !binding.metadata->submeshes.empty()
+                ? binding.metadata->submeshes.size()
                 : 1;
         }
     }
@@ -87,35 +88,23 @@ ModelRenderProxy extract_model_render_proxy(
              ++binding_index) {
             const ModelInstanceMeshBinding& binding =
                 node.meshes[binding_index];
-            const auto* gpu_mesh = binding.gpu_mesh.get();
-            if (gpu_mesh == nullptr || gpu_mesh->submeshes().empty()) {
-                result.mesh_ranges.push_back({
-                    binding.mesh_ref,
-                    {},
-                    binding.gpu_mesh,
-                    node_index,
-                    binding_index,
-                    0,
-                    0,
-                    gpu_mesh != nullptr ? gpu_mesh->index_count() : 0
-                });
+            const auto* metadata = binding.metadata.get();
+            RenderProxyMeshRange range;
+            range.mesh_ref=binding.mesh_ref;range.node_index=node_index;range.mesh_binding_index=binding_index;
+            range.metadata=binding.metadata;range.content_version=binding.content_version;
+            if (metadata == nullptr || metadata->submeshes.empty()) {
+                range.index_count=metadata?metadata->index_count:0;
+                result.mesh_ranges.push_back(std::move(range));
                 continue;
             }
-            const auto& submeshes = gpu_mesh->submeshes();
+            const auto& submeshes = metadata->submeshes;
             for (uint32_t submesh_index = 0;
                  submesh_index < submeshes.size();
                  ++submesh_index) {
                 const auto& submesh = submeshes[submesh_index];
-                result.mesh_ranges.push_back({
-                    binding.mesh_ref,
-                    submesh.material_ref,
-                    binding.gpu_mesh,
-                    node_index,
-                    binding_index,
-                    submesh_index,
-                    submesh.first_index,
-                    submesh.index_count
-                });
+                range.material_key=submesh.material_ref;range.submesh_index=submesh_index;
+                range.first_index=submesh.first_index;range.index_count=submesh.index_count;
+                result.mesh_ranges.push_back(range);
             }
         }
         proxy_node.mesh_range_count =
@@ -124,11 +113,11 @@ ModelRenderProxy extract_model_render_proxy(
         result.nodes.push_back(std::move(proxy_node));
     }
     for (RenderProxyMeshRange& range : result.mesh_ranges) {
-        range.geometry_ready = range.gpu_mesh != nullptr;
-        if (!range.gpu_mesh || range.submesh_index != 0 ||
+        range.geometry_ready = range.metadata != nullptr;
+        if (!range.metadata || range.submesh_index != 0 ||
             range.node_index >= result.nodes.size())
             continue;
-        const auto& chunks = range.gpu_mesh->chunks();
+        const auto& chunks = range.metadata->chunks;
         range.chunk_world_bounds.reserve(chunks.size());
         for (const auto& chunk : chunks) {
             range.chunk_world_bounds.push_back(
@@ -146,6 +135,7 @@ bool update_model_render_proxy(
     const ModelInstance* instance = component.runtime_instance();
     if (proxy.runtime_instance != instance ||
         proxy.model_ref != component.model_ref() || !instance ||
+        proxy.source_resource_binding_version != instance->resource_binding_version() ||
         proxy.nodes.size() != instance->nodes().size()) {
         proxy = extract_model_render_proxy(game_object, component);
         return true;
@@ -163,7 +153,7 @@ bool update_model_render_proxy(
         if (node_index >= proxy.nodes.size()) continue;
         const ModelInstanceNode& source = instance->nodes()[node_index];
         RenderProxyNode& target = proxy.nodes[node_index];
-        nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ProxyNodeUpdate);
+        sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ProxyNodeUpdate);
         const bool world_transform_changed =
             target.world_transform_generation !=
             source.world_transform_generation;
@@ -181,13 +171,13 @@ bool update_model_render_proxy(
              ++range_index) {
             RenderProxyMeshRange& range =
                 proxy.mesh_ranges[range_index];
-            if (!world_transform_changed || !range.gpu_mesh ||
+            if (!world_transform_changed || !range.metadata ||
                 range.submesh_index != 0)
                 continue;
-            const auto& chunks = range.gpu_mesh->chunks();
+            const auto& chunks = range.metadata->chunks;
             range.chunk_world_bounds.resize(chunks.size());
             for (size_t chunk = 0; chunk < chunks.size(); ++chunk) {
-                nexus::core::diagnostics::count(nexus::core::diagnostics::Counter::ProxyChunkBoundsRecompute);
+                sentwin::core::diagnostics::count(sentwin::core::diagnostics::Counter::ProxyChunkBoundsRecompute);
                 range.chunk_world_bounds[chunk] =
                     chunks[chunk].bounds.transformed(
                         target.transform);
@@ -196,5 +186,6 @@ bool update_model_render_proxy(
         changed = true;
     }
     proxy.source_update_generation = instance->update_generation();
+    if (changed) ++proxy.published_pose_generation;
     return changed;
 }

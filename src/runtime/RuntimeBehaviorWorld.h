@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RuntimeBehaviorRegistry.h"
+#include "RuntimeFixedStepClock.h"
 #include "ScriptRuntime.h"
 #include "RuntimeIdentity.h"
 
@@ -18,7 +19,7 @@
 
 class Scene;
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 struct RuntimeBehaviorInstanceId {
     GameObjectId game_object_id;
@@ -28,9 +29,9 @@ struct RuntimeBehaviorInstanceId {
 
 struct RuntimeBehaviorWorldIdentity {
     std::string project_uuid;
-    nexus::runtime::SceneIdentity scene_identity;
-    nexus::runtime::PlaySessionGeneration play_session_generation;
-    nexus::runtime::RuntimeEpoch runtime_epoch;
+    sentwin::runtime::SceneIdentity scene_identity;
+    sentwin::runtime::PlaySessionGeneration play_session_generation;
+    sentwin::runtime::RuntimeEpoch runtime_epoch;
 
     bool valid() const noexcept {
         return !project_uuid.empty() && scene_identity.valid() &&
@@ -60,9 +61,9 @@ struct RuntimeBehaviorWorldStatistics {
 };
 
 struct RuntimeBehaviorError {
-    nexus::runtime::PlaySessionGeneration play_session_generation;
+    sentwin::runtime::PlaySessionGeneration play_session_generation;
     GameObjectId game_object_id;
-    nexus::scene::BehaviorTypeId behavior_type_id;
+    sentwin::scene::BehaviorTypeId behavior_type_id;
     std::string callback;
     std::string message;
     std::uint64_t repeat_count = 1;
@@ -116,28 +117,6 @@ struct RuntimeBehaviorWorldResult {
 using RuntimeBehaviorTraceSink = std::function<void(std::string_view)>;
 using RuntimeBehaviorErrorSink = std::function<void(const RuntimeBehaviorError&)>;
 
-class RuntimeFixedStepClock {
-public:
-    explicit RuntimeFixedStepClock(float fixed_delta = 1.0f / 60.0f,
-        std::uint32_t maximum_steps = 8) noexcept
-        : fixed_delta_(fixed_delta), maximum_steps_(maximum_steps) {}
-    std::uint32_t consume_frame(float delta_time) noexcept;
-    std::uint32_t consume_step() const noexcept { return 1; }
-    void reset() noexcept { accumulator_ = 0.0; dropped_seconds_ = 0.0; }
-    float fixed_delta() const noexcept { return fixed_delta_; }
-    double accumulator() const noexcept { return accumulator_; }
-    double take_dropped_seconds() noexcept {
-        const double value = dropped_seconds_;
-        dropped_seconds_ = 0.0;
-        return value;
-    }
-
-private:
-    float fixed_delta_ = 1.0f / 60.0f;
-    std::uint32_t maximum_steps_ = 8;
-    double accumulator_ = 0.0;
-    double dropped_seconds_ = 0.0;
-};
 
 class RuntimeBehaviorWorld final : public IRuntimeMutation {
 public:
@@ -156,9 +135,10 @@ public:
     void set_input_provider(IRuntimeInputProvider* provider) noexcept {
         input_provider_ = provider;
     }
-    void set_physics_provider(nexus::physics::IRuntimePhysics* provider) noexcept {
+    void set_physics_provider(sentwin::physics::IRuntimePhysics* provider) noexcept {
         physics_provider_ = provider;
     }
+    void set_camera_query(const IRuntimeCameraQuery* provider) noexcept { camera_query_ = provider; }
     void set_error_sink(RuntimeBehaviorErrorSink sink) {
         error_sink_ = std::move(sink);
     }
@@ -179,23 +159,23 @@ public:
     RuntimeBehaviorWorldResult begin_frame(
         Scene& scene,
         const RuntimeBehaviorRegistry& registry,
-        nexus::runtime::PlaySessionGeneration play_session,
-        nexus::runtime::RuntimeEpoch runtime_epoch);
+        sentwin::runtime::PlaySessionGeneration play_session,
+        sentwin::runtime::RuntimeEpoch runtime_epoch);
     RuntimeBehaviorWorldResult fixed_update(
-        nexus::runtime::PlaySessionGeneration play_session,
-        nexus::runtime::RuntimeEpoch runtime_epoch,
+        sentwin::runtime::PlaySessionGeneration play_session,
+        sentwin::runtime::RuntimeEpoch runtime_epoch,
         float fixed_delta_time);
     RuntimeBehaviorWorldResult update(
-        nexus::runtime::PlaySessionGeneration play_session,
-        nexus::runtime::RuntimeEpoch runtime_epoch,
+        sentwin::runtime::PlaySessionGeneration play_session,
+        sentwin::runtime::RuntimeEpoch runtime_epoch,
         float delta_time);
     RuntimeBehaviorWorldResult late_update(
-        nexus::runtime::PlaySessionGeneration play_session,
-        nexus::runtime::RuntimeEpoch runtime_epoch,
+        sentwin::runtime::PlaySessionGeneration play_session,
+        sentwin::runtime::RuntimeEpoch runtime_epoch,
         float delta_time);
     RuntimeBehaviorWorldResult dispatch_physics_events(Scene& scene,
-        std::span<const nexus::physics::PhysicsContactEvent> events,
-        nexus::physics::PhysicsGeneration expected_generation);
+        std::span<const sentwin::physics::PhysicsContactEvent> events,
+        sentwin::physics::PhysicsGeneration expected_generation);
     RuntimeBehaviorWorldResult dispatch_ui_pointer_events(Scene& scene,
         std::span<const ui::UIPointerEvent> events);
     RuntimeBehaviorWorldResult end_frame(
@@ -211,14 +191,21 @@ public:
     }
     RuntimeBehaviorWorldResult refresh_runtime_input() { return capture_input_snapshot(); }
 
+    SceneSwitchReply scene_switch(const SceneSwitchCommand& command) override {
+        return mutation_sink_ ? mutation_sink_->scene_switch(command) : scene_switch_not_supported();
+    }
     RuntimeBehaviorResult apply(
         const RuntimeMutationRequest& request) override;
     RuntimeGameObjectCreateResult create_runtime_game_object(
         const RuntimeGameObjectCreateRequest& request) override;
     std::optional<Transform> read_local_transform(
         const GameObjectId& object_id) const override;
+    std::optional<RuntimeLocalLightState> read_local_light(const RuntimeLocalLightIdentity&) const override;
 
     bool initialized() const noexcept { return initialized_; }
+    std::optional<ui::RuntimeTextRead> read_input_field(const GameObjectId& id,std::uint64_t instance) const override {
+        return initialized_ && accepting_mutations_ && mutation_sink_ ? mutation_sink_->read_input_field(id,instance) : std::nullopt;
+    }
     std::size_t instance_count() const noexcept { return instances_.size(); }
     const RuntimeBehaviorWorldStatistics& statistics() const noexcept {
         return statistics_;
@@ -244,8 +231,8 @@ private:
         float fixed_delta_time);
     std::vector<RuntimeBehaviorInstanceId> execution_order() const;
     bool current_session(
-        nexus::runtime::PlaySessionGeneration play_session,
-        nexus::runtime::RuntimeEpoch runtime_epoch) const noexcept;
+        sentwin::runtime::PlaySessionGeneration play_session,
+        sentwin::runtime::RuntimeEpoch runtime_epoch) const noexcept;
     void trace_summary(std::string_view event) const;
     void record_callback_error(
         InstanceEntry& entry, const RuntimeBehaviorInstanceId& id,
@@ -263,7 +250,8 @@ private:
     RuntimeBehaviorTraceSink trace_sink_;
     RuntimeBehaviorErrorSink error_sink_;
     IRuntimeInputProvider* input_provider_ = nullptr;
-    nexus::physics::IRuntimePhysics* physics_provider_ = nullptr;
+    sentwin::physics::IRuntimePhysics* physics_provider_ = nullptr;
+    const IRuntimeCameraQuery* camera_query_ = nullptr;
     RuntimeScriptBinding script_binding_;
     std::shared_ptr<const InputActionSnapshot> frame_input_;
     RuntimeBehaviorWorldStatistics statistics_;
@@ -282,4 +270,4 @@ private:
     bool late_update_dispatched_ = false;
 };
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

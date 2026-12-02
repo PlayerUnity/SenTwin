@@ -38,7 +38,7 @@ VisibilityHit也不表示零遍历：每视口仍构建全资源Key，含Chunk R
 
 ## 诊断口径
 
-默认关闭，沿用NEXUS_FRAME_DIAGNOSTICS=1、固定容量、5秒Trace。新增独占子计时：
+默认关闭，沿用SENTWIN_FRAME_DIAGNOSTICS=1、固定容量、5秒Trace。新增独占子计时：
 DemandSources、DemandCandidates、DemandPriority、DemandHistorySort、DemandResidency、
 DemandBudget、DemandRestore、PriorityFrustum/Projection/History、VisibilityKey/Candidates。
 原DemandLod/Visibility在细分后只是剩余独占时间，不能直接与旧父时间比较。
@@ -56,9 +56,9 @@ RTX3060 Laptop、Debug、VK_LAYER_KHRONOS_validation、Demo项目、sx1模型UUI
 诊断UI关闭，沿用同一观察相机，不修改/保存Scene。实际画面检查一致，但未导出
 跨进程相机矩阵哈希、控制系统其他进程或测Release，不称为完全隔离基准。
 
-第一轮细分诊断：NexusEditor-20261014-221717.log。
-补齐总耗时汇总后基线：D:/pro/Demo/Logs/NexusEditor-20261014-222412.log。
-优化：D:/pro/Demo/Logs/NexusEditor-20261014-223859.log。
+第一轮细分诊断：SenTwinEditor-20261014-221717.log。
+补齐总耗时汇总后基线：D:/pro/Demo/Logs/SenTwinEditor-20261014-222412.log。
+优化：D:/pro/Demo/Logs/SenTwinEditor-20261014-223859.log。
 
 代表稳定窗口：基线22:34:49（8帧），优化22:41:31（14帧）。这些是5秒短窗口，
 P95等于Max，不当作长时间尾延迟结论。
@@ -153,7 +153,7 @@ error/VUID，删除/Undo运行23:01:28正常关闭，Timeline=833 drain完成、
 Preview barrier Result=0。
 
 更保守Key字段和独立Viewport Miss的最终Debug构建与10/10相关CTest再次通过。
-最终GPU复核日志D:/pro/Demo/Logs/NexusEditor-20261014-230625.log：实际sx1 Render Ready，
+最终GPU复核日志D:/pro/Demo/Logs/SenTwinEditor-20261014-230625.log：实际sx1 Render Ready，
 Validation启用，没有error/VUID。用户观察相机已改变且窗口重新最大化，不作为原
 A/B的性能收益；23:08:52短窗口Demand=171.602ms、Visibility=74.858ms、完整帧289.543ms，
 候选复制/Restore调用0，几何复用7193，引用重建0。新的Camera与Viewport Miss分别记录。

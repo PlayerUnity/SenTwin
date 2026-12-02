@@ -53,7 +53,7 @@ per-frame file I/O, image decoding or GPU texture creation.
 
 ## Original SHA-256
 
-Verification: NexusEditor Debug built; HierarchyPresentation, HierarchyInteraction,
+Verification: SenTwinEditor Debug built; HierarchyPresentation, HierarchyInteraction,
 EditorTheme and AssetGridLayout CTest passed (4/4). Final independent AK117 project
 startup loaded 35/35 registered images with Validation enabled; actual Project
 README artwork rendered with original colors, model thumbnails retained priority,

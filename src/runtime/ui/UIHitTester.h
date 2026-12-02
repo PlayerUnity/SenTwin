@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <span>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 // Pure value-based hit testing. Draw commands already carry the effective
 // Canvas/ancestor Active state, final pixel rect, clip, and paint order.
@@ -22,9 +22,9 @@ public:
     [[nodiscard]] static GameObjectId hit_test_press(
         std::span<const UIDrawCommand> draw_commands,
         UiVec2 game_view_size,
-        const nexus::input::RoutedInputFrame& routed,
+        const sentwin::input::RoutedInputFrame& routed,
         std::uint64_t current_input_generation,
         std::uint64_t current_play_session_generation) noexcept;
 };
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

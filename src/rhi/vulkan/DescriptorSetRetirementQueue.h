@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct RetiredDescriptorSet {
     uintptr_t handle = 0;
@@ -48,4 +48,4 @@ private:
     std::vector<RetiredDescriptorSet> retired_;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

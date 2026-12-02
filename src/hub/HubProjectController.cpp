@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cctype>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 std::string lowercase_ascii(std::string value) {
@@ -269,4 +269,4 @@ void HubProjectController::validate_selection() {
         selected_project_uuid_.clear();
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

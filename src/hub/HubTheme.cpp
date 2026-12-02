@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 constexpr ImVec4 rgb(unsigned hex) {
     return {float((hex >> 16) & 255) / 255, float((hex >> 8) & 255) / 255,
@@ -141,4 +141,4 @@ bool HubTheme::button(const char* label, HubButtonKind kind, bool enabled, ImVec
     ImGui::EndDisabled(); ImGui::PopStyleVar(); ImGui::PopStyleColor(4);
     return clicked;
 }
-} // namespace nexus::hub
+} // namespace sentwin::hub

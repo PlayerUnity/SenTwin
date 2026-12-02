@@ -1,4 +1,5 @@
 #include "GpuUploadQueue.h"
+#include "../../core/ResourceCommitBudget.h"
 
 #include "../../VulkanBufferUtils.h"
 #include "../../core/Log.h"
@@ -6,8 +7,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <unordered_set>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct GpuUploadQueue::Request {
     enum class Kind : uint8_t {
@@ -106,7 +108,7 @@ bool GpuUploadQueue::init(
                 &timeline_semaphore_) != VK_SUCCESS) {
             timeline_enabled_ = false;
             timeline_semaphore_ = VK_NULL_HANDLE;
-            NEXUS_WARN(
+            SENTWIN_WARN(
                 "Timeline Semaphore creation failed; using Fence fallback");
         }
     }
@@ -131,7 +133,7 @@ bool GpuUploadQueue::init(
         slots_.push_back(std::move(slot));
     }
     accepting_uploads_ = true;
-    NEXUS_INFO(
+    SENTWIN_INFO(
         "Vulkan async upload queue initialized: {} batch slots, "
         "{} MiB/frame budget, {} MiB staging pool budget, sync={}",
         slots_.size(),
@@ -237,23 +239,23 @@ std::shared_ptr<GpuUploadTicket> GpuUploadQueue::enqueue(
     auto ticket = std::make_shared<GpuUploadTicket>();
     if (!accepting_uploads_) {
         ticket->failed = true;
-        ticket->complete = true;
         ticket->error = "GPU upload queue is shutting down";
+        ticket->finish();
         return ticket;
     }
     if (testing_ &&
         testing_enqueue_count_++ >=
             testing_fail_enqueue_after_) {
         ticket->failed = true;
-        ticket->complete = true;
         ticket->error = "Injected asynchronous upload failure";
+        ticket->finish();
         return ticket;
     }
     if (destination == VK_NULL_HANDLE || !payload.valid() ||
         (!testing_ && device_ == VK_NULL_HANDLE)) {
         ticket->failed = true;
-        ticket->complete = true;
         ticket->error = "Invalid asynchronous Vulkan upload request";
+        ticket->finish();
         return ticket;
     }
     auto request = std::make_shared<Request>();
@@ -278,15 +280,15 @@ std::shared_ptr<GpuUploadTicket> GpuUploadQueue::enqueue_image(
     auto ticket = std::make_shared<GpuUploadTicket>();
     if (!accepting_uploads_) {
         ticket->failed = true;
-        ticket->complete = true;
         ticket->error = "GPU upload queue is shutting down";
+        ticket->finish();
         return ticket;
     }
     if (testing_ &&
         testing_enqueue_count_++ >= testing_fail_enqueue_after_) {
         ticket->failed = true;
-        ticket->complete = true;
         ticket->error = "Injected asynchronous upload failure";
+        ticket->finish();
         return ticket;
     }
     const bool invalid_destination =
@@ -295,8 +297,8 @@ std::shared_ptr<GpuUploadTicket> GpuUploadQueue::enqueue_image(
         regions.empty() || mip_levels == 0 || array_layers == 0 ||
         (!testing_ && device_ == VK_NULL_HANDLE)) {
         ticket->failed = true;
-        ticket->complete = true;
         ticket->error = "Invalid asynchronous Vulkan Image upload request";
+        ticket->finish();
         return ticket;
     }
     VkDeviceSize region_bytes = 0;
@@ -315,18 +317,18 @@ std::shared_ptr<GpuUploadTicket> GpuUploadQueue::enqueue_image(
                 frame_budget_;
         if (invalid) {
             ticket->failed = true;
-            ticket->complete = true;
             ticket->error =
                 "Invalid or over-budget Vulkan Image upload region";
+            ticket->finish();
             return ticket;
         }
         region_bytes += region.data_size;
     }
     if (region_bytes != bytes->size()) {
         ticket->failed = true;
-        ticket->complete = true;
         ticket->error =
             "Vulkan Image upload regions do not cover the payload";
+        ticket->finish();
         return ticket;
     }
     auto request = std::make_shared<Request>();
@@ -370,6 +372,7 @@ bool GpuUploadQueue::cancel(
     }
     if (!matched) return false;
     matched->cancelled = true;
+    matched->ticket->cancelled = true;
     if (matched->kind == Request::Kind::Image)
         ++statistics_.image_upload_cancel_count;
     matched->ticket->failed = true;
@@ -382,7 +385,7 @@ bool GpuUploadQueue::cancel(
             return request == matched;
         });
     if (matched->in_flight_slices == 0) {
-        matched->ticket->complete = true;
+        matched->ticket->finish();
         matched->payload = {};
         matched->keep_alive.reset();
     }
@@ -430,9 +433,9 @@ void GpuUploadQueue::retire_completed() {
             if (request.payload.valid() &&
                 request.scheduled == request.payload.size &&
                 request.in_flight_slices == 0) {
-                request.ticket->complete = true;
+                request.ticket->finish();
                 if (!request.ticket->failed) {
-                    NEXUS_TRACE(
+                    SENTWIN_TRACE(
                         "GPU {} upload completed: {} ({} bytes)",
                         request.kind == Request::Kind::Image
                             ? "Image" : "Buffer",
@@ -452,12 +455,57 @@ void GpuUploadQueue::retire_completed() {
     }
 }
 
+uint64_t GpuUploadQueue::retained_payload_bytes() const {
+    std::unordered_set<const Request*> seen;
+    uint64_t bytes = 0;
+    const auto visit = [&](const std::shared_ptr<Request>& request) {
+        if (seen.insert(request.get()).second) bytes += request->payload.size;
+    };
+    for (const auto& request : pending_) visit(request);
+    for (const auto& slot : slots_) for (const auto& slice : slot->slices) visit(slice.request);
+    return bytes;
+}
+
 void GpuUploadQueue::process_frame() {
+    const auto frame_started = std::chrono::steady_clock::now();
+    struct Observation {
+        GpuUploadQueue& queue;core::ResourceCommitBudget* ledger;
+        ~Observation(){if(ledger){const auto n=queue.pending_upload_count();
+            // Do not scan/deduplicate the upload owner graph for per-frame UI.
+            // Memory remains in the existing upload/cache gauges; unknown here
+            // is N/A rather than an invented disjoint zero-byte queue.
+            ledger->observe(core::CommitLane::Upload,n,n?UINT64_MAX:0,n?-1.:0.);
+        }}
+    } observation{*this,core::active_resource_commit_budget};
+    statistics_.frame_copy_count = 0;
+    struct Accounting {
+        GpuUploadStatistics& statistics;
+        std::chrono::steady_clock::time_point started;
+        ~Accounting() {
+            statistics.frame_cpu_milliseconds = elapsed_milliseconds(started);
+            if (statistics.frame_cpu_milliseconds > 4.0) ++statistics.cpu_budget_overruns;
+            if (statistics.frame_copy_count > 0 && Log::core())
+                SENTWIN_TRACE("UPLOAD_FRAME_CPU Ms={} Copies={} Bytes={} Overrun={}",
+                    statistics.frame_cpu_milliseconds, statistics.frame_copy_count,
+                    statistics.frame_upload_bytes, statistics.frame_cpu_milliseconds > 4.0);
+        }
+    } accounting{statistics_, frame_started};
+    constexpr size_t copy_limit = 256;
+    statistics_.frame_upload_bytes = 0;
+    if(!testing_&&device_!=VK_NULL_HANDLE)retire_completed(); // retirement cannot be budget-blocked
+    if(pending_.empty()){
+        if(auto* budget=core::active_resource_commit_budget)budget->idle(core::CommitLane::Upload);
+        return;
+    }
+    core::CommitStep commit(core::CommitLane::Upload,core::CommitReason::UploadBatch);
+    if(!commit)return;
+    const double cpu_limit=core::active_resource_commit_budget?std::min(4.,core::active_resource_commit_budget->remaining_ms()):4.;
     if (testing_) {
         statistics_.frame_upload_bytes = 0;
         VkDeviceSize remaining_budget = frame_budget_;
         uint64_t copies = 0;
-        while (!pending_.empty() && remaining_budget > 0) {
+        while (!pending_.empty() && remaining_budget > 0 && copies < copy_limit &&
+            (copies == 0 || elapsed_milliseconds(frame_started) < cpu_limit)) {
             const auto request = pending_.front();
             const VkDeviceSize remaining =
                 request->payload.size - request->scheduled;
@@ -473,10 +521,11 @@ void GpuUploadQueue::process_frame() {
             if (request->kind == Request::Kind::Image)
                 statistics_.image_upload_bytes += copied;
             ++copies;
+            ++statistics_.frame_copy_count;
             if (request->scheduled == request->payload.size) {
                 request->ticket->timeline_value =
                     next_timeline_value_ + 1;
-                request->ticket->complete = true;
+                request->ticket->finish();
                 pending_.pop_front();
             }
         }
@@ -493,7 +542,6 @@ void GpuUploadQueue::process_frame() {
     }
     if (device_ == VK_NULL_HANDLE) return;
     statistics_.frame_upload_bytes = 0;
-    retire_completed();
 
     BatchSlot* slot = nullptr;
     for (const std::unique_ptr<BatchSlot>& candidate : slots_) {
@@ -556,7 +604,8 @@ void GpuUploadQueue::process_frame() {
 
     VkDeviceSize staging_offset = 0;
     while (!pending_.empty() &&
-           staging_offset < slot->staging->size) {
+           staging_offset < slot->staging->size && statistics_.frame_copy_count < copy_limit &&
+           (statistics_.frame_copy_count == 0 || elapsed_milliseconds(frame_started) < cpu_limit)) {
         const std::shared_ptr<Request> request = pending_.front();
         if (request->kind == Request::Kind::Image) {
             const VkDeviceSize aligned =
@@ -569,7 +618,7 @@ void GpuUploadQueue::process_frame() {
         const VkDeviceSize remaining = total - request->scheduled;
         const VkDeviceSize slice_size =
             std::min(
-                remaining, slot->staging->size - staging_offset);
+                std::min<VkDeviceSize>(remaining, 1024ull * 1024), slot->staging->size - staging_offset);
         const auto copy_started = std::chrono::steady_clock::now();
         const auto record_started = std::chrono::steady_clock::now();
         VkDeviceSize copied_bytes = 0;
@@ -622,7 +671,8 @@ void GpuUploadQueue::process_frame() {
                 slot->staging->size - staging_offset;
             while (request->image_region_index <
                        request->image_regions.size() &&
-                   available > 0) {
+                   available > 0 && image_copies.size() < copy_limit &&
+                   (image_copies.empty() || elapsed_milliseconds(frame_started) < cpu_limit)) {
                 const GpuImageUploadRegion& region =
                     request->image_regions[
                         request->image_region_index];
@@ -725,6 +775,7 @@ void GpuUploadQueue::process_frame() {
             static_cast<uint64_t>(copied_bytes);
         ++statistics_.data_copy_count;
         ++statistics_.staging_copy_count;
+        ++statistics_.frame_copy_count;
         if (request->kind == Request::Kind::Image)
             statistics_.image_upload_bytes +=
                 static_cast<uint64_t>(copied_bytes);
@@ -781,7 +832,7 @@ void GpuUploadQueue::process_frame() {
                 static_cast<VkDeviceSize>(
                     slice.request->payload.size);
             if (slice.request->in_flight_slices == 0)
-                slice.request->ticket->complete = true;
+                slice.request->ticket->finish();
         }
         slot->slices.clear();
         slot->submitted_bytes = 0;
@@ -802,7 +853,7 @@ void GpuUploadQueue::process_frame() {
         statistics_.peak_frame_upload_bytes,
         statistics_.frame_upload_bytes);
     statistics_.timeline_value = slot->timeline_value;
-    NEXUS_TRACE(
+    SENTWIN_TRACE(
         "Vulkan upload batch #{} submitted: {} copies, {} bytes "
         "(budget {} bytes, timelineValue={})",
         submitted_batch_count_,
@@ -811,7 +862,7 @@ void GpuUploadQueue::process_frame() {
         static_cast<uint64_t>(frame_budget_),
         slot->timeline_value);
     const auto pool_statistics = staging_pool_.statistics();
-    NEXUS_TRACE(
+    SENTWIN_TRACE(
         "Staging Buffer Pool: allocations={}, reuse={}, discards={}, "
         "currentBytes={}, peakBytes={}, budgetBytes={}",
         pool_statistics.allocation_count,
@@ -829,13 +880,13 @@ void GpuUploadQueue::fail_all(const std::string& message) {
         request->scheduled =
             static_cast<VkDeviceSize>(request->payload.size);
         if (request->in_flight_slices == 0) {
-            request->ticket->complete = true;
+            request->ticket->finish();
             request->payload = {};
             request->keep_alive.reset();
         }
     }
     pending_.clear();
-    if (!testing_) NEXUS_ERROR("{}", message);
+    if (!testing_) SENTWIN_ERROR("{}", message);
 }
 
 bool GpuUploadQueue::idle() const {
@@ -862,10 +913,11 @@ GpuUploadShutdownResult GpuUploadQueue::drain() {
         request->ticket->failed = true;
         request->ticket->error =
             "GPU upload cancelled during renderer shutdown";
+        request->ticket->cancelled = true;
         request->scheduled =
             static_cast<VkDeviceSize>(request->payload.size);
         if (request->in_flight_slices == 0) {
-            request->ticket->complete = true;
+            request->ticket->finish();
             request->payload = {};
             request->keep_alive.reset();
         }
@@ -924,11 +976,11 @@ GpuUploadShutdownResult GpuUploadQueue::drain() {
             if (!slot->in_flight) continue;
             for (const SubmittedSlice& slice : slot->slices) {
                 slice.request->ticket->failed = true;
-                slice.request->ticket->complete = true;
                 slice.request->ticket->error = result.error;
+                slice.request->ticket->finish();
             }
         }
-        NEXUS_ERROR("{}", result.error);
+        SENTWIN_ERROR("{}", result.error);
         return result;
     }
 
@@ -946,7 +998,7 @@ void GpuUploadQueue::shutdown() {
             for (const auto& slot : slots_) {
                 for (const SubmittedSlice& slice : slot->slices) {
                     slice.request->ticket->failed = true;
-                    slice.request->ticket->complete = true;
+                    slice.request->ticket->finish();
                 }
             }
         }
@@ -976,4 +1028,4 @@ void GpuUploadQueue::shutdown() {
     statistics_ = {};
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

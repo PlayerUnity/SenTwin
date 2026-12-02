@@ -18,17 +18,18 @@
 #include <set>
 #include <system_error>
 #include <unordered_map>
+#include <chrono>
 
 namespace {
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 std::string normalized_path_identity(
     const std::filesystem::path& path) {
     std::error_code error;
     const std::filesystem::path absolute =
         std::filesystem::absolute(path, error).lexically_normal();
-    std::string value = nexus::core::path_to_utf8(
+    std::string value = sentwin::core::path_to_utf8(
         error ? path.lexically_normal() : absolute);
 #ifdef _WIN32
     std::transform(
@@ -197,7 +198,7 @@ bool copy_gltf_dependencies(
             filesystem_error);
         if (filesystem_error) {
             error_message = "Cannot copy glTF dependency '" +
-                nexus::core::path_to_utf8(dependency_source) + "': " +
+                sentwin::core::path_to_utf8(dependency_source) + "': " +
                 filesystem_error.message();
             return false;
         }
@@ -217,7 +218,7 @@ std::vector<std::filesystem::path> fbx_texture_references(
     std::string& error_message) {
     Assimp::Importer importer;
     const aiScene* scene = importer.ReadFile(
-        nexus::core::path_to_utf8(source), 0);
+        sentwin::core::path_to_utf8(source), 0);
     if (!scene) {
         error_message = importer.GetErrorString()
             ? importer.GetErrorString()
@@ -250,7 +251,7 @@ std::vector<std::filesystem::path> fbx_texture_references(
                     !identities.insert(reference).second)
                     continue;
                 result.push_back(
-                    nexus::core::path_from_utf8(reference));
+                    sentwin::core::path_from_utf8(reference));
             }
         }
     }
@@ -282,7 +283,7 @@ FbxDependencyCopyResult copy_fbx_dependencies(
                 ImportSeverity::Warning,
                 "ModelImport.UnsupportedTextureDependency",
                 "FBX texture dependency uses an unsupported extension: " +
-                    nexus::core::path_to_utf8(reference),
+                    sentwin::core::path_to_utf8(reference),
                 {}});
             continue;
         }
@@ -305,7 +306,7 @@ FbxDependencyCopyResult copy_fbx_dependencies(
                 "ModelImport.FbxTextureMissing",
                 "FBX texture dependency is missing; the corresponding "
                 "default texture will be used: " +
-                    nexus::core::path_to_utf8(reference),
+                    sentwin::core::path_to_utf8(reference),
                 {}});
             continue;
         }
@@ -330,7 +331,7 @@ FbxDependencyCopyResult copy_fbx_dependencies(
                     "Two FBX texture references resolve to the same Project "
                     "dependency path with different content; the first one "
                     "is preserved: " +
-                        nexus::core::path_to_utf8(
+                        sentwin::core::path_to_utf8(
                             dependency_destination),
                     {}});
                 continue;
@@ -378,7 +379,7 @@ FbxDependencyCopyResult copy_fbx_dependencies(
                 ImportSeverity::Warning,
                 "ModelImport.FbxTextureCopyFailed",
                 "Cannot copy FBX texture dependency '" +
-                    nexus::core::path_to_utf8(resolved_source) +
+                    sentwin::core::path_to_utf8(resolved_source) +
                     "' to Project: " + filesystem_error.message() +
                     ". The default texture will be used if the original "
                     "path is unavailable.",
@@ -390,7 +391,7 @@ FbxDependencyCopyResult copy_fbx_dependencies(
             ImportSeverity::Info,
             "ModelImport.FbxTextureCopied",
             "FBX texture dependency copied into Project: " +
-                nexus::core::path_to_utf8(
+                sentwin::core::path_to_utf8(
                     dependency_destination),
             {}});
     }
@@ -399,7 +400,7 @@ FbxDependencyCopyResult copy_fbx_dependencies(
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool model_source_is_in_assets(const std::filesystem::path& assets_root,
     const std::filesystem::path& source_path) {
@@ -442,7 +443,7 @@ ModelImportServiceResult ModelImportService::import_model(
         return failed_result(request, format,
             "ModelImport.SourceNotFound",
             "Model source is not a readable file: " +
-                nexus::core::path_to_utf8(request.source_path));
+                sentwin::core::path_to_utf8(request.source_path));
     }
     if (format == ModelSourceFormat::Fbx) {
         const std::optional<uint32_t> version =
@@ -502,7 +503,7 @@ ModelImportServiceResult ModelImportService::import_model(
             return failed_result(request, format,
                 "ModelImport.DestinationExists",
                 "A model source already exists at '" +
-                    nexus::core::path_to_utf8(destination) + "'");
+                    sentwin::core::path_to_utf8(destination) + "'");
         }
         if (request.existing_model_policy == ExistingModelPolicy::ReuseIfIdentical) {
             const bool identical = files_are_identical(request.source_path, destination, error);
@@ -514,7 +515,7 @@ ModelImportServiceResult ModelImportService::import_model(
                 return failed_result(request, format,
                     "ModelImport.DestinationConflict",
                     "Project model has the same file name but different content: " +
-                        nexus::core::path_to_utf8(destination));
+                        sentwin::core::path_to_utf8(destination));
             }
         } else {
             std::filesystem::copy_file(request.source_path, destination,
@@ -535,6 +536,7 @@ ModelImportServiceResult ModelImportService::import_model(
         result.source_copied = true;
     }
 
+    const auto dependency_started = std::chrono::steady_clock::now();
     FbxDependencyCopyResult fbx_dependencies;
     if (format == ModelSourceFormat::Fbx) {
         fbx_dependencies =
@@ -551,7 +553,10 @@ ModelImportServiceResult ModelImportService::import_model(
             dependency_error);
     }
 
+    const double dependency_ms = std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-dependency_started).count();
     result.import_result = importer->import(destination, request.settings);
+    result.import_result.statistics.dependency_milliseconds = dependency_ms;
     result.import_result.messages.insert(
         result.import_result.messages.end(),
         std::make_move_iterator(
@@ -584,7 +589,7 @@ ModelImportServiceResult ModelImportService::import_model(
                 ImportSeverity::Info,
                 "ModelImport.FailedSourceRemoved",
                 "Import failed; removed the invalid copied Project source: " +
-                    nexus::core::path_to_utf8(destination));
+                    sentwin::core::path_to_utf8(destination));
         }
     }
     result.import_result.add_message(
@@ -592,10 +597,10 @@ ModelImportServiceResult ModelImportService::import_model(
         result.source_copied ? "ModelImport.SourceCopied" : "ModelImport.SourceReused",
         result.source_copied
             ? "Model source copied into project: " +
-                nexus::core::path_to_utf8(destination)
+                sentwin::core::path_to_utf8(destination)
             : "Using project model source: " +
-                nexus::core::path_to_utf8(destination));
+                sentwin::core::path_to_utf8(destination));
     return result;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

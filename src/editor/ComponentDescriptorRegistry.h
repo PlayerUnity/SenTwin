@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 // Stable serialized/editor identity. Explicit values must never follow UI labels.
 enum class ComponentStableTypeId : std::uint32_t {
@@ -26,6 +26,9 @@ enum class ComponentStableTypeId : std::uint32_t {
     UIImage = 0x000D0001,
     UIText = 0x000E0001,
     UIButton = 0x000F0001,
+    UIInputField = 0x00100001,
+    PointLight = 0x00110001,
+    SpotLight = 0x00120001,
 };
 
 struct ComponentDescriptor {
@@ -74,4 +77,4 @@ ComponentConstraintResult can_remove_component(
 std::vector<const ComponentDescriptor*> enumerate_addable_components(
     std::span<const ComponentType> existing_components);
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

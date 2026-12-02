@@ -4,7 +4,7 @@ The Jolt backend now serves the Play-owned Scene body bridge. Scene has serializ
 
 ## Dependency and distribution
 
-Nexus uses its existing CMake + classic vcpkg toolchain. Install `joltphysics:x64-windows` through vcpkg before configuring; CMake requires `find_package(Jolt CONFIG REQUIRED)` and links the static `Jolt::Jolt` target. The validated local port is Jolt Physics 5.5.0, MIT. No Jolt binary or source is copied from Infernux. The Editor installation copies the vcpkg copyright to `Licenses/Physics/Jolt-MIT.txt`; package verification requires that file. Jolt is statically linked, so there is no Jolt runtime DLL to ship.
+SenTwin uses its existing CMake + classic vcpkg toolchain. Install `joltphysics:x64-windows` through vcpkg before configuring; CMake requires `find_package(Jolt CONFIG REQUIRED)` and links the static `Jolt::Jolt` target. The validated local port is Jolt Physics 5.5.0, MIT. No Jolt binary or source is copied from Infernux. The Editor installation copies the vcpkg copyright to `Licenses/Physics/Jolt-MIT.txt`; package verification requires that file. Jolt is statically linked, so there is no Jolt runtime DLL to ship.
 
 ## Ownership and identity
 
@@ -16,11 +16,11 @@ The Jolt implementation owns its PhysicsSystem, JobSystem, TempAllocator, bodies
 
 ## Infernux comparison and boundary
 
-The local Infernux implementation informed teardown ordering and the need to keep a Jolt-backed world separate from component responsibilities. Nexus intentionally does not adopt its global `PhysicsWorld::Instance()`, component-pointer mapping, pointer-bearing contact payloads, or Python lifecycle. Runtime Collider-to-body integration, Rigidbody, and native Behavior contact delivery are present; C# contact callbacks remain a later stage.
+The local Infernux implementation informed teardown ordering and the need to keep a Jolt-backed world separate from component responsibilities. SenTwin intentionally does not adopt its global `PhysicsWorld::Instance()`, component-pointer mapping, pointer-bearing contact payloads, or Python lifecycle. Runtime Collider-to-body integration, Rigidbody, and native Behavior contact delivery are present; C# contact callbacks remain a later stage.
 
 ## Collider authoring data
 
-`BoxColliderComponent` and `SphereColliderComponent` are mutually exclusive on one GameObject. Both persist Enabled, local-space Center, IsTrigger, Layer (0–31), and ContactEnabled. Box persists Size (default 1×1×1 m); Sphere persists Radius (default 0.5 m). Nexus uses 1 world unit = 1 metre. Values must be finite and each size/radius axis at least 0.001 m. At Play body construction, Box world half-extents use the absolute world scale, while Sphere uses the largest absolute world-scale axis, including under negative or non-uniform scaling. Neither component stores a Jolt handle or creates a body in Edit Mode. Colliders on Model GameObjects are opt-in; import never creates per-ModelNode, Chunk, or Meshlet shapes.
+`BoxColliderComponent` and `SphereColliderComponent` are mutually exclusive on one GameObject. Both persist Enabled, local-space Center, IsTrigger, Layer (0–31), and ContactEnabled. Box persists Size (default 1×1×1 m); Sphere persists Radius (default 0.5 m). SenTwin uses 1 world unit = 1 metre. Values must be finite and each size/radius axis at least 0.001 m. At Play body construction, Box world half-extents use the absolute world scale, while Sphere uses the largest absolute world-scale axis, including under negative or non-uniform scaling. Neither component stores a Jolt handle or creates a body in Edit Mode. Colliders on Model GameObjects are opt-in; import never creates per-ModelNode, Chunk, or Meshlet shapes.
 
 The data participates in Component descriptors, snapshots, Add/Remove and property Undo/Redo, `.scene`, Prefab capture/serialization/instantiation, and Play authoring-snapshot restore. Capsule, Mesh, compound shapes, C# collision callbacks, and automatic Collider generation remain unsupported. Dynamic bodies do support Jolt gravity as described below.
 
@@ -34,4 +34,4 @@ The Play-owned `PhysicsSceneBridge` stores only GameObject IDs, body handles, an
 
 ## Verification
 
-`NexusPhysicsFoundationTests` covers initialization/re-initialization, repeated shutdown, body generation and stale handles, two simultaneous Worlds, reset, invalid descriptors, a headless fixed step, and candidate-plan validation. `NexusEditor` Debug builds with Jolt linked. A Debug Editor-component install was checked for both `NexusEditor.exe` and the Jolt MIT notice.
+`SenTwinPhysicsFoundationTests` covers initialization/re-initialization, repeated shutdown, body generation and stale handles, two simultaneous Worlds, reset, invalid descriptors, a headless fixed step, and candidate-plan validation. `SenTwinEditor` Debug builds with Jolt linked. A Debug Editor-component install was checked for both `SenTwinEditor.exe` and the Jolt MIT notice.

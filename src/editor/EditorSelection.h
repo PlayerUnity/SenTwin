@@ -20,6 +20,8 @@ public:
         return selected_ids_;
     }
     const GameObjectId& primary_id() const { return primary_id_; }
+    // Selection interaction marker only; not a Scene revision or command history.
+    std::uint64_t change_serial() const noexcept { return change_serial_; }
     bool contains(const GameObjectId& id) const;
 
     void select(const GameObjectId& id, bool additive = false);
@@ -36,10 +38,11 @@ public:
     const std::optional<ModelNodeSelection>& model_node() const {
         return model_node_;
     }
-    void clear_model_node() { model_node_.reset(); }
+    void clear_model_node() { if (model_node_) { model_node_.reset(); ++change_serial_; } }
 
 private:
     std::vector<GameObjectId> selected_ids_;
     GameObjectId primary_id_;
     std::optional<ModelNodeSelection> model_node_;
+    std::uint64_t change_serial_ = 0;
 };

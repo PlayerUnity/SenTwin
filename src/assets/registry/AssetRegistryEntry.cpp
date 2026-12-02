@@ -24,7 +24,7 @@ std::string normalized_extension(std::string_view extension) {
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool AssetRegistryEntry::validate(std::string* error) const {
     if (!handle.valid()) {
@@ -77,6 +77,7 @@ const char* asset_type_name(AssetType type) {
     case AssetType::ScriptAssembly: return "ScriptAssembly";
     case AssetType::InputAction: return "InputAction";
     case AssetType::Font: return "Font";
+    case AssetType::Environment: return "Environment";
     case AssetType::Unknown: return "Unknown";
     }
     return "Unknown";
@@ -89,6 +90,7 @@ AssetType asset_type_from_extension(std::string_view extension) {
     if (value == ".model" || value == ".nmodel") return AssetType::Model;
     if (value == ".mesh" || value == ".nmesh") return AssetType::Mesh;
     if (value == ".texture" || value == ".ntexture") return AssetType::Texture;
+    if (value == ".environment") return AssetType::Environment;
     if (value == ".png" || value == ".jpg" || value == ".jpeg" ||
         value == ".tga" || value == ".bmp" || value == ".hdr") return AssetType::Texture;
     if (value == ".skeleton" || value == ".nskeleton") return AssetType::Skeleton;
@@ -103,7 +105,7 @@ AssetType asset_type_from_extension(std::string_view extension) {
 }
 
 bool is_reserved_asset_uuid(std::string_view uuid) {
-    return uuid == "material:default" || uuid.starts_with("mesh:primitive:");
+    return uuid == "material:default" || uuid == "material:missing" || uuid.starts_with("mesh:primitive:");
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

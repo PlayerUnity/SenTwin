@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 namespace {
 
@@ -209,4 +209,4 @@ const char* EditorPlayModeController::transition_name(
     return "Unknown";
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

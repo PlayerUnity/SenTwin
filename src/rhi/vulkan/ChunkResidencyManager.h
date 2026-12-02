@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 enum class ChunkResidencyState : uint8_t {
     Unloaded,
@@ -128,6 +128,26 @@ struct ChunkBudgetPlan {
         const ChunkResidencyKey& key) const;
 };
 
+// Scene-scoped value cache, owned by the existing Demand working set. No GPU
+// ownership or cached Range validity. Inputs are updated during fresh residency
+// checks, rather than hashed in a second traversal.
+class ChunkBudgetWorkingSet {
+public:
+    void update(size_t index, const ChunkResidencyKey& key, const ChunkBudgetDemand& values);
+    void finish_inputs(size_t size);
+    bool reused() const { return reused_; }
+private:
+    friend class ChunkResidencyManager;
+    std::vector<ChunkBudgetDemand> inputs_;
+    std::vector<size_t> order_;
+    std::vector<size_t> positions_; // input index -> sorted decision position
+    ChunkBudgetPlan plan_;
+    ChunkBudgetPolicy policy_;
+    bool dirty_ = true, sort_dirty_ = true, valid_ = false, reused_ = false;
+    uint64_t evaluated_frame_ = 0, next_recheck_frame_ = UINT64_MAX;
+    size_t next_input_ = 0;
+};
+
 // CPU allocation/enqueue budget. Actual transfer bytes are still bounded by
 // GpuUploadQueue; a single oversized chunk is admitted to guarantee progress.
 struct ChunkRestoreFrameBudget {
@@ -227,6 +247,8 @@ public:
         std::vector<ChunkBudgetDemand> demands,
         uint64_t frame,
         const ChunkBudgetPolicy& policy = {}) const;
+    const ChunkBudgetPlan& plan_budget(ChunkBudgetWorkingSet& working,
+        uint64_t frame, const ChunkBudgetPolicy& policy = {}, bool force_rebuild = false) const;
     ChunkResidencyStatistics statistics() const;
     void clear();
     uint64_t cooldown_frames() const { return cooldown_frames_; }
@@ -236,6 +258,10 @@ public:
         ChunkResidencyState to);
 
 private:
+    ChunkBudgetPlan build_budget_plan(const std::vector<ChunkBudgetDemand>& demands,
+        uint64_t frame, const ChunkBudgetPolicy& policy, std::vector<size_t>& order,
+        bool sort_required, uint64_t& next_recheck_frame,
+        std::vector<size_t>* positions = nullptr) const;
     struct KeyHash {
         size_t operator()(const ChunkResidencyKey& key) const;
     };
@@ -256,4 +282,4 @@ private:
         KeyHash> records_;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

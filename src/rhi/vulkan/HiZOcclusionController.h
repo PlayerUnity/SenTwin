@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct HiZOcclusionFrameInput {
     bool requested = false;
@@ -55,4 +55,4 @@ private:
     bool has_performance_history_ = false;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

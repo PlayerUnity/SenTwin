@@ -9,7 +9,7 @@
 #include "../RuntimeResourcePaths.h"
 
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 // Paths are resolved by the host; the font core never searches the working directory.
 struct RuntimeFontSources {
@@ -98,4 +98,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

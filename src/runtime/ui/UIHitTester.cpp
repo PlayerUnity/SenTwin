@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <tuple>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 namespace {
 
 bool contains(UiCalculatedRect rect, UiVec2 point) noexcept {
@@ -56,18 +56,18 @@ GameObjectId UIHitTester::hit_test(
 GameObjectId UIHitTester::hit_test_press(
     std::span<const UIDrawCommand> draw_commands,
     UiVec2 game_view_size,
-    const nexus::input::RoutedInputFrame& routed,
+    const sentwin::input::RoutedInputFrame& routed,
     std::uint64_t current_input_generation,
     std::uint64_t current_play_session_generation) noexcept {
     if (!routed.ui_pointer_allowed || !routed.runtime_allowed ||
         routed.input_generation != current_input_generation ||
         current_play_session_generation == 0 ||
         routed.play_session_generation != current_play_session_generation ||
-        routed.runtime.mouse_button_phase(nexus::input::NexusMouseButton::Left) !=
-            nexus::input::InputButtonPhase::Pressed)
+        routed.runtime.mouse_button_phase(sentwin::input::SenTwinMouseButton::Left) !=
+            sentwin::input::InputButtonPhase::Pressed)
         return {};
     const auto mouse = routed.runtime.mouse_game_view_position();
     return hit_test(draw_commands, {mouse.x, mouse.y}, game_view_size);
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

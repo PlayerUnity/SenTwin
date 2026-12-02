@@ -1,7 +1,7 @@
 #include "HubProjectCard.h"
 #include <algorithm>
 
-namespace nexus::hub::widgets {
+namespace sentwin::hub::widgets {
 std::string ProjectCardEllipsis(std::string_view text, float width) {
     if (width <= 0) return {};
     if (ImGui::CalcTextSize(text.data(), text.data() + text.size()).x <= width) return std::string(text);
@@ -82,4 +82,4 @@ ProjectCardResult ProjectCard(const ProjectCardData& data, const char* open_labe
     ImGui::Dummy({width, height});
     return result;
 }
-} // namespace nexus::hub::widgets
+} // namespace sentwin::hub::widgets

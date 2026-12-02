@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class ScriptCompilationService : public IScriptCompilationQuery {
 public:
@@ -32,8 +32,8 @@ public:
     ScriptCompilationService& operator=(const ScriptCompilationService&) = delete;
 
     void configure(
-        const nexus::core::EditorRuntimeContext& editor_context,
-        const nexus::core::ProjectContext& project_context,
+        const sentwin::core::EditorRuntimeContext& editor_context,
+        const sentwin::core::ProjectContext& project_context,
         std::uint64_t project_generation,
         ArtifactPublisher artifact_publisher);
     void begin_project_close();
@@ -42,7 +42,7 @@ public:
     void set_runtime_active(bool active) { runtime_active_ = active; }
     void set_source_events_pending(bool pending) { source_events_pending_ = pending; }
     bool waiting_for_stop() const { return deferred_result_.has_value(); }
-    void update(const nexus::assets::AssetRegistry& source_registry);
+    void update(const sentwin::assets::AssetRegistry& source_registry);
     void request_cancel();
     bool wait_for_close(
         std::chrono::milliseconds timeout,
@@ -56,10 +56,10 @@ public:
         return diagnostics_;
     }
     const ScriptCompileMetrics& metrics() const { return metrics_; }
-    const std::vector<nexus::runtime::ScriptDiagnostic>&
+    const std::vector<sentwin::runtime::ScriptDiagnostic>&
     script_diagnostics() const noexcept { return script_diagnostics_; }
-    nexus::runtime::ScriptStatistics script_statistics() const noexcept {
-        nexus::runtime::ScriptStatistics value;
+    sentwin::runtime::ScriptStatistics script_statistics() const noexcept {
+        sentwin::runtime::ScriptStatistics value;
         value.compile_ms = metrics_.compile_ms;
         return value;
     }
@@ -68,14 +68,14 @@ public:
 
 private:
     static bool affects_csharp(const ProjectAssetEvent& event);
-    void start_pending(const nexus::assets::AssetRegistry& source_registry);
+    void start_pending(const sentwin::assets::AssetRegistry& source_registry);
     void finish(ScriptCompileResult result);
     bool current_result(const ScriptCompileResult& result) const;
 
     Clock clock_;
     ScriptCompileJob job_;
-    nexus::core::EditorRuntimeContext editor_context_{};
-    nexus::core::ProjectContext project_context_{};
+    sentwin::core::EditorRuntimeContext editor_context_{};
+    sentwin::core::ProjectContext project_context_{};
     ArtifactPublisher artifact_publisher_;
     std::uint64_t project_generation_ = 0;
     std::uint64_t next_compile_generation_ = 1;
@@ -91,7 +91,7 @@ private:
     std::chrono::steady_clock::time_point started_at_{};
     ScriptCompileJobState visible_state_ = ScriptCompileJobState::Idle;
     std::vector<ScriptCompileDiagnostic> diagnostics_;
-    std::vector<nexus::runtime::ScriptDiagnostic> script_diagnostics_;
+    std::vector<sentwin::runtime::ScriptDiagnostic> script_diagnostics_;
     ScriptCompileMetrics metrics_{};
     std::string last_error_;
     mutable std::mutex snapshot_mutex_;
@@ -99,4 +99,4 @@ private:
     static constexpr std::chrono::milliseconds kDebounce{350};
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

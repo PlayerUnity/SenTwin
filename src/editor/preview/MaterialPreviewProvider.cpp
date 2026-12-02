@@ -1,29 +1,32 @@
 #include "MaterialPreviewProvider.h"
+#include "MaterialPreviewProfile.h"
+#include "../../math/ColorSpace.h"
+#include "../../math/PbrLighting.h"
+#include "../../scene/ViewDisplaySettings.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 namespace {
 
 using TextureMap = std::unordered_map<assets::MaterialTextureSemantic,
     MaterialPreviewTexture>;
 
 float srgb_to_linear(float value) {
-    return value <= 0.04045f ? value / 12.92f :
-        std::pow((value + 0.055f) / 1.055f, 2.4f);
+    return sentwin::math::srgb_to_linear(value);
 }
 
 float linear_to_srgb(float value) {
     value = std::max(0.0f, value);
-    return value <= 0.0031308f ? value * 12.92f :
-        1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
+    return sentwin::math::linear_to_srgb(value);
 }
 
 glm::vec4 sample(const MaterialPreviewTexture* texture, glm::vec2 uv,
     glm::vec4 fallback, bool color) {
     if (!texture || !texture->valid()) return fallback;
+    if ((texture->color_space == assets::ColorSpace::Srgb) != color) return fallback;
     uv = glm::fract(uv);
     const auto x = std::min(texture->width - 1,
         static_cast<std::uint32_t>(uv.x * texture->width));
@@ -47,11 +50,13 @@ const MaterialPreviewTexture* texture_for(
 glm::vec4 mapped_sample(const assets::MaterialTextureBinding* binding,
     const TextureMap& textures, glm::vec2 uv, glm::vec4 fallback) {
     if (!binding) return fallback;
+    const auto* source=texture_for(textures,binding->semantic);
+    const bool color=assets::material_texture_is_color(binding->semantic);
+    if (!source || !source->valid() || (source->color_space==assets::ColorSpace::Srgb)!=color) return fallback;
     const glm::vec3 transformed = binding->uv_transform * glm::vec3(uv, 1.0f);
-    const auto value=sample(texture_for(textures, binding->semantic),
+    const auto value=sample(source,
         glm::vec2(transformed), fallback,
-        binding->semantic==assets::MaterialTextureSemantic::BaseColor ||
-        binding->semantic==assets::MaterialTextureSemantic::Emissive);
+        color);
     const auto channel=[&](assets::TextureComponent component) {
         switch(component) {
         case assets::TextureComponent::Zero:return 0.f;
@@ -114,12 +119,12 @@ void render_sphere(const assets::MaterialAsset& material,
                 } else {
                     const auto* normal_binding = material.texture(
                         assets::MaterialTextureSemantic::Normal);
-                    if (normal_binding) {
+                    if (normal_binding && material.normal_scale > 0) {
                         glm::vec3 tangent_normal = glm::vec3(mapped_sample(
                             normal_binding, textures, uv,
                             glm::vec4(0.5f, 0.5f, 1.0f, 1.0f))) * 2.0f - 1.0f;
-                        tangent_normal.x *= material.normal_scale;
-                        tangent_normal.y *= material.normal_scale;
+                        if(material.normal_scale>1)tangent_normal.z/=material.normal_scale;
+                        else {tangent_normal.x*=material.normal_scale;tangent_normal.y*=material.normal_scale;}
                         glm::vec3 tangent(-normal.z,0.f,normal.x);
                         tangent=glm::dot(tangent,tangent)>1e-8f?glm::normalize(tangent):glm::vec3(1.f,0.f,0.f);
                         const glm::vec3 bitangent = glm::cross(normal, tangent);
@@ -152,23 +157,16 @@ void render_sphere(const assets::MaterialAsset& material,
                         mapped_sample(material.texture(
                             assets::MaterialTextureSemantic::Emissive), textures,
                             uv, glm::vec4(1.0f)));
-                    const glm::vec3 half_vector = glm::normalize(light + view);
-                    const float ndotl = std::max(glm::dot(normal, light), 0.0f);
-                    const float ndoth = std::max(glm::dot(normal, half_vector), 0.0f);
-                    const float power = glm::mix(128.0f, 2.0f,
-                        glm::clamp(roughness, 0.0f, 1.0f));
-                    const glm::vec3 f0 = glm::mix(glm::vec3(0.04f),
-                        glm::vec3(base), metallic);
-                    const glm::vec3 diffuse = glm::vec3(base) *
-                        (1.0f - metallic) * (0.13f + ndotl * light_color);
-                    const glm::vec3 specular = f0 * std::pow(ndoth, power) *
-                        (0.4f + 1.6f * (1.0f - roughness));
-                    glm::vec3 shaded = (diffuse + specular) * ao + emissive;
-                    shaded = shaded / (shaded + glm::vec3(1.0f));
+                    glm::vec3 shaded=glm::vec3(sentwin::math::pbr::simple_environment(glm::dvec3(base),metallic,ao))+
+                        light_color*glm::vec3(sentwin::math::pbr::direct(glm::dvec3(base),metallic,roughness,normal,view,light))+emissive;
+                    if(material.alpha_mode==assets::AlphaMode::Blend) {
+                        const auto bg=background(p);const glm::vec3 linear_bg{srgb_to_linear(bg.r),srgb_to_linear(bg.g),srgb_to_linear(bg.b)};
+                        shaded=glm::mix(linear_bg,shaded,alpha);
+                    }
+                    const sentwin::scene::ViewDisplaySettings display{material_preview_tone_mapping,material_preview_exposure_ev};
+                    for(int i=0;i<3;++i)shaded[i]=sentwin::scene::display_transform(shaded[i],display);
                     color = glm::vec3(linear_to_srgb(shaded.r),
                         linear_to_srgb(shaded.g), linear_to_srgb(shaded.b));
-                    if (material.alpha_mode == assets::AlphaMode::Blend)
-                        color = glm::mix(background(p), color, alpha);
                 }
             }
             const std::size_t offset =
@@ -187,15 +185,33 @@ void render_sphere(const assets::MaterialAsset& material,
 } // namespace
 
 MaterialPreviewProvider::MaterialPreviewProvider(
-    std::shared_ptr<IMaterialPreviewAssetSource> source)
-    : source_(std::move(source)) {}
+    std::shared_ptr<IMaterialPreviewAssetSource> source,bool gpu)
+    : source_(std::move(source)),gpu_(gpu) {}
+
+const ModelPreviewPayload& material_preview_sphere() {
+    static const auto sphere=[] {
+        ModelPreviewPayload p;p.bounds=Aabb(glm::vec3(-1),glm::vec3(1));p.complete_outline=true;p.chunk_count=1;p.mesh_count=1;p.node_count=1;
+        ModelPreviewDrawItem d;d.mesh_uuid="preview-sphere";
+        constexpr unsigned rows=24,columns=48;constexpr float pi=3.14159265358979323846f;
+        for(unsigned y=0;y<=rows;++y)for(unsigned x=0;x<=columns;++x){
+            float u=float(x)/columns,v=float(y)/rows;float a=u*2*pi,b=v*pi;
+            glm::vec3 n{std::sin(b)*std::cos(a),std::cos(b),std::sin(b)*std::sin(a)};
+            d.vertices.push_back({n,n,{u,v}});
+        }
+        for(unsigned y=0;y<rows;++y)for(unsigned x=0;x<columns;++x){
+            auto a=y*(columns+1)+x,b=a+columns+1;
+            d.indices.insert(d.indices.end(),{a,a+1,b,a+1,b+1,b});
+        }
+        p.preview_bytes=d.vertices.size()*sizeof(ModelPreviewVertex)+d.indices.size()*4;p.draws.push_back(std::move(d));return p;
+    }();return sphere;
+}
 
 AssetPreviewType MaterialPreviewProvider::preview_type() const noexcept {
     return AssetPreviewType::Material;
 }
 
 std::string_view MaterialPreviewProvider::provider_name() const noexcept {
-    return "CPU PBR Material Sphere";
+    return gpu_?"Shared Shader Material Sphere":"CPU approximate Material Sphere";
 }
 
 AssetPreviewCpuResult MaterialPreviewProvider::prepare_cpu(
@@ -212,13 +228,21 @@ AssetPreviewCpuResult MaterialPreviewProvider::prepare_cpu(
         return result;
     }
     std::string error;
-    auto material = source_->load_material(request.key.asset_uuid, error);
+    auto material = request.material_override ? std::optional<assets::MaterialAsset>{*request.material_override}
+        : source_->load_material(request.key.asset_uuid, error);
     if (!material) {
         result.state = AssetPreviewState::Failed;
-        result.error = {AssetPreviewErrorType::AssetMissing,
+        result.error = {source_->material_failure_type(request.key.asset_uuid),
             "Material preview is unavailable.", request.key.asset_uuid,
             std::move(error)};
         return result;
+    }
+    if(gpu_) {
+        if(material->handle.uuid!=request.key.asset_uuid || !material->validate(&error)) {
+            result.state=AssetPreviewState::Failed;result.error={AssetPreviewErrorType::InvalidRequest,"Invalid Material preview data.",request.key.asset_uuid,error};return result;
+        }
+        auto payload=std::make_shared<MaterialPreviewPayload>();payload->material=std::move(*material);
+        result.render_payload=std::move(payload);result.state=AssetPreviewState::ReadyForGpu;return result;
     }
     TextureMap textures;
     for (const auto& binding : material->textures) {
@@ -235,4 +259,4 @@ AssetPreviewCpuResult MaterialPreviewProvider::prepare_cpu(
     return result;
 }
 
-} // namespace nexus::editor::preview
+} // namespace sentwin::editor::preview

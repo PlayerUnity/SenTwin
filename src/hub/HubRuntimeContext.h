@@ -7,7 +7,7 @@
 #include <optional>
 #include <string>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct HubRuntimeContext {
     core::HubUserDataContext user_data;
@@ -33,4 +33,4 @@ struct HubRuntimeContext {
     bool ensure_writable_directories(std::string* error = nullptr) const;
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

@@ -7,7 +7,7 @@
 #include <limits>
 #include <unordered_set>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 std::string folded(std::string value) {
     // Fold ASCII only; preserve UTF-8 byte sequences exactly.
@@ -197,4 +197,4 @@ std::optional<std::string> draw_editor_picker(const char* popup, const char* tit
     if (result || cancel) state.cancel();
     return result;
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

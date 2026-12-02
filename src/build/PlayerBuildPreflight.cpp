@@ -1,12 +1,17 @@
 #include "PlayerBuildPreflight.h"
+#include "../platform/LinuxSha256.h"
+#include "../scene/ViewDisplaySettings.h"
 #include "../core/BuildSettingsService.h"
 #include "../core/ProjectDescriptor.h"
 #include "../core/EngineVersionCompatibility.h"
 #include "../assets/artifact/ArtifactHeader.h"
 #include "../assets/input/InputActionAssetSerializer.h"
 #include "../assets/MaterialAssetSerializer.h"
+#include "../scene/UIInputFieldSerialization.h"
+#include "../scene/UICanvasSerialization.h"
 
 #include <nlohmann/json.hpp>
+#include "../scene/LocalLightSerialization.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -25,7 +30,7 @@
 #include <bcrypt.h>
 #endif
 
-namespace nexus::build {
+namespace sentwin::build {
 namespace {
 using Json = nlohmann::json;
 using assets::AssetType;
@@ -82,6 +87,8 @@ std::string file_sha256(const std::filesystem::path& file) {
     result.reserve(64);
     for (const auto byte : digest) { result += hex[byte >> 4]; result += hex[byte & 15]; }
     return result;
+#elif defined(__linux__)
+    return platform::linux_file_sha256(file);
 #else
     throw std::runtime_error("Windows x64 Player preflight hashing requires the Windows backend.");
 #endif
@@ -140,8 +147,8 @@ void components_valid(const Json& object, bool prefab = false) {
     for (const auto& component : components) {
         const auto type = component.at("type").get<std::string>();
         static const std::set<std::string> supported{"Transform", "Model", "MeshRenderer", "Camera",
-            "DirectionalLight", "Behavior", "Script", "BoxCollider", "SphereCollider", "Rigidbody",
-            "UICanvas", "UIRect", "UIImage", "UIText", "UIButton"};
+            "DirectionalLight", "PointLight", "SpotLight", "Behavior", "Script", "BoxCollider", "SphereCollider", "Rigidbody",
+            "UICanvas", "UIRect", "UIImage", "UIText", "UIButton", "UIInputField"};
         if (!supported.contains(type) || !types.insert(type).second)
             throw std::runtime_error("Unknown or duplicate Component: " + type);
         if (component.contains("enabled")) (void)component.at("enabled").get<bool>();
@@ -158,15 +165,24 @@ void components_valid(const Json& object, bool prefab = false) {
                 throw std::runtime_error(std::string("Invalid integer component field: ") + key);
         for (const auto* key : {"motion_type", "interpolation", "collision_detection", "scale_mode"})
             if (component.contains(key)) (void)component.at(key).get<std::string>();
-        if (component.contains("data_version") && component["data_version"] != 1)
+        if (type!="UIInputField" && type!="UICanvas" && type!="PointLight" && type!="SpotLight" && component.contains("data_version") && component["data_version"] != 1)
             throw std::runtime_error("Unsupported UI component data version.");
+        if(type=="UICanvas") {
+            if(component.contains("data_version")&&(!component["data_version"].is_number_integer()||component["data_version"]<1||component["data_version"]>UICanvasComponent::kDataVersion))
+                throw std::runtime_error("Unsupported Canvas data version.");
+            sentwin::runtime::ui::UiCanvasData canvas;
+            if(!sentwin::scene::read_canvas_world_fields(component,component.value("data_version",1u),canvas))
+                throw std::runtime_error("Invalid Canvas world settings.");
+        }
         for (const auto* key : {"position", "scale", "center", "size", "initial_linear_velocity", "initial_angular_velocity"})
             vector_field(component, key, 3);
         vector_field(component, "rotation", 3);
         vector_field(component, "rotation_xyzw", 4);
         for (const auto* key : {"anchor_min", "anchor_max", "pivot", "anchored_position", "size_delta", "minimum_size", "reference_resolution"})
             vector_field(component, key, 2);
-        vector_field(component, "color", type == "DirectionalLight" ? 3 : 4);
+        vector_field(component, "color", (type == "DirectionalLight" || type == "PointLight" || type == "SpotLight") ? 3 : 4);
+        if (type == "PointLight") (void)scene::local_light_from_json<scene::PointLightData>(component);
+        if (type == "SpotLight") (void)scene::local_light_from_json<scene::SpotLightData>(component);
         for (const auto* key : {"radius", "mass", "font_size", "shadow_distance", "max_linear_velocity", "max_angular_velocity"})
             if (component.contains(key) && (!component[key].is_number() || component[key].get<double>() <= 0))
                 throw std::runtime_error(std::string("Invalid positive field: ") + key);
@@ -175,6 +191,7 @@ void components_valid(const Json& object, bool prefab = false) {
                 !component.contains(prefab ? "rotation_xyzw" : "rotation"))
                 throw std::runtime_error("Incomplete Transform component.");
         }
+        if (type == "UIInputField") (void)sentwin::scene::input_field_from_json(component);
         if (type == "Camera") {
             const auto near_plane = component.value("near_plane", 0.1);
             const auto far_plane = component.value("far_plane", 10000.0);
@@ -214,7 +231,7 @@ void components_valid(const Json& object, bool prefab = false) {
     if (!types.contains("Transform")) throw std::runtime_error("GameObject has no mandatory Transform.");
     if (types.contains("BoxCollider") && types.contains("SphereCollider"))
         throw std::runtime_error("Conflicting Collider components.");
-    if ((types.contains("UIImage") || types.contains("UIText") || types.contains("UIButton")) && !types.contains("UIRect"))
+    if ((types.contains("UIImage") || types.contains("UIText") || types.contains("UIButton") || types.contains("UIInputField")) && !types.contains("UIRect"))
         throw std::runtime_error("UI visual component has no required UIRect.");
     if (types.contains("UIButton") && !types.contains("UIImage"))
         throw std::runtime_error("UIButton has no required UIImage.");
@@ -289,7 +306,8 @@ struct Runner {
             {"mesh_ref", AssetType::Mesh}, {"mesh_uuid", AssetType::Mesh},
             {"material_ref", AssetType::Material}, {"material_uuid", AssetType::Material},
             {"texture_ref", AssetType::Texture}, {"texture_uuid", AssetType::Texture},
-            {"font_uuid", AssetType::Font}, {"input_action_uuid", AssetType::InputAction}};
+            {"font_uuid", AssetType::Font}, {"input_action_uuid", AssetType::InputAction},
+            {"environment_uuid", AssetType::Environment}};
         for (auto it = value.begin(); it != value.end(); ++it) {
             const auto found = keys.find(it.key());
             if (found != keys.end()) {
@@ -373,7 +391,8 @@ struct Runner {
                     diagnostic(Severity::Warning, Code::InvalidAsset, "Material fallback required: " + error, path, scene, uuid, object);
             } else if (entry->type == AssetType::Prefab) {
                 const auto prefab = read_json(path);
-                if ((prefab.at("asset_type") != "Prefab" && prefab.at("asset_type") != "Nexus.Prefab") ||
+                if ((prefab.at("asset_type") != "Prefab" && prefab.at("asset_type") != "SenTwin.Prefab" &&
+                     prefab.at("asset_type") != "\x4e\x65\x78\x75\x73.Prefab") ||
                     prefab.at("format_version") != 1 || prefab.at("asset_uuid") != uuid)
                     throw std::runtime_error("Invalid Prefab identity/version.");
                 hierarchy_valid(prefab.at("nodes"));
@@ -479,9 +498,10 @@ struct Runner {
                 if (metadata.at("version") != 1 || metadata.at("assetType") != "Scene" || metadata.at("uuid") != scene.asset_uuid)
                     throw std::runtime_error("Scene resource UUID metadata is invalid or stale.");
                 const auto version = document.at("version").get<int>();
-                if (version != 4 && version != 5)
-                    throw std::runtime_error("Only component Scene v4/v5 is supported; open and resave legacy Scenes in Editor first.");
+                if (version != 4 && version != 5 && version != 6)
+                    throw std::runtime_error("Only component Scene v4/v5/v6 is supported; open and resave legacy Scenes in Editor first.");
                 finite_values(document);
+                asset(sentwin::scene::read_display_settings(document).environment.environment_uuid,AssetType::Environment,scene.asset_uuid,{});
                 hierarchy_valid(document.at("game_objects"));
                 for (const auto& object : document.at("game_objects")) {
                     components_valid(object);
@@ -565,4 +585,4 @@ std::optional<PlayerBuildPreflightReport> PlayerBuildPreflight::try_take_result(
     }
     return result;
 }
-} // namespace nexus::build
+} // namespace sentwin::build

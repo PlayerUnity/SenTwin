@@ -1,4 +1,6 @@
 #include "AssimpMeshImporter.h"
+#include "ImportTimingScope.h"
+#include <cstdlib>
 #include "ModelTextureDependency.h"
 #include "../texture/TextureMipGenerator.h"
 #include "../model/MeshOptimizer.h"
@@ -27,6 +29,7 @@
 #include <iomanip>
 #include <limits>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <system_error>
 #include <unordered_map>
@@ -34,7 +37,7 @@
 
 namespace {
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 constexpr uint32_t kMaxSupportedBoneInfluences = 4;
 
@@ -93,7 +96,7 @@ nlohmann::json gltf_material_metadata(
 std::string normalized_path_string(const std::filesystem::path& path) {
     std::error_code error;
     const std::filesystem::path canonical = std::filesystem::weakly_canonical(path, error);
-    std::string value = nexus::core::path_to_utf8(
+    std::string value = sentwin::core::path_to_utf8(
         error ? path.lexically_normal() : canonical);
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char character) {
         return static_cast<char>(std::tolower(character));
@@ -230,7 +233,7 @@ unsigned int postprocess_flags(
     unsigned int flags = aiProcess_SortByPType;
     // Assimp exposes imported texture coordinates using its conventional
     // bottom-left image origin for FBX/OBJ and also for its glTF importer.
-    // Nexus uploads decoded image rows unchanged, so Vulkan samples them with
+    // SenTwin uploads decoded image rows unchanged, so Vulkan samples them with
     // a top-left origin. Normalize every supported source format here.
     if (source_format == ModelSourceFormat::Fbx ||
         source_format == ModelSourceFormat::Obj ||
@@ -285,7 +288,7 @@ float source_scale_in_meters(
             "Assimp.UnitScaleApplied",
             "Source UnitScaleFactor=" +
                 std::to_string(*unit_scale_centimeters) +
-                " centimeters per unit; Nexus scale=" +
+                " centimeters per unit; SenTwin scale=" +
                 std::to_string(meters_per_unit) +
                 " meters per unit");
         return meters_per_unit;
@@ -312,11 +315,6 @@ TextureUsage texture_usage(MaterialTextureSemantic semantic) {
     return TextureUsage::Unknown;
 }
 
-bool texture_is_srgb(MaterialTextureSemantic semantic) {
-    return semantic == MaterialTextureSemantic::BaseColor ||
-        semantic == MaterialTextureSemantic::Emissive;
-}
-
 TextureAddressMode address_mode(aiTextureMapMode mode) {
     switch (mode) {
     case aiTextureMapMode_Clamp: return TextureAddressMode::ClampToEdge;
@@ -338,6 +336,10 @@ bool decode_image_memory(
     int byte_count,
     DecodedImage& output,
     std::string& error) {
+    if (stbi_is_hdr_from_memory(bytes, byte_count)) {
+        error = "HDR source requires a floating-point Texture Artifact; RGBA8 model texture import cannot preserve HDR radiance";
+        return false;
+    }
     int channels = 0;
     stbi_uc* decoded = stbi_load_from_memory(
         bytes, byte_count, &output.width, &output.height, &channels, STBI_rgb_alpha);
@@ -358,7 +360,8 @@ bool decode_texture(
     const aiString& texture_path,
     DecodedImage& output,
     std::filesystem::path& resolved_path,
-    std::string& error) {
+    std::string& error, ImportStatistics& statistics, const MeshImportSettings& settings) {
+    ++statistics.texture_decode_calls;
     if (const aiTexture* embedded = scene.GetEmbeddedTexture(texture_path.C_Str())) {
         resolved_path = std::filesystem::u8path(texture_path.C_Str());
         if (embedded->mHeight == 0) {
@@ -366,11 +369,13 @@ bool decode_texture(
                 error = "embedded compressed texture is too large";
                 return false;
             }
+            ImportTimingScope timing{statistics.texture_decode_milliseconds};
             return decode_image_memory(
                 reinterpret_cast<const stbi_uc*>(embedded->pcData),
                 static_cast<int>(embedded->mWidth), output, error);
         }
 
+        ImportTimingScope timing{statistics.texture_decode_milliseconds};
         output.width = static_cast<int>(embedded->mWidth);
         output.height = static_cast<int>(embedded->mHeight);
         const size_t pixel_count = static_cast<size_t>(embedded->mWidth) * embedded->mHeight;
@@ -385,12 +390,17 @@ bool decode_texture(
         return true;
     }
 
+    ImportTimingScope read_timing{statistics.texture_read_milliseconds};
     const std::filesystem::path referenced =
         std::filesystem::u8path(texture_path.C_Str());
     std::ifstream image_file;
-    for (const std::filesystem::path& candidate :
-         nexus::assets::model_texture_dependency_candidates(
-             model_path, referenced)) {
+    auto candidates = sentwin::assets::model_texture_dependency_candidates(model_path, referenced);
+    if (const auto relocated = settings.texture_relocations.find(ai_string(texture_path));
+        relocated != settings.texture_relocations.end()) {
+        auto replacement = sentwin::core::path_from_utf8(relocated->second);
+        candidates = {replacement.is_absolute() ? replacement : model_path.parent_path() / replacement};
+    }
+    for (const auto& candidate : candidates) {
         image_file.open(
             candidate, std::ios::binary | std::ios::ate);
         if (image_file) {
@@ -417,6 +427,8 @@ bool decode_texture(
         error = "cannot read texture file";
         return false;
     }
+    read_timing.finish();
+    ImportTimingScope timing{statistics.texture_decode_milliseconds};
     return decode_image_memory(
         encoded.data(),
         static_cast<int>(encoded.size()),
@@ -438,9 +450,9 @@ public:
               source_path, result.source_format)) {}
 
     bool convert() {
-        if (settings_.import_materials) {
-            convert_materials();
-        }
+        collect_texture_sources();
+        // Display policy never deletes source material identities or dependencies.
+        convert_materials();
         if (!convert_meshes()) {
             return false;
         }
@@ -454,9 +466,11 @@ public:
                     " non-renderable mesh(es); triangle geometry was preserved");
         }
         result_.model = std::make_shared<ModelAsset>();
+        result_.model->use_imported_materials = settings_.import_materials;
+        result_.model->material_remaps = settings_.material_remaps;
         result_.model->handle.uuid = deterministic_uuid(source_path_, "model", "root");
         result_.model->name =
-            nexus::core::path_to_utf8(source_path_.stem());
+            sentwin::core::path_to_utf8(source_path_.stem());
         if (result_.model->name.empty()) {
             result_.model->name = "Imported Model";
         }
@@ -476,7 +490,10 @@ public:
         }
         convert_node(*scene_.mRootNode, kInvalidModelNodeIndex, "");
         result_.model->root_node = 0;
-        result_.model->recalculate_hierarchy_bounds();
+        {
+            ImportTimingScope bounds_timing{result_.statistics.bounds_milliseconds};
+            result_.model->recalculate_hierarchy_bounds();
+        }
 
         if (scene_.mNumAnimations > 0 && settings_.import_animations) {
             result_.add_message(
@@ -494,7 +511,51 @@ public:
     }
 
 private:
+    bool texture_enabled(const aiString& path) const {
+        return settings_.import_textures && (scene_.GetEmbeddedTexture(path.C_Str())
+            ? settings_.import_embedded_textures : settings_.import_external_textures);
+    }
+
+    void collect_texture_sources() {
+        std::set<std::string> seen;
+        for (unsigned int m = 0; m < scene_.mNumMaterials; ++m) {
+            if (!scene_.mMaterials[m]) continue;
+            for (int type = 1; type <= AI_TEXTURE_TYPE_MAX; ++type) {
+                const auto kind = static_cast<aiTextureType>(type);
+                for (unsigned int i = 0; i < scene_.mMaterials[m]->GetTextureCount(kind); ++i) {
+                    aiString path;
+                    if (scene_.mMaterials[m]->GetTexture(kind, i, &path) != AI_SUCCESS) continue;
+                    const auto reference = ai_string(path);
+                    if (!seen.insert(reference).second) continue;
+                    ModelTextureSource info;
+                    info.reference = reference;
+                    info.embedded = scene_.GetEmbeddedTexture(path.C_Str()) != nullptr;
+                    info.enabled = texture_enabled(path);
+                    if (!info.embedded) {
+                        auto candidates = model_texture_dependency_candidates(source_path_,
+                            sentwin::core::path_from_utf8(reference));
+                        if (const auto replacement = settings_.texture_relocations.find(reference);
+                            replacement != settings_.texture_relocations.end()) {
+                            auto file = sentwin::core::path_from_utf8(replacement->second);
+                            candidates = {file.is_absolute() ? file : source_path_.parent_path() / file};
+                        }
+                        info.missing = true;
+                        if (!candidates.empty()) info.resolved_path = candidates.front();
+                        for (const auto& file : candidates) {
+                            std::error_code error;
+                            if (std::filesystem::is_regular_file(file, error)) {
+                                info.resolved_path = file; info.missing = false; break;
+                            }
+                        }
+                    }
+                    result_.texture_sources.push_back(std::move(info));
+                }
+            }
+        }
+    }
+
     void convert_materials() {
+        ImportTimingScope timing{result_.statistics.material_conversion_milliseconds};
         material_handles_.resize(scene_.mNumMaterials);
         for (unsigned int material_index = 0; material_index < scene_.mNumMaterials; ++material_index) {
             const aiMaterial& source = *scene_.mMaterials[material_index];
@@ -583,9 +644,7 @@ private:
                 }
             }
 
-            if (settings_.import_textures) {
-                convert_material_textures(source, *material);
-            }
+            convert_material_textures(source, *material);
 
             std::string validation_error;
             if (!material->validate(&validation_error)) {
@@ -740,12 +799,13 @@ private:
                 AI_SUCCESS ||
             mapping != aiTextureMapping_UV)
             return;
+        if (!texture_enabled(path)) return;
         DecodedImage opacity;
         std::filesystem::path resolved_path;
         std::string decode_error;
         if (!decode_texture(
                 scene_, source_path_, path,
-                opacity, resolved_path, decode_error)) {
+                opacity, resolved_path, decode_error, result_.statistics, settings_)) {
             result_.add_message(
                 ImportSeverity::Warning,
                 "Assimp.OpacityTextureDecodeFailed",
@@ -836,7 +896,7 @@ private:
             combined->width, combined->height,
             1, 0, 0, 0, combined->data.size()});
         std::string mip_error;
-        generate_texture_mips(*combined, &mip_error);
+        generate_mips_profiled(*combined, &mip_error);
 
         MaterialTextureBinding replacement;
         if (existing_binding) replacement = *existing_binding;
@@ -908,6 +968,7 @@ private:
                 &operation, modes.data()) != AI_SUCCESS) {
             return;
         }
+        if (!texture_enabled(path)) return;
         if (mapping != aiTextureMapping_UV) {
             result_.add_message(
                 ImportSeverity::Warning,
@@ -920,12 +981,12 @@ private:
             result_.add_message(
                 ImportSeverity::Warning,
                 "Assimp.UnsupportedUvSet",
-                "Texture references UV set above Nexus limit 7",
+                "Texture references UV set above SenTwin limit 7",
                 material.name);
             return;
         }
 
-        const bool srgb = texture_is_srgb(semantic);
+        const bool srgb = material_texture_is_color(semantic);
         TextureFilter min_filter = TextureFilter::Linear;
         TextureFilter mag_filter = TextureFilter::Linear;
         if (result_.source_format == ModelSourceFormat::Gltf ||
@@ -971,12 +1032,13 @@ private:
             std::to_string(static_cast<int>(mag_filter));
         AssetHandle texture_handle;
         if (const auto found = texture_cache_.find(cache_key); found != texture_cache_.end()) {
+            ++result_.statistics.texture_cache_hits;
             texture_handle = found->second;
         } else {
             DecodedImage decoded;
             std::filesystem::path resolved_path;
             std::string decode_error;
-            if (!decode_texture(scene_, source_path_, path, decoded, resolved_path, decode_error)) {
+            if (!decode_texture(scene_, source_path_, path, decoded, resolved_path, decode_error, result_.statistics, settings_)) {
                 result_.add_message(
                     ImportSeverity::Warning,
                     "Assimp.TextureDecodeFailed",
@@ -987,7 +1049,7 @@ private:
             auto texture = std::make_shared<TextureAsset>();
             texture->handle.uuid = deterministic_uuid(source_path_, "texture", cache_key);
             texture->name =
-                nexus::core::path_to_utf8(resolved_path.filename());
+                sentwin::core::path_to_utf8(resolved_path.filename());
             if (texture->name.empty()) texture->name = ai_string(path);
             if (texture->name.empty()) texture->name = "Embedded Texture";
             texture->source_path = resolved_path;
@@ -1005,7 +1067,7 @@ private:
             texture->mip_levels.push_back(TextureMipLevel{
                 texture->width, texture->height, 1, 0, 0, 0, texture->data.size()});
             std::string mip_error;
-            if (!generate_texture_mips(*texture, &mip_error)) {
+            if (!generate_mips_profiled(*texture, &mip_error)) {
                 result_.add_message(
                     ImportSeverity::Warning,
                     "Assimp.TextureMipGenerationFailed",
@@ -1126,6 +1188,7 @@ private:
     }
 
     bool convert_meshes() {
+        ImportTimingScope timing{result_.statistics.mesh_conversion_milliseconds};
         result_.meshes.reserve(scene_.mNumMeshes);
         mesh_handles_.resize(scene_.mNumMeshes);
         mesh_result_indices_.assign(scene_.mNumMeshes, kInvalidModelNodeIndex);
@@ -1173,7 +1236,8 @@ private:
             auto& vertices = mesh->geometry.vertices;
             vertices.positions.reserve(source.mNumVertices);
             if (source.HasNormals()) vertices.normals.reserve(source.mNumVertices);
-            if (source.HasTangentsAndBitangents()) vertices.tangents.reserve(source.mNumVertices);
+            const bool has_source_frame=source.HasNormals() && source.HasTangentsAndBitangents();
+            if (has_source_frame) vertices.tangents.reserve(source.mNumVertices);
             if (source.HasTextureCoords(0)) vertices.texcoord0.reserve(source.mNumVertices);
             if (source.HasTextureCoords(1)) vertices.texcoord1.reserve(source.mNumVertices);
             if (settings_.import_vertex_colors && source.HasVertexColors(0)) {
@@ -1213,7 +1277,7 @@ private:
                             "Material texture references UV set " +
                                 std::to_string(binding.texcoord_set) +
                                 (unsupported
-                                    ? ", but Nexus currently supports only "
+                                    ? ", but SenTwin currently supports only "
                                       "UV0 and UV1; UV0 will be used"
                                     : ", but the Mesh does not provide UV1; "
                                       "UV0 will be used"),
@@ -1234,29 +1298,34 @@ private:
                     return false;
                 }
                 vertices.positions.push_back(position);
+                const auto attributes_started = profile_attributes_ ? std::chrono::steady_clock::now()
+                    : std::chrono::steady_clock::time_point{};
                 if (source.HasNormals()) {
                     vertices.normals.push_back(safe_normalize(
                         to_glm(source.mNormals[vertex]),
                         glm::vec3(0.0f, 1.0f, 0.0f),
                         repaired_vertex_attributes));
                 }
-                if (source.HasTangentsAndBitangents()) {
-                    const glm::vec3 tangent = safe_normalize(
+                if (has_source_frame) {
+                    const auto normal=vertices.normals.back();
+                    const auto reference = std::abs(normal.x)<.9f ? glm::vec3(1,0,0) : glm::vec3(0,1,0);
+                    const auto orthogonal = glm::normalize(reference-normal*glm::dot(normal,reference));
+                    const auto raw_tangent = safe_normalize(
                         to_glm(source.mTangents[vertex]),
-                        glm::vec3(1.0f, 0.0f, 0.0f),
+                        orthogonal,
                         repaired_vertex_attributes);
-                    const glm::vec3 normal = safe_normalize(
-                        to_glm(source.mNormals[vertex]),
-                        glm::vec3(0.0f, 1.0f, 0.0f),
-                        repaired_vertex_attributes);
+                    const auto tangent=safe_normalize(raw_tangent-normal*glm::dot(normal,raw_tangent),
+                        orthogonal,repaired_vertex_attributes);
                     const glm::vec3 bitangent = safe_normalize(
                         to_glm(source.mBitangents[vertex]),
-                        glm::vec3(0.0f, 0.0f, 1.0f),
+                        glm::cross(normal,tangent),
                         repaired_vertex_attributes);
                     const float handedness = glm::dot(glm::cross(normal, tangent), bitangent) < 0.0f
                         ? -1.0f : 1.0f;
                     vertices.tangents.emplace_back(tangent, handedness);
                 }
+                if (profile_attributes_) result_.statistics.normal_tangent_milliseconds +=
+                    elapsed_milliseconds(attributes_started, std::chrono::steady_clock::now());
                 if (source.HasTextureCoords(0)) {
                     glm::vec2 uv(
                         source.mTextureCoords[0][vertex].x,
@@ -1334,7 +1403,10 @@ private:
                 has_bones_ = true;
                 import_bone_weights(source, *mesh);
             }
-            mesh->recalculate_bounds();
+            {
+                ImportTimingScope bounds_timing{result_.statistics.bounds_milliseconds};
+                mesh->recalculate_bounds();
+            }
             SubMesh submesh;
             submesh.index_count = static_cast<uint32_t>(mesh->geometry.indices.size());
             submesh.bounds = mesh->bounds;
@@ -1345,6 +1417,7 @@ private:
 
             MeshOptimizationStatistics optimization;
             std::string optimization_error;
+            const auto optimization_started = std::chrono::steady_clock::now();
             if (!optimize_mesh_and_build_chunks(
                     *mesh, settings_, &optimization, &optimization_error)) {
                 result_.add_message(
@@ -1354,6 +1427,10 @@ private:
                     mesh->name);
                 return false;
             }
+            result_.statistics.optimization_milliseconds += elapsed_milliseconds(optimization_started, std::chrono::steady_clock::now());
+            result_.statistics.bounds_milliseconds += optimization.bounds_milliseconds;
+            result_.statistics.lod_milliseconds += optimization.lod_milliseconds;
+            result_.statistics.meshlet_milliseconds += optimization.meshlet_milliseconds;
             result_.add_message(
                 ImportSeverity::Info,
                 "MeshOptimizer.Completed",
@@ -1458,6 +1535,11 @@ private:
     std::vector<AssetHandle> mesh_handles_;
     std::vector<uint32_t> mesh_result_indices_;
     size_t skipped_nontriangle_faces_ = 0;
+    bool generate_mips_profiled(TextureAsset& texture, std::string* error) {
+        ImportTimingScope timing{result_.statistics.texture_mip_milliseconds};
+        return generate_texture_mips(texture, error);
+    }
+    bool profile_attributes_ = std::getenv("SENTWIN_IMPORT_PROFILE_ATTRIBUTES") != nullptr;
     size_t skipped_nontriangle_meshes_ = 0;
     std::vector<AssetHandle> material_handles_;
     std::unordered_set<std::string> uv_warnings_;
@@ -1466,7 +1548,7 @@ private:
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 const char* AssimpMeshImporter::name() const {
     return "AssimpMeshImporter";
@@ -1479,7 +1561,7 @@ bool AssimpMeshImporter::supports_extension(std::string_view extension) const {
 ModelSourceFormat AssimpMeshImporter::detect_format(
     const std::filesystem::path& source_path) const {
     return model_source_format_from_extension(
-        nexus::core::path_to_utf8(source_path.extension()));
+        sentwin::core::path_to_utf8(source_path.extension()));
 }
 
 ModelImportResult AssimpMeshImporter::import(
@@ -1499,7 +1581,7 @@ ModelImportResult AssimpMeshImporter::import(
         result.add_message(
             ImportSeverity::Error,
             "Assimp.UnsupportedCoordinateSystem",
-            "AssimpMeshImporter v1 currently outputs only the Nexus canonical coordinate system");
+            "AssimpMeshImporter v1 currently outputs only the SenTwin canonical coordinate system");
         return result;
     }
     if (result.source_format == ModelSourceFormat::Unknown) {
@@ -1514,7 +1596,7 @@ ModelImportResult AssimpMeshImporter::import(
             ImportSeverity::Error,
             "Assimp.SourceNotFound",
             "Model source file does not exist or is not a regular file: " +
-                nexus::core::path_to_utf8(source_path));
+                sentwin::core::path_to_utf8(source_path));
         return result;
     }
     result.statistics.source_file_bytes = std::filesystem::file_size(source_path, filesystem_error);
@@ -1538,7 +1620,7 @@ ModelImportResult AssimpMeshImporter::import(
 
     const auto parse_begin = std::chrono::steady_clock::now();
     const aiScene* scene = importer.ReadFile(
-        nexus::core::path_to_utf8(source_path),
+        sentwin::core::path_to_utf8(source_path),
         postprocess_flags(settings, result.source_format));
     const auto parse_end = std::chrono::steady_clock::now();
     result.statistics.parse_milliseconds = elapsed_milliseconds(parse_begin, parse_end);
@@ -1610,4 +1692,4 @@ ModelImportResult AssimpMeshImporter::import(
     return result;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

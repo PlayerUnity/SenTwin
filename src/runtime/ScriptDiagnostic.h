@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <string>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 enum class ScriptDiagnosticCategory : std::uint8_t {
     RuntimeMissing,
@@ -91,4 +91,4 @@ struct ScriptStatistics {
     std::uint64_t loaded_context_count = 0;
 };
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

@@ -3,6 +3,8 @@
 #include "CameraComponent.h"
 #include "BehaviorComponent.h"
 #include "DirectionalLightComponent.h"
+#include "PointLightComponent.h"
+#include "SpotLightComponent.h"
 #include "GameObject.h"
 #include "MeshRendererComponent.h"
 #include "ModelComponent.h"
@@ -20,7 +22,7 @@
 #include <type_traits>
 #include <unordered_set>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 
 std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
@@ -40,7 +42,7 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
             value->mesh().handle, value->material_ref().handle,
             value->material()});
     if (const auto* value = object.component<ModelComponent>())
-        node.components.emplace_back(ModelSnapshot{value->model_ref()});
+        node.components.emplace_back(ModelSnapshot{value->model_ref(),kComponentSnapshotVersion,value->material_overrides()});
     if (const auto* value = object.component<CameraComponent>())
         node.components.emplace_back(CameraSnapshot{
             value->field_of_view_degrees(), value->near_plane(),
@@ -51,6 +53,10 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
             value->shadow_strength(), value->shadow_bias(),
             value->shadow_normal_bias(), value->shadow_distance(),
             value->shadow_resolution()});
+    if (const auto* value = object.component<PointLightComponent>())
+        node.components.emplace_back(PointLightSnapshot{value->data()});
+    if (const auto* value = object.component<SpotLightComponent>())
+        node.components.emplace_back(SpotLightSnapshot{value->data()});
     if (const auto* value = object.component<BehaviorComponent>())
         node.components.emplace_back(BehaviorSnapshot{
             value->behavior_type_id(), value->enabled(),
@@ -82,6 +88,8 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
         node.components.emplace_back(UITextSnapshot{value->data()});
     if (const auto* value = object.component<UIButtonComponent>())
         node.components.emplace_back(UIButtonSnapshot{value->data()});
+    if (const auto* value = object.component<UIInputFieldComponent>())
+        node.components.emplace_back(UIInputFieldSnapshot{value->data()});
     if (node.components.size() != object.component_count()) {
         if (error) *error = "GameObject contains an unsupported component type";
         return std::nullopt;
@@ -123,8 +131,10 @@ SnapshotResult restore_node(
                 MaterialRef material; material.handle = value.material_ref;
                 object.add_component<MeshRendererComponent>(
                     std::move(mesh), std::move(material), value.material);
-            } else if constexpr (std::is_same_v<T, ModelSnapshot>)
+            } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
                 object.add_component<ModelComponent>(value.model_ref, nullptr);
+                object.component<ModelComponent>()->set_material_overrides(value.material_overrides);
+            }
             else if constexpr (std::is_same_v<T, CameraSnapshot>)
                 object.add_component<CameraComponent>(
                     value.field_of_view_degrees, value.near_plane, value.far_plane);
@@ -139,6 +149,14 @@ SnapshotResult restore_node(
                 light->set_shadow_normal_bias(value.shadow_normal_bias);
                 light->set_shadow_distance(value.shadow_distance);
                 light->set_shadow_resolution(value.shadow_resolution);
+            }
+            else if constexpr (std::is_same_v<T, PointLightSnapshot>) {
+                auto* light = object.add_component<PointLightComponent>();
+                if (light) (void)light->set_data(value.data);
+            }
+            else if constexpr (std::is_same_v<T, SpotLightSnapshot>) {
+                auto* light = object.add_component<SpotLightComponent>();
+                if (light) (void)light->set_data(value.data);
             }
             else if constexpr (std::is_same_v<T, BehaviorSnapshot>)
                 object.add_component<BehaviorComponent>(
@@ -175,6 +193,9 @@ SnapshotResult restore_node(
                 auto* text = object.add_component<UITextComponent>();
                 if (text)
                     (void)restore_component_snapshot(*text, component);
+            } else if constexpr (std::is_same_v<T, UIInputFieldSnapshot>) {
+                auto* field = object.add_component<UIInputFieldComponent>();
+                if (field) (void)restore_component_snapshot(*field, component);
             } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
                 auto* button = object.add_component<UIButtonComponent>();
                 if (button)
@@ -274,4 +295,4 @@ std::size_t estimate_memory_bytes(
         snapshot.original_parent_id.value().capacity() + node_bytes(snapshot.root);
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

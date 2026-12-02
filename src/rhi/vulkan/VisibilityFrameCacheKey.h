@@ -3,7 +3,7 @@
 #include "../../scene/MeshRendererComponent.h"
 #include "../../core/FrameDiagnostics.h"
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace visibility_key_detail {
 inline void hash_combine(uint64_t& seed, uint64_t value) {
     seed ^= value + 0x9e3779b97f4a7c15ull + (seed << 6) + (seed >> 2);
@@ -56,7 +56,7 @@ inline VisibilityFrameCacheKey make_visibility_cache_key(
     uint64_t lod_generation) {
     using visibility_key_detail::hash_combine;
     using visibility_key_detail::hash_matrix;
-    namespace fd = nexus::core::diagnostics;
+    namespace fd = sentwin::core::diagnostics;
     VisibilityFrameCacheKey key;
     // Candidate identity, not the Scene's camera/lighting/general generation.
     // Primitive component replacement remains guarded by its local generation.
@@ -198,4 +198,4 @@ inline VisibilityFrameCacheKey make_visibility_cache_key(
     }
     return key;
 }
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

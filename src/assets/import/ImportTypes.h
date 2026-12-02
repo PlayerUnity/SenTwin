@@ -9,11 +9,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 struct SkeletonAsset;
 struct AnimationAsset;
@@ -49,6 +50,12 @@ struct MeshImportSettings {
     bool use_vertex_colors = false;
     bool import_materials = true;
     bool import_textures = true;
+    bool import_embedded_textures = true;
+    bool import_external_textures = true;
+    // Source material UUID -> explicit replacement material UUID.
+    std::map<std::string, std::string> material_remaps;
+    // Exact source reference -> explicit path (relative to the model or absolute).
+    std::map<std::string, std::string> texture_relocations;
     bool import_skeleton = true;
     bool import_animations = true;
     bool calculate_bounds = true;
@@ -67,7 +74,7 @@ struct MeshImportSettings {
     uint32_t max_indices_per_mesh = 0;
     uint32_t max_bone_influences = 4;
     float source_unit_scale = 0.0f;
-    AssetCoordinateSystem target_coordinate_system = kNexusAssetCoordinateSystem;
+    AssetCoordinateSystem target_coordinate_system = kSenTwinAssetCoordinateSystem;
 
     bool validate(std::string* error = nullptr) const;
 };
@@ -89,6 +96,20 @@ struct ImportStatistics {
     double parse_milliseconds = 0.0;
     double convert_milliseconds = 0.0;
     double total_milliseconds = 0.0;
+    double mesh_conversion_milliseconds = 0, material_conversion_milliseconds = 0;
+    double normal_tangent_milliseconds = 0, bounds_milliseconds = 0;
+    double optimization_milliseconds = 0, lod_milliseconds = 0, meshlet_milliseconds = 0;
+    double texture_read_milliseconds = 0, texture_decode_milliseconds = 0, texture_mip_milliseconds = 0;
+    double dependency_milliseconds = 0;
+    uint64_t texture_decode_calls = 0, texture_cache_hits = 0;
+};
+
+struct ModelTextureSource {
+    std::string reference;
+    std::filesystem::path resolved_path;
+    bool embedded = false;
+    bool missing = false;
+    bool enabled = true;
 };
 
 struct ModelImportResult {
@@ -102,6 +123,8 @@ struct ModelImportResult {
     std::shared_ptr<SkeletonAsset> skeleton;
     std::vector<std::shared_ptr<AnimationAsset>> animations;
     std::vector<ImportMessage> messages;
+    std::vector<ModelTextureSource> texture_sources;
+    std::vector<std::filesystem::path> material_override_sources;
     ImportStatistics statistics;
 
     void add_message(
@@ -116,4 +139,4 @@ struct ModelImportResult {
 ModelSourceFormat model_source_format_from_extension(std::string_view extension);
 const char* model_source_format_name(ModelSourceFormat format);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

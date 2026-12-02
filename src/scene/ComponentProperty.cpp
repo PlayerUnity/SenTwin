@@ -6,7 +6,7 @@
 #include <sstream>
 #include <type_traits>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 
 bool close(float left, float right, float tolerance) noexcept {
@@ -126,4 +126,4 @@ std::string component_property_value_debug_string(
     return stream.str();
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

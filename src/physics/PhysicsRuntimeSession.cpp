@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 namespace {
 std::atomic<std::uint64_t> next_physics_generation{1};
 }
@@ -209,4 +209,4 @@ std::vector<PhysicsContactEvent> PhysicsRuntimeSession::take_contact_events(
     return world_.take_contact_events();
 }
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

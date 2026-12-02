@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <optional>
 
-namespace nexus::input {
+namespace sentwin::input {
 
 enum class RuntimeInputInvalidationReason : std::uint8_t {
     Stop,
@@ -31,6 +31,8 @@ struct InputRoutingFrameContext {
     bool paused = false;
     bool stepping = false;
     bool cursor_locked = false;
+    bool runtime_text_focus = false;
+    bool runtime_text_uses_super = false;
     std::uint64_t play_session_generation = 0;
 };
 
@@ -72,6 +74,8 @@ public:
         const InputDeviceState& source, const PlayerInputRoutingContext& context);
     [[nodiscard]] std::optional<RoutedInputFrame> consume_runtime_frame(
         std::uint64_t expected_play_session_generation);
+    // Scene boundaries quarantine held gestures until release, including UI mouse presses.
+    void suppress_held_controls(const InputDeviceState& source) noexcept;
     void invalidate_runtime(RuntimeInputInvalidationReason reason) noexcept;
     [[nodiscard]] bool is_current(std::uint64_t input_generation,
                                   std::uint64_t play_session_generation) const noexcept;
@@ -87,9 +91,12 @@ private:
     bool runtime_frame_consumed_ = true;
     bool runtime_was_paused_ = false;
     bool suppress_runtime_edges_once_ = false;
+    InputDeviceState::KeyState suppressed_keys_{};
+    InputDeviceState::MouseState suppressed_mouse_{};
+    bool clear_scene_transients_once_ = false;
     bool window_focus_invalidated_ = false;
     std::uint64_t published_source_sequence_ = 0;
     std::uint64_t published_play_session_generation_ = 0;
 };
 
-} // namespace nexus::input
+} // namespace sentwin::input

@@ -33,8 +33,8 @@ bool require(bool value, const char* message) {
 struct SharedLog { std::vector<std::string> calls; };
 
 const char* script_callback_name(
-    nexus::runtime::ScriptLifecycleCallback callback) {
-    using Callback = nexus::runtime::ScriptLifecycleCallback;
+    sentwin::runtime::ScriptLifecycleCallback callback) {
+    using Callback = sentwin::runtime::ScriptLifecycleCallback;
     switch (callback) {
     case Callback::Awake: return "awake";
     case Callback::Enable: return "enable";
@@ -61,7 +61,7 @@ struct ScriptTestState {
 };
 
 class TestScriptFactory final
-    : public nexus::runtime::IScriptBehaviorFactory {
+    : public sentwin::runtime::IScriptBehaviorFactory {
 public:
     TestScriptFactory(
         std::shared_ptr<ScriptTestState> state,
@@ -70,33 +70,33 @@ public:
         : state_(std::move(state)), type_id_(std::move(type_id)),
           fail_update_(fail_update) {}
 
-    nexus::runtime::ScriptInstanceResult create_instance(
-        const nexus::scene::ScriptComponent& component,
+    sentwin::runtime::ScriptInstanceResult create_instance(
+        const sentwin::scene::ScriptComponent& component,
         std::uint64_t generation,
-        nexus::runtime::RuntimeBehaviorContext& context) override {
+        sentwin::runtime::RuntimeBehaviorContext& context) override {
         if (!context.valid() || component.script_type_id() != type_id_)
-            return {nexus::runtime::ScriptResultStatus::InstanceFailed, {},
+            return {sentwin::runtime::ScriptResultStatus::InstanceFailed, {},
                 "invalid test script identity"};
         const auto handle = state_->next_handle++;
         state_->instances.emplace(handle, type_id_);
-        return {nexus::runtime::ScriptResultStatus::Success,
+        return {sentwin::runtime::ScriptResultStatus::Success,
             {handle, generation}, {}};
     }
 
-    nexus::runtime::RuntimeBehaviorResult invoke(
-        nexus::runtime::ScriptInstanceHandle handle,
-        nexus::runtime::ScriptLifecycleCallback callback,
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult invoke(
+        sentwin::runtime::ScriptInstanceHandle handle,
+        sentwin::runtime::ScriptLifecycleCallback callback,
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         if (!state_->instances.contains(handle.value))
-            return nexus::runtime::RuntimeBehaviorResult::failed(
+            return sentwin::runtime::RuntimeBehaviorResult::failed(
                 "unknown test script handle");
         const std::string call =
             std::string(script_callback_name(callback)) + ":" + type_id_;
         state_->calls.push_back(call);
         if (state_->combined_log) state_->combined_log->calls.push_back(call);
         if (fail_update_ &&
-            callback == nexus::runtime::ScriptLifecycleCallback::Update) {
-            auto result = nexus::runtime::RuntimeBehaviorResult::failed(
+            callback == sentwin::runtime::ScriptLifecycleCallback::Update) {
+            auto result = sentwin::runtime::RuntimeBehaviorResult::failed(
                 "expected managed script failure");
             result.managed_stack =
                 "at Game.Failing.Update() in 故障脚本.cs:line 8";
@@ -106,7 +106,7 @@ public:
     }
 
     void release_instance(
-        nexus::runtime::ScriptInstanceHandle handle) noexcept override {
+        sentwin::runtime::ScriptInstanceHandle handle) noexcept override {
         if (state_->instances.erase(handle.value) != 0) ++state_->releases;
     }
 
@@ -116,13 +116,13 @@ private:
     bool fail_update_ = false;
 };
 
-class TestScriptModule final : public nexus::runtime::IScriptModule {
+class TestScriptModule final : public sentwin::runtime::IScriptModule {
 public:
     TestScriptModule(
         std::string asset_uuid,
         std::string type_id,
         std::uint64_t generation,
-        std::shared_ptr<nexus::runtime::IScriptBehaviorFactory> factory)
+        std::shared_ptr<sentwin::runtime::IScriptBehaviorFactory> factory)
         : asset_uuid_(std::move(asset_uuid)), type_id_(std::move(type_id)),
           generation_(generation), factory_(std::move(factory)) {}
     const std::string& asset_uuid() const noexcept override {
@@ -130,28 +130,28 @@ public:
     }
     const std::string& type_id() const noexcept override { return type_id_; }
     std::uint64_t generation() const noexcept override { return generation_; }
-    std::shared_ptr<nexus::runtime::IScriptBehaviorFactory>
+    std::shared_ptr<sentwin::runtime::IScriptBehaviorFactory>
     behavior_factory() const override { return factory_; }
 private:
     std::string asset_uuid_;
     std::string type_id_;
     std::uint64_t generation_ = 0;
-    std::shared_ptr<nexus::runtime::IScriptBehaviorFactory> factory_;
+    std::shared_ptr<sentwin::runtime::IScriptBehaviorFactory> factory_;
 };
 
-class TestScriptRuntime final : public nexus::runtime::IScriptRuntime {
+class TestScriptRuntime final : public sentwin::runtime::IScriptRuntime {
 public:
     explicit TestScriptRuntime(std::shared_ptr<ScriptTestState> state)
         : state_(std::move(state)) {}
-    nexus::runtime::ScriptCompileResult compile(
+    sentwin::runtime::ScriptCompileResult compile(
         const std::string&, std::uint64_t generation) override {
-        return {nexus::runtime::ScriptResultStatus::Success, generation, {}};
+        return {sentwin::runtime::ScriptResultStatus::Success, generation, {}};
     }
-    nexus::runtime::ScriptLoadResult load(
+    sentwin::runtime::ScriptLoadResult load(
         const std::string& asset_uuid,
         const std::string& type_id,
         std::uint64_t generation) override {
-        using Status = nexus::runtime::ScriptResultStatus;
+        using Status = sentwin::runtime::ScriptResultStatus;
         if (asset_uuid == "missing")
             return {Status::AssetMissing, generation, {}, "missing script"};
         if (asset_uuid == "compile-failed")
@@ -164,21 +164,21 @@ public:
             asset_uuid, type_id, generation, std::move(factory));
         return {Status::Success, generation, std::move(module), {}};
     }
-    nexus::runtime::RuntimeBehaviorResult begin_play(
+    sentwin::runtime::RuntimeBehaviorResult begin_play(
         std::uint64_t) override {
         ++state_->begin_play_calls;
-        return nexus::runtime::RuntimeBehaviorResult::ok();
+        return sentwin::runtime::RuntimeBehaviorResult::ok();
     }
-    nexus::runtime::RuntimeBehaviorResult end_play() noexcept override {
+    sentwin::runtime::RuntimeBehaviorResult end_play() noexcept override {
         ++state_->end_play_calls;
         state_->end_play_saw_no_instances = state_->instances.empty();
-        return nexus::runtime::RuntimeBehaviorResult::ok();
+        return sentwin::runtime::RuntimeBehaviorResult::ok();
     }
 private:
     std::shared_ptr<ScriptTestState> state_;
 };
 
-class RecordingBehavior final : public nexus::runtime::IRuntimeBehavior {
+class RecordingBehavior final : public sentwin::runtime::IRuntimeBehavior {
 public:
     RecordingBehavior(
         std::shared_ptr<SharedLog> log, std::string label,
@@ -186,44 +186,44 @@ public:
         : log_(std::move(log)), label_(std::move(label)),
           remove_on_update_(remove_on_update) {}
 
-    nexus::runtime::RuntimeBehaviorResult on_awake(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_awake(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         log_->calls.push_back("awake:" + label_); return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_enable(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_enable(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         log_->calls.push_back("enable:" + label_); return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_start(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_start(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         log_->calls.push_back("start:" + label_); return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_update(
-        nexus::runtime::RuntimeBehaviorContext& context) override {
+    sentwin::runtime::RuntimeBehaviorResult on_update(
+        sentwin::runtime::RuntimeBehaviorContext& context) override {
         log_->calls.push_back("update:" + label_);
         if (remove_on_update_) {
-            nexus::runtime::RuntimeMutationRequest request;
-            request.kind = nexus::runtime::RuntimeMutationRequest::Kind::RemoveGameObject;
+            sentwin::runtime::RuntimeMutationRequest request;
+            request.kind = sentwin::runtime::RuntimeMutationRequest::Kind::RemoveGameObject;
             request.target_id = context.game_object_id;
             context.submit_runtime_mutation(std::move(request));
             remove_on_update_ = false;
         }
         return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_fixed_update(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_fixed_update(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         log_->calls.push_back("fixed:" + label_); return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_late_update(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_late_update(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         log_->calls.push_back("late:" + label_); return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_disable(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_disable(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         log_->calls.push_back("disable:" + label_); return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_destroy(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_destroy(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         log_->calls.push_back("destroy:" + label_); return {};
     }
 
@@ -239,14 +239,14 @@ struct InitialInputProbeState {
 };
 
 class InitialInputProbeBehavior final
-    : public nexus::runtime::IRuntimeBehavior {
+    : public sentwin::runtime::IRuntimeBehavior {
 public:
     explicit InitialInputProbeBehavior(
         std::shared_ptr<InitialInputProbeState> state)
         : state_(std::move(state)) {}
 
-    nexus::runtime::RuntimeBehaviorResult on_awake(
-        nexus::runtime::RuntimeBehaviorContext& context) override {
+    sentwin::runtime::RuntimeBehaviorResult on_awake(
+        sentwin::runtime::RuntimeBehaviorContext& context) override {
         state_->awake_saw_valid_snapshot = context.input &&
             context.input->project_uuid == context.project_uuid &&
             context.input->play_session_generation ==
@@ -256,8 +256,8 @@ public:
         state_->action_asset_generation = context.input
             ? context.input->action_asset_generation : 0;
         return state_->awake_saw_valid_snapshot
-            ? nexus::runtime::RuntimeBehaviorResult::ok()
-            : nexus::runtime::RuntimeBehaviorResult::failed(
+            ? sentwin::runtime::RuntimeBehaviorResult::ok()
+            : sentwin::runtime::RuntimeBehaviorResult::failed(
                 "Awake received an invalid Input Action Snapshot");
     }
 
@@ -272,12 +272,12 @@ struct MutationScenarioState {
     int destroyed = 0;
 };
 
-class MutationScenarioBehavior final : public nexus::runtime::IRuntimeBehavior {
+class MutationScenarioBehavior final : public sentwin::runtime::IRuntimeBehavior {
 public:
     explicit MutationScenarioBehavior(std::shared_ptr<MutationScenarioState> state)
         : state_(std::move(state)) {}
-    nexus::runtime::RuntimeBehaviorResult on_update(
-        nexus::runtime::RuntimeBehaviorContext& context) override {
+    sentwin::runtime::RuntimeBehaviorResult on_update(
+        sentwin::runtime::RuntimeBehaviorContext& context) override {
         if (state_->phase++ == 0) {
             auto parent = context.create_runtime_game_object({"Runtime Parent"});
             auto ephemeral = context.create_runtime_game_object({"Ephemeral"});
@@ -285,10 +285,10 @@ public:
             state_->ephemeral = ephemeral.game_object_id;
             context.destroy_runtime_game_object(state_->ephemeral);
             return parent.result.success() && ephemeral.result.success()
-                ? nexus::runtime::RuntimeBehaviorResult::ok()
-                : nexus::runtime::RuntimeBehaviorResult::failed("create failed");
+                ? sentwin::runtime::RuntimeBehaviorResult::ok()
+                : sentwin::runtime::RuntimeBehaviorResult::failed("create failed");
         }
-        nexus::runtime::RuntimeGameObjectCreateRequest child;
+        sentwin::runtime::RuntimeGameObjectCreateRequest child;
         child.name = "Runtime Child";
         child.parent_id = state_->parent;
         Transform transform;
@@ -300,8 +300,8 @@ public:
         context.destroy_runtime_game_object(state_->parent);
         return context.destroy_runtime_game_object();
     }
-    nexus::runtime::RuntimeBehaviorResult on_destroy(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_destroy(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         ++state_->destroyed;
         return {};
     }
@@ -309,46 +309,46 @@ private:
     std::shared_ptr<MutationScenarioState> state_;
 };
 
-class SceneMutationSink final : public nexus::runtime::IRuntimeMutation {
+class SceneMutationSink final : public sentwin::runtime::IRuntimeMutation {
 public:
     explicit SceneMutationSink(Scene& scene) : scene_(scene) {}
-    nexus::runtime::RuntimeBehaviorResult apply(
-        const nexus::runtime::RuntimeMutationRequest& request) override {
+    sentwin::runtime::RuntimeBehaviorResult apply(
+        const sentwin::runtime::RuntimeMutationRequest& request) override {
         applied.push_back(request.kind);
         applied_sequences.push_back(request.sequence);
-        if (request.kind == nexus::runtime::RuntimeMutationRequest::Kind::RemoveGameObject)
+        if (request.kind == sentwin::runtime::RuntimeMutationRequest::Kind::RemoveGameObject)
             return scene_.destroy_runtime_game_object(request.target_id)
-                ? nexus::runtime::RuntimeBehaviorResult::ok()
-                : nexus::runtime::RuntimeBehaviorResult::failed("remove failed");
-        if (request.kind == nexus::runtime::RuntimeMutationRequest::Kind::CreateGameObject) {
+                ? sentwin::runtime::RuntimeBehaviorResult::ok()
+                : sentwin::runtime::RuntimeBehaviorResult::failed("remove failed");
+        if (request.kind == sentwin::runtime::RuntimeMutationRequest::Kind::CreateGameObject) {
             const auto* transform = std::get_if<Transform>(&request.value);
             return transform && scene_.create_runtime_game_object(
                     request.target_id, request.name, request.parent_id,
                     *transform, request.active)
-                ? nexus::runtime::RuntimeBehaviorResult::ok()
-                : nexus::runtime::RuntimeBehaviorResult::failed("create failed");
+                ? sentwin::runtime::RuntimeBehaviorResult::ok()
+                : sentwin::runtime::RuntimeBehaviorResult::failed("create failed");
         }
-        if (request.kind == nexus::runtime::RuntimeMutationRequest::Kind::SetActive) {
+        if (request.kind == sentwin::runtime::RuntimeMutationRequest::Kind::SetActive) {
             const auto* active = std::get_if<bool>(&request.value);
             return active && scene_.set_runtime_game_object_active(
                     request.target_id, *active)
-                ? nexus::runtime::RuntimeBehaviorResult::ok()
-                : nexus::runtime::RuntimeBehaviorResult::failed("active failed");
+                ? sentwin::runtime::RuntimeBehaviorResult::ok()
+                : sentwin::runtime::RuntimeBehaviorResult::failed("active failed");
         }
-        if ((request.kind == nexus::runtime::RuntimeMutationRequest::Kind::SetValue ||
-             request.kind == nexus::runtime::RuntimeMutationRequest::Kind::SetTransform) &&
+        if ((request.kind == sentwin::runtime::RuntimeMutationRequest::Kind::SetValue ||
+             request.kind == sentwin::runtime::RuntimeMutationRequest::Kind::SetTransform) &&
             request.component_type == ComponentType::Transform) {
             auto* object = scene_.game_object(request.target_id);
             auto* transform = object ? object->component<TransformComponent>() : nullptr;
             const auto* value = std::get_if<Transform>(&request.value);
             if (!transform || !value)
-                return nexus::runtime::RuntimeBehaviorResult::failed("transform missing");
+                return sentwin::runtime::RuntimeBehaviorResult::failed("transform missing");
             if (!scene_.set_runtime_game_object_transform(
                     request.target_id, *value))
-                return nexus::runtime::RuntimeBehaviorResult::failed(
+                return sentwin::runtime::RuntimeBehaviorResult::failed(
                     "transform write failed");
         }
-        return nexus::runtime::RuntimeBehaviorResult::ok();
+        return sentwin::runtime::RuntimeBehaviorResult::ok();
     }
     std::optional<Transform> read_local_transform(
         const GameObjectId& id) const override {
@@ -359,21 +359,21 @@ public:
             ? std::optional<Transform>(transform->local_transform())
             : std::nullopt;
     }
-    std::vector<nexus::runtime::RuntimeMutationRequest::Kind> applied;
+    std::vector<sentwin::runtime::RuntimeMutationRequest::Kind> applied;
     std::vector<std::uint64_t> applied_sequences;
 private:
     Scene& scene_;
 };
 
-class TestInputProvider final : public nexus::runtime::IRuntimeInputProvider {
+class TestInputProvider final : public sentwin::runtime::IRuntimeInputProvider {
 public:
     bool capture_runtime_input(
-        nexus::runtime::InputActionSnapshot& output) override {
+        sentwin::runtime::InputActionSnapshot& output) override {
         snapshot.sequence = ++sequence;
         output = snapshot;
         return true;
     }
-    nexus::runtime::RuntimeInputSnapshot snapshot;
+    sentwin::runtime::RuntimeInputSnapshot snapshot;
     std::uint64_t sequence = 0;
 };
 
@@ -382,25 +382,25 @@ struct ErrorIsolationState {
     int healthy_updates = 0;
 };
 
-class FailingUpdateBehavior final : public nexus::runtime::IRuntimeBehavior {
+class FailingUpdateBehavior final : public sentwin::runtime::IRuntimeBehavior {
 public:
     explicit FailingUpdateBehavior(std::shared_ptr<ErrorIsolationState> state)
         : state_(std::move(state)) {}
-    nexus::runtime::RuntimeBehaviorResult on_update(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_update(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         ++state_->failing_updates;
-        return nexus::runtime::RuntimeBehaviorResult::failed("expected failure");
+        return sentwin::runtime::RuntimeBehaviorResult::failed("expected failure");
     }
 private:
     std::shared_ptr<ErrorIsolationState> state_;
 };
 
-class HealthyUpdateBehavior final : public nexus::runtime::IRuntimeBehavior {
+class HealthyUpdateBehavior final : public sentwin::runtime::IRuntimeBehavior {
 public:
     explicit HealthyUpdateBehavior(std::shared_ptr<ErrorIsolationState> state)
         : state_(std::move(state)) {}
-    nexus::runtime::RuntimeBehaviorResult on_update(
-        nexus::runtime::RuntimeBehaviorContext&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_update(
+        sentwin::runtime::RuntimeBehaviorContext&) override {
         ++state_->healthy_updates;
         return {};
     }
@@ -408,16 +408,16 @@ private:
     std::shared_ptr<ErrorIsolationState> state_;
 };
 
-nexus::runtime::RuntimeBehaviorDescriptor descriptor(
+sentwin::runtime::RuntimeBehaviorDescriptor descriptor(
     std::string id, std::string label, std::int32_t order,
     std::shared_ptr<SharedLog> log, bool remove_on_update = false) {
-    nexus::runtime::RuntimeBehaviorDescriptor result;
+    sentwin::runtime::RuntimeBehaviorDescriptor result;
     result.stable_behavior_type_id = {std::move(id)};
     result.display_name = label;
     result.category = "Tests";
     result.execution_order = order;
     result.factory = [log = std::move(log), label = std::move(label),
-                      remove_on_update](const nexus::scene::BehaviorComponent&) {
+                      remove_on_update](const sentwin::scene::BehaviorComponent&) {
         return std::make_unique<RecordingBehavior>(
             log, label, remove_on_update);
     };
@@ -430,9 +430,9 @@ GameObject& add_behavior(
     GameObject& object = scene.create_game_object_for_snapshot(
         id, GameObjectId::from_string(id), static_cast<std::size_t>(-1));
     object.add_component<TransformComponent>();
-    object.add_component<nexus::scene::BehaviorComponent>(
-        nexus::scene::BehaviorTypeId{type}, true,
-        std::vector<nexus::scene::SerializedBehaviorProperty>{},
+    object.add_component<sentwin::scene::BehaviorComponent>(
+        sentwin::scene::BehaviorTypeId{type}, true,
+        std::vector<sentwin::scene::SerializedBehaviorProperty>{},
         component_order);
     return object;
 }
@@ -443,7 +443,7 @@ GameObject& add_script(
     GameObject& object = scene.create_game_object_for_snapshot(
         id, GameObjectId::from_string(id), static_cast<std::size_t>(-1));
     object.add_component<TransformComponent>();
-    object.add_component<nexus::scene::ScriptComponent>(
+    object.add_component<sentwin::scene::ScriptComponent>(
         asset_uuid, type_id, enabled);
     return object;
 }
@@ -455,30 +455,30 @@ struct PhysicsProbeState {
     int trigger_enter = 0;
 };
 
-class PhysicsProbeBehavior final : public nexus::runtime::IRuntimeBehavior {
+class PhysicsProbeBehavior final : public sentwin::runtime::IRuntimeBehavior {
 public:
     PhysicsProbeBehavior(std::shared_ptr<PhysicsProbeState> state, bool fail)
         : state_(std::move(state)), fail_(fail) {}
-    nexus::runtime::RuntimeBehaviorResult on_collision_enter(
-        nexus::runtime::RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_collision_enter(
+        sentwin::runtime::RuntimeBehaviorContext&,
+        const sentwin::physics::PhysicsContactEvent&) override {
         ++state_->enter;
-        if (fail_) return nexus::runtime::RuntimeBehaviorResult::failed("probe failed");
+        if (fail_) return sentwin::runtime::RuntimeBehaviorResult::failed("probe failed");
         return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_collision_stay(
-        nexus::runtime::RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_collision_stay(
+        sentwin::runtime::RuntimeBehaviorContext&,
+        const sentwin::physics::PhysicsContactEvent&) override {
         ++state_->stay; return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_collision_exit(
-        nexus::runtime::RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_collision_exit(
+        sentwin::runtime::RuntimeBehaviorContext&,
+        const sentwin::physics::PhysicsContactEvent&) override {
         ++state_->exit; return {};
     }
-    nexus::runtime::RuntimeBehaviorResult on_trigger_enter(
-        nexus::runtime::RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) override {
+    sentwin::runtime::RuntimeBehaviorResult on_trigger_enter(
+        sentwin::runtime::RuntimeBehaviorContext&,
+        const sentwin::physics::PhysicsContactEvent&) override {
         ++state_->trigger_enter; return {};
     }
 private:
@@ -487,8 +487,8 @@ private:
 };
 
 bool physics_event_dispatch() {
-    using namespace nexus::runtime;
-    using namespace nexus::physics;
+    using namespace sentwin::runtime;
+    using namespace sentwin::physics;
     Scene scene;
     scene.create_empty_scene();
     auto failed_probe = std::make_shared<PhysicsProbeState>();
@@ -498,14 +498,14 @@ bool physics_event_dispatch() {
     failing.stable_behavior_type_id = {"behavior.contact-failing"};
     failing.display_name = "Contact Failing";
     failing.category = "Tests";
-    failing.factory = [failed_probe](const nexus::scene::BehaviorComponent&) {
+    failing.factory = [failed_probe](const sentwin::scene::BehaviorComponent&) {
         return std::make_unique<PhysicsProbeBehavior>(failed_probe, true);
     };
     RuntimeBehaviorDescriptor healthy;
     healthy.stable_behavior_type_id = {"behavior.contact-healthy"};
     healthy.display_name = "Contact Healthy";
     healthy.category = "Tests";
-    healthy.factory = [healthy_probe](const nexus::scene::BehaviorComponent&) {
+    healthy.factory = [healthy_probe](const sentwin::scene::BehaviorComponent&) {
         return std::make_unique<PhysicsProbeBehavior>(healthy_probe, false);
     };
     if (!registry.register_behavior(std::move(failing)).success() ||
@@ -515,8 +515,8 @@ bool physics_event_dispatch() {
     a.add_component<BoxColliderComponent>();
     b.add_component<BoxColliderComponent>();
     const auto a_id = a.id(), b_id = b.id();
-    const nexus::runtime::PlaySessionGeneration play{71};
-    const nexus::runtime::RuntimeEpoch epoch{73};
+    const sentwin::runtime::PlaySessionGeneration play{71};
+    const sentwin::runtime::RuntimeEpoch epoch{73};
     scene.begin_play_runtime(epoch.value(), play.value());
     SceneMutationSink sink(scene);
     RuntimeBehaviorWorld world;
@@ -555,9 +555,9 @@ bool physics_event_dispatch() {
 } // namespace
 
 int main() {
-    using namespace nexus::runtime;
+    using namespace sentwin::runtime;
     Log::init(std::filesystem::temp_directory_path() /
-        "nexus-runtime-behavior-world-logs", "RuntimeBehaviorWorldTests");
+        "sentwin-runtime-behavior-world-logs", "RuntimeBehaviorWorldTests");
     bool passed = true;
     passed &= require(physics_event_dispatch(),
         "Physics events were not isolated, scoped, or delivered to Runtime Behaviors");
@@ -585,8 +585,8 @@ int main() {
     {
         Scene input_scene;
         input_scene.create_empty_scene();
-        const nexus::runtime::PlaySessionGeneration input_play{17};
-        const nexus::runtime::RuntimeEpoch input_epoch{19};
+        const sentwin::runtime::PlaySessionGeneration input_play{17};
+        const sentwin::runtime::RuntimeEpoch input_epoch{19};
         input_scene.begin_play_runtime(input_epoch.value(), input_play.value());
         RuntimeBehaviorRegistry input_registry;
         auto probe = std::make_shared<InitialInputProbeState>();
@@ -595,7 +595,7 @@ int main() {
         probe_descriptor.display_name = "Input Probe";
         probe_descriptor.category = "Tests";
         probe_descriptor.factory = [probe](
-            const nexus::scene::BehaviorComponent&) {
+            const sentwin::scene::BehaviorComponent&) {
             return std::make_unique<InitialInputProbeBehavior>(probe);
         };
         passed &= require(input_registry.register_behavior(
@@ -631,7 +631,7 @@ int main() {
     registry.register_behavior(descriptor("behavior.b", "B", -10, log, true));
     auto failing_descriptor = descriptor(
         "behavior.factory-fail", "Fail", 0, log);
-    failing_descriptor.factory = [](const nexus::scene::BehaviorComponent&) {
+    failing_descriptor.factory = [](const sentwin::scene::BehaviorComponent&) {
         return std::unique_ptr<IRuntimeBehavior>{};
     };
     registry.register_behavior(std::move(failing_descriptor));
@@ -642,8 +642,8 @@ int main() {
 
     SceneMutationSink sink(scene);
     RuntimeBehaviorWorld world;
-    const nexus::runtime::PlaySessionGeneration play{7};
-    const nexus::runtime::RuntimeEpoch epoch{11};
+    const sentwin::runtime::PlaySessionGeneration play{7};
+    const sentwin::runtime::RuntimeEpoch epoch{11};
     scene.begin_play_runtime(epoch.value(), play.value());
     std::vector<std::string> traces;
     auto initialized = world.initialize(scene, registry,
@@ -653,9 +653,9 @@ int main() {
             initialized.failed_instances == 1 && !traces.empty(),
         "World candidate initialization did not isolate a failed instance");
     passed &= require(
-        a.component<nexus::scene::BehaviorComponent>()->
+        a.component<sentwin::scene::BehaviorComponent>()->
                 runtime_instance_generation() != 0 &&
-        b.component<nexus::scene::BehaviorComponent>()->
+        b.component<sentwin::scene::BehaviorComponent>()->
                 runtime_instance_generation() != 0,
         "Runtime Instance Generation was not established");
     passed &= require(log->calls == std::vector<std::string>{
@@ -664,7 +664,7 @@ int main() {
     RuntimeMutationRequest expired_mutation;
     expired_mutation.kind = RuntimeMutationRequest::Kind::RemoveGameObject;
     expired_mutation.play_session_generation =
-        nexus::runtime::PlaySessionGeneration{6};
+        sentwin::runtime::PlaySessionGeneration{6};
     expired_mutation.runtime_epoch = epoch;
     expired_mutation.target_id = a.id();
     passed &= require(world.apply(expired_mutation).status ==
@@ -697,7 +697,7 @@ int main() {
             world.instance_count() == 2,
         "Runtime-added Behavior was not synchronized at a frame boundary");
     passed &= require(world.update(
-            nexus::runtime::PlaySessionGeneration{8}, epoch, 0.016f).status ==
+            sentwin::runtime::PlaySessionGeneration{8}, epoch, 0.016f).status ==
             RuntimeBehaviorWorldStatus::ExpiredSession,
         "Expired Play Session callback was accepted");
 
@@ -719,12 +719,12 @@ int main() {
     GameObject& positive = add_behavior(
         rotator_scene, "rotator-positive", kRotatorBehaviorTypeId);
     const GameObjectId positive_id = positive.id();
-    positive.component<nexus::scene::BehaviorComponent>()->serialized_properties() = {
+    positive.component<sentwin::scene::BehaviorComponent>()->serialized_properties() = {
         {kRotatorAngularVelocityProperty, glm::vec3(0.0f, 90.0f, 0.0f)},
         {kRotatorUseLocalSpaceProperty, true}};
     GameObject& negative = add_behavior(
         rotator_scene, "rotator-negative", kRotatorBehaviorTypeId);
-    negative.component<nexus::scene::BehaviorComponent>()->serialized_properties() = {
+    negative.component<sentwin::scene::BehaviorComponent>()->serialized_properties() = {
         {kRotatorAngularVelocityProperty, glm::vec3(0.0f, -90.0f, 0.0f)},
         {kRotatorUseLocalSpaceProperty, true}};
     SceneMutationSink rotator_sink(rotator_scene);
@@ -763,14 +763,14 @@ int main() {
         "Built-in validation Behavior registration failed");
     GameObject& mover = add_behavior(
         validation_scene, "mover", kMoverBehaviorTypeId);
-    mover.component<nexus::scene::BehaviorComponent>()->serialized_properties() = {
+    mover.component<sentwin::scene::BehaviorComponent>()->serialized_properties() = {
         {kMoverMoveSpeedProperty, 2.0f},
         {kMoverDirectionProperty, glm::vec3(0.0f, 0.0f, 1.0f)},
         {kMoverLocalSpaceProperty, false},
         {kMoverUseInputAxisProperty, true}};
     GameObject& spawner = add_behavior(
         validation_scene, "spawner", kSpawnerBehaviorTypeId);
-    spawner.component<nexus::scene::BehaviorComponent>()->serialized_properties() = {
+    spawner.component<sentwin::scene::BehaviorComponent>()->serialized_properties() = {
         {kSpawnerSpawnOnStartProperty, true},
         {kSpawnerSpawnIntervalProperty, 0.5f},
         {kSpawnerMaxCountProperty, std::int32_t{2}}};
@@ -894,7 +894,7 @@ int main() {
     mutation_descriptor.stable_behavior_type_id = {"behavior.mutation-scenario"};
     mutation_descriptor.display_name = "Mutation Scenario";
     mutation_descriptor.category = "Tests";
-    mutation_descriptor.factory = [mutation_state](const nexus::scene::BehaviorComponent&) {
+    mutation_descriptor.factory = [mutation_state](const sentwin::scene::BehaviorComponent&) {
         return std::make_unique<MutationScenarioBehavior>(mutation_state);
     };
     mutation_registry.register_behavior(std::move(mutation_descriptor));
@@ -937,7 +937,7 @@ int main() {
 
     GameObject& combined = add_behavior(
         script_scene, "aaa-script-combined", "behavior.native-alongside-script");
-    combined.add_component<nexus::scene::ScriptComponent>(
+    combined.add_component<sentwin::scene::ScriptComponent>(
         "good", "game.Good", true);
     GameObject& disabled_script = add_script(
         script_scene, "script-disabled", "good-disabled", "game.Disabled", false);
@@ -973,12 +973,12 @@ int main() {
             script_initialized.failed_instances == 3 &&
             script_world.instance_count() == 5 &&
             script_world.statistics().active_scripts == 2 &&
-            missing_script.component<nexus::scene::ScriptComponent>()->
-                runtime_state() == nexus::scene::ScriptRuntimeState::Missing &&
-            compile_failed_script.component<nexus::scene::ScriptComponent>()->
-                runtime_state() == nexus::scene::ScriptRuntimeState::Failed &&
-            type_missing_script.component<nexus::scene::ScriptComponent>()->
-                runtime_state() == nexus::scene::ScriptRuntimeState::Missing,
+            missing_script.component<sentwin::scene::ScriptComponent>()->
+                runtime_state() == sentwin::scene::ScriptRuntimeState::Missing &&
+            compile_failed_script.component<sentwin::scene::ScriptComponent>()->
+                runtime_state() == sentwin::scene::ScriptRuntimeState::Failed &&
+            type_missing_script.component<sentwin::scene::ScriptComponent>()->
+                runtime_state() == sentwin::scene::ScriptRuntimeState::Missing,
         "Script resolution failures were not isolated at Play entry");
     passed &= require(unified_log->calls.size() >= 4 &&
             unified_log->calls[0] == "awake:native" &&
@@ -1006,7 +1006,7 @@ int main() {
         "Script Active/Update/Exception/Callback metrics are incorrect");
     passed &= require(script_errors.size() == 1 &&
             script_errors.front().diagnostic.category ==
-                nexus::runtime::ScriptDiagnosticCategory::CallbackException &&
+                sentwin::runtime::ScriptDiagnosticCategory::CallbackException &&
             script_errors.front().diagnostic.runtime.script_asset_uuid ==
                 "good-failing" &&
             script_errors.front().diagnostic.runtime.script_type_id ==
@@ -1019,7 +1019,7 @@ int main() {
         "Unified ScriptDiagnostic lost runtime identity or Managed stack");
 
     inactive_parent.set_active(true);
-    disabled_script.component<nexus::scene::ScriptComponent>()->set_enabled(true);
+    disabled_script.component<sentwin::scene::ScriptComponent>()->set_enabled(true);
     passed &= require(script_world.begin_frame(
             script_scene, script_registry, play, epoch).success() &&
             script_world.statistics().active_scripts == 3 &&
@@ -1046,14 +1046,14 @@ int main() {
     script_scene.game_object(ui_canvas_id)->add_child_id(ui_button_id);
     const auto clicks_before = std::ranges::count_if(script_state->calls,
         [](const std::string& call) { return call.starts_with("ui-click:"); });
-    nexus::runtime::ui::UIPointerEvent click;
-    click.type = nexus::runtime::ui::UIPointerEventType::Click;
+    sentwin::runtime::ui::UIPointerEvent click;
+    click.type = sentwin::runtime::ui::UIPointerEventType::Click;
     click.target = ui_button_id;
     click.frame_sequence = 19;
     passed &= require(script_world.begin_frame(
             script_scene, script_registry, play, epoch).success() &&
             script_world.dispatch_ui_pointer_events(script_scene,
-                std::span<const nexus::runtime::ui::UIPointerEvent>(&click, 1))
+                std::span<const sentwin::runtime::ui::UIPointerEvent>(&click, 1))
                 .success() &&
             script_world.end_frame(script_scene, script_registry).success() &&
             std::ranges::count_if(script_state->calls,
@@ -1064,7 +1064,7 @@ int main() {
     passed &= require(script_world.begin_frame(
             script_scene, script_registry, play, epoch).success() &&
             script_world.dispatch_ui_pointer_events(script_scene,
-                std::span<const nexus::runtime::ui::UIPointerEvent>(&click, 1))
+                std::span<const sentwin::runtime::ui::UIPointerEvent>(&click, 1))
                 .affected_instances == 0 &&
             script_world.end_frame(script_scene, script_registry).success(),
         "Deleted Button target delivered a stale Click");

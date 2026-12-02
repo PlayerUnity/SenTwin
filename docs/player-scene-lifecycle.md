@@ -1,5 +1,9 @@
 # Player 单 Scene 生命周期（Windows x64）
 
+> 本文保留早期单Scene阶段记录，其中“窗口仍清屏/尚无GPU加载和UI派发”不是当前状态。
+> 当前宿主与共享Runtime边界见 [2026-10-29生命周期复核](runtime-host-lifecycle-audit.md)。
+> 当前多场景发布、异步准备和帧边界单场景替换见 [运行时场景切换](runtime-scene-switch-plan.md)。
+
 ## 已接通与边界
 
 `PlayerManifest` v1 的 `LaunchMode: Scene` 支持按 UUID 加载一个 Startup Scene。
@@ -62,7 +66,7 @@ Assets 路径相对 Data；Artifacts 路径相对 Data/Artifacts。类型按真�
 ```
 
 以上版本示例必须替换为包内实际 .NET 版本。需要包内 `Data/DotNet`、
-`Data/Managed/Nexus.ScriptHost.dll`、runtimeconfig/Core、已发布游戏程序集/清单，
+`Data/Managed/SenTwin.ScriptHost.dll`、runtimeconfig/Core、已发布游戏程序集/清单，
 以及 exe 同目录 `nethost.dll`。沿用 Host ABI 检查，不使用机器开发 SDK、Editor 的
 程序集或脚本编译器来补齐缺失文件。没有脚本的包不启动 VM。
 
@@ -89,19 +93,19 @@ ProjectContext 的显式 `runtime_read_only` 模式将 AssetsRoot 映射为 Data
 `ensure_writable_directories`、Scene Save、Input Asset Save 拒绝只读模式。
 AssetManager 安装已发布 Registry 快照，不运行扫描、导入、修复或 Registry 保存。
 
-日志位于 Windows Known Folder `%LOCALAPPDATA%/NexusPlayer/<ProjectUuid>/Logs`，
+日志位于 Windows Known Folder `%LOCALAPPDATA%/SenTwinPlayer/<ProjectUuid>/Logs`，
 不是安装目录、CWD 或 Hub 用户目录。临时路径预留在同级 Temp；没有自动创建业务存档。
 ProjectUuid 必须适合安全目录名；用户目录不能落到包内。开发 `ClearOnly` fixture
 仍保留，显式 Scene 失败不会回退 ClearOnly。
 
 ## 验证方式
 
-`NexusPlayerSceneSessionTests` 执行真实无窗口 Scene 加载、服务启动、固定步与关闭，
+`SenTwinPlayerSceneSessionTests` 执行真实无窗口 Scene 加载、服务启动、固定步与关闭，
 逐字节比较包内容，覆盖中文路径、UUID 优先、缺失/损坏/未来版本 Scene、循环层级、
 重复资产 UUID、跨项目索引与非法可写目录。Startup 测试覆盖 Manifest/依赖及 CWD。
 自动测试不代替真实 GPU、完整打包脚本程序集或窗口手动验收。
 
-2026-10-07：`NexusPlayer`、`NexusEditor` 和 Player 测试目标 Debug 构建成功。
+2026-10-07：`SenTwinPlayer`、`SenTwinEditor` 和 Player 测试目标 Debug 构建成功。
 Player 相关 CTest 7/7 通过，包含真实无窗口 Scene 生命周期、缺失运行时 Input/VM
 回滚、版本与包路径验证。首次运行发现 UI Session 基线未建立和旧帮助文案断言两处
 问题，修正后复测通过。真实窗口/GPU画面、包内 C# 游戏程序集启动仍未手动验证。

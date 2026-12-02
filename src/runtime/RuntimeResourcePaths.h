@@ -2,7 +2,7 @@
 
 #include <filesystem>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 // Host-resolved, value-only paths shared by Editor and Player. No discovery,
 // user data, compiler, theme, icon, Hub, or working-directory fallback here.
@@ -20,4 +20,4 @@ struct RuntimeResourcePaths {
     std::filesystem::path development_cjk_fallback;
 };
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

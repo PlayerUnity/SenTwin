@@ -27,9 +27,9 @@ bool require(bool condition, const char* message) {
 
 int main() {
     Log::init(std::filesystem::temp_directory_path() /
-        "NexusSceneRestoreTransactionTestLogs");
-    using namespace nexus::editor;
-    using namespace nexus::scene;
+        "SenTwinSceneRestoreTransactionTestLogs");
+    using namespace sentwin::editor;
+    using namespace sentwin::scene;
     bool passed = true;
 
     // Model drop ordering must survive the real Scene snapshot path, not just
@@ -149,6 +149,8 @@ int main() {
             scene.play_session_generation() == 0,
         "Failed Play Enter did not cancel Scene Runtime updates");
     SceneAuthoringSnapshot snapshot;
+    const ViewDisplaySettings authored_display{ToneMapping::FilmicFit, 2.5f};
+    scene.set_display_settings(authored_display);
     passed &= require(capture_authoring_snapshot(scene, snapshot).success(),
         "Could not capture authoring snapshot");
 
@@ -159,6 +161,8 @@ int main() {
         "Could not establish Play exit identity");
 
     scene.begin_play_runtime(7, 9);
+    const ViewDisplaySettings runtime_display{ToneMapping::FilmicFit, -3.0f};
+    scene.set_display_settings(runtime_display);
     scene.game_object(authored_id)->set_name("Runtime mutation");
     scene.game_object(authored_id)->component<TransformComponent>()->
         local_transform().set_euler_degrees(glm::vec3(0.0f, 90.0f, 0.0f));
@@ -196,6 +200,7 @@ int main() {
         scene.game_object(authored_id)->name() == "Runtime mutation",
         "Prepare modified the active Scene");
     passed &= require(rollback_transaction.commit().success() &&
+            scene.display_settings() == authored_display &&
             scene.game_object(authored_id)->name() == "Authored" &&
             glm::abs(scene.game_object(authored_id)->
                 component<TransformComponent>()->local_transform().rotation.y) <
@@ -206,6 +211,7 @@ int main() {
             scene.extract_render_data().generation == scene.content_generation(),
         "Commit did not publish candidate data without early Runtime requests");
     passed &= require(rollback_transaction.rollback().success() &&
+            scene.display_settings() == runtime_display &&
             scene.game_object(authored_id)->name() == "Runtime mutation" &&
             scene.game_object(authored_id)->component<TransformComponent>()->
                 local_transform().rotation.y > 0.70f &&
@@ -258,7 +264,7 @@ int main() {
     const glm::vec3 rotating_authoring_position =
         rotating_cube.component<TransformComponent>()->local_transform().position;
     rotating_cube.add_component<BehaviorComponent>(
-        BehaviorTypeId{"nexus.builtin.rotator"});
+        BehaviorTypeId{"sentwin.builtin.rotator"});
     SceneAuthoringSnapshot primitive_snapshot;
     passed &= require(capture_authoring_snapshot(
             primitive_scene, primitive_snapshot).success(),
@@ -271,14 +277,14 @@ int main() {
     primitive_scene.begin_play_runtime(7, 9);
     // Until formal Collider components exist, a test descriptor exercises the
     // runtime-only pose path without creating a Scene command or revision.
-    nexus::editor::SceneRevisionState primitive_revision;
+    sentwin::editor::SceneRevisionState primitive_revision;
     primitive_revision.initialize_clean();
-    nexus::physics::PhysicsRuntimeSession primitive_physics({
+    sentwin::physics::PhysicsRuntimeSession primitive_physics({
         "test-project", {"primitive-scene"}, PlaySessionGeneration(9), RuntimeEpoch(7)});
     passed &= require(primitive_physics.initialize().success(),
         "Primitive test PhysicsWorld could not enter Play");
-    nexus::physics::PhysicsBodyDescriptor primitive_body;
-    primitive_body.motion = nexus::physics::PhysicsMotionType::Dynamic;
+    sentwin::physics::PhysicsBodyDescriptor primitive_body;
+    primitive_body.motion = sentwin::physics::PhysicsMotionType::Dynamic;
     primitive_body.pose.position[1] = 3.0f;
     const auto primitive_handle = primitive_physics.world().create_body(
         {rotating_id, {1}}, primitive_body);
@@ -286,7 +292,7 @@ int main() {
             primitive_physics.fixed_step(primitive_physics.scope(),
                 primitive_physics.generation(), 1.0f / 60.0f).success(),
         "Runtime test Body failed to advance a fixed physics step");
-    nexus::physics::PhysicsPose primitive_pose;
+    sentwin::physics::PhysicsPose primitive_pose;
     passed &= require(primitive_physics.world().get_body_pose(
             primitive_handle.handle, primitive_pose).success(),
         "Runtime test Body pose could not be read");
@@ -340,7 +346,7 @@ int main() {
         auto& child = grouped_scene.create_primitive_object(
             PrimitiveMeshType::Cube);
         child.add_component<BehaviorComponent>(
-            BehaviorTypeId{"nexus.builtin.rotator"});
+            BehaviorTypeId{"sentwin.builtin.rotator"});
         child_ids.push_back(child.id());
         passed &= require(grouped_scene.set_game_object_parent_at(
                 child.id(), group.id(), static_cast<std::size_t>(index)),

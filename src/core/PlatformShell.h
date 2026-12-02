@@ -5,7 +5,7 @@
 #include <functional>
 #include <string>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class PlatformShellError : std::uint8_t {
     None,
@@ -39,4 +39,4 @@ private:
     OpenOperation reveal_;
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

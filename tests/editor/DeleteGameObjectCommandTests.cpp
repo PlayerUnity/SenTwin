@@ -8,7 +8,7 @@
 // The command test isolates command semantics from Scene implementation. The
 // real validator is covered by the snapshot suite; this test fixture accepts
 // the well-formed value snapshots constructed below.
-namespace nexus::scene {
+namespace sentwin::scene {
 SnapshotResult validate_snapshot(const GameObjectSubtreeSnapshot& snapshot) {
     if (!snapshot.root_id.valid() || snapshot.root.id != snapshot.root_id)
         return SnapshotResult::failed("invalid snapshot");
@@ -46,10 +46,10 @@ std::size_t estimate_memory_bytes(
 }
 
 namespace {
-using nexus::scene::GameObjectSubtreeSnapshot;
+using sentwin::scene::GameObjectSubtreeSnapshot;
 
 class SceneResolver final :
-    public nexus::editor::IDeleteGameObjectCommandTargetResolver {
+    public sentwin::editor::IDeleteGameObjectCommandTargetResolver {
 public:
     std::optional<GameObjectSubtreeSnapshot> capture_delete_subtree(
         const GameObjectId& id, std::string* error) const override {
@@ -58,32 +58,32 @@ public:
         if (error) *error = "target missing";
         return std::nullopt;
     }
-    nexus::editor::EditorCommandResult delete_scene_subtree(
+    sentwin::editor::EditorCommandResult delete_scene_subtree(
         const GameObjectId& id) override {
         if (!objects.erase(id))
-            return nexus::editor::EditorCommandResult::failed("target missing");
-        return nexus::editor::EditorCommandResult::ok();
+            return sentwin::editor::EditorCommandResult::failed("target missing");
+        return sentwin::editor::EditorCommandResult::ok();
     }
-    nexus::editor::EditorCommandResult restore_delete_subtree(
+    sentwin::editor::EditorCommandResult restore_delete_subtree(
         const GameObjectSubtreeSnapshot& snapshot,
         const GameObjectId& parent_id,
         std::size_t sibling_index) override {
         if (parent_id.valid() && !objects.contains(parent_id))
-            return nexus::editor::EditorCommandResult::failed("parent missing");
+            return sentwin::editor::EditorCommandResult::failed("parent missing");
         if (objects.contains(snapshot.root_id))
-            return nexus::editor::EditorCommandResult::failed("duplicate ID");
+            return sentwin::editor::EditorCommandResult::failed("duplicate ID");
         restored_parent = parent_id;
         restored_index = sibling_index;
         objects.emplace(snapshot.root_id, snapshot);
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
     bool scene_game_object_exists(const GameObjectId& id) const override {
         return objects.contains(id);
     }
-    nexus::editor::DeleteGameObjectSelectionSnapshot
+    sentwin::editor::DeleteGameObjectSelectionSnapshot
     capture_delete_selection() const override { return selection; }
     void apply_delete_selection(
-        const nexus::editor::DeleteGameObjectSelectionSnapshot& value,
+        const sentwin::editor::DeleteGameObjectSelectionSnapshot& value,
         bool restore) override {
         selection = value;
         selection_restored = restore;
@@ -98,7 +98,7 @@ public:
     std::unordered_map<GameObjectId, GameObjectSubtreeSnapshot> objects;
     GameObjectId restored_parent;
     std::size_t restored_index = 0;
-    nexus::editor::DeleteGameObjectSelectionSnapshot selection;
+    sentwin::editor::DeleteGameObjectSelectionSnapshot selection;
     bool selection_restored = false;
     uint64_t revision = 0;
 };
@@ -114,7 +114,7 @@ GameObjectSubtreeSnapshot snapshot(
     value.root.parent_id = parent;
     value.root.name = name;
     value.root.components.emplace_back(
-        nexus::scene::TransformSnapshot{});
+        sentwin::scene::TransformSnapshot{});
     return value;
 }
 
@@ -126,7 +126,7 @@ bool check(bool value, const char* message) {
 }
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     SceneResolver scene;
     const auto parent = snapshot("parent", "Parent");

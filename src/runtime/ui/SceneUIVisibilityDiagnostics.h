@@ -6,7 +6,7 @@
 #include "../../scene/UITextComponent.h"
 #include <span>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 // Diagnostic-only Scene read; called at most once a second. Retains no pointers.
 inline UiVisibilityDiagnostics collect_ui_visibility_diagnostics(const Scene& scene,
     std::span<const UiLayoutEntry> entries, UiVisibilityDiagnostics out) {

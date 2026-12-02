@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct EditorManifest {
     uint32_t format_version = 0;
@@ -57,4 +57,4 @@ public:
         EditorArchitecture required_architecture = EditorArchitecture::Unknown);
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

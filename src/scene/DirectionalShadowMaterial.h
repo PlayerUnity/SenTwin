@@ -4,7 +4,7 @@
 
 #include <glm/glm.hpp>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 // std140-compatible data shared by Scene View and Game View. Packing the
 // scalar settings into vec4 values keeps the C++/GLSL ABI explicit.
@@ -45,4 +45,4 @@ bool project_directional_shadow_coordinate(
     const glm::vec3& world_position,
     glm::vec3& shadow_coordinate) noexcept;
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

@@ -8,7 +8,7 @@
 
 struct ModelInstanceNode;
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 bool hierarchy_name_matches(
     std::string_view name,
@@ -24,4 +24,4 @@ bool hierarchy_should_virtualize(
     bool filter_active,
     size_t threshold = 128);
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

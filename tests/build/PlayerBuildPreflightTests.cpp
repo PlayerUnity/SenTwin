@@ -14,7 +14,7 @@
 #include <thread>
 
 namespace {
-using namespace nexus;
+using namespace sentwin;
 using Json = nlohmann::json;
 using Code = build::PreflightCode;
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
@@ -76,8 +76,8 @@ build::PlayerBuildPreflightReport run(build::PlayerBuildPreflightRequest request
 }
 }
 int main() {
-    using namespace nexus;
-    const auto root = std::filesystem::temp_directory_path() / core::path_from_utf8("Nexus 构建预检 " + generate_asset_uuid());
+    using namespace sentwin;
+    const auto root = std::filesystem::temp_directory_path() / core::path_from_utf8("SenTwin 构建预检 " + generate_asset_uuid());
     bool passed = true;
     try {
         build::PlayerBuildPreflightRequest request;
@@ -112,7 +112,44 @@ int main() {
         require(report.can_build() && report.warnings.empty() && report.scenes.size() == 2 &&
             report.scenes[0].asset_uuid == "scene-a" && report.scenes[1].startup && !std::filesystem::exists(request.output_directory),
             "Valid project/order/disabled Scene must pass without creating output files");
+        auto lights = scene();
+        lights["game_objects"][0]["components"].push_back({{"type", "PointLight"}, {"data_version", 1},
+            {"color", {1,1,1}}, {"intensity", 1}, {"range", 10}});
+        lights["game_objects"][0]["components"].push_back({{"type", "SpotLight"}, {"data_version", 1},
+            {"color", {1,1,1}}, {"intensity", 1}, {"range", 10}, {"inner_spot_angle", 30}, {"outer_spot_angle", 30}});
+        write(path_a, lights.dump());
+        require(run(request).can_build(), "Point/Spot and equal cone angles must pass Player preflight");
+        lights["game_objects"][0]["components"].back()["inner_spot_angle"] = 60;
+        write(path_a, lights.dump());
+        require(!run(request).can_build(), "Invalid cone must fail Player preflight");
+        lights["game_objects"][0]["components"].back()["inner_spot_angle"] = 30;
+        lights["game_objects"][0]["components"].back()["range"] = 0;
+        write(path_a, lights.dump());
+        require(!run(request).can_build(), "Invalid Range must fail Player preflight");
+        auto shadow_lights=lights;
+        for(auto& light:shadow_lights["game_objects"][0]["components"]) {
+            const auto type=light.value("type","");if(type!="PointLight" && type!="SpotLight")continue;
+            light["range"]=10;light["data_version"]=2;
+            light["shadow"]={{"cast_shadows",true},{"strength",.7},{"depth_bias",.003},{"normal_bias",.04},{"resolution",512}};
+        }
+        write(path_a,shadow_lights.dump());require(run(request).can_build(),"Current Point/Spot shadow configuration must publish");
+        auto bad_shadow=shadow_lights;bad_shadow["game_objects"][0]["components"].back()["shadow"]["resolution"]=2048;
+        write(path_a,bad_shadow.dump());require(!run(request).can_build(),"Unsupported local shadow resolution rejected at preflight");
+        bad_shadow=shadow_lights;bad_shadow["game_objects"][0]["components"].back()["shadow"].erase("strength");
+        write(path_a,bad_shadow.dump());require(!run(request).can_build(),"Incomplete v2 shadow configuration must fail preflight");
+        bad_shadow=shadow_lights;bad_shadow["game_objects"][0]["components"].back()["data_version"]=3;
+        write(path_a,bad_shadow.dump());require(!run(request).can_build(),"Future local light version must fail preflight");
+        write(path_a, scene().dump());
         auto invalid = request;
+        {
+            auto canvas=scene();auto& components=canvas["game_objects"][0]["components"];
+            components.push_back({{"type","UICanvas"},{"data_version",2},{"render_mode","WorldSpace"},
+                {"world_size",{300,60}},{"world_pivot",{.5,.5}},{"world_units_per_ui_unit",.01},{"world_pointer_mode","Disabled"}});
+            write(path_a,canvas.dump());require(run(request).can_build(),"Current World Canvas must publish");
+            components.back()["world_units_per_ui_unit"]=0;write(path_a,canvas.dump());require(!run(request).can_build(),"Invalid World Canvas must fail preflight");
+            components.back()["data_version"]=99;write(path_a,canvas.dump());require(!run(request).can_build(),"Future Canvas version must fail preflight");
+            write(path_a,scene().dump());
+        }
         const auto renamed = request.project.assets_root / core::path_from_utf8("场景/改名.scene");
         auto renamed_meta = renamed; renamed_meta += ".meta";
         std::filesystem::rename(path_a, renamed); std::filesystem::rename(meta_a, renamed_meta);
@@ -185,6 +222,27 @@ int main() {
         require(report.can_build() && warning(report, "missing-dependent-texture"), "Registry dependency closure must expose missing dependencies");
         invalid.artifact_dependencies[0].dependencies = {"model-artifact"};
         require(run(invalid).can_build(), "Shared/cyclic asset dependency traversal must terminate");
+        write(path_a, scene().dump());
+
+        auto with_prefab = scene();
+        with_prefab["game_objects"][0]["prefab_instance"] = {{"asset_uuid", "legacy-prefab"},
+            {"node_id", "object-1"}, {"instance_root_id", "object-1"}};
+        write(path_a, with_prefab.dump());
+        invalid = request;
+        entry(invalid.asset_registry, "legacy-prefab", assets::AssetType::Prefab, "Legacy.prefab");
+        Json prefab{{"asset_type", "\x4e\x65\x78\x75\x73.Prefab"}, {"format_version", 1},
+            {"asset_uuid", "legacy-prefab"}, {"root_node_id", "object-1"},
+            {"nodes", scene()["game_objects"]}};
+        prefab["nodes"][0]["components"][0].erase("rotation");
+        prefab["nodes"][0]["components"][0]["rotation_xyzw"] = {0, 0, 0, 1};
+        const auto prefab_file = request.project.assets_root / "Legacy.prefab";
+        write(prefab_file, prefab.dump());
+        report = run(invalid);
+        require(report.can_build() && !warning(report, "legacy-prefab"),
+            "Pre-branding Prefab identity must remain valid during Player preflight");
+        prefab["asset_type"] = "Unknown.Prefab";
+        write(prefab_file, prefab.dump());
+        require(warning(run(invalid), "legacy-prefab"), "Unknown Prefab identity must still be rejected");
         write(path_a, scene().dump());
 
         const auto input_file = request.project.assets_root / "Gameplay.input";

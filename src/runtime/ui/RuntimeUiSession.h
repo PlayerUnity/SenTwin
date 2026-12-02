@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 enum class UiSessionState : std::uint8_t {
     Inactive, Authoring, Playing, Paused, ExitingPlay
@@ -53,4 +53,4 @@ private:
     std::uint64_t generation_ = 1;
 };
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

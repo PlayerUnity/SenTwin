@@ -46,16 +46,16 @@ Save / Discard / Cancel 等模态确认不因切换到其他窗口而被静默�
 
 ## 构建与验证
 
-NexusEditor Debug 构建通过。以下 8 项相关 CTest 通过：
+SenTwinEditor Debug 构建通过。以下 8 项相关 CTest 通过：
 
-- NexusEditorPickerTests
-- NexusEditorThemeTests
-- NexusProjectPanelStateTests
-- NexusAssetGridLayoutTests
-- NexusComponentDescriptorRegistryTests
-- NexusInspectorComponentMenuTests
-- NexusAddComponentCommandTests
-- NexusRemoveComponentCommandTests
+- SenTwinEditorPickerTests
+- SenTwinEditorThemeTests
+- SenTwinProjectPanelStateTests
+- SenTwinAssetGridLayoutTests
+- SenTwinComponentDescriptorRegistryTests
+- SenTwinInspectorComponentMenuTests
+- SenTwinAddComponentCommandTests
+- SenTwinRemoveComponentCommandTests
 
 Picker 测试覆盖查询复用、分类、重复显示名称、UTF-8 路径、禁用项、10,000 项快照、
 100%～200% DPI 的边界计算、键盘确认一次、Esc、外部点击、应用失焦、过期作用域取消，

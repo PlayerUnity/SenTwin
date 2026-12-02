@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class TransformEditOperation : uint8_t {
     Position,
@@ -42,4 +42,4 @@ private:
     TransformEditOperation operation_ = TransformEditOperation::Position;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

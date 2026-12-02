@@ -44,12 +44,12 @@ bool contains(
 }
 
 ModelInstanceCreateInfo model_create_info() {
-    auto model = std::make_shared<nexus::assets::ModelAsset>();
+    auto model = std::make_shared<sentwin::assets::ModelAsset>();
     model->handle.uuid = "model:lifecycle";
     model->name = "Lifecycle Model";
     model->root_node = 0;
     model->bounds = Aabb(glm::vec3(-1.0f), glm::vec3(1.0f));
-    nexus::assets::ModelNode root;
+    sentwin::assets::ModelNode root;
     root.name = "Root";
     root.source_node_path = "Root";
     model->nodes.push_back(std::move(root));
@@ -70,13 +70,13 @@ std::vector<ModelRuntimeResourceKey> runtime_resources() {
 int main() {
     bool passed = true;
     Log::init(std::filesystem::temp_directory_path() /
-        "NexusModelDeleteLifecycleTestLogs");
+        "SenTwinModelDeleteLifecycleTestLogs");
 
     const auto hierarchy_nonce =
         std::chrono::steady_clock::now().time_since_epoch().count();
     const std::filesystem::path hierarchy_root =
         std::filesystem::temp_directory_path() /
-        ("nexus-reparent-scene-" + std::to_string(hierarchy_nonce));
+        ("sentwin-reparent-scene-" + std::to_string(hierarchy_nonce));
     const std::filesystem::path hierarchy_scene_path =
         hierarchy_root / "Hierarchy.scene";
     const std::filesystem::path migrated_scene_path =
@@ -151,7 +151,7 @@ int main() {
         std::ifstream input(migrated_scene_path);
         input >> migrated_hierarchy;
     }
-    bool all_locations_explicit = migrated_hierarchy.value("version", 0) == 5;
+    bool all_locations_explicit = migrated_hierarchy.value("version", 0) == 6;
     for (const auto& object : migrated_hierarchy["game_objects"])
         all_locations_explicit &= object.contains("sibling_index");
     passed &= require(all_locations_explicit,
@@ -216,7 +216,7 @@ int main() {
     if (no_change) reparent_scene.notify_game_object_reparented(*no_change);
     passed &= require(
         no_change && no_change->kind ==
-            nexus::scene::GameObjectReparentKind::NoChange &&
+            sentwin::scene::GameObjectReparentKind::NoChange &&
             reparent_scene.content_generation() == no_change_generation,
         "NoChange Reparent invalidated SceneRenderData");
 
@@ -369,21 +369,21 @@ int main() {
     // resources remain explicitly missing (with the material render fallback),
     // and a missing model never receives a fabricated runtime instance.
     Scene missing_scene;
-    nexus::scene::GameObjectSubtreeSnapshot missing_snapshot;
+    sentwin::scene::GameObjectSubtreeSnapshot missing_snapshot;
     missing_snapshot.root_id =
         GameObjectId::from_string("duplicate-missing-assets");
     missing_snapshot.root.id = missing_snapshot.root_id;
     missing_snapshot.root.name = "Missing Assets (1)";
     missing_snapshot.root.components.emplace_back(
-        nexus::scene::TransformSnapshot{});
+        sentwin::scene::TransformSnapshot{});
     missing_snapshot.root.components.emplace_back(
-        nexus::scene::MeshRendererSnapshot{
+        sentwin::scene::MeshRendererSnapshot{
         AssetHandle{"mesh:moved-or-missing"},
         AssetHandle{"material:moved-or-missing"}, Material{}});
     missing_snapshot.root.components.emplace_back(
-        nexus::scene::ModelSnapshot{AssetHandle{"model:moved-or-missing"}});
-    const nexus::scene::SnapshotResult missing_restore =
-        nexus::scene::restore_subtree(
+        sentwin::scene::ModelSnapshot{AssetHandle{"model:moved-or-missing"}});
+    const sentwin::scene::SnapshotResult missing_restore =
+        sentwin::scene::restore_subtree(
         missing_scene, missing_snapshot, {}, 0);
     GameObject* missing_object =
         missing_scene.game_object(missing_snapshot.root_id);
@@ -423,7 +423,7 @@ int main() {
         std::chrono::steady_clock::now().time_since_epoch().count();
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
-        ("nexus-model-delete-lifecycle-" + std::to_string(nonce));
+        ("sentwin-model-delete-lifecycle-" + std::to_string(nonce));
     const std::filesystem::path models = root / "models";
     const std::filesystem::path source = models / "factory.fbx";
     std::filesystem::create_directories(models);
@@ -440,28 +440,28 @@ int main() {
         "Project directory cache did not remove the deleted Model immediately");
 
     // Both incremental registries must finish in a consistent deleted state.
-    nexus::assets::AssetRegistry asset_registry;
-    nexus::assets::AssetRegistryEntry source_entry;
+    sentwin::assets::AssetRegistry asset_registry;
+    sentwin::assets::AssetRegistryEntry source_entry;
     source_entry.handle.uuid = "source:lifecycle";
-    source_entry.type = nexus::assets::AssetType::Model;
+    source_entry.type = sentwin::assets::AssetType::Model;
     source_entry.relative_path = "models/factory.model";
     passed &= require(
         asset_registry.apply_created(source_entry) ==
-            nexus::assets::AssetRegistrationResult::Added &&
+            sentwin::assets::AssetRegistrationResult::Added &&
             asset_registry.apply_deleted(source_entry.handle.uuid) &&
             asset_registry.empty() &&
             asset_registry.validate_indices(),
         "AssetRegistry deletion left inconsistent UUID/path indices");
 
-    nexus::assets::PersistentArtifactRegistry artifacts;
-    nexus::assets::PersistentArtifactEntry model_artifact;
+    sentwin::assets::PersistentArtifactRegistry artifacts;
+    sentwin::assets::PersistentArtifactEntry model_artifact;
     model_artifact.uuid = "model:lifecycle";
-    model_artifact.type = nexus::assets::AssetType::Model;
+    model_artifact.type = sentwin::assets::AssetType::Model;
     model_artifact.relative_path = "models/model-lifecycle.model";
     model_artifact.source_uuid = source_entry.handle.uuid;
     model_artifact.source_path = source_entry.relative_path;
     artifacts.upsert(model_artifact);
-    nexus::assets::ModelAssetDeletionResult delete_result;
+    sentwin::assets::ModelAssetDeletionResult delete_result;
     delete_result.source_uuid = source_entry.handle.uuid;
     delete_result.model_artifact_uuid = model_artifact.uuid;
     delete_result.deleted_artifact_uuids.push_back(model_artifact.uuid);
@@ -470,7 +470,7 @@ int main() {
             artifacts.apply_delete_result(delete_result) &&
             artifacts.entries().empty() &&
             artifacts.source_state(source_entry.handle.uuid) ==
-                nexus::assets::ArtifactLifecycleState::Deleted,
+                sentwin::assets::ArtifactLifecycleState::Deleted,
         "PersistentArtifactRegistry did not commit the deleted lifecycle state");
 
     // A failed background delete must expose a terminal Failed result and

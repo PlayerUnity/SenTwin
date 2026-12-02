@@ -2,7 +2,7 @@
 #include <imgui.h>
 #include <string_view>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 enum class HierarchyRowKind { Object, ModelInstance, SourceNode, Camera, Light, UI, Scene };
 enum class HierarchyRowState { None, Loading, Missing, Failed, Cancelled, Unassigned };
 struct HierarchyRowView {

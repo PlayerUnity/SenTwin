@@ -12,7 +12,7 @@
 
 namespace {
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 void fail(std::string* error, const std::string& message) {
     if (error) *error = message;
@@ -66,7 +66,7 @@ void rollback_moves(const std::vector<MovedFile>& moved) {
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool ModelAssetDeletionService::analyze(
     const std::filesystem::path& project_source_path,
@@ -284,4 +284,4 @@ bool ModelAssetDeletionService::remove(
     return true;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

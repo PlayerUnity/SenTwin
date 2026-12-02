@@ -1,6 +1,7 @@
 #include "HubPlatformShell.h"
 
 #include "../core/Utf8Path.h"
+#include "../platform/LinuxDesktop.h"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -11,7 +12,7 @@
 
 #include <cstring>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 HubShellResult fail(HubShellError error, std::string message,
@@ -37,6 +38,11 @@ HubShellResult default_reveal(const std::filesystem::path& path) {
     return fail(HubShellError::ExplorerFailed,
         "Windows Explorer could not locate the Project file", path,
         std::to_string(static_cast<unsigned long>(opened)));
+#elif defined(__linux__)
+    std::string error;
+    if (platform::linux_desktop::open(path.parent_path(), &error))
+        return {HubShellError::None, {}, path, {}, true};
+    return fail(HubShellError::ExplorerFailed, "Cannot open project directory", path, error);
 #else
     return fail(HubShellError::PlatformUnsupported,
         "Opening the system file manager is not implemented on this platform",
@@ -80,6 +86,11 @@ HubShellResult default_copy(const std::filesystem::path& path) {
             std::to_string(GetLastError()));
     }
     return {HubShellError::None, {}, path, {}, true};
+#elif defined(__linux__)
+    std::string error;
+    if (platform::linux_desktop::copy(core::path_to_utf8(path), &error))
+        return {HubShellError::None, {}, path, {}, true};
+    return fail(HubShellError::ClipboardFailed, "Cannot copy project path", path, error);
 #else
     return fail(HubShellError::PlatformUnsupported,
         "Copying paths to the system clipboard is not implemented on this platform",
@@ -96,6 +107,11 @@ HubShellResult default_open(const std::filesystem::path& path) {
         return {HubShellError::None, {}, path, {}, true};
     return fail(HubShellError::OpenFailed,
         "Windows could not open the Hub log", path, std::to_string(result));
+#elif defined(__linux__)
+    std::string error;
+    if (platform::linux_desktop::open(path, &error))
+        return {HubShellError::None, {}, path, {}, true};
+    return fail(HubShellError::OpenFailed, "Cannot open file", path, error);
 #else
     return fail(HubShellError::PlatformUnsupported,
         "Opening files is not implemented on this platform", path);
@@ -179,4 +195,4 @@ const char* hub_shell_error_name(HubShellError error) {
     return "Unknown";
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

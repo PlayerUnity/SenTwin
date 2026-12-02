@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 enum class ScriptRuntimeState : std::uint8_t {
     Unloaded,
@@ -63,4 +63,4 @@ private:
 
 const char* script_runtime_state_name(ScriptRuntimeState state) noexcept;
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

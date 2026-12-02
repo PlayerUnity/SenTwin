@@ -4,22 +4,22 @@
 #include <cmath>
 #include <string_view>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 namespace {
 
-std::uint64_t action_hash(const nexus::input::InputActionAsset& asset,
+std::uint64_t action_hash(const sentwin::input::InputActionAsset& asset,
     std::string_view action_name) noexcept {
     for (const auto& map : asset.maps) {
         if (map.name != "UI") continue;
         for (const auto& action : map.actions)
             if (action.name == action_name && !action.uuid.empty())
-                return nexus::input::stable_input_identifier_hash(action.uuid);
+                return sentwin::input::stable_input_identifier_hash(action.uuid);
     }
     return 0;
 }
 
 std::uint32_t runtime_index(
-    std::span<const nexus::input::InputActionRuntime::SnapshotActionDescriptor> descriptors,
+    std::span<const sentwin::input::InputActionRuntime::SnapshotActionDescriptor> descriptors,
     std::uint64_t hash) noexcept {
     for (const auto& descriptor : descriptors)
         if (descriptor.action_uuid_hash == hash)
@@ -27,9 +27,9 @@ std::uint32_t runtime_index(
     return UINT32_MAX;
 }
 
-int navigation_direction(const nexus::input::InputActionStateSnapshot* action) noexcept {
-    if (!action || action->runtime_state == nexus::input::InputActionRuntimeState::Disabled ||
-        action->value_type != nexus::input::InputValueType::Axis2D ||
+int navigation_direction(const sentwin::input::InputActionStateSnapshot* action) noexcept {
+    if (!action || action->runtime_state == sentwin::input::InputActionRuntimeState::Disabled ||
+        action->value_type != sentwin::input::InputValueType::Axis2D ||
         !std::isfinite(action->value_x) || !std::isfinite(action->value_y))
         return 0;
     const float x = action->value_x;
@@ -42,7 +42,7 @@ int navigation_direction(const nexus::input::InputActionStateSnapshot* action) n
 } // namespace
 
 void RuntimeUIKeyboardEventSystem::configure(
-    const nexus::input::InputActionRuntime& actions,
+    const sentwin::input::InputActionRuntime& actions,
     std::uint64_t asset_generation) noexcept {
     reset();
     asset_generation_ = asset_generation;
@@ -53,9 +53,9 @@ void RuntimeUIKeyboardEventSystem::configure(
     submit_index_ = runtime_index(descriptors, submit_hash_);
 }
 
-const nexus::input::InputActionStateSnapshot*
+const sentwin::input::InputActionStateSnapshot*
 RuntimeUIKeyboardEventSystem::action_state(
-    const nexus::input::InputActionSnapshot& snapshot,
+    const sentwin::input::InputActionSnapshot& snapshot,
     std::uint32_t index, std::uint64_t hash) const noexcept {
     if (hash == 0 || index == UINT32_MAX || index >= snapshot.actions.size())
         return nullptr;
@@ -67,7 +67,7 @@ RuntimeUIKeyboardEventSystem::action_state(
 UIKeyboardFrameResult RuntimeUIKeyboardEventSystem::evaluate(
     const UIPointerScope& scope,
     std::span<const UIKeyboardCandidate> candidates,
-    const nexus::input::InputActionSnapshot& snapshot,
+    const sentwin::input::InputActionSnapshot& snapshot,
     bool game_view_keyboard_allowed) noexcept {
     UIKeyboardFrameResult result;
     if (!has_scope_ || scope_ != scope) {
@@ -104,8 +104,8 @@ UIKeyboardFrameResult RuntimeUIKeyboardEventSystem::evaluate(
 
     const auto* navigate = action_state(snapshot, navigate_index_, navigate_hash_);
     const auto* submit = action_state(snapshot, submit_index_, submit_hash_);
-    if ((!navigate || navigate->runtime_state == nexus::input::InputActionRuntimeState::Disabled) &&
-        (!submit || submit->runtime_state == nexus::input::InputActionRuntimeState::Disabled)) {
+    if ((!navigate || navigate->runtime_state == sentwin::input::InputActionRuntimeState::Disabled) &&
+        (!submit || submit->runtime_state == sentwin::input::InputActionRuntimeState::Disabled)) {
         selected_ = {};
         pressed_ = {};
         last_navigation_direction_ = 0;
@@ -127,8 +127,8 @@ UIKeyboardFrameResult RuntimeUIKeyboardEventSystem::evaluate(
     }
     last_navigation_direction_ = direction;
 
-    if (submit && submit->value_type == nexus::input::InputValueType::Button &&
-        submit->runtime_state != nexus::input::InputActionRuntimeState::Disabled) {
+    if (submit && submit->value_type == sentwin::input::InputValueType::Button &&
+        submit->runtime_state != sentwin::input::InputActionRuntimeState::Disabled) {
         if (!submit->pressed()) ignore_submit_until_released_ = false;
         if (submit->pressed_this_frame() && !ignore_submit_until_released_) {
             pressed_ = selected_;
@@ -157,4 +157,4 @@ void RuntimeUIKeyboardEventSystem::reset() noexcept {
     ignore_submit_until_released_ = false;
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

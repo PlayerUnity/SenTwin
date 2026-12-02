@@ -7,7 +7,7 @@
 
 namespace {
 
-using namespace nexus::hub;
+using namespace sentwin::hub;
 
 void touch(const std::filesystem::path& path) {
     std::filesystem::create_directories(path.parent_path());
@@ -16,12 +16,12 @@ void touch(const std::filesystem::path& path) {
 
 EditorInstallation make_editor(const std::filesystem::path& root,
     std::string id, std::string version) {
-    touch(root / "NexusEditor.exe");
+    touch(root / "SenTwinEditor.exe");
     EditorInstallation result;
     result.editor_id.value = std::move(id);
     result.editor_version = std::move(version);
     result.installation_root = root / ".";
-    result.editor_executable = root / "bin/../NexusEditor.exe";
+    result.editor_executable = root / "bin/../SenTwinEditor.exe";
     result.platform = EditorPlatform::Windows;
     result.architecture = EditorArchitecture::X64;
     result.installed_time = std::chrono::system_clock::now();
@@ -31,13 +31,13 @@ EditorInstallation make_editor(const std::filesystem::path& root,
 } // namespace
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
 
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus InstalledEditors \u4e2d\u6587 Tests";
+        L"SenTwin InstalledEditors \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
     const auto registry_file = root /
-        L"\u7528\u6237\u914d\u7f6e/NexusEngine/Hub/InstalledEditors.json";
+        L"\u7528\u6237\u914d\u7f6e/SenTwin/Hub/InstalledEditors.json";
     EditorInstallationRegistry registry(registry_file);
     std::string error;
 
@@ -83,7 +83,7 @@ int main() {
     assert(loaded.registry.remove_record("editor-010"));
     assert(loaded.registry.default_editor_id().empty());
     assert(std::filesystem::is_directory(first_root));
-    assert(std::filesystem::is_regular_file(first_root / "NexusEditor.exe"));
+    assert(std::filesystem::is_regular_file(first_root / "SenTwinEditor.exe"));
 
     {
         std::ofstream damaged(registry_file,

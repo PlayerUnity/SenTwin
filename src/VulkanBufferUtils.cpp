@@ -87,7 +87,7 @@ void create_vulkan_image(
     VkMemoryPropertyFlags properties,
     VkImage& image,
     VkDeviceMemory& image_memory,
-    uint32_t mip_levels) {
+    uint32_t mip_levels, uint32_t array_layers, VkImageCreateFlags flags) {
     VkImageCreateInfo image_info{};
     image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     image_info.imageType = VK_IMAGE_TYPE_2D;
@@ -95,7 +95,8 @@ void create_vulkan_image(
     image_info.extent.height = height;
     image_info.extent.depth = 1;
     image_info.mipLevels = mip_levels;
-    image_info.arrayLayers = 1;
+    image_info.arrayLayers = array_layers;
+    image_info.flags = flags;
     image_info.format = format;
     image_info.tiling = tiling;
     image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -129,11 +130,11 @@ VkImageView create_vulkan_image_view(
     VkImage image,
     VkFormat format,
     VkImageAspectFlags aspect_flags,
-    uint32_t mip_levels) {
+    uint32_t mip_levels, uint32_t array_layers, VkImageViewType view_type) {
     VkImageViewCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     create_info.image = image;
-    create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    create_info.viewType = view_type;
     create_info.format = format;
     create_info.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
     create_info.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
@@ -143,7 +144,7 @@ VkImageView create_vulkan_image_view(
     create_info.subresourceRange.baseMipLevel = 0;
     create_info.subresourceRange.levelCount = mip_levels;
     create_info.subresourceRange.baseArrayLayer = 0;
-    create_info.subresourceRange.layerCount = 1;
+    create_info.subresourceRange.layerCount = array_layers;
 
     VkImageView image_view = VK_NULL_HANDLE;
     check_vk(vkCreateImageView(device, &create_info, nullptr, &image_view),

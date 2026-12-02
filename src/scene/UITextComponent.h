@@ -11,8 +11,8 @@ class UITextComponent final : public Component {
 public:
     static constexpr std::uint32_t kDataVersion = 1;
     UITextComponent() : Component(ComponentType::UIText) {}
-    const nexus::runtime::ui::UiTextData& data() const noexcept { return data_; }
-    bool set_data(const nexus::runtime::ui::UiTextData& value) {
+    const sentwin::runtime::ui::UiTextData& data() const noexcept { return data_; }
+    bool set_data(const sentwin::runtime::ui::UiTextData& value) {
         const auto c = value.color;
         if (value.utf8_text.size() > 65536 || value.font_ref.uuid.size() > 256 ||
             !std::isfinite(value.font_size) || value.font_size < 1.0f ||
@@ -31,5 +31,5 @@ public:
         return result;
     }
 private:
-    nexus::runtime::ui::UiTextData data_{};
+    sentwin::runtime::ui::UiTextData data_{};
 };

@@ -5,7 +5,7 @@
 
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct DuplicateGameObjectSelectionSnapshot {
     std::vector<GameObjectId> selected_ids;
@@ -17,15 +17,15 @@ struct DuplicateGameObjectSelectionSnapshot {
 class IDuplicateGameObjectCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
 public:
-    virtual std::optional<nexus::scene::GameObjectSubtreeSnapshot>
+    virtual std::optional<sentwin::scene::GameObjectSubtreeSnapshot>
         capture_duplicate_source(
             const GameObjectId& source_id, std::string* error) const = 0;
-    virtual std::optional<nexus::scene::ClonedGameObjectSubtreeSnapshot>
+    virtual std::optional<sentwin::scene::ClonedGameObjectSubtreeSnapshot>
         clone_duplicate_source(
-            const nexus::scene::GameObjectSubtreeSnapshot& source,
+            const sentwin::scene::GameObjectSubtreeSnapshot& source,
             std::string* error) const = 0;
     virtual EditorCommandResult restore_duplicate_subtree(
-        const nexus::scene::GameObjectSubtreeSnapshot& snapshot,
+        const sentwin::scene::GameObjectSubtreeSnapshot& snapshot,
         const GameObjectId& parent_id,
         std::size_t sibling_index) = 0;
     virtual EditorCommandResult delete_duplicate_subtree(
@@ -58,7 +58,7 @@ public:
     DuplicateGameObjectCommand(
         std::string project_id,
         std::string scene_id,
-        nexus::scene::GameObjectSubtreeSnapshot clipboard_source,
+        sentwin::scene::GameObjectSubtreeSnapshot clipboard_source,
         GameObjectId target_parent_id,
         std::size_t target_sibling_index);
 
@@ -77,10 +77,10 @@ public:
     const GameObjectId& duplicate_root_id() const noexcept {
         return duplicate_root_id_;
     }
-    const nexus::scene::GameObjectIdRemap& source_to_duplicate() const noexcept {
+    const sentwin::scene::GameObjectIdRemap& source_to_duplicate() const noexcept {
         return source_to_duplicate_;
     }
-    const std::optional<nexus::scene::GameObjectSubtreeSnapshot>& snapshot()
+    const std::optional<sentwin::scene::GameObjectSubtreeSnapshot>& snapshot()
         const noexcept { return duplicate_snapshot_; }
 
 private:
@@ -94,14 +94,14 @@ private:
     std::string project_id_;
     GameObjectId source_id_;
     GameObjectId duplicate_root_id_;
-    nexus::scene::GameObjectIdRemap source_to_duplicate_;
-    std::optional<nexus::scene::GameObjectSubtreeSnapshot>
+    sentwin::scene::GameObjectIdRemap source_to_duplicate_;
+    std::optional<sentwin::scene::GameObjectSubtreeSnapshot>
         duplicate_snapshot_;
-    std::optional<nexus::scene::GameObjectSubtreeSnapshot>
+    std::optional<sentwin::scene::GameObjectSubtreeSnapshot>
         clipboard_source_;
     GameObjectId target_parent_id_;
     std::size_t target_sibling_index_ = 0;
     std::optional<DuplicateGameObjectSelectionSnapshot> selection_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

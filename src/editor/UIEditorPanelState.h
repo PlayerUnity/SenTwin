@@ -5,11 +5,13 @@
 #include <span>
 #include <string>
 #include "EditorSceneSession.h"
+#include "UIEditorInteraction.h"
+#include "UIEditorOverlapMenu.h"
 #include "../runtime/ui/UIRectLayout.h"
 #include <map>
 #include <limits>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 struct UIEditorCanvasFrame { GameObjectId id; runtime::ui::UiVec2 size; std::int32_t sort_order = 0; };
 class UIEditorCanvasWorkspace {
 public:
@@ -77,7 +79,9 @@ public:
     bool open() const noexcept { return open_; }
     void set_open(bool value) { open_ = value; if (!value) clear_scene(); }
     const GameObjectId& canvas_id() const noexcept { return canvas_id_; }
-    void clear_scene() { canvas_id_ = {}; followed_selection_ = {}; project_.clear(); scene_.clear(); generation_ = 0; }
+    void clear_scene() { canvas_id_ = {}; followed_selection_ = {}; project_.clear(); scene_.clear(); generation_ = 0; interaction_.reset(); overlap_menu_.cancel(); }
+    UIEditorInteraction& interaction() noexcept { return interaction_; }
+    UIEditorOverlapMenu& overlap_menu() noexcept { return overlap_menu_; }
     void reconcile(const std::string& project, const std::string& scene,
         std::uint64_t generation, std::span<const GameObjectId> canvases,
         const GameObjectId& preferred = {}) {
@@ -107,9 +111,11 @@ public:
     }
 private:
     bool open_ = false;
+    UIEditorInteraction interaction_;
+    UIEditorOverlapMenu overlap_menu_;
     GameObjectId canvas_id_;
     GameObjectId followed_selection_;
     std::string project_, scene_;
     std::uint64_t generation_ = 0;
 };
-} // namespace nexus::editor
+} // namespace sentwin::editor

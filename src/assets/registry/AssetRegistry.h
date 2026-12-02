@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class AssetRegistrationResult : uint8_t {
     Added,
@@ -63,6 +63,10 @@ public:
     size_t size() const;
     bool empty() const;
     std::vector<AssetRegistryEntry> entries() const;
+    // Main-thread owned snapshot preparation; caller checks generation across slices.
+    bool copy_slice_to(AssetRegistry& destination, std::string& after, size_t limit, size_t& copied) const;
+    uint64_t generation() const { return generation_; }
+    void advance_generation_past(uint64_t previous) { if(generation_<=previous)generation_=previous==UINT64_MAX?previous:previous+1; }
 
 private:
     static std::filesystem::path normalize_relative_path(
@@ -74,6 +78,8 @@ private:
 
     std::map<std::string, AssetRegistryEntry> entries_by_uuid_;
     std::map<std::string, std::string> uuid_by_path_;
+    uint64_t generation_ = 1;
+    void changed() { if (generation_ != UINT64_MAX) ++generation_; }
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

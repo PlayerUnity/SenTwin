@@ -1,0 +1,8 @@
+#version 450
+// Test-only fixed workload. Not shipped with the Player.
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Output {uint values[];} output_data;
+layout(push_constant) uniform Parameters {uint seed;uint iterations;} parameters;
+void main(){uint x=gl_GlobalInvocationID.x^parameters.seed;
+    for(uint i=0;i<parameters.iterations;++i){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;}
+    output_data.values[gl_GlobalInvocationID.x]=x;}

@@ -5,7 +5,7 @@
 
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct DeleteGameObjectSelectionSnapshot {
     std::vector<GameObjectId> selected_ids;
@@ -20,13 +20,13 @@ struct DeleteGameObjectSelectionSnapshot {
 class IDeleteGameObjectCommandTargetResolver :
     public virtual IEditorCommandTargetResolver {
 public:
-    virtual std::optional<nexus::scene::GameObjectSubtreeSnapshot>
+    virtual std::optional<sentwin::scene::GameObjectSubtreeSnapshot>
         capture_delete_subtree(
             const GameObjectId& root_id, std::string* error) const = 0;
     virtual EditorCommandResult delete_scene_subtree(
         const GameObjectId& root_id) = 0;
     virtual EditorCommandResult restore_delete_subtree(
-        const nexus::scene::GameObjectSubtreeSnapshot& snapshot,
+        const sentwin::scene::GameObjectSubtreeSnapshot& snapshot,
         const GameObjectId& parent_id,
         std::size_t sibling_index) = 0;
     virtual bool scene_game_object_exists(const GameObjectId& id) const = 0;
@@ -62,7 +62,7 @@ public:
     EditorCommandResult redo(EditorCommandContext& context) override;
     std::size_t estimated_memory_bytes() const noexcept override;
 
-    const std::optional<nexus::scene::GameObjectSubtreeSnapshot>& snapshot()
+    const std::optional<sentwin::scene::GameObjectSubtreeSnapshot>& snapshot()
         const noexcept { return snapshot_; }
 
 private:
@@ -72,8 +72,8 @@ private:
 
     EditorCommandMetadata metadata_;
     GameObjectId target_id_;
-    std::optional<nexus::scene::GameObjectSubtreeSnapshot> snapshot_;
+    std::optional<sentwin::scene::GameObjectSubtreeSnapshot> snapshot_;
     std::optional<DeleteGameObjectSelectionSnapshot> selection_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

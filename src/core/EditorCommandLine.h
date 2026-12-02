@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class EditorCommandLineError : uint8_t {
     None,
@@ -39,4 +39,4 @@ public:
     static std::string help_text();
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

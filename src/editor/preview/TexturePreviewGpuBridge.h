@@ -3,7 +3,7 @@
 #include <functional>
 #include <map>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 // Renderer-owned resources. Upload closures own tickets, never a Scene or service address.
 struct PreviewGpuUpload {
     std::shared_ptr<void> resource;

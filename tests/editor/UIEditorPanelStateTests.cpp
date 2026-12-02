@@ -5,7 +5,7 @@
 #include <imgui_internal.h>
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     const auto check = [&](bool value, const char* message) {
         if (!value) { std::cerr << message << '\n'; passed = false; }

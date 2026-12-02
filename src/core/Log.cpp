@@ -92,7 +92,7 @@ public:
         if (!stream_)
             throw std::runtime_error(
                 "Cannot open UTF-8 log file: " +
-                nexus::core::path_to_utf8(path));
+                sentwin::core::path_to_utf8(path));
     }
 
 protected:
@@ -132,12 +132,12 @@ void Log::init(
         editor_sink->set_level(spdlog::level::info);
         sinks.insert(sinks.begin() + 1, std::move(editor_sink));
     }
-    core_logger_ = std::make_shared<spdlog::logger>("Nexus", sinks.begin(), sinks.end());
+    core_logger_ = std::make_shared<spdlog::logger>("SenTwin", sinks.begin(), sinks.end());
     spdlog::register_logger(core_logger_);
     core_logger_->set_pattern("[%H:%M:%S.%e] [%^%l%$] %v");
     core_logger_->set_level(spdlog::level::trace);
     core_logger_->flush_on(spdlog::level::warn);
-    core_logger_->info("Full trace log file: {}", nexus::core::path_to_utf8(trace_log_path_));
+    core_logger_->info("Full trace log file: {}", sentwin::core::path_to_utf8(trace_log_path_));
 }
 
 void Log::shutdown() { core_logger_.reset(); spdlog::shutdown(); }
@@ -177,7 +177,7 @@ bool Log::is_high_frequency_editor_message(std::string_view text) {
         "Chunk Residency", "LOD Residency", "Meshlet Visibility",
         "Hi-Z Benchmark", "Memory Residency", "Frame Statistics",
         "Draw Call Classification", "View Render Classification",
-        "NEXUS_PERF_JSON", "RuntimeResourceCleanup",
+        "SENTWIN_PERF_JSON", "RuntimeResourceCleanup",
         "Offscreen render target recreated",
         "Swapchain extent:",
         "Swapchain recreated for framebuffer size",

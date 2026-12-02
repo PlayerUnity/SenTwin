@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <iostream>
 
-using namespace nexus::runtime::ui;
+using namespace sentwin::runtime::ui;
 
 static bool check(bool value, const char* message) {
     if (!value) std::cerr << message << '\n';
@@ -15,8 +15,8 @@ static bool check(bool value, const char* message) {
 
 int main() {
     bool ok = true;
-    nexus::core::EditorRuntimeContext context;
-    context.font_root = NEXUS_TEST_FONT_ROOT;
+    sentwin::core::EditorRuntimeContext context;
+    context.font_root = SENTWIN_TEST_FONT_ROOT;
     const auto paths = runtime_font_sources(context.runtime_resources());
     auto primary = RuntimeFontFace::load(paths.primary);
     std::shared_ptr<RuntimeFontFace> fallback;
@@ -96,5 +96,35 @@ int main() {
     entry.screen_rect.size.x = 40;
     cache.update({&entry, 1}, {&visual, 1}, atlas);
     ok &= check(cache.rebuild_count() == 3, "Resize did not invalidate text layout");
+    visual.data.utf8_text = "";
+    visual.data.wrap = false;
+    visual.padding = 6;
+    visual.caret_codepoints = 0;
+    glyphs = cache.update({&entry, 1}, {&visual, 1}, atlas);
+    ok &= check(glyphs.size()==1 && glyphs[0].solid && glyphs[0].screen_rect.size.x==1.f &&
+        glyphs[0].screen_rect.min.x==entry.screen_rect.min.x+6.f,
+        "Empty input must draw a one-pixel caret inside padding");
+    const auto rebuilds=cache.rebuild_count();
+    cache.update({&entry, 1}, {&visual, 1}, atlas);
+    ok &= check(cache.rebuild_count()==rebuilds,"Solid caret must not invalidate cached glyphs");
+    visual.data.utf8_text = "A long single line with spaces";
+    visual.caret_codepoints = visual.data.utf8_text.size();
+    glyphs = cache.update({&entry, 1}, {&visual, 1}, atlas);
+    ok &= check(!glyphs.empty()&&glyphs.back().solid&&glyphs.back().screen_rect.min.x+1<=
+        entry.screen_rect.min.x+entry.screen_rect.size.x-6.f,
+        "Single-line scrolling keeps caret inside the content clip");
+    visual.caret_codepoints.reset();
+    glyphs=cache.update({&entry,1},{&visual,1},atlas);
+    ok &= check(std::none_of(glyphs.begin(),glyphs.end(),[](const auto& glyph){return glyph.solid;}),
+        "Blur must remove the caret");
+    visual.data.utf8_text="Same";visual.data.color.a=0;visual.input_component_identity=123;
+    visual.text_revision=1;visual.placeholder=true;
+    std::vector<UiTextEditGeometry> measured;
+    cache.update({&entry,1},{&visual,1},atlas,{},&measured);
+    ok &= check(measured.size()==1&&measured[0].caret_stops.size()==1,"placeholder has only the empty-value caret boundary");
+    visual.placeholder=false;visual.text_revision=2;measured.clear();
+    cache.update({&entry,1},{&visual,1},atlas,{},&measured);
+    ok &= check(measured.size()==1&&measured[0].caret_stops.size()==5&&measured[0].text_revision==2,
+        "placeholder-to-real-value transition invalidates geometry even for transparent text");
     return ok ? 0 : 1;
 }

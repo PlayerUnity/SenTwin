@@ -1,5 +1,7 @@
 #include "PlayerDataBuilder.h"
+#include "../scene/ViewDisplaySettings.h"
 #include "../assets/AssetUuid.h"
+#include "../assets/MaterialAssetSerializer.h"
 #include "../assets/artifact/ArtifactHeader.h"
 #include "../core/Utf8Path.h"
 #include "BuildVersion.h"
@@ -15,10 +17,10 @@
 #define NOMINMAX
 #include <windows.h>
 
-namespace nexus::build {
+namespace sentwin::build {
 namespace {
 namespace fs = std::filesystem;
-using namespace nexus::player;
+using namespace sentwin::player;
 using Status = PlayerPackageStatus;
 using assets::AssetType;
 using Json = nlohmann::json;
@@ -160,7 +162,7 @@ struct Builder {
             if (source.type == AssetType::CSharpScript && !source.missing && !published.contains(source.handle.uuid))
                 fail(Status::ScriptStale, "New Script source has not been compiled.");
         const PlayerRuntimeFileInput* core = nullptr;
-        for (const auto& file : request.runtime_files) if (file.data_relative_path == "Managed/Nexus.ScriptCore.dll") core = &file;
+        for (const auto& file : request.runtime_files) if (file.data_relative_path == "Managed/SenTwin.ScriptCore.dll") core = &file;
         if (!core || hash(core->source) != m.value("scriptCoreSha256", std::string{}))
             fail(Status::ScriptVersionMismatch, "Packaged ScriptCore is not the compiler's exact API assembly; recompile scripts.");
         remember(s.manifest_path, manifest_hash);
@@ -175,12 +177,14 @@ struct Builder {
                 (node.type == AssetType::Model && version == 2) ||
                 (node.type == AssetType::Mesh && version == assets::kMeshArtifactFormatVersion) ||
                 (node.type == AssetType::Texture && version == assets::kTextureArtifactFormatVersion) ||
-                (node.type == AssetType::Material && version == 1);
+                (node.type == AssetType::Material && version == 1) ||
+                (node.type == AssetType::Environment && version == 1);
             if (!supported || identity.uuid != node.asset_uuid || identity.header.asset_type != node.type)
                 fail(Status::UnsupportedFormat, "Player cannot read this Artifact identity/type/version; no conversion was performed.", file);
         } else if (node.type == AssetType::Scene) {
             const auto json = json_file(file);
-            if (json.at("version") != 4 && json.at("version") != 5) fail(Status::UnsupportedFormat, "Unsupported Player Scene format.", file);
+            if (json.at("version") != 4 && json.at("version") != 5 && json.at("version") != 6) fail(Status::UnsupportedFormat, "Unsupported Player Scene format.", file);
+            (void)scene::read_display_settings(json);
             for (const auto& object : json.at("game_objects")) {
                 std::set<std::string> components;
                 for (const auto& c : object.at("components")) components.insert(c.at("type"));
@@ -214,7 +218,7 @@ struct Builder {
         }
         if (request.phase_changed) request.phase_changed(PlayerDataBuildPhase::PreparingInputs);
         const auto scripts = validate_scripts();
-        result.manifest.engine_version = nexus::build::EngineVersion;
+        result.manifest.engine_version = sentwin::build::EngineVersion;
         result.manifest.project_uuid = r.project.project_uuid;
         result.manifest.product_name = r.settings.product_name;
         result.manifest.window_width = r.settings.window_width; result.manifest.window_height = r.settings.window_height;
@@ -225,7 +229,12 @@ struct Builder {
         }
         if (!r.input_action_asset_uuids.empty()) result.manifest.input_action_asset_uuid = r.input_action_asset_uuids.front();
         if (request.phase_changed) request.phase_changed(PlayerDataBuildPhase::WritingOutput);
-        const auto candidate = request.output_directory.parent_path() / (".nexus-player-" + generate_asset_uuid() + ".staging");
+        // PlayerBuildService already owns an outer exclusive staging folder.
+        // Avoid spending another 58 path characters here: the shipped .NET
+        // runtime has long filenames which otherwise exceed Win32 CRT limits
+        // even when the FINAL package path is short. Exclusive create still
+        // rejects collisions; only the temporary basename is shortened.
+        const auto candidate = request.output_directory.parent_path() / (".sentwin-player-" + generate_asset_uuid().substr(0,12));
         if (!fs::create_directory(candidate)) fail(Status::IoError, "Could not exclusively create staging directory.");
         staging = candidate; fs::create_directories(staging / "Data");
         std::map<std::string, fs::path> paths;
@@ -247,6 +256,21 @@ struct Builder {
                 } else resource.relative_path = fs::path(node.storage == DependencyStorage::Artifact ? "Artifacts" : "Assets") /
                     assets::asset_type_name(type) / (std::to_string(i) + package_extension(node.relative_path, node.storage));
                 copy(source, resource.relative_path);
+                if(type==AssetType::Material&&node.storage==DependencyStorage::Asset) {
+                    // Check the staged bytes, not an editor display value or
+                    // another read of a source that can change during copy.
+                    MaterialAsset staged;std::string diagnostic;
+                    const auto packaged=staging/"Data"/resource.relative_path;
+                    if(!MaterialAssetSerializer::load(packaged,staged,&diagnostic)||staged.handle.uuid!=node.asset_uuid||
+                        staged.source_version!=node.format_version)
+                        fail(Status::IntegrityMismatch,"Source Material changed after dependency collection. "+diagnostic,source);
+                    std::vector<std::string> dependencies;
+                    for(const auto& texture:staged.textures)dependencies.push_back(texture.texture_ref.uuid);
+                    std::sort(dependencies.begin(),dependencies.end());
+                    dependencies.erase(std::unique(dependencies.begin(),dependencies.end()),dependencies.end());
+                    if(dependencies!=node.dependencies)
+                        fail(Status::IntegrityMismatch,"Source Material texture dependencies changed during the build; rebuild.",source);
+                }
                 paths.emplace(node.asset_uuid, resource.relative_path);
             }
             // Source Script nodes aren't runtime resources; remap dependency edges to their assemblies.
@@ -273,15 +297,16 @@ struct Builder {
             copy(runtime.source, runtime.data_relative_path);
         }
         for (const auto* required : {
-                "Shaders/mesh.vert.spv", "Shaders/mesh.frag.spv",
+                "Shaders/mesh.vert.spv", "Shaders/mesh.frag.spv", "Shaders/mesh_point_shadow.frag.spv",
                 "Shaders/procedural_sky.vert.spv", "Shaders/procedural_sky.frag.spv",
                 "Shaders/grid.vert.spv", "Shaders/grid.frag.spv",
                 "Shaders/runtime_ui_rect.vert.spv", "Shaders/runtime_ui_rect.frag.spv",
+                "Shaders/runtime_ui_world.vert.spv",
                 "Shaders/runtime_ui_text.vert.spv", "Shaders/runtime_ui_text.frag.spv",
                 "Shaders/runtime_ui_texture.vert.spv", "Shaders/runtime_ui_texture.frag.spv",
-                "Shaders/shadow_depth.vert.spv", "Shaders/hiz_build.comp.spv",
+                "Shaders/shadow_depth.vert.spv", "Shaders/spot_shadow_depth.vert.spv", "Shaders/spot_shadow_depth.frag.spv", "Shaders/hiz_build.comp.spv",
                 "Shaders/occlusion_cull.comp.spv", "Shaders/player_present.vert.spv",
-                "Shaders/player_present.frag.spv", "Fonts/Inter-Regular.otf"})
+                "Shaders/player_present.frag.spv", "Shaders/view_display.frag.spv", "Fonts/Inter-Regular.otf"})
             if (!fs::is_regular_file(staging / "Data" / required)) fail(Status::MissingFile, "Required Player render resource omitted.", required);
         if (!scripts.is_null()) {
             result.manifest.scripts = {true, request.dotnet_runtime_version, "Managed/ProjectScripts.dll", "Managed/ScriptManifest.json", request.scripts.compile_generation};
@@ -293,7 +318,7 @@ struct Builder {
                 if (hash(pdb) != scripts.value("pdbSha256", std::string{})) fail(Status::ScriptStale, "PDB is not the published compiler output.", pdb);
                 copy(pdb, "Managed/ProjectScripts.pdb");
             }
-            const auto config = json_file(staging / "Data/Managed/Nexus.ScriptHost.runtimeconfig.json");
+            const auto config = json_file(staging / "Data/Managed/SenTwin.ScriptHost.runtimeconfig.json");
             if (!runtime_patch_compatible(
                     config.at("runtimeOptions").at("framework").at("version").get<std::string>(),
                     request.dotnet_runtime_version))
@@ -326,4 +351,4 @@ PlayerDataBuildResult PlayerDataBuilder::build(const PlayerDataBuildRequest& req
     catch (const Failure& failure) { PlayerDataBuildResult r; r.result = failure.result; return r; }
     catch (const std::exception& error) { PlayerDataBuildResult r; r.result = {PlayerPackageStatus::InternalError, error.what()}; return r; }
 }
-} // namespace nexus::build
+} // namespace sentwin::build

@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <string_view>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 class IMeshImporter {
 public:
@@ -20,4 +20,4 @@ public:
         const MeshImportSettings& settings) = 0;
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

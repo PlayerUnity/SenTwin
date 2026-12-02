@@ -1,13 +1,17 @@
 #include "VulkanDirectionalShadowDepthPass.h"
+#include "VulkanSpotShadowDepthPass.h"
+#include "../../scene/LocalLightViewBuilder.h"
 
 #include "../../VulkanBufferUtils.h"
+#include "../../core/FrameDiagnostics.h"
 
 #include <fstream>
+#include <cstring>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 constexpr std::uint32_t kMaxShadowInstances = 65536;
@@ -62,13 +66,13 @@ struct BatchKeyHash {
 
 std::vector<ShadowDepthDrawBatch>
 VulkanDirectionalShadowDepthPass::build_batches(
-    const nexus::scene::ShadowCasterList& casters,
+    const sentwin::scene::ShadowCasterList& casters,
     std::span<const ShadowGpuDrawItem> items,
     ShadowDepthPassStatistics& statistics) {
-    std::set<nexus::scene::ShadowCasterKey> allowed;
+    std::set<sentwin::scene::ShadowCasterKey> allowed;
     for (const auto& caster : casters.casters) allowed.insert(caster.key);
     statistics.caster_count = static_cast<std::uint32_t>(allowed.size());
-    std::set<nexus::scene::ShadowCasterKey> submitted;
+    std::set<sentwin::scene::ShadowCasterKey> submitted;
     std::unordered_map<BatchKey, std::size_t, BatchKeyHash> lookup;
     std::vector<ShadowDepthDrawBatch> batches;
     for (const ShadowGpuDrawItem& item : items) {
@@ -107,7 +111,7 @@ VulkanDirectionalShadowDepthPass::build_batches(
 ShadowDepthPassResult VulkanDirectionalShadowDepthPass::initialize(
     VkPhysicalDevice physical_device, VkDevice device,
     std::uint32_t frames, VkRenderPass render_pass,
-    const std::filesystem::path& shader_root) {
+    const std::filesystem::path& shader_root, VkDescriptorSetLayout material_layout) {
     cleanup();
     physical_device_ = physical_device;
     device_ = device;
@@ -183,7 +187,41 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::initialize(
             &pipeline, nullptr, &pipeline_), "Failed to create shadow pipeline");
         vkDestroyShaderModule(device, module, nullptr);
 
-        const VkDeviceSize bytes = sizeof(glm::mat4) * kMaxShadowInstances;
+        // Reuse the exact Spot/Point Alpha shaders and existing material set.
+        // Only Mask enables a fragment stage. Opaque retains its old pipeline.
+        // A failed optional Mask profile never removes the opaque fallback.
+        if(material_layout){
+            std::array<VkShaderModule,2> modules{};
+            try {
+                VkPhysicalDeviceProperties properties{};vkGetPhysicalDeviceProperties(physical_device,&properties);
+                const auto& limits=properties.limits;
+                if(limits.maxPerStageDescriptorSamplers<6 || limits.maxDescriptorSetSamplers<6 ||
+                   limits.maxPerStageDescriptorSampledImages<6 || limits.maxPerStageDescriptorUniformBuffers<1 || limits.maxPerStageResources<7)
+                    throw std::runtime_error("Existing material descriptor profile is unavailable for Mask depth");
+                VkPipelineLayoutCreateInfo masked_layout=layout;masked_layout.setLayoutCount=1;masked_layout.pSetLayouts=&material_layout;
+                check_vk(vkCreatePipelineLayout(device,&masked_layout,nullptr,&mask_layout_),"Directional Mask pipeline layout");
+                modules[0]=shader_module(device,read_binary(shader_root/"spot_shadow_depth.vert.spv"));
+                modules[1]=shader_module(device,read_binary(shader_root/"spot_shadow_depth.frag.spv"));
+                std::array<VkPipelineShaderStageCreateInfo,2> stages{stage,stage};
+                stages[0].module=modules[0];stages[1].module=modules[1];stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;
+                bindings[1].stride=sizeof(SpotShadowInstance);
+                std::array<VkVertexInputAttributeDescription,8> alpha_attributes{{{0,0,VK_FORMAT_R32G32B32_SFLOAT,0},
+                    {3,0,VK_FORMAT_R32G32_SFLOAT,36},{4,0,VK_FORMAT_R32G32_SFLOAT,44}}};
+                for(uint32_t i=0;i<5;++i)alpha_attributes[3+i]={5+i,1,VK_FORMAT_R32G32B32A32_SFLOAT,i*16};
+                vertex.vertexAttributeDescriptionCount=alpha_attributes.size();vertex.pVertexAttributeDescriptions=alpha_attributes.data();
+                pipeline.stageCount=2;pipeline.pStages=stages.data();pipeline.layout=mask_layout_;
+                // Keep Directional's established conservative CullNone and
+                // raster bias, including mirrored/industrial FBX fallback.
+                check_vk(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pipeline,nullptr,&mask_pipeline_),"Directional Mask depth pipeline");
+            } catch(const std::exception&) {
+                if(mask_pipeline_)vkDestroyPipeline(device,mask_pipeline_,nullptr);
+                if(mask_layout_)vkDestroyPipelineLayout(device,mask_layout_,nullptr);
+                mask_pipeline_={};mask_layout_={};
+            }
+            for(auto m:modules)if(m)vkDestroyShaderModule(device,m,nullptr);
+        }
+        // One bounded arena, not separate 64B and 80B full-capacity buffers.
+        const VkDeviceSize bytes = (mask_pipeline_?sizeof(SpotShadowInstance):sizeof(glm::mat4)) * kMaxShadowInstances;
         instance_buffers_.resize(frames);
         instance_memories_.resize(frames);
         instance_mapped_.resize(frames);
@@ -205,6 +243,7 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::initialize(
 
 ShadowDepthPassResult VulkanDirectionalShadowDepthPass::execute(
     const ShadowDepthPassInput& input, const ShadowMapResources& target) {
+    core::diagnostics::DetailScope profile(core::diagnostics::Stage::ShadowDepthRecord);
     ShadowDepthPassResult result;
     if (!target.valid() || pipeline_ == VK_NULL_HANDLE ||
         input.command_buffer == VK_NULL_HANDLE || !input.shadow_view ||
@@ -213,16 +252,39 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::execute(
         return {false, "Shadow depth pass input or resources are invalid", {}};
     auto batches = build_batches(*input.casters, input.gpu_draw_items,
         result.statistics);
+    // Unknown Alpha never becomes a solid silhouette or a stale previous map.
+    // Clear-only is also safe if the optional Mask pipeline is unavailable.
+    bool alpha_unavailable=input.alpha_incomplete || (!input.masked_draw_items.empty()&&!mask_supported());
+    std::vector<const SpotShadowDrawItem*> masked;
+    std::set<scene::ShadowCasterKey> allowed_mask,submitted_mask;
+    if(!input.masked_draw_items.empty())for(const auto& caster:input.casters->casters)allowed_mask.insert(caster.key);
+    for(const auto& item:input.masked_draw_items){
+        const auto& g=item.geometry;const auto& m=item.material;
+        if(!allowed_mask.contains(g.caster_key))continue;
+        if(m.alpha_mode==assets::AlphaMode::Mask&&!item.descriptor)alpha_unavailable=true;
+        if(m.alpha_mode!=assets::AlphaMode::Mask || !g.casts_shadow || !g.vertex_buffer || !g.index_buffer || !g.index_count || !item.descriptor ||
+            !scene::valid_local_light_transform(g.model) || !std::isfinite(m.base_color.a) || !std::isfinite(m.alpha_cutoff)){
+            ++result.statistics.rejected_items;continue;}
+        if(!submitted_mask.insert(g.caster_key).second){++result.statistics.duplicate_items;continue;}
+        masked.push_back(&item);
+    }
     std::size_t total_instances = 0;
     for (const auto& batch : batches) total_instances += batch.instances.size();
-    if (total_instances > kMaxShadowInstances) {
+    if(alpha_unavailable){batches.clear();masked.clear();result.diagnostic=input.alpha_incomplete?
+        "Directional Mask Alpha/geometry incomplete; cleared/unshadowed for this frame":
+        "Directional Mask pipeline unavailable; cleared/unshadowed for this frame";}
+    if (total_instances + masked.size() > kMaxShadowInstances) {
         // Still clear/transition the map below. The main pass may bind this
         // newly-created image in the same frame and must never sample an
         // uninitialized layout.
         batches.clear();
+        masked.clear();
         result.diagnostic =
             "Shadow instance capacity exceeded; map cleared for this frame";
     }
+    result.statistics.caster_count=0;result.statistics.triangle_estimate=0;
+    result.statistics.shadow_draw_batches=uint32_t(batches.size());
+    for(const auto& batch:batches)result.statistics.triangle_estimate+=uint64_t(batch.index_count/3)*batch.instances.size();
     auto* mapped = static_cast<glm::mat4*>(instance_mapped_[input.frame_slot]);
     std::size_t cursor = 0;
     VkClearValue clear{}; clear.depthStencil = {1.0f, 0};
@@ -233,6 +295,7 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::execute(
     begin.renderArea.extent = {target.resolution, target.resolution};
     begin.clearValueCount = 1; begin.pClearValues = &clear;
     vkCmdBeginRenderPass(input.command_buffer, &begin, VK_SUBPASS_CONTENTS_INLINE);
+    core::diagnostics::count(core::diagnostics::Counter::DirectionalShadowFaces);
     VkViewport viewport{0, 0, static_cast<float>(target.resolution),
         static_cast<float>(target.resolution), 0, 1};
     VkRect2D scissor{{0, 0}, {target.resolution, target.resolution}};
@@ -257,7 +320,28 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::execute(
             static_cast<std::uint32_t>(batch.instances.size()),
             batch.first_index, batch.vertex_offset_indices, 0);
         cursor += batch.instances.size();
+        result.statistics.caster_count+=uint32_t(batch.instances.size());
         ++result.statistics.shadow_draw_calls;
+        core::diagnostics::count(core::diagnostics::Counter::ShadowDepthDrawCalls);
+    }
+    if(!masked.empty()){
+        vkCmdBindPipeline(input.command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,mask_pipeline_);
+        vkCmdPushConstants(input.command_buffer,mask_layout_,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(glm::mat4),&input.shadow_view->light_view_projection);
+        const auto mask_start=cursor*sizeof(glm::mat4);size_t mask_cursor=0;
+        for(const auto* item:masked){const auto& g=item->geometry;const auto& m=item->material;
+            const SpotShadowInstance instance{g.model,{m.base_color.a,m.alpha_cutoff,float(m.alpha_mode),m.base_color_texture_ref.valid()?1.f:0.f}};
+            const auto offset=mask_start+mask_cursor*sizeof(SpotShadowInstance);
+            std::memcpy(static_cast<std::byte*>(instance_mapped_[input.frame_slot])+offset,&instance,sizeof(instance));
+            vkCmdBindDescriptorSets(input.command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,mask_layout_,0,1,&item->descriptor,0,nullptr);
+            const VkBuffer buffers[]{g.vertex_buffer,instance_buffers_[input.frame_slot]};const VkDeviceSize offsets[]{g.vertex_offset,offset};
+            vkCmdBindVertexBuffers(input.command_buffer,0,2,buffers,offsets);vkCmdBindIndexBuffer(input.command_buffer,g.index_buffer,g.index_offset,g.index_type);
+            vkCmdDrawIndexed(input.command_buffer,g.index_count,1,g.first_index,g.vertex_offset_indices,0);++mask_cursor;
+            ++result.statistics.shadow_draw_calls;++result.statistics.masked_draw_calls;
+            result.statistics.triangle_estimate+=g.index_count/3;
+            core::diagnostics::count(core::diagnostics::Counter::ShadowDepthDrawCalls);
+        }
+        result.statistics.caster_count+=uint32_t(masked.size());
+        result.statistics.shadow_draw_batches+=uint32_t(masked.size());
     }
     vkCmdEndRenderPass(input.command_buffer);
     return result;
@@ -272,10 +356,13 @@ void VulkanDirectionalShadowDepthPass::cleanup() {
         }
         if (pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);
         if (pipeline_layout_) vkDestroyPipelineLayout(device_, pipeline_layout_, nullptr);
+        if (mask_pipeline_) vkDestroyPipeline(device_,mask_pipeline_,nullptr);
+        if (mask_layout_) vkDestroyPipelineLayout(device_,mask_layout_,nullptr);
     }
     instance_buffers_.clear(); instance_memories_.clear(); instance_mapped_.clear();
     pipeline_ = VK_NULL_HANDLE; pipeline_layout_ = VK_NULL_HANDLE;
+    mask_pipeline_ = VK_NULL_HANDLE; mask_layout_ = VK_NULL_HANDLE;
     physical_device_ = VK_NULL_HANDLE; device_ = VK_NULL_HANDLE;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

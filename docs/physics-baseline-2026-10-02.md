@@ -5,7 +5,7 @@
 ## 工作区与构建
 
 - 检查开始时 `git status --short` 为空；最近提交为 `4750c2b feat(scripting): 接入 C# 脚本运行时与 Input Action 系统`。先前提到的大量未提交修改在本次检查开始时并不存在。
-- `cmake --build build-codex-vs --config Debug --target NexusEditor --parallel 4`：通过，生成 `build-codex-vs/Debug/NexusEditor.exe`。
+- `cmake --build build-codex-vs --config Debug --target SenTwinEditor --parallel 4`：通过，生成 `build-codex-vs/Debug/SenTwinEditor.exe`。
 - `build-codex`、`build-codex-vs` 共 2396 个生成文件此前被 Git 跟踪。本次将两目录加入 `.gitignore`，并仅从 Git 索引移除；本地文件保留。索引移除已暂存，尚未提交。
 
 ## 自动测试
@@ -16,7 +16,7 @@
 ctest --test-dir build-codex-vs -C Debug --output-on-failure -R "(Input|RuntimeBehavior|CSharp|Script|Scene|Component|GameObject|Transform|PlayMode|PlayEnter|Managed|DotNet|NativeManaged|EditorCommand|Prefab|CandidateScene)" --parallel 1
 ```
 
-结果：46/46 通过。首次用 `--parallel 4` 运行时，`NexusManagedTests` 和 `NexusManagedRuntimeFixture` 同时写入共享的 .NET `obj/Debug` 输出，触发 CS2012 文件占用；另 3 项因 Fixture 失败未运行。串行重跑后全部通过。当前测试配置尚不能保证这些 Managed 测试安全并行，这属于已知测试基础设施问题，不能当作功能测试失败或并行测试通过。
+结果：46/46 通过。首次用 `--parallel 4` 运行时，`SenTwinManagedTests` 和 `SenTwinManagedRuntimeFixture` 同时写入共享的 .NET `obj/Debug` 输出，触发 CS2012 文件占用；另 3 项因 Fixture 失败未运行。串行重跑后全部通过。当前测试配置尚不能保证这些 Managed 测试安全并行，这属于已知测试基础设施问题，不能当作功能测试失败或并行测试通过。
 
 ## 编辑器手动检查
 

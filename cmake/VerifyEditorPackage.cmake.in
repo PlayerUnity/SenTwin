@@ -2,13 +2,13 @@ set(_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
 set(_editor "Editors/@PROJECT_VERSION@")
 
 set(_required
-    "${_editor}/NexusEditor.exe"
+    "${_editor}/SenTwinEditor.exe"
     "${_editor}/EditorManifest.json"
-    "${_editor}/.nexus-editor-complete"
+    "${_editor}/.sentwin-editor-complete"
     "${_editor}/assets/editor/fonts/Inter-Regular.otf"
     "${_editor}/assets/editor/fonts/Inter-Medium.otf"
     "${_editor}/assets/editor/fonts/Inter-OFL.txt"
-    "${_editor}/assets/editor/icons/nexus.ico"
+    "${_editor}/assets/editor/icons/sentwin.ico"
     "${_editor}/assets/editor/icons/asset-preview/README.md"
     "${_editor}/shaders/mesh.vert.spv"
     "${_editor}/shaders/mesh.frag.spv"
@@ -20,12 +20,14 @@ set(_required
     "${_editor}/shaders/runtime_ui_text.frag.spv"
     "${_editor}/shaders/runtime_ui_texture.vert.spv"
     "${_editor}/shaders/runtime_ui_texture.frag.spv"
-    "${_editor}/Player/NexusPlayer.exe"
+    "${_editor}/Player/SenTwinPlayer.exe"
     "${_editor}/Player/glfw3.dll"
     "${_editor}/Player/vulkan-1.dll"
     "${_editor}/Player/nethost.dll"
     "${_editor}/Player/Data/Shaders/player_present.vert.spv"
     "${_editor}/Player/Data/Shaders/player_present.frag.spv"
+    "${_editor}/shaders/view_display.frag.spv"
+    "${_editor}/Player/Data/Shaders/view_display.frag.spv"
     "${_editor}/Player/Data/Fonts/Inter-Regular.otf"
     "${_editor}/Player/Data/Licenses/Inter-OFL.txt"
     "${_editor}/Player/Data/Licenses/dotnet-LICENSE.txt"
@@ -33,29 +35,29 @@ set(_required
     "${_editor}/Player/Data/Licenses/Jolt-MIT.txt"
     "${_editor}/Templates/Empty/Template.json"
     "${_editor}/Templates/Empty/Assets/Scripts/.gitkeep"
-    "${_editor}/@NEXUS_NETHOST_RUNTIME_FILENAME@"
-    "${_editor}/Runtime/dotnet/@NEXUS_DOTNET_EXECUTABLE_FILENAME@"
-    "${_editor}/Runtime/dotnet/host/fxr/@NEXUS_DOTNET_RUNTIME_VERSION@/@NEXUS_HOSTFXR_FILENAME@"
-    "${_editor}/Runtime/dotnet/shared/Microsoft.NETCore.App/@NEXUS_DOTNET_RUNTIME_VERSION@/@NEXUS_CORECLR_FILENAME@"
-    "${_editor}/Runtime/dotnet/shared/Microsoft.NETCore.App/@NEXUS_DOTNET_RUNTIME_VERSION@/@NEXUS_HOSTPOLICY_FILENAME@"
-    "${_editor}/Runtime/dotnet/shared/Microsoft.NETCore.App/@NEXUS_DOTNET_RUNTIME_VERSION@/System.Private.CoreLib.dll"
-    "${_editor}/Managed/Nexus.ScriptCore.dll"
-    "${_editor}/Managed/Nexus.ScriptHost.dll"
-    "${_editor}/Managed/Nexus.ScriptHost.deps.json"
-    "${_editor}/Managed/Nexus.ScriptHost.runtimeconfig.json"
-    "${_editor}/Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe"
-    "${_editor}/Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.dll"
-    "${_editor}/Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.deps.json"
-    "${_editor}/Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.runtimeconfig.json"
-    "${_editor}/Tools/Nexus.ScriptCompiler/Microsoft.CodeAnalysis.dll"
-    "${_editor}/Tools/Nexus.ScriptCompiler/Microsoft.CodeAnalysis.CSharp.dll"
+    "${_editor}/@SENTWIN_NETHOST_RUNTIME_FILENAME@"
+    "${_editor}/Runtime/dotnet/@SENTWIN_DOTNET_EXECUTABLE_FILENAME@"
+    "${_editor}/Runtime/dotnet/host/fxr/@SENTWIN_DOTNET_RUNTIME_VERSION@/@SENTWIN_HOSTFXR_FILENAME@"
+    "${_editor}/Runtime/dotnet/shared/Microsoft.NETCore.App/@SENTWIN_DOTNET_RUNTIME_VERSION@/@SENTWIN_CORECLR_FILENAME@"
+    "${_editor}/Runtime/dotnet/shared/Microsoft.NETCore.App/@SENTWIN_DOTNET_RUNTIME_VERSION@/@SENTWIN_HOSTPOLICY_FILENAME@"
+    "${_editor}/Runtime/dotnet/shared/Microsoft.NETCore.App/@SENTWIN_DOTNET_RUNTIME_VERSION@/System.Private.CoreLib.dll"
+    "${_editor}/Managed/SenTwin.ScriptCore.dll"
+    "${_editor}/Managed/SenTwin.ScriptHost.dll"
+    "${_editor}/Managed/SenTwin.ScriptHost.deps.json"
+    "${_editor}/Managed/SenTwin.ScriptHost.runtimeconfig.json"
+    "${_editor}/Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.exe"
+    "${_editor}/Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.dll"
+    "${_editor}/Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.deps.json"
+    "${_editor}/Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.runtimeconfig.json"
+    "${_editor}/Tools/SenTwin.ScriptCompiler/Microsoft.CodeAnalysis.dll"
+    "${_editor}/Tools/SenTwin.ScriptCompiler/Microsoft.CodeAnalysis.CSharp.dll"
     "${_editor}/ManagedLicenses.json"
     "${_editor}/Licenses/Managed/dotnet-LICENSE.txt"
     "${_editor}/Licenses/Managed/dotnet-ThirdPartyNotices.txt")
 list(APPEND _required "${_editor}/Licenses/Physics/Jolt-MIT.txt")
 foreach(_file IN LISTS _required)
     if(NOT EXISTS "${_root}/${_file}")
-        message(FATAL_ERROR "NexusEditor package is incomplete: missing ${_file}")
+        message(FATAL_ERROR "SenTwinEditor package is incomplete: missing ${_file}")
     endif()
 endforeach()
 
@@ -66,13 +68,13 @@ set(_forbidden_editor_entries
     "${_editor}/Runtime/dotnet/sdk-manifests")
 foreach(_entry IN LISTS _forbidden_editor_entries)
     if(EXISTS "${_root}/${_entry}")
-        message(FATAL_ERROR "NexusEditor package contains SDK-only content: ${_entry}")
+        message(FATAL_ERROR "SenTwinEditor package contains SDK-only content: ${_entry}")
     endif()
 endforeach()
 
 file(GLOB_RECURSE _managed_metadata
     "${_root}/${_editor}/Managed/*.json"
-    "${_root}/${_editor}/Tools/Nexus.ScriptCompiler/*.json")
+    "${_root}/${_editor}/Tools/SenTwin.ScriptCompiler/*.json")
 foreach(_metadata IN LISTS _managed_metadata)
     file(READ "${_metadata}" _metadata_text)
     if(_metadata_text MATCHES "([A-Za-z]:[/\\\\](Users|Dev)[/\\\\]|/home/|[/\\\\]\\.nuget[/\\\\])")
@@ -83,17 +85,17 @@ endforeach()
 
 file(GLOB _dlls "${_root}/${_editor}/*.dll")
 if(NOT _dlls)
-    message(FATAL_ERROR "NexusEditor package contains no runtime DLLs")
+    message(FATAL_ERROR "SenTwinEditor package contains no runtime DLLs")
 endif()
 
 set(_forbidden build _CPack_Packages Library Logs Temp ProjectSettings
     src tests assets/models assets/scenes)
-if(CMAKE_INSTALL_COMPONENT STREQUAL "Editor")
+if(CMAKE_INSTALL_COMPONENT STREQUAL "Editor" AND NOT SENTWIN_DEVELOPMENT_INSTALL)
     list(APPEND _forbidden Hub README-Windows.txt)
 endif()
 foreach(_entry IN LISTS _forbidden)
     if(EXISTS "${_root}/${_entry}")
-        message(FATAL_ERROR "NexusEditor package contains forbidden entry: ${_entry}")
+        message(FATAL_ERROR "SenTwinEditor package contains forbidden entry: ${_entry}")
     endif()
 endforeach()
-message(STATUS "NexusEditor component layout verified: ${_root}/${_editor}")
+message(STATUS "SenTwinEditor component layout verified: ${_root}/${_editor}")

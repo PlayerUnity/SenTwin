@@ -1,22 +1,27 @@
 #pragma once
 
 #include "../../assets/registry/AssetRegistryEntry.h"
+#include "PreviewBudget.h"
 
 #include <cstddef>
 #include <compare>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
-namespace nexus::editor::preview {
+namespace sentwin::assets { struct MaterialAsset; }
+
+namespace sentwin::editor::preview {
 
 class IAssetPreviewCpuPayload {
 public:
     virtual ~IAssetPreviewCpuPayload() = default;
     virtual std::size_t estimated_bytes() const noexcept = 0;
+    virtual std::size_t gpu_upload_bytes() const noexcept { return 0; }
 };
 
 enum class AssetPreviewType : std::uint8_t {
@@ -37,6 +42,7 @@ enum class AssetPreviewState : std::uint8_t {
     Failed,
     Cancelled,
     Stale,
+    Waiting,
 };
 
 enum class AssetPreviewPriority : std::uint8_t {
@@ -45,6 +51,11 @@ enum class AssetPreviewPriority : std::uint8_t {
     RecentlyVisible = 2,
     WarmCache = 3,
 };
+
+// Service-local demand owners. Zero is a bounded one-shot/prefetch lease.
+inline constexpr uint64_t project_preview_consumer = 1;
+inline constexpr uint64_t inspector_preview_consumer = 2;
+enum class AssetPreviewCancelReason : uint8_t { NoConsumers, Superseded, Invalidated, ProjectClose, Shutdown, Count };
 
 enum class AssetPreviewErrorType : std::uint8_t {
     None,
@@ -56,6 +67,16 @@ enum class AssetPreviewErrorType : std::uint8_t {
     Cancelled,
     GenerationExpired,
     InternalError,
+    BudgetExceeded,
+    ResourcePending,
+    CapacityUnavailable,
+    TemporaryUnavailable,
+    AdmissionSuppressed,
+};
+
+enum class AssetPreviewRecovery : uint8_t {
+    None, ResourceChangeOrRetry, ExplicitRetry, BudgetConfigurationOrRetry,
+    CapacityThenRetry, CooldownOrRetry, Lifecycle, ExistingGpuRequest,
 };
 
 struct AssetPreviewKey {
@@ -69,6 +90,7 @@ struct AssetPreviewKey {
     // Combined generation of referenced assets (for example material
     // textures). Paths are deliberately not part of this identity.
     std::uint64_t dependency_generation = 0;
+    std::uint64_t content_generation = 0; // monotonic Project material publication, including Cancel
 
     bool valid() const noexcept {
         return !project_uuid.empty() && !asset_uuid.empty() &&
@@ -95,8 +117,14 @@ struct AssetPreviewRequest {
     // may be refreshed after an asset move without changing the cache key.
     std::filesystem::path resolved_input_path;
     AssetPreviewPriority priority = AssetPreviewPriority::WarmCache;
+    uint64_t consumer_id = 0;
     bool realtime = false;
     ModelPreviewCameraSettings model_camera;
+    // Owned CPU draft, only for the existing Material provider. No UI/Scene pointers.
+    std::shared_ptr<const assets::MaterialAsset> material_override;
+    std::vector<std::string> dependencies; // bounded referenced Texture UUID values, not a second registry
+    PreviewPreparationLimits preparation_limits;
+    std::shared_ptr<std::atomic<bool>> preparation_cancelled;
 
     bool valid() const noexcept {
         return key.valid() && request_generation > 0 && (!model_camera.enabled ||
@@ -120,9 +148,11 @@ struct AssetPreviewError {
     std::string user_message;
     std::string asset_uuid;
     std::string trace_detail;
+    AssetPreviewRecovery recovery = AssetPreviewRecovery::None;
 
     bool failed() const noexcept {
-        return type != AssetPreviewErrorType::None;
+        return type != AssetPreviewErrorType::None && type != AssetPreviewErrorType::ResourcePending &&
+            type != AssetPreviewErrorType::CapacityUnavailable && type != AssetPreviewErrorType::AdmissionSuppressed;
     }
 };
 
@@ -138,6 +168,13 @@ struct AssetPreviewCpuResult {
     std::shared_ptr<const IAssetPreviewCpuPayload> render_payload;
     AssetPreviewError error;
     ModelPreviewCameraSettings model_camera;
+
+    // Counts output even before completion pumping and while held by a GPU
+    // bridge. Payload aliases retain the same lease, not a second charge.
+    std::shared_ptr<PreviewMemoryLease> memory_lease;
+    uint32_t gpu_deferrals = 0;
+    uint32_t full_geometry_validations = 0;
+    double validation_elapsed_ms = 0;
 
     bool ready_for_gpu() const noexcept {
         return state == AssetPreviewState::ReadyForGpu && !error.failed();
@@ -163,11 +200,18 @@ struct AssetPreviewQueryResult {
     AssetPreviewGpuPublication gpu_publication;
 };
 
+using AssetPreviewQuery = std::function<AssetPreviewQueryResult(AssetPreviewRequest)>;
+using AssetPreviewRetry = std::function<bool(AssetPreviewRequest,uint64_t)>;
+using AssetPreviewTextureResolver = std::function<std::uint64_t(AssetPreviewHandle)>;
+using AssetPreviewGpuConsumer = std::function<void(AssetPreviewCpuResult)>;
+
 bool asset_preview_result_expired(
     const AssetPreviewRequest& current,
     const AssetPreviewCpuResult& result) noexcept;
 
 const char* asset_preview_type_name(AssetPreviewType type) noexcept;
 const char* asset_preview_state_name(AssetPreviewState state) noexcept;
+AssetPreviewError classify_preview_error(AssetPreviewError error);
+bool preview_request_retryable(const AssetPreviewQueryResult&) noexcept;
 
-} // namespace nexus::editor::preview
+} // namespace sentwin::editor::preview

@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/FrameDiagnosticsTasks.h"
 
 #include "../assets/import/ModelAssetDeletionService.h"
 
@@ -27,7 +28,7 @@ struct ModelDeleteJobRequest {
 
 struct ModelDeleteJobResult {
     std::filesystem::path source_path;
-    nexus::assets::ModelAssetDeletionResult deletion;
+    sentwin::assets::ModelAssetDeletionResult deletion;
     std::string error;
     double milliseconds = 0.0;
     bool success = false;
@@ -41,7 +42,8 @@ public:
     ModelDeleteJob(const ModelDeleteJob&) = delete;
     ModelDeleteJob& operator=(const ModelDeleteJob&) = delete;
 
-    bool start(ModelDeleteJobRequest request, std::string* error = nullptr);
+    bool start(ModelDeleteJobRequest request, std::string* error = nullptr,
+        sentwin::core::diagnostics::TaskOwner diagnostic_owner = {});
     ModelDeleteJobState state() const;
     bool busy() const;
     bool result_ready() const;
@@ -49,6 +51,7 @@ public:
 
 private:
     struct Control {
+        sentwin::core::diagnostics::TaskTrace diagnostics;
         std::atomic<ModelDeleteJobState> state{ModelDeleteJobState::Idle};
     };
 

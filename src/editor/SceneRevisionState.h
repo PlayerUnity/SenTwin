@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class SceneRevisionState {
 public:
@@ -32,4 +32,4 @@ private:
     std::uint64_t mutation_generation_ = 0;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

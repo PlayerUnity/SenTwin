@@ -9,12 +9,23 @@
 void VulkanOffscreenRenderTarget::init(
     VulkanContext* context,
     uint32_t width,
-    uint32_t height, bool enable_readback) {
+    uint32_t height, bool enable_readback, VkFormat color_format,
+    VulkanOffscreenRenderTarget* depth_owner) {
     context_ = context;
+    color_format_ = color_format;
+    depth_owner_ = depth_owner;
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(context->physical_device(),color_format,&properties);
+    constexpr auto required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
+        | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if ((properties.optimalTilingFeatures & required) != required)
+        throw std::runtime_error("Unsupported render target format: requires attachment/blend/sampling/filter");
     enable_readback_ = enable_readback;
     extent_.width = std::max(width, 1u);
     extent_.height = std::max(height, 1u);
-    depth_format_ = find_depth_format();
+    if (depth_owner && (depth_owner->extent().width != extent_.width || depth_owner->extent().height != extent_.height))
+        throw std::runtime_error("Display depth owner extent mismatch");
+    depth_format_ = depth_owner ? depth_owner->depth_format() : find_depth_format();
 
     create_render_pass();
     create_color_resources();
@@ -22,7 +33,7 @@ void VulkanOffscreenRenderTarget::init(
     create_sampler();
     create_framebuffer();
 
-    NEXUS_INFO("Offscreen render target created: {} x {}",
+    SENTWIN_INFO("Offscreen render target created: {} x {}",
         extent_.width,
         extent_.height);
 }
@@ -44,20 +55,22 @@ void VulkanOffscreenRenderTarget::cleanup() {
         sampler_ = VK_NULL_HANDLE;
     }
 
-    if (depth_image_view_ != VK_NULL_HANDLE) {
+    if (!depth_owner_ && depth_image_view_ != VK_NULL_HANDLE) {
         vkDestroyImageView(device, depth_image_view_, nullptr);
         depth_image_view_ = VK_NULL_HANDLE;
     }
 
-    if (depth_image_ != VK_NULL_HANDLE) {
+    if (!depth_owner_ && depth_image_ != VK_NULL_HANDLE) {
         vkDestroyImage(device, depth_image_, nullptr);
         depth_image_ = VK_NULL_HANDLE;
     }
 
-    if (depth_image_memory_ != VK_NULL_HANDLE) {
+    if (!depth_owner_ && depth_image_memory_ != VK_NULL_HANDLE) {
         vkFreeMemory(device, depth_image_memory_, nullptr);
         depth_image_memory_ = VK_NULL_HANDLE;
     }
+    depth_image_view_ = VK_NULL_HANDLE;
+    depth_image_ = VK_NULL_HANDLE;
 
     if (color_image_view_ != VK_NULL_HANDLE) {
         vkDestroyImageView(device, color_image_view_, nullptr);
@@ -111,7 +124,7 @@ void VulkanOffscreenRenderTarget::recreate_after_gpu_completion(uint32_t width, 
     create_sampler();
     create_framebuffer();
 
-    NEXUS_TRACE("Offscreen render target recreated: {} x {}",
+    SENTWIN_TRACE("Offscreen render target recreated: {} x {}",
         extent_.width,
         extent_.height);
 }
@@ -130,11 +143,11 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
     VkAttachmentDescription depth_attachment{};
     depth_attachment.format = depth_format_;
     depth_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-    depth_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth_attachment.loadOp = depth_owner_ ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     depth_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     depth_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    depth_attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depth_attachment.initialLayout = depth_owner_ ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
     depth_attachment.finalLayout =
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
@@ -156,12 +169,17 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
     dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     dependencies[0].dstSubpass = 0;
     dependencies[0].srcStageMask =
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     dependencies[0].dstStageMask =
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     dependencies[0].dstAccessMask =
         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
@@ -172,14 +190,20 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
     dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
     dependencies[1].srcStageMask =
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     dependencies[1].dstStageMask =
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     dependencies[1].srcAccessMask =
         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
     std::array<VkAttachmentDescription, 2> attachments = {
         color_attachment,
@@ -236,6 +260,13 @@ void VulkanOffscreenRenderTarget::create_color_resources() {
 }
 
 void VulkanOffscreenRenderTarget::create_depth_resources() {
+    if (depth_owner_) {
+        if (depth_owner_->extent().width != extent_.width || depth_owner_->extent().height != extent_.height)
+            throw std::runtime_error("Display depth owner extent mismatch");
+        depth_image_ = depth_owner_->depth_image();
+        depth_image_view_ = depth_owner_->depth_image_view();
+        return;
+    }
     create_vulkan_image(
         context_->physical_device(),
         context_->device(),
@@ -318,4 +349,11 @@ VkFormat VulkanOffscreenRenderTarget::find_depth_format() const {
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
 
 
+}
+
+VkFormat VulkanOffscreenRenderTarget::supported_hdr_format(VulkanContext* context) {
+    return find_supported_vulkan_format(context->physical_device(),
+        {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT}, VK_IMAGE_TILING_OPTIMAL,
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
 }

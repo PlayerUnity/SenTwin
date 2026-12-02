@@ -7,7 +7,7 @@
 #include <cmath>
 #include <initializer_list>
 
-using namespace nexus::editor;
+using namespace sentwin::editor;
 static void check(bool value,const char* message) {
     if(!value) {std::fprintf(stderr,"%s\n",message);std::exit(1);}
 }

@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 // Value-only identity carried by asynchronous CPU/GPU work. It deliberately
 // contains no Scene, Component, Asset, cache, upload-ticket, or Vulkan pointer.
@@ -86,4 +86,4 @@ inline AsyncRequestValidationResult validate_async_request_identity(
     return {AsyncRequestValidationStatus::Success, {}};
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

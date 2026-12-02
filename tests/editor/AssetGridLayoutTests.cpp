@@ -14,7 +14,7 @@ int main() {
     const auto check = [&](bool value, const char* message) {
         if (!value) { ++failures; std::cerr << message << '\n'; }
     };
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     {
         const auto folder_test = std::filesystem::temp_directory_path()/
             ("project-folder-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -40,12 +40,12 @@ int main() {
         std::string_view(i18n::window("Project")) == "Project",
         "English locale fallback failed");
     i18n::set_locale(i18n::Locale::ChineseSimplified);
-    using namespace nexus::editor::preview;
+    using namespace sentwin::editor::preview;
     AssetPreviewRequest preview;
     preview.key.project_uuid="project"; preview.key.asset_uuid="asset";
     preview.key.preview_type=AssetPreviewType::Texture;
     preview.key.width=preview.key.height=128; preview.request_generation=1;
-    preview.asset_type=nexus::assets::AssetType::Texture;
+    preview.asset_type=sentwin::assets::AssetType::Texture;
     int queries=0;
     AssetPreviewState response=AssetPreviewState::Queued;
     const auto query=[&](AssetPreviewRequest r) {
@@ -135,9 +135,9 @@ int main() {
         ImGui::NewFrame();
         auto* icons = ImGui::GetBackgroundDrawList();
         for (const float dpi : {1.f,1.25f,1.5f,2.f}) {
-            for (const auto icon : {nexus::core::EditorAssetIcon::Folder,
-                    nexus::core::EditorAssetIcon::File,nexus::core::EditorAssetIcon::Texture,
-                    nexus::core::EditorAssetIcon::Material,nexus::core::EditorAssetIcon::Model}) {
+            for (const auto icon : {sentwin::core::EditorAssetIcon::Folder,
+                    sentwin::core::EditorAssetIcon::File,sentwin::core::EditorAssetIcon::Texture,
+                    sentwin::core::EditorAssetIcon::Material,sentwin::core::EditorAssetIcon::Model}) {
                 const auto before = icons->VtxBuffer.Size;
                 const float box = 64.f*dpi;
                 draw_project_asset_icon(*icons,ImVec2(10,10),box,icon);
@@ -150,9 +150,9 @@ int main() {
             }
         }
         const auto before=icons->VtxBuffer.Size;
-        draw_project_asset_icon(*icons,ImVec2(0,0),0,nexus::core::EditorAssetIcon::Folder);
+        draw_project_asset_icon(*icons,ImVec2(0,0),0,sentwin::core::EditorAssetIcon::Folder);
         draw_project_asset_icon(*icons,ImVec2(0,0),std::numeric_limits<float>::quiet_NaN(),
-            nexus::core::EditorAssetIcon::Folder);
+            sentwin::core::EditorAssetIcon::Folder);
         check(icons->VtxBuffer.Size==before,"Invalid icon size emitted geometry");
         ImGui::EndFrame();
     }

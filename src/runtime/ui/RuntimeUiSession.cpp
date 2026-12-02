@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 UiSessionResult RuntimeUiSession::begin_authoring(UiScope scope) noexcept {
     if (!scope.valid_authoring() || scope.play_session_generation.valid() ||
@@ -113,4 +113,4 @@ bool RuntimeUiSession::accepts_async_result(const UiAsyncRequestIdentity& result
         current_asset_generation, current_request_generation).success();
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

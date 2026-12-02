@@ -7,8 +7,8 @@
 namespace {
 
 bool content_metadata_changed(
-    const nexus::assets::AssetRegistryEntry& previous,
-    const nexus::assets::AssetRegistryEntry& current) {
+    const sentwin::assets::AssetRegistryEntry& previous,
+    const sentwin::assets::AssetRegistryEntry& current) {
     return previous.type != current.type ||
         previous.file_size != current.file_size ||
         previous.last_write_time != current.last_write_time ||
@@ -17,7 +17,7 @@ bool content_metadata_changed(
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 const std::string& AssetRegistryChange::uuid() const {
     if (current) {
@@ -100,4 +100,4 @@ const char* asset_registry_change_type_name(AssetRegistryChangeType type) {
     return "Unknown";
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

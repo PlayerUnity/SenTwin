@@ -52,9 +52,15 @@ bool validate_asset_collection(
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool MeshImportSettings::validate(std::string* error) const {
+    for (const auto& [source, target] : material_remaps) {
+        if (source.empty() || target.empty()) { set_error(error, "Material mappings require two UUIDs"); return false; }
+    }
+    for (const auto& [source, target] : texture_relocations) {
+        if (source.empty() || target.empty()) { set_error(error, "Texture relocations require an exact reference and path"); return false; }
+    }
     if (!std::isfinite(source_unit_scale) || source_unit_scale < 0.0f) {
         set_error(error, "source_unit_scale must be finite and non-negative");
         return false;
@@ -94,7 +100,7 @@ bool MeshImportSettings::validate(std::string* error) const {
         return false;
     }
     if (!triangulate) {
-        set_error(error, "Nexus CPU MeshAsset currently requires triangulated input");
+        set_error(error, "SenTwin CPU MeshAsset currently requires triangulated input");
         return false;
     }
     return true;
@@ -246,4 +252,4 @@ const char* model_source_format_name(ModelSourceFormat format) {
     return "Unknown";
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

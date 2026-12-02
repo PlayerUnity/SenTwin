@@ -1,7 +1,7 @@
 #include "HubDiscussionPage.h"
 #include "HubWidgets.h"
 
-namespace nexus::hub {
+namespace sentwin::hub {
 HubDiscussionGeometry draw_discussion_content(HubLanguage language) {
     const auto text = [language](HubTextId id) { return HubLocalizationCatalog::text(language, id).data(); };
     const auto& m = HubTheme::metrics();
@@ -15,9 +15,9 @@ HubDiscussionGeometry draw_discussion_content(HubLanguage language) {
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     const float width = ImGui::GetContentRegionAvail().x;
     result.stacked = width < HubTheme::px(m.discussion_brand_width + m.discussion_brand_gap + m.discussion_copy_min_width);
-    // Nexus text, not Infernux's branded glyph or external image.
+    // SenTwin text, not Infernux's branded glyph or external image.
     ImGui::BeginGroup();
-    widgets::Text("Nexus", HubTextRole::Brand);
+    widgets::Text("SenTwin", HubTextRole::Brand);
     ImGui::Dummy({HubTheme::px(m.discussion_brand_width), 0});
     ImGui::EndGroup();
     if (!result.stacked) ImGui::SameLine();

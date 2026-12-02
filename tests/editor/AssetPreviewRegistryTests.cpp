@@ -7,7 +7,7 @@
 
 namespace {
 
-using namespace nexus::editor::preview;
+using namespace sentwin::editor::preview;
 
 class TestProvider final : public IAssetPreviewProvider {
 public:
@@ -41,7 +41,7 @@ AssetPreviewRequest make_request(std::string project = "project-a") {
     request.key.width = 128;
     request.key.height = 96;
     request.key.preview_settings_generation = 3;
-    request.asset_type = nexus::assets::AssetType::Texture;
+    request.asset_type = sentwin::assets::AssetType::Texture;
     request.request_generation = 11;
     request.resolved_input_path = "assets/textures/example.png";
     return request;
@@ -50,22 +50,22 @@ AssetPreviewRequest make_request(std::string project = "project-a") {
 void test_registration_and_type_matching() {
     AssetPreviewRegistry registry;
     auto texture = std::make_shared<TestProvider>(AssetPreviewType::Texture);
-    assert(registry.register_provider(nexus::assets::AssetType::Texture,
+    assert(registry.register_provider(sentwin::assets::AssetType::Texture,
                texture) == AssetPreviewRegistrationResult::Registered);
-    assert(registry.provider_for(nexus::assets::AssetType::Texture) == texture);
-    assert(registry.provider_for(nexus::assets::AssetType::Texture)
+    assert(registry.provider_for(sentwin::assets::AssetType::Texture) == texture);
+    assert(registry.provider_for(sentwin::assets::AssetType::Texture)
                ->preview_type() == AssetPreviewType::Texture);
     assert(registry.registered_count() == 1);
 
     auto replacement =
         std::make_shared<TestProvider>(AssetPreviewType::Texture);
-    assert(registry.register_provider(nexus::assets::AssetType::Texture,
+    assert(registry.register_provider(sentwin::assets::AssetType::Texture,
                replacement) == AssetPreviewRegistrationResult::InvalidProvider);
-    assert(registry.register_provider(nexus::assets::AssetType::Texture,
+    assert(registry.register_provider(sentwin::assets::AssetType::Texture,
                replacement, true) == AssetPreviewRegistrationResult::Replaced);
-    assert(registry.provider_for(nexus::assets::AssetType::Texture) ==
+    assert(registry.provider_for(sentwin::assets::AssetType::Texture) ==
         replacement);
-    assert(registry.register_provider(nexus::assets::AssetType::Unknown,
+    assert(registry.register_provider(sentwin::assets::AssetType::Unknown,
                replacement) == AssetPreviewRegistrationResult::InvalidProvider);
 }
 
@@ -74,9 +74,9 @@ void test_unknown_type_uses_default_provider() {
     auto fallback = registry.default_provider();
     assert(fallback);
     assert(fallback->preview_type() == AssetPreviewType::Default);
-    assert(registry.provider_for(nexus::assets::AssetType::Animation) ==
+    assert(registry.provider_for(sentwin::assets::AssetType::Animation) ==
         fallback);
-    assert(registry.provider_for(nexus::assets::AssetType::Unknown) == fallback);
+    assert(registry.provider_for(sentwin::assets::AssetType::Unknown) == fallback);
 }
 
 void test_cache_key_identity_and_project_isolation() {

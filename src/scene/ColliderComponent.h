@@ -10,7 +10,7 @@
 #include <memory>
 #include <optional>
 
-// One Nexus world unit is one metre. Colliders store authoring data only;
+// One SenTwin world unit is one metre. Colliders store authoring data only;
 // PhysicsBodyHandle and backend objects belong to a Play Session, not here.
 class ColliderComponent : public Component {
 public:

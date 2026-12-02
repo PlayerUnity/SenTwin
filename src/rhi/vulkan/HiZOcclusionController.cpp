@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 HiZOcclusionDecision HiZOcclusionController::begin_frame(
     const HiZOcclusionFrameInput& input) {
@@ -91,4 +91,4 @@ void HiZOcclusionController::reset() {
     *this = {};
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

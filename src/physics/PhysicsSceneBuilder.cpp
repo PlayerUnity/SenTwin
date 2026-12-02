@@ -2,7 +2,7 @@
 
 #include <unordered_set>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 PhysicsSceneBuildPlan PhysicsSceneBuilder::prepare(
     std::span<const PhysicsSceneBodySnapshot> snapshots) {
@@ -27,4 +27,4 @@ PhysicsSceneBuildPlan PhysicsSceneBuilder::prepare(
     return plan;
 }
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

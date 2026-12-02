@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 struct EditorRuntimeContext;
 struct ProjectContext;
@@ -30,4 +30,4 @@ struct EditorUserDataContext {
     bool ensure_writable_directories(std::string* error = nullptr) const;
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

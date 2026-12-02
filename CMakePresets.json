@@ -4,14 +4,16 @@
     {
       "name": "windows-base",
       "hidden": true,
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
       "generator": "Visual Studio 17 2022",
-      "binaryDir": "${sourceDir}/build",
+      "binaryDir": "${sourceDir}/build/sentwin",
       "architecture": {
         "value": "x64",
         "strategy": "external"
       },
       "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
+        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/sentwin/install/${presetName}"
       },
       "environment": {
         "VSLANG": "1033"
@@ -28,9 +30,29 @@
       "inherits": "windows-base"
     },
     {
-      "name": "windows-relwithdebinfo",
-      "displayName": "Windows RelWithDebInfo",
-      "inherits": "windows-base"
+      "name": "linux-base",
+      "hidden": true,
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"},
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/sentwin/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_MANIFEST_DIR": "${sourceDir}/cmake/linux",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/sentwin/install/${presetName}",
+        "BUILD_TESTING": "OFF"
+      }
+    },
+    {
+      "name": "linux-debug",
+      "displayName": "Linux Debug (Hub + Editor)",
+      "inherits": "linux-base",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux Release (Hub + Editor)",
+      "inherits": "linux-base",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}
     }
   ],
   "buildPresets": [
@@ -38,6 +60,9 @@
       "name": "windows-debug",
       "configurePreset": "windows-debug",
       "configuration": "Debug",
+      "displayName": "Editor Debug (daily)",
+      "targets": ["SenTwinEditor"],
+      "jobs": 6,
       "environment": {
         "VSLANG": "1033"
       }
@@ -46,17 +71,24 @@
       "name": "windows-release",
       "configurePreset": "windows-release",
       "configuration": "Release",
+      "displayName": "Editor Release (daily)",
+      "targets": ["SenTwinEditor"],
+      "jobs": 6,
       "environment": {
         "VSLANG": "1033"
       }
     },
     {
-      "name": "windows-relwithdebinfo",
-      "configurePreset": "windows-relwithdebinfo",
-      "configuration": "RelWithDebInfo",
-      "environment": {
-        "VSLANG": "1033"
-      }
+      "name": "linux-debug",
+      "configurePreset": "linux-debug",
+      "targets": ["SenTwinHub", "SenTwinEditor"],
+      "jobs": 2
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "targets": ["SenTwinHub", "SenTwinEditor"],
+      "jobs": 2
     }
   ]
 }

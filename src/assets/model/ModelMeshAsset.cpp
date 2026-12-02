@@ -13,7 +13,7 @@ void set_error(std::string* error, const std::string& message) {
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool SubMesh::validate(size_t total_index_count, std::string* error) const {
     if (index_count == 0 || index_count % 3 != 0) {
@@ -204,4 +204,4 @@ bool MeshAsset::validate(std::string* error) const {
     return true;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

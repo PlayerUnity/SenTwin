@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool supported_model_texture_dependency(
     const std::filesystem::path& path);
@@ -19,4 +19,4 @@ std::vector<std::filesystem::path> model_texture_dependency_candidates(
     const std::filesystem::path& model_path,
     const std::filesystem::path& referenced_path);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

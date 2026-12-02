@@ -4,7 +4,7 @@
 #include <chrono>
 #include <fstream>
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 bool fail(
@@ -18,10 +18,10 @@ bool fail(
     result.related_path = std::move(related_path);
     result.underlying_error = std::move(underlying_error);
     if (Log::core()) {
-        NEXUS_ERROR("Project load failed [{}]: {} path='{}'",
+        SENTWIN_ERROR("Project load failed [{}]: {} path='{}'",
             project_load_error_name(result.error), result.message,
             result.related_path.string());
-        NEXUS_TRACE(
+        SENTWIN_TRACE(
             "ProjectLoad diagnostic: type={} path='{}' detail='{}'",
             project_load_error_name(result.error),
             result.related_path.string(), result.underlying_error);
@@ -97,7 +97,7 @@ bool directory_is_writable(
     }
 
     const auto probe = path /
-        (".nexus-write-probe-" + std::to_string(
+        (".sentwin-write-probe-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()) +
          ".tmp");
     {
@@ -300,4 +300,4 @@ ProjectLoadResult ProjectLoader::validate_read_only(
     return load_project(requested_project_file, false);
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

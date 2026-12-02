@@ -7,7 +7,7 @@
 #include <array>
 #include <exception>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 constexpr bool valid_resolution(std::uint32_t value) {
@@ -23,6 +23,10 @@ public:
         std::uint32_t resolution,
         std::uint32_t frames_in_flight,
         ShadowMapResources& output) override {
+        return create_bounded(physical_device,device,resolution,frames_in_flight,UINT64_MAX,output);
+    }
+    ShadowMapResourceResult create_bounded(VkPhysicalDevice physical_device,VkDevice device,
+        std::uint32_t resolution,std::uint32_t frames_in_flight,std::uint64_t max_bytes,ShadowMapResources& output) override {
         ShadowMapResources candidate;
         candidate.resolution = resolution;
         candidate.frame_last_use_serial.assign(frames_in_flight, 0);
@@ -47,13 +51,20 @@ public:
                         "Depth format lacks attachment or sampled-image support"};
             }
 
-            create_vulkan_image(
-                physical_device, device, resolution, resolution,
-                candidate.depth_format, VK_IMAGE_TILING_OPTIMAL,
-                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                    VK_IMAGE_USAGE_SAMPLED_BIT,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                candidate.depth_image, candidate.depth_memory);
+            VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            image.imageType=VK_IMAGE_TYPE_2D;image.format=candidate.depth_format;image.extent={resolution,resolution,1};
+            image.mipLevels=image.arrayLayers=1;image.samples=VK_SAMPLE_COUNT_1_BIT;image.tiling=VK_IMAGE_TILING_OPTIMAL;
+            image.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
+            check_vk(vkCreateImage(device,&image,nullptr,&candidate.depth_image),"Shadow image creation failed");
+            VkMemoryRequirements memory{};vkGetImageMemoryRequirements(device,candidate.depth_image,&memory);
+            if(memory.size>max_bytes) {
+                destroy(device,candidate);return {ShadowMapResourceStatus::BudgetExceeded,"Shadow image allocation requirement exceeds remaining budget"};
+            }
+            VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};allocation.allocationSize=memory.size;
+            allocation.memoryTypeIndex=find_vulkan_memory_type(physical_device,memory.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            check_vk(vkAllocateMemory(device,&allocation,nullptr,&candidate.depth_memory),"Shadow allocation failed");
+            candidate.allocated_bytes=memory.size;
+            check_vk(vkBindImageMemory(device,candidate.depth_image,candidate.depth_memory,0),"Shadow image binding failed");
             candidate.depth_view = create_vulkan_image_view(
                 device, candidate.depth_image, candidate.depth_format,
                 VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -66,7 +77,7 @@ public:
             sampler.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
             sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
             sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-            // Nexus uses conventional 0-near/1-far depth. Outside the shadow
+            // SenTwin uses conventional 0-near/1-far depth. Outside the shadow
             // map is therefore fully lit and LESS_OR_EQUAL is the comparison.
             sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
             sampler.minLod = 0.0f;
@@ -106,13 +117,13 @@ public:
             std::array<VkSubpassDependency, 2> dependencies{};
             dependencies[0] = {
                 VK_SUBPASS_EXTERNAL, 0,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-                VK_ACCESS_SHADER_READ_BIT,
-                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT};
             dependencies[1] = {
                 0, VK_SUBPASS_EXTERNAL,
-                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT};
@@ -177,6 +188,10 @@ public:
 
 } // namespace
 
+std::unique_ptr<IDirectionalShadowResourceBackend> make_shadow_resource_backend() {
+    return std::make_unique<VulkanShadowResourceBackend>();
+}
+
 std::uint64_t ShadowMapResources::last_use_serial() const {
     return frame_last_use_serial.empty() ? 0 :
         *std::max_element(frame_last_use_serial.begin(),
@@ -186,7 +201,7 @@ std::uint64_t ShadowMapResources::last_use_serial() const {
 VulkanDirectionalShadowSystem::VulkanDirectionalShadowSystem(
     std::unique_ptr<IDirectionalShadowResourceBackend> backend)
     : backend_(backend ? std::move(backend) :
-          std::make_unique<VulkanShadowResourceBackend>()) {}
+          make_shadow_resource_backend()) {}
 
 VulkanDirectionalShadowSystem::~VulkanDirectionalShadowSystem() {
     shutdown(false);
@@ -230,14 +245,14 @@ ShadowMapResourceResult VulkanDirectionalShadowSystem::request_resolution(
 }
 
 ShadowMapResourceResult VulkanDirectionalShadowSystem::initialize_depth_pass(
-    const std::filesystem::path& shader_root) {
+    const std::filesystem::path& shader_root, VkDescriptorSetLayout material_layout) {
     if (!current_.valid())
         return {ShadowMapResourceStatus::NotInitialized,
                 "Shadow map resources are unavailable"};
     depth_pass_ = std::make_unique<VulkanDirectionalShadowDepthPass>();
     const auto result = depth_pass_->initialize(
         physical_device_, device_, frames_in_flight_,
-        current_.render_pass, shader_root);
+        current_.render_pass, shader_root, material_layout);
     if (!result.success) {
         depth_pass_.reset();
         return {ShadowMapResourceStatus::CreationFailed,
@@ -334,4 +349,4 @@ void VulkanDirectionalShadowSystem::shutdown(bool device_idle) {
     frames_in_flight_ = 0;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

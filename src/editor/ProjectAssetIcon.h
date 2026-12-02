@@ -8,15 +8,15 @@
 // Original vector artwork: familiar file-explorer silhouettes, no Shell assets,
 // disk access, texture allocations or extra interactive items.
 inline void draw_project_asset_icon(ImDrawList& draw, ImVec2 origin, float box,
-                                    nexus::core::EditorAssetIcon icon) {
+                                    sentwin::core::EditorAssetIcon icon) {
     if (!std::isfinite(box) || box <= 0 ||
         !std::isfinite(origin.x) || !std::isfinite(origin.y)) return;
-    using nexus::core::EditorAssetIcon;
+    using sentwin::core::EditorAssetIcon;
     const auto image = icon == EditorAssetIcon::Script ? "script_c#" :
         icon == EditorAssetIcon::Shader ? "shader_frag" :
         icon == EditorAssetIcon::Text ? "readme" :
-        nexus::core::editor_asset_icon(icon).name;
-    if (nexus::editor::icons::draw(draw, origin, box, image)) return;
+        sentwin::core::editor_asset_icon(icon).name;
+    if (sentwin::editor::icons::draw(draw, origin, box, image)) return;
     using EditorTheme::ColorToken;
     const auto point = [&](float x, float y) {
         return ImVec2(origin.x + x * box, origin.y + y * box);

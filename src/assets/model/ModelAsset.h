@@ -8,9 +8,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <map>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 inline constexpr uint32_t kInvalidModelNodeIndex = UINT32_MAX;
 
@@ -33,6 +34,8 @@ struct ModelAsset {
     std::vector<ModelNode> nodes;
     std::vector<AssetHandle> mesh_refs;
     std::vector<AssetHandle> material_refs;
+    bool use_imported_materials = true;
+    std::map<std::string, std::string> material_remaps;
     AssetHandle skeleton_ref;
     std::vector<AssetHandle> animation_refs;
     Aabb bounds;
@@ -42,4 +45,4 @@ struct ModelAsset {
     void recalculate_hierarchy_bounds();
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

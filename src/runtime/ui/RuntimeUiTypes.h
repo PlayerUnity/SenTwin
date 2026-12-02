@@ -3,18 +3,24 @@
 #include "../../assets/AssetHandle.h"
 #include "../../scene/GameObjectId.h"
 #include "../RuntimeIdentity.h"
+#include "SensitiveTextDisplay.h"
+#include <memory>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <variant>
+#include <cmath>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 // These are authoring values, not a second Scene object tree. An adapter will
 // later read them from Components owned by the existing GameObjects.
-enum class UiComponentKind : std::uint8_t { Canvas, Rect, Image, Text, Button };
+enum class UiComponentKind : std::uint8_t { Canvas, Rect, Image, Text, Button, InputField };
 enum class UiCanvasScaleMode : std::uint8_t { ConstantPixelSize, ScaleWithScreenSize };
+enum class UiCanvasRenderMode : std::uint8_t { ScreenSpaceOverlay, WorldSpace };
+enum class UiWorldPointerMode : std::uint8_t { Disabled, ColliderBlocking };
 enum class UiButtonVisualState : std::uint8_t { Normal, Hovered, Pressed, Disabled };
 struct UiButtonPresentation {
     GameObjectId button_id;
@@ -33,7 +39,36 @@ struct UiCanvasData {
     UiCanvasScaleMode scale_mode = UiCanvasScaleMode::ScaleWithScreenSize;
     float match_width_or_height = 0.5f;
     std::int32_t sort_order = 0;
+    UiCanvasRenderMode render_mode = UiCanvasRenderMode::ScreenSpaceOverlay;
+    UiVec2 world_size{1920.0f, 1080.0f}; // Logical UI units, never screen pixels or metres.
+    UiVec2 world_pivot{0.5f, 0.5f};     // Top-left normalized origin of the world plane.
+    float world_units_per_ui_unit = 0.01f;
+    UiWorldPointerMode world_pointer_mode = UiWorldPointerMode::Disabled;
+    bool operator==(const UiCanvasData&) const = default;
 };
+
+inline bool valid_canvas_data(const UiCanvasData& value) noexcept {
+    const auto size = [](UiVec2 v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) &&
+            v.x >= 1 && v.y >= 1 && v.x <= 16384 && v.y <= 16384;
+    };
+    return (value.world_pointer_mode == UiWorldPointerMode::Disabled ||
+            value.world_pointer_mode == UiWorldPointerMode::ColliderBlocking) &&
+        (value.render_mode == UiCanvasRenderMode::ScreenSpaceOverlay ||
+            value.render_mode == UiCanvasRenderMode::WorldSpace) &&
+        (value.scale_mode == UiCanvasScaleMode::ConstantPixelSize ||
+         value.scale_mode == UiCanvasScaleMode::ScaleWithScreenSize) &&
+        // Preserve the legacy Overlay reference-resolution range.
+        std::isfinite(value.reference_resolution.x) && std::isfinite(value.reference_resolution.y) &&
+        value.reference_resolution.x >= 1 && value.reference_resolution.y >= 1 &&
+        std::isfinite(value.match_width_or_height) && value.match_width_or_height >= 0 &&
+        value.match_width_or_height <= 1 && size(value.world_size) &&
+        std::isfinite(value.world_pivot.x) && std::isfinite(value.world_pivot.y) &&
+        value.world_pivot.x >= 0 && value.world_pivot.x <= 1 &&
+        value.world_pivot.y >= 0 && value.world_pivot.y <= 1 &&
+        std::isfinite(value.world_units_per_ui_unit) &&
+        value.world_units_per_ui_unit >= 1e-6f && value.world_units_per_ui_unit <= 1000;
+}
 
 struct UiRectData {
     bool enabled = true;
@@ -86,8 +121,61 @@ struct UiButtonData {
     bool operator==(const UiButtonData&) const = default;
 };
 
+struct UiInputFieldData {
+    bool enabled = true;
+    bool interactable = true;
+    bool read_only = false;
+    bool password = false;
+    bool allow_password_paste = true;
+    std::string initial_text;
+    std::string placeholder = "Enter text...";
+    std::uint32_t max_graphemes = 256;
+    float font_size = 24.0f; // Existing UIText screen-pixel convention.
+    float padding = 6.0f;
+    UiColor text_color{0.95f, 0.95f, 0.95f, 1.0f};
+    UiColor background_color{0.12f, 0.12f, 0.14f, 1.0f};
+    bool operator==(const UiInputFieldData&) const = default;
+};
+
+// Derived display only. Never serialized; passwords are already masked here.
+struct UiInputFieldPresentation {
+    GameObjectId id;
+    std::string display_text;
+    std::size_t caret_codepoints = 0;
+    bool focused = false;
+    bool placeholder = false;
+    std::size_t anchor_codepoints = 0;
+    std::uint64_t text_revision = 0;
+    float scroll_x = 0;
+    bool composing = false;
+    std::size_t composition_begin = 0, composition_end = 0; // Display scalar bounds, never serialized.
+    std::string committed_display_text; // Only during preedit; already masked for passwords.
+    bool password_revealed = false;
+    std::shared_ptr<const SensitiveTextDisplay> visible_password; // Explicit rendering capability, never a diagnostic string.
+    void blur() noexcept {
+        focused=false;
+        visible_password.reset();
+        if (password_revealed) { password_revealed=false; ++text_revision; }
+        if (composing) {
+            display_text.swap(committed_display_text);
+            committed_display_text.clear();
+            placeholder=display_text.empty();
+            composing=false;
+            ++text_revision;
+        }
+    }
+};
+
+enum class UiInputFieldEventType { Submit, Cancel, EndEdit, ValueChanged };
+struct UiInputFieldEvent {
+    UiInputFieldEventType type;
+    GameObjectId id;
+    std::uint64_t component_identity = 0;
+    std::uint64_t source_frame = 0;
+}; // Identity only, never a password/plaintext event payload.
+
 using UiComponentValue = std::variant<UiCanvasData, UiRectData, UiImageData,
-    UiTextData, UiButtonData>;
+    UiTextData, UiButtonData, UiInputFieldData>;
 
 struct UiAuthoringRecord {
     GameObjectId game_object_id;
@@ -99,10 +187,10 @@ bool validate_authoring_record(const UiAuthoringRecord& record) noexcept;
 
 struct UiScope {
     std::string project_uuid;
-    nexus::runtime::SceneIdentity scene_identity;
-    nexus::runtime::AuthoringScopeGeneration authoring_generation;
-    nexus::runtime::PlaySessionGeneration play_session_generation;
-    nexus::runtime::RuntimeEpoch runtime_epoch;
+    sentwin::runtime::SceneIdentity scene_identity;
+    sentwin::runtime::AuthoringScopeGeneration authoring_generation;
+    sentwin::runtime::PlaySessionGeneration play_session_generation;
+    sentwin::runtime::RuntimeEpoch runtime_epoch;
 
     bool valid_authoring() const noexcept {
         return !project_uuid.empty() && scene_identity.valid() &&
@@ -125,4 +213,4 @@ struct UiAsyncRequestIdentity {
     std::uint64_t ui_generation = 0;
 };
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

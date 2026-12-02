@@ -13,8 +13,8 @@ void set_error(std::string* error, const std::string& message) {
 }
 
 bool entries_equal(
-    const nexus::assets::AssetRegistryEntry& left,
-    const nexus::assets::AssetRegistryEntry& right) {
+    const sentwin::assets::AssetRegistryEntry& left,
+    const sentwin::assets::AssetRegistryEntry& right) {
     return left.handle == right.handle &&
         left.type == right.type &&
         left.relative_path == right.relative_path &&
@@ -25,7 +25,7 @@ bool entries_equal(
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 AssetRegistrationResult AssetRegistry::register_asset(
     AssetRegistryEntry entry,
@@ -64,11 +64,13 @@ AssetRegistrationResult AssetRegistry::register_asset(
             return AssetRegistrationResult::Unchanged;
         }
         existing->second = std::move(entry);
+        changed();
         return AssetRegistrationResult::Updated;
     }
 
     uuid_by_path_.emplace(key, entry.handle.uuid);
     entries_by_uuid_.emplace(entry.handle.uuid, std::move(entry));
+    changed();
     return AssetRegistrationResult::Added;
 }
 
@@ -118,6 +120,7 @@ AssetRegistrationResult AssetRegistry::apply_modified(
     if (entries_equal(existing->second, entry))
         return AssetRegistrationResult::Unchanged;
     existing->second = std::move(entry);
+    changed();
     return AssetRegistrationResult::Updated;
 }
 
@@ -147,6 +150,7 @@ AssetRegistrationResult AssetRegistry::apply_moved(
     uuid_by_path_.erase(old_key);
     uuid_by_path_[new_key] = entry.handle.uuid;
     existing->second = std::move(entry);
+    changed();
     return AssetRegistrationResult::Updated;
 }
 
@@ -182,7 +186,7 @@ bool AssetRegistry::mark_missing(
     bool missing) {
     const auto found = entries_by_uuid_.find(uuid);
     if (found == entries_by_uuid_.end()) return false;
-    found->second.missing = missing;
+    if (found->second.missing != missing) { found->second.missing = missing; changed(); }
     return true;
 }
 
@@ -219,6 +223,7 @@ bool AssetRegistry::remove_by_uuid(const std::string& uuid) {
     }
     uuid_by_path_.erase(path_key(found->second.relative_path));
     entries_by_uuid_.erase(found);
+    changed();
     return true;
 }
 
@@ -230,10 +235,12 @@ bool AssetRegistry::remove_by_path(const std::filesystem::path& relative_path) {
     const std::string uuid = found->second;
     uuid_by_path_.erase(found);
     entries_by_uuid_.erase(uuid);
+    changed();
     return true;
 }
 
 void AssetRegistry::clear() {
+    if (!entries_by_uuid_.empty()) changed();
     entries_by_uuid_.clear();
     uuid_by_path_.clear();
 }
@@ -292,6 +299,13 @@ std::vector<AssetRegistryEntry> AssetRegistry::entries() const {
     }
     return result;
 }
+bool AssetRegistry::copy_slice_to(AssetRegistry& destination,std::string& after,size_t limit,size_t& copied) const {
+    auto it=after.empty()?entries_by_uuid_.begin():entries_by_uuid_.upper_bound(after);
+    for(;it!=entries_by_uuid_.end() && copied<limit;++it,++copied) {
+        destination.register_asset(it->second);after=it->first;
+    }
+    return it==entries_by_uuid_.end();
+}
 
 std::filesystem::path AssetRegistry::normalize_relative_path(
     const std::filesystem::path& relative_path) {
@@ -308,4 +322,4 @@ std::string AssetRegistry::path_key(const std::filesystem::path& relative_path) 
     return key;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

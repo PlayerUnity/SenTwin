@@ -4,7 +4,7 @@
 
 #include <string_view>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 
 class IAssetPreviewProvider {
 public:
@@ -16,4 +16,4 @@ public:
         const AssetPreviewRequest& request) = 0;
 };
 
-} // namespace nexus::editor::preview
+} // namespace sentwin::editor::preview

@@ -1,0 +1,15 @@
+{
+  "format_version": 1,
+  "project_uuid": "77b80895-fd95-4dc2-9526-cbf03dc18501",
+  "target": "WindowsX64",
+  "product_name": "Mock Account Demo - Simulation Only",
+  "window": { "width": 1280, "height": 720 },
+  "startup_scene_uuid": "77b80895-fd95-4dc2-9526-cbf03dc15c01",
+  "scenes": [
+    {
+      "asset_uuid": "77b80895-fd95-4dc2-9526-cbf03dc15c01",
+      "relative_path": "Assets/Scenes/MockAccount.scene",
+      "enabled": true
+    }
+  ]
+}

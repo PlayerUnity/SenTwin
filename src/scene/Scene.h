@@ -15,9 +15,11 @@
 #include "ModelComponent.h"
 #include "MeshRendererComponent.h"
 #include "SceneRenderData.h"
+#include "ViewDisplaySettings.h"
 #include "SceneComponentMutation.h"
 #include "TransformComponent.h"
 #include "../VulkanCommon.h"
+#include "../runtime/ui/UITextEditGeometry.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -28,11 +30,17 @@
 #include <utility>
 #include <vector>
 
-namespace nexus::scene { class SceneRestoreTransaction; }
+namespace sentwin::scene { class SceneRestoreTransaction; }
 
 class Scene {
 public:
-    void set_project_context(const nexus::core::ProjectContext& context) {
+    const sentwin::scene::ViewDisplaySettings& display_settings() const noexcept { return display_settings_; }
+    bool set_display_settings(const sentwin::scene::ViewDisplaySettings& value) {
+        if (!sentwin::scene::valid_display_settings(value)) return false;
+        display_settings_ = value; // no geometry/cache invalidation or automatic disk IO
+        return true;
+    }
+    void set_project_context(const sentwin::core::ProjectContext& context) {
         project_context_ = context;
     }
     struct ModelInstanceDeletionContext {
@@ -80,23 +88,23 @@ public:
     bool set_game_object_parent_at(
         const GameObjectId& child_id, const GameObjectId& parent_id,
         std::size_t sibling_index);
-    std::optional<nexus::scene::GameObjectHierarchyLocation>
+    std::optional<sentwin::scene::GameObjectHierarchyLocation>
         game_object_hierarchy_location(const GameObjectId& id) const;
-    std::optional<nexus::scene::GameObjectReparentPlan>
+    std::optional<sentwin::scene::GameObjectReparentPlan>
         plan_game_object_reparent(
-            const nexus::scene::GameObjectReparentRequest& request) const;
+            const sentwin::scene::GameObjectReparentRequest& request) const;
     bool apply_game_object_reparent(
-        const nexus::scene::GameObjectReparentRequest& request,
-        nexus::scene::GameObjectReparentPlan* applied_plan = nullptr);
-    std::optional<nexus::scene::GameObjectHierarchyLocation>
+        const sentwin::scene::GameObjectReparentRequest& request,
+        sentwin::scene::GameObjectReparentPlan* applied_plan = nullptr);
+    std::optional<sentwin::scene::GameObjectHierarchyLocation>
         query_hierarchy_location(const GameObjectId& id) const;
-    std::optional<nexus::scene::GameObjectReparentPlan> can_reparent(
-        const nexus::scene::GameObjectReparentRequest& request);
-    std::optional<nexus::scene::GameObjectReparentPlan> reparent_game_object(
-        const nexus::scene::GameObjectReparentRequest& request);
+    std::optional<sentwin::scene::GameObjectReparentPlan> can_reparent(
+        const sentwin::scene::GameObjectReparentRequest& request);
+    std::optional<sentwin::scene::GameObjectReparentPlan> reparent_game_object(
+        const sentwin::scene::GameObjectReparentRequest& request);
     bool restore_hierarchy_location(
         const GameObjectId& object_id,
-        const nexus::scene::GameObjectHierarchyLocation& location,
+        const sentwin::scene::GameObjectHierarchyLocation& location,
         bool keep_world_transform);
     std::size_t game_object_index(const GameObjectId& id) const;
     void resolve_restored_asset_references(const GameObjectId& root_id);
@@ -127,13 +135,13 @@ public:
     void queue_restored_model_runtime(const GameObjectId& root_id);
     GameObject* game_object(const GameObjectId& id);
     const GameObject* game_object(const GameObjectId& id) const;
-    nexus::scene::SceneComponentMutationResult add_component(
+    sentwin::scene::SceneComponentMutationResult add_component(
         const GameObjectId& id, ComponentType type);
-    nexus::scene::SceneComponentMutationResult remove_component(
+    sentwin::scene::SceneComponentMutationResult remove_component(
         const GameObjectId& id, ComponentType type);
-    nexus::scene::SceneComponentMutationResult restore_component(
+    sentwin::scene::SceneComponentMutationResult restore_component(
         const GameObjectId& id,
-        const nexus::scene::ComponentSnapshot& snapshot);
+        const sentwin::scene::ComponentSnapshot& snapshot);
     GameObject* duplicate_game_object(const GameObjectId& id);
     bool remove_game_object(const GameObjectId& id);
     bool set_game_object_parent(
@@ -144,18 +152,38 @@ public:
     bool notify_component_changed(
         const GameObjectId& id,
         ComponentType component_type,
-        nexus::scene::ComponentPropertyChangeImpact impacts);
+        sentwin::scene::ComponentPropertyChangeImpact impacts);
     void notify_game_object_reparented(
-        const nexus::scene::GameObjectReparentPlan& plan);
+        const sentwin::scene::GameObjectReparentPlan& plan);
     bool game_object_active_in_hierarchy(const GameObjectId& id) const;
+    void set_runtime_ui_input_fields(std::vector<sentwin::runtime::ui::UiInputFieldPresentation> values) {
+        runtime_ui_input_fields_ = std::move(values);
+    }
+    const auto& runtime_ui_input_fields() const noexcept { return runtime_ui_input_fields_; }
+    void clear_runtime_ui_input_fields() noexcept {
+        runtime_ui_input_fields_.clear(); runtime_ui_text_geometry_.clear(); runtime_ui_text_events_.clear();
+    }
+    void set_runtime_ui_text_geometry(std::vector<sentwin::runtime::ui::UiTextEditGeometry> values,
+        sentwin::runtime::ui::UiCanvasRenderMode mode = sentwin::runtime::ui::UiCanvasRenderMode::ScreenSpaceOverlay) {
+        std::erase_if(runtime_ui_text_geometry_,[&](const auto& g){return g.render_mode==mode;});
+        for(auto& g:values){g.render_mode=mode;runtime_ui_text_geometry_.push_back(std::move(g));}
+    }
+    const auto& runtime_ui_text_geometry() const noexcept { return runtime_ui_text_geometry_; }
+    void set_runtime_ui_text_events(std::vector<sentwin::runtime::ui::UiInputFieldEvent> values) {
+        runtime_ui_text_events_ = std::move(values);
+    }
+    const auto& runtime_ui_text_events() const noexcept { return runtime_ui_text_events_; }
+    void blur_runtime_ui_input_fields() noexcept {
+        for (auto& field : runtime_ui_input_fields_) field.blur();
+    }
     void set_runtime_ui_button_presentation(
-        std::vector<nexus::runtime::ui::UiButtonPresentation> values) {
+        std::vector<sentwin::runtime::ui::UiButtonPresentation> values) {
         runtime_ui_button_presentation_ = std::move(values);
     }
     void clear_runtime_ui_button_presentation() noexcept {
         runtime_ui_button_presentation_.clear();
     }
-    const std::vector<nexus::runtime::ui::UiButtonPresentation>&
+    const std::vector<sentwin::runtime::ui::UiButtonPresentation>&
         runtime_ui_button_presentation() const noexcept {
         return runtime_ui_button_presentation_;
     }
@@ -191,6 +219,7 @@ public:
     bool resolve_material_reference_binding(
         const GameObjectId& object_id, std::uint32_t slot_index,
         bool* missing = nullptr);
+    bool resolve_model_material_bindings(const GameObjectId& object_id, bool* missing = nullptr);
     std::uint64_t material_reference_request_generation(
         const GameObjectId& object_id) const;
     bool resolve_mesh_reference_binding(
@@ -203,15 +232,20 @@ public:
     }
     bool save_to_file(const std::filesystem::path& path) const;
     bool load_from_file(const std::filesystem::path& path);
+    // Same persistent loader, consuming the verified preparation document.
+    bool load_from_document(nlohmann::json root, const std::filesystem::path& diagnostic_path);
+    // Main-thread, stopped Runtime only. Keep this Scene/AssetManager and its
+    // project caches stable; rotate lifetime/scope and adopt unpublished CPU state.
+    void replace_runtime_publication(Scene& prepared);
     bool attach_prefab_instance(
-        const nexus::scene::PrefabInstanceIdentity& identity,
+        const sentwin::scene::PrefabInstanceIdentity& identity,
         bool missing_prefab = false,
-        std::shared_ptr<const nexus::scene::PrefabData> source_prefab = {},
+        std::shared_ptr<const sentwin::scene::PrefabData> source_prefab = {},
         std::uint64_t source_generation = 1);
     std::vector<GameObjectId> prefab_instance_roots(
         const std::string& asset_uuid) const;
     void detach_prefab_instance(const GameObjectId& instance_root_id);
-    const nexus::scene::PrefabInstanceLink* prefab_instance_link(
+    const sentwin::scene::PrefabInstanceLink* prefab_instance_link(
         const GameObjectId& object_id) const;
     bool requires_save_migration() const noexcept {
         return requires_save_migration_;
@@ -254,11 +288,13 @@ public:
     void retry_missing_models();
     const std::vector<MissingModelInstance>& missing_model_instances() const;
     void refresh_material_references();
+    void publish_material_updates(); // derived bindings only; no authoring Revision or proxy rebuild
     AssetManager& asset_manager();
     const AssetManager& asset_manager() const;
     uint64_t content_generation() const { return content_generation_; }
     uint64_t camera_generation() const { return camera_generation_; }
     uint64_t lighting_generation() const { return lighting_generation_; }
+    uint64_t local_lighting_generation() const { return local_lighting_generation_; }
     uint64_t shadow_settings_generation() const {
         return shadow_settings_generation_;
     }
@@ -272,6 +308,9 @@ public:
     uint64_t lifetime_generation() const {
         return lifetime_generation_;
     }
+    std::uint64_t runtime_scene_scope() const noexcept { return render_extraction_scope_; }
+    const std::string& runtime_scene_uuid() const noexcept { return runtime_scene_uuid_; }
+    void set_runtime_scene_uuid(std::string uuid) { runtime_scene_uuid_ = std::move(uuid); }
     void begin_play_runtime(
         std::uint64_t runtime_epoch,
         std::uint64_t play_session_generation) noexcept;
@@ -307,8 +346,8 @@ public:
 
     void clear();
 private:
-    friend class nexus::scene::SceneRestoreTransaction;
-    nexus::core::ProjectContext project_context_;
+    friend class sentwin::scene::SceneRestoreTransaction;
+    sentwin::core::ProjectContext project_context_;
     CameraObject create_default_game_camera() const;
     PrimitiveMeshType primitive_type_from_string(const std::string& value) const;
     std::string primitive_type_to_string(PrimitiveMeshType type) const;
@@ -322,6 +361,8 @@ private:
     void invalidate_model_runtime_request(
         const GameObjectId& game_object_id);
     bool sync_model_instances_in_subtree(const GameObjectId& root_id);
+    bool subtree_has_local_light(const GameObjectId& root_id) const;
+    void patch_cached_local_lights(const GameObjectId& id, const glm::mat4* world_matrix);
     void notify_component_structure_changed(
         const GameObjectId& object_id, ComponentType component_type);
     void reconcile_camera_selection();
@@ -343,7 +384,9 @@ private:
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     AssetManager asset_manager_;
+    std::string runtime_scene_uuid_;
     GameObjectContainer game_objects_;
+    sentwin::scene::ViewDisplaySettings display_settings_;
     CameraObject game_camera_;
     LightObject directional_light_;
     std::vector<std::unique_ptr<ModelInstance>> model_instances_;
@@ -361,11 +404,14 @@ private:
         mesh_runtime_reference_counts_;
     std::unordered_map<std::string, std::uint32_t>
         material_runtime_reference_counts_;
-    std::unordered_map<GameObjectId, nexus::scene::PrefabInstanceLink>
+    std::unordered_map<GameObjectId, sentwin::scene::PrefabInstanceLink>
         prefab_instance_links_;
     std::vector<PendingParentBinding> pending_parent_bindings_;
     // Transient render presentation: stable IDs and values, never serialized.
-    std::vector<nexus::runtime::ui::UiButtonPresentation> runtime_ui_button_presentation_;
+    std::vector<sentwin::runtime::ui::UiButtonPresentation> runtime_ui_button_presentation_;
+    std::vector<sentwin::runtime::ui::UiInputFieldPresentation> runtime_ui_input_fields_;
+    std::vector<sentwin::runtime::ui::UiTextEditGeometry> runtime_ui_text_geometry_;
+    std::vector<sentwin::runtime::ui::UiInputFieldEvent> runtime_ui_text_events_;
     ModelInstanceDeletionObserver model_instance_deletion_observer_;
     size_t last_model_cleanup_queued_ = 0;
     uint64_t last_model_cleanup_queued_bytes_ = 0;
@@ -373,6 +419,7 @@ private:
     uint64_t render_extraction_scope_ = next_scene_render_scope();
     uint64_t camera_generation_ = 1;
     uint64_t lighting_generation_ = 1;
+    uint64_t local_lighting_generation_ = 1;
     uint64_t shadow_settings_generation_ = 1;
     uint64_t mesh_renderer_generation_ = 1;
     uint64_t material_binding_generation_ = 1;

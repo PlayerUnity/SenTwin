@@ -4,7 +4,7 @@
 
 #include <fstream>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 EditorStartupProjectResult EditorStartupProjectSelector::select(
     const EditorStartupProjectRequest& request) {
@@ -53,7 +53,7 @@ EditorStartupProjectResult EditorStartupProjectSelector::select(
     }
 
     result.error = result.warning.empty()
-        ? "No Nexus Project was specified and no valid recent Project exists"
+        ? "No SenTwin Project was specified and no valid recent Project exists"
         : result.warning;
     return result;
 }
@@ -106,4 +106,4 @@ bool LastProjectStore::save(
     return true;
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

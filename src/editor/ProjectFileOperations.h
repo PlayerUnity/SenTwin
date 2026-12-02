@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 enum class ProjectFileOperation { Move, Remove };
 struct ProjectFileOperationRequest {
     core::ProjectContext project;
@@ -36,4 +36,4 @@ inline std::filesystem::path project_file_remapped_path(const std::filesystem::p
 // Strict descendant check, including canonical resolution. Never permits Assets itself.
 bool project_asset_descendant(const std::filesystem::path& root, const std::filesystem::path& path);
 ProjectFileOperationResult perform_project_file_operation(const ProjectFileOperationRequest& request);
-} // namespace nexus::editor
+} // namespace sentwin::editor

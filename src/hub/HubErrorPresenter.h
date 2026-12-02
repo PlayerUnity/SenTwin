@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct HubPresentedError {
     uint64_t error_id = 0;
@@ -43,4 +43,4 @@ private:
     std::vector<HubPresentedError> errors_;
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

@@ -9,8 +9,8 @@ bool require(bool condition, const char* message) {
     if (!condition) std::cerr << message << '\n';
     return condition;
 }
-const nexus::editor::InspectorComponentMenuEntry* find_entry(
-    const std::vector<nexus::editor::InspectorComponentMenuEntry>& entries,
+const sentwin::editor::InspectorComponentMenuEntry* find_entry(
+    const std::vector<sentwin::editor::InspectorComponentMenuEntry>& entries,
     ComponentType type) {
     for (const auto& entry : entries)
         if (entry.descriptor && entry.descriptor->component_type == type)
@@ -20,7 +20,7 @@ const nexus::editor::InspectorComponentMenuEntry* find_entry(
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     constexpr std::array existing{
         ComponentType::Transform, ComponentType::Camera};

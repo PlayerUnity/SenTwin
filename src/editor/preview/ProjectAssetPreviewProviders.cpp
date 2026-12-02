@@ -8,7 +8,7 @@
 #include "../../assets/artifact/ModelArtifact.h"
 #include <map>
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 namespace {
 using Paths = std::map<std::string, std::filesystem::path>;
 
@@ -25,15 +25,11 @@ public:
             return std::nullopt;
         }
         assets::MaterialAsset material;
-        if (found->second.extension() == MaterialAssetSerializer::kFileExtension) {
+        if (found->second.extension() == MaterialAssetSerializer::kFileExtension || found->second.extension()==".nmat" || found->second.extension()==".nmaterial") {
             ::MaterialAsset authored;
             if (!MaterialAssetSerializer::load(found->second, authored, &error))
                 return std::nullopt;
-            material.handle = authored.handle;
-            material.name = authored.name;
-            material.base_color = glm::vec4(authored.material.base_color, 1.0f);
-            material.metallic = authored.material.metallic;
-            material.roughness = authored.material.roughness;
+            material = material_surface_data(authored);
         } else if (!assets::ModelArtifactReader::read(
                 found->second, material, &error)) return std::nullopt;
         if (material.handle.uuid != uuid) {
@@ -62,6 +58,12 @@ public:
             for(size_t channel=0;channel<4;++channel)
                 texture.pixels[i][channel]=float(std::to_integer<unsigned char>(result.rgba8_pixels[i*4+channel]))/255.f;
         return texture;
+    }
+    AssetPreviewErrorType material_failure_type(std::string_view uuid) const override {
+        const auto found=paths_.find(std::string(uuid));
+        if(found==paths_.end())return AssetPreviewErrorType::AssetMissing;
+        std::error_code ec;
+        return !std::filesystem::exists(found->second,ec)&&!ec ? AssetPreviewErrorType::AssetMissing : AssetPreviewErrorType::DecodeFailed;
     }
 private:
     const Paths paths_;
@@ -99,7 +101,7 @@ std::shared_ptr<AssetPreviewRegistry> create_project_preview_registry(
     auto registry = std::make_shared<AssetPreviewRegistry>();
     registry->register_provider(assets::AssetType::Material,
         std::make_shared<MaterialPreviewProvider>(
-            std::make_shared<MaterialSource>(materials,manager.project_context().project_uuid,textures)));
+            std::make_shared<MaterialSource>(materials,manager.project_context().project_uuid,textures),true));
     registry->register_provider(assets::AssetType::Model,
         std::make_shared<ModelPreviewProvider>(
             create_model_preview_source(std::move(models),materials)));

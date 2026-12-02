@@ -6,12 +6,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 struct GpuUploadStatistics {
     double buffer_allocate_milliseconds = 0.0;
@@ -31,6 +32,9 @@ struct GpuUploadStatistics {
     uint64_t timeline_value = 0;
     uint64_t frame_upload_bytes = 0;
     uint64_t peak_frame_upload_bytes = 0;
+    uint64_t frame_copy_count = 0;
+    double frame_cpu_milliseconds = 0;
+    uint64_t cpu_budget_overruns = 0;
     uint64_t image_upload_count = 0;
     uint64_t image_upload_bytes = 0;
     uint64_t image_upload_cancel_count = 0;
@@ -59,8 +63,16 @@ struct GpuUploadPayload {
 struct GpuUploadTicket {
     bool complete = false;
     bool failed = false;
+    bool cancelled = false; // diagnostic reason; failed/complete lifecycle remains unchanged
     std::string error;
     uint64_t timeline_value = 0;
+    std::function<void()> completion_callback;
+    void finish() {
+        if(complete)return;
+        complete=true;
+        auto callback=std::move(completion_callback);
+        if(callback)callback();
+    }
 };
 
 struct GpuImageUploadRegion {
@@ -139,6 +151,7 @@ public:
             budget == 64ull * 1024ull * 1024ull;
     }
     size_t pending_upload_count() const { return pending_.size(); }
+    uint64_t retained_payload_bytes() const;
     GpuUploadStatistics statistics() const { return statistics_; }
     StagingBufferPoolStatistics staging_pool_statistics() const {
         return staging_pool_.statistics();
@@ -177,4 +190,4 @@ private:
     StagingBufferPool staging_pool_;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

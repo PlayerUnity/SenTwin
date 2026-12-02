@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "project_uuid": "77b80895-fd95-4dc2-9526-cbf03dc18501",
+  "project_name": "Mock Account Demo (Not Authentication)",
+  "engine_version": "0.1.0",
+  "assets_directory": "Assets",
+  "library_directory": "Library",
+  "logs_directory": "Logs",
+  "temp_directory": "Temp",
+  "project_settings_directory": "ProjectSettings"
+}

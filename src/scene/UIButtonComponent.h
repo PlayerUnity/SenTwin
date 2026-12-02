@@ -5,15 +5,17 @@
 
 #include <memory>
 #include <cmath>
+#include <atomic>
 
 // Persistent configuration only; pointer state and click counts are runtime values.
 class UIButtonComponent final : public Component {
 public:
     static constexpr std::uint32_t kDataVersion = 1;
-    UIButtonComponent() : Component(ComponentType::UIButton) {}
+    UIButtonComponent() : Component(ComponentType::UIButton), identity_(++next_identity_) {}
+    std::uint64_t instance_identity() const noexcept { return identity_; }
 
-    const nexus::runtime::ui::UiButtonData& data() const noexcept { return data_; }
-    bool set_data(const nexus::runtime::ui::UiButtonData& value) noexcept {
+    const sentwin::runtime::ui::UiButtonData& data() const noexcept { return data_; }
+    bool set_data(const sentwin::runtime::ui::UiButtonData& value) noexcept {
         for (const auto& color : value.state_colors) {
             if (!std::isfinite(color.r) || !std::isfinite(color.g) ||
                 !std::isfinite(color.b) || !std::isfinite(color.a) ||
@@ -31,5 +33,7 @@ public:
         return copy;
     }
 private:
-    nexus::runtime::ui::UiButtonData data_{};
+    inline static std::atomic<std::uint64_t> next_identity_{0};
+    std::uint64_t identity_;
+    sentwin::runtime::ui::UiButtonData data_{};
 };

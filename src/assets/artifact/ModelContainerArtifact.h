@@ -10,10 +10,10 @@
 #include <string>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 inline constexpr uint32_t kModelContainerArtifactFormatVersion = 2;
-inline constexpr uint32_t kModelContainerIndexVersion = 1;
+inline constexpr uint32_t kModelContainerIndexVersion = 2;
 inline constexpr uint32_t kModelContainerPayloadAlignment = 16;
 
 struct ModelContainerRange {
@@ -80,6 +80,8 @@ struct ModelContainerIndex {
     std::filesystem::path source_path;
     uint32_t root_node = kInvalidModelNodeIndex;
     std::vector<AssetHandle> material_refs;
+    bool use_imported_materials = true;
+    std::map<std::string, std::string> material_remaps;
     AssetHandle skeleton_ref;
     std::vector<AssetHandle> animation_refs;
     Aabb bounds;
@@ -93,18 +95,31 @@ struct ModelContainerIndex {
 
 struct ModelContainerPackage {
     ModelContainerIndex index;
+    // Writers own mutable bytes; readers retain an immutable file snapshot.
     std::vector<uint8_t> payload;
+    std::shared_ptr<const std::vector<uint8_t>> shared_payload;
+    uint64_t shared_payload_offset = 0;
     bool checksums_verified = false;
+
+    std::span<const uint8_t> payload_bytes() const {
+        if (!shared_payload) return payload;
+        if (shared_payload_offset > shared_payload->size() ||
+            index.header.payload.size > shared_payload->size() - shared_payload_offset) return {};
+        return std::span<const uint8_t>(*shared_payload).subspan(
+            static_cast<size_t>(shared_payload_offset), static_cast<size_t>(index.header.payload.size));
+    }
 
     bool validate(std::string* error = nullptr) const;
 };
 
 struct ModelContainerReadStatistics {
     ArtifactFileReadMetrics file;
+    double metadata_parse_milliseconds = 0;
     uint64_t payload_range_request_count = 0;
     uint64_t merged_payload_read_count = 0;
     uint64_t payload_read_bytes = 0;
     bool checksum_cache_hit = false;
+    uint64_t copy_bytes = 0, copy_count = 0;
 };
 
 // Builds the stable identity and hierarchy tables. Payload ranges are filled
@@ -126,7 +141,7 @@ bool pack_model_container(
 bool unpack_model_container_meshes(
     const ModelContainerPackage& package,
     std::vector<std::shared_ptr<MeshAsset>>& meshes,
-    std::string* error = nullptr);
+    std::string* error = nullptr, ArtifactLoadStatistics* statistics = nullptr);
 
 bool unpack_model_container_model(
     const ModelContainerPackage& package,
@@ -147,10 +162,20 @@ public:
 
 class ModelContainerIndexReader {
 public:
+    // Bounded metadata read for previews; never acquires the whole payload snapshot.
+    static bool read_metadata_only(const std::filesystem::path&, ModelContainerIndex&,
+        uint64_t maximum_metadata_bytes, std::string* error = nullptr);
+    static bool parse_metadata(const ArtifactIdentity&, std::span<const uint8_t>,
+        ModelContainerIndex&, std::string*, ModelContainerReadStatistics* = nullptr);
+    static bool read(const ArtifactFileSnapshot& snapshot, ModelContainerIndex& index,
+        std::string* error = nullptr, ModelContainerReadStatistics* statistics = nullptr);
+    static bool read(const ArtifactFileSnapshot& snapshot, ModelContainerPackage& package,
+        ModelContainerReadStatistics* statistics = nullptr, std::string* error = nullptr);
     static bool read(
         const std::filesystem::path& path,
         ModelContainerIndex& index,
-        std::string* error = nullptr);
+        std::string* error = nullptr,
+        ModelContainerReadStatistics* statistics = nullptr);
     static bool read(
         const std::filesystem::path& path,
         ModelContainerPackage& package,
@@ -162,4 +187,4 @@ public:
         std::string* error = nullptr);
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

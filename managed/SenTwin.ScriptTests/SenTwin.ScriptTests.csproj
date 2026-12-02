@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>SenTwin.ScriptTests</AssemblyName>
+    <RootNamespace>SenTwin.ScriptTests</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../examples/MockAccount/Assets/Scripts/*.cs" Link="MockAccount/%(Filename)%(Extension)" />
+    <Compile Include="../../examples/LocalLighting/RuntimeLightDemo.cs" Link="LocalLighting/RuntimeLightDemo.cs" />
+    <ProjectReference Include="../SenTwin.ScriptCore/SenTwin.ScriptCore.csproj" />
+    <ProjectReference Include="../SenTwin.ScriptHost/SenTwin.ScriptHost.csproj" />
+    <ProjectReference Include="../../tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.csproj" />
+  </ItemGroup>
+</Project>

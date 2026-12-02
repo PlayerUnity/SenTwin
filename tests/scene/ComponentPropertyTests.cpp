@@ -13,7 +13,7 @@ bool require(bool condition, const char* message) {
 } // namespace
 
 int main() {
-    using namespace nexus::scene;
+    using namespace sentwin::scene;
     bool passed = true;
 
     static_assert(!std::is_pointer_v<ComponentPropertyValue>);

@@ -8,7 +8,7 @@
 #include <type_traits>
 #include <unordered_map>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 const PrefabNodeData* node(const PrefabData& data, const std::string& id) {
     const auto found = std::find_if(data.nodes.begin(), data.nodes.end(),
@@ -75,11 +75,42 @@ ComponentSnapshot merge_component_properties(const ComponentSnapshot& current,
         if (now.shadow_resolution != old.shadow_resolution) result.shadow_resolution = now.shadow_resolution;
         return result;
     }
+    if (type == ComponentType::PointLight) {
+        auto result = std::get<PointLightSnapshot>(updated);
+        const auto& now = std::get<PointLightSnapshot>(current).data;
+        const auto& old = std::get<PointLightSnapshot>(baseline).data;
+        if (now.color != old.color) result.data.color = now.color;
+        if (now.intensity != old.intensity) result.data.intensity = now.intensity;
+        if (now.range != old.range) result.data.range = now.range;
+        result.data.shadow=merge_local_shadow_overrides(result.data.shadow,now.shadow,old.shadow);
+        return result;
+    }
+    if (type == ComponentType::SpotLight) {
+        auto result = std::get<SpotLightSnapshot>(updated);
+        const auto& now = std::get<SpotLightSnapshot>(current).data;
+        const auto& old = std::get<SpotLightSnapshot>(baseline).data;
+        if (now.color != old.color) result.data.color = now.color;
+        if (now.intensity != old.intensity) result.data.intensity = now.intensity;
+        if (now.range != old.range) result.data.range = now.range;
+        result.data.shadow=merge_local_shadow_overrides(result.data.shadow,now.shadow,old.shadow);
+        if (now.inner_spot_angle != old.inner_spot_angle || now.outer_spot_angle != old.outer_spot_angle) {
+            result.data.inner_spot_angle = now.inner_spot_angle;
+            result.data.outer_spot_angle = now.outer_spot_angle;
+        }
+        return result;
+    }
     if (type == ComponentType::Model) {
         auto result = std::get<ModelSnapshot>(updated);
         const auto& now = std::get<ModelSnapshot>(current);
         const auto& old = std::get<ModelSnapshot>(baseline);
         if (now.model_ref.uuid != old.model_ref.uuid) result.model_ref = now.model_ref;
+        // Merge per stable slot; removals are explicit inheritance overrides.
+        for(const auto& [slot,uuid]:old.material_overrides)
+            if(!now.material_overrides.contains(slot))result.material_overrides.erase(slot);
+        for(const auto& [slot,uuid]:now.material_overrides) {
+            const auto found=old.material_overrides.find(slot);
+            if(found==old.material_overrides.end()||found->second!=uuid)result.material_overrides[slot]=uuid;
+        }
         return result;
     }
     if (type == ComponentType::MeshRenderer) {
@@ -177,12 +208,14 @@ PrefabSyncResult PrefabInstanceSyncService::synchronize(
                     const auto restored = restore_component_snapshot(*live, merged);
                     if (restored.success) {
                         scene.notify_component_changed(object->id(), type,
-                            ComponentPropertyChangeImpact::SceneOnly |
+                            type == ComponentType::PointLight || type == ComponentType::SpotLight ?
+                            (ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting) :
+                            (ComponentPropertyChangeImpact::SceneOnly |
                             ComponentPropertyChangeImpact::RenderData |
                             ComponentPropertyChangeImpact::RenderProxy |
                             ComponentPropertyChangeImpact::Bounds |
                             ComponentPropertyChangeImpact::Picking |
-                            ComponentPropertyChangeImpact::Visibility);
+                            ComponentPropertyChangeImpact::Visibility));
                         ++result.fields_updated;
                     }
                 }
@@ -197,4 +230,4 @@ PrefabSyncResult PrefabInstanceSyncService::synchronize(
     else result.status = result.instances_updated ? PrefabSyncStatus::Success : PrefabSyncStatus::NoChange;
     return result;
 }
-} // namespace nexus::scene
+} // namespace sentwin::scene

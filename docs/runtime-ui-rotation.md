@@ -8,7 +8,7 @@ Runtime UI rotation contract. An editor handle alone would have been incorrect.
 
 Reference inspection covered Infernux `ui_editor_panel.py`,
 `inx_ui_screen_component.py` and `InxScreenUIRenderer.cpp`: gesture capture,
-rotated corners and vertex transformation. No source was copied. Nexus uses its
+rotated corners and vertex transformation. No source was copied. SenTwin uses its
 own Rect Pivot, shared C++ geometry and independent Vulkan Runtime UI pass.
 
 ## Shared contract
@@ -19,7 +19,7 @@ unrotated. Parent/child rigid transforms compose. Actual corners and convex
 ancestor clip polygons drive drawing and hit testing; axis-aligned bounds are
 only coarse rejection. Clipped texture UVs are resolved in local coordinates.
 
-Image, texture and glyph rendering share this geometry. Game View and NexusPlayer
+Image, texture and glyph rendering share this geometry. Game View and SenTwinPlayer
 share RuntimeUIRenderPass; UI Editor preview, selection outlines and hit testing
 use the same layout result. No model visibility, Chunk, LOD, Meshlet or Hi-Z list
 is involved. GPU resources continue to follow the existing frame lifetime.
@@ -42,7 +42,7 @@ Scene/Prefab round trips, old Scene defaults and property Undo/Redo. Interactive
 Editor and packaged Player appearance remain manual checks, not inferred from
 unit tests or GPU readback.
 
-NexusEditor and NexusPlayer Debug builds succeeded. All 11 rebuilt related CTest
+SenTwinEditor and SenTwinPlayer Debug builds succeeded. All 11 rebuilt related CTest
 targets passed, including the actual Vulkan test (not skipped).
 
 Rotation handles are not implemented. Rotated elements, including inherited

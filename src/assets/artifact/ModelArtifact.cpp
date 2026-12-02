@@ -15,7 +15,7 @@
 namespace {
 
 using json = nlohmann::json;
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 thread_local ArtifactLoadStatistics* artifact_load_statistics = nullptr;
 thread_local const ArtifactFileSnapshot* active_artifact_snapshot = nullptr;
@@ -47,6 +47,8 @@ public:
         if (valid_) {
             active_artifact_snapshot = &snapshot_;
             if (artifact_load_statistics) {
+                artifact_load_statistics->peak_read_buffer_bytes = std::max<uint64_t>(
+                    artifact_load_statistics->peak_read_buffer_bytes, snapshot_.file_size);
                 artifact_load_statistics->file_open_count +=
                     metrics.file_open_count;
                 artifact_load_statistics->read_call_count +=
@@ -55,6 +57,7 @@ public:
                     metrics.read_bytes;
                 artifact_load_statistics->file_read_milliseconds +=
                     metrics.file_read_milliseconds;
+                artifact_load_statistics->cache_lock_wait_milliseconds += metrics.lock_wait_milliseconds;
                 artifact_load_statistics->file_cache_hit =
                     metrics.cache_hit;
             }
@@ -100,6 +103,10 @@ bool read_snapshot_range(
         source.begin() + static_cast<size_t>(offset + size));
     if (artifact_load_statistics)
         artifact_load_statistics->file_bytes_read += size;
+    if (artifact_load_statistics && size) {
+        artifact_load_statistics->copy_bytes += size;
+        ++artifact_load_statistics->copy_count;
+    }
     return true;
 }
 
@@ -224,9 +231,11 @@ json encode(const ModelAsset& a) {
         {"transform", mat4(n.local_transform)},
         {"meshes", array_of(n.mesh_refs, handle)}, {"sourcePath", n.source_node_path},
         {"localBounds", bounds(n.local_bounds)}, {"hierarchyBounds", bounds(n.hierarchy_bounds)}});
-    return {{"sourcePath", nexus::core::path_to_utf8(a.source_path)}, {"rootNode", a.root_node},
+    return {{"sourcePath", sentwin::core::path_to_utf8(a.source_path)}, {"rootNode", a.root_node},
         {"nodes", nodes}, {"meshes", array_of(a.mesh_refs, handle)},
         {"materials", array_of(a.material_refs, handle)}, {"skeleton", handle(a.skeleton_ref)},
+        {"importPolicyVersion", 1}, {"useImportedMaterials", a.use_imported_materials},
+        {"materialRemaps", a.material_remaps},
         {"animations", array_of(a.animation_refs, handle)}, {"bounds", bounds(a.bounds)}};
 }
 
@@ -268,7 +277,7 @@ json encode(const TextureAsset& a) {
         {"level", m.mip_level}, {"offset", m.byte_offset}, {"size", m.byte_size}});
     std::vector<uint8_t> bytes(a.data.size());
     for (size_t i = 0; i < a.data.size(); ++i) bytes[i] = std::to_integer<uint8_t>(a.data[i]);
-    return {{"sourcePath", nexus::core::path_to_utf8(a.source_path)}, {"dimension", static_cast<uint8_t>(a.dimension)},
+    return {{"sourcePath", sentwin::core::path_to_utf8(a.source_path)}, {"dimension", static_cast<uint8_t>(a.dimension)},
         {"usage", static_cast<uint8_t>(a.usage)}, {"colorSpace", static_cast<uint8_t>(a.color_space)},
         {"format", static_cast<uint8_t>(a.format)}, {"width", a.width}, {"height", a.height},
         {"depth", a.depth}, {"layers", a.array_layers}, {"mipCount", a.mip_count},
@@ -280,7 +289,7 @@ json encode(const TextureAsset& a) {
 }
 
 void decode(const json& j, ModelAsset& a) {
-    a.source_path = nexus::core::path_from_utf8(
+    a.source_path = sentwin::core::path_from_utf8(
         j.at("sourcePath").get<std::string>());
     a.root_node = j.at("rootNode");
     a.nodes.clear();
@@ -293,6 +302,9 @@ void decode(const json& j, ModelAsset& a) {
     }
     a.mesh_refs=vector_of<AssetHandle>(j.at("meshes"), as_handle);
     a.material_refs=vector_of<AssetHandle>(j.at("materials"), as_handle);
+    if (j.value("importPolicyVersion", 1) != 1) throw std::runtime_error("Unsupported model import policy");
+    a.use_imported_materials = j.value("useImportedMaterials", true);
+    a.material_remaps = j.value("materialRemaps", std::map<std::string, std::string>{});
     a.skeleton_ref=as_handle(j.at("skeleton"));
     a.animation_refs=vector_of<AssetHandle>(j.at("animations"), as_handle); a.bounds=as_bounds(j.at("bounds"));
 }
@@ -328,7 +340,7 @@ void decode(const json& j, MaterialAsset& a) {
 }
 
 void decode(const json& j, TextureAsset& a) {
-    a.source_path=nexus::core::path_from_utf8(
+    a.source_path=sentwin::core::path_from_utf8(
         j.at("sourcePath").get<std::string>());
     a.dimension=static_cast<TextureDimension>(j.at("dimension").get<uint8_t>());
     a.usage=static_cast<TextureUsage>(j.at("usage").get<uint8_t>()); a.color_space=static_cast<ColorSpace>(j.at("colorSpace").get<uint8_t>());
@@ -777,7 +789,7 @@ json texture_descriptor(const TextureAsset& asset) {
         });
     }
     return {
-        {"sourcePath", nexus::core::path_to_utf8(asset.source_path)},
+        {"sourcePath", sentwin::core::path_to_utf8(asset.source_path)},
         {"dimension", static_cast<uint8_t>(asset.dimension)},
         {"usage", static_cast<uint8_t>(asset.usage)},
         {"colorSpace", static_cast<uint8_t>(asset.color_space)},
@@ -1597,7 +1609,7 @@ bool read_binary_texture(
     asset.handle.uuid = identity.uuid;
     asset.name = identity.name;
     try {
-        asset.source_path = nexus::core::path_from_utf8(
+        asset.source_path = sentwin::core::path_from_utf8(
             descriptor.at("sourcePath").get<std::string>());
         asset.dimension = static_cast<TextureDimension>(
             descriptor.at("dimension").get<uint8_t>());
@@ -1749,7 +1761,7 @@ bool verify_binary_artifact(
             static_cast<uint32_t>(BinarySectionKind::TextureData));
         required_sections.push_back(
             static_cast<uint32_t>(BinarySectionKind::TextureData));
-    } else {
+    } else if (identity.header.asset_type != AssetType::Environment) {
         fail(error, "Binary Artifact type is unsupported");
         return false;
     }
@@ -1792,7 +1804,34 @@ bool verify_binary_artifact(
 }
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
+
+bool ModelArtifactWriter::write(const EnvironmentAsset& a, const std::filesystem::path& p, std::string* e) {
+    if(!a.validate(e))return false;
+    const json j{{"source_uuid",a.source_uuid},{"source_hash",a.source_hash},{"source_path",sentwin::core::path_to_utf8(a.source_path)},
+        {"algorithm",a.algorithm_version},{"parameters",a.parameter_version},
+        {"cube_size",a.settings.cube_size},{"diffuse_size",a.settings.diffuse_size},{"lut_size",a.settings.lut_size},{"samples",a.settings.samples},
+        {"radiance",a.radiance.uuid},{"diffuse",a.diffuse.uuid},{"specular",a.specular.uuid},{"brdf_lut",a.brdf_lut.uuid}};
+    return write_binary_sections(a.handle.uuid,a.name,AssetType::Environment,1,".environment",p,{json_section(j)},e);
+}
+bool ModelArtifactReader::read(const std::filesystem::path& p, EnvironmentAsset& a, std::string* e) {
+    std::error_code ec;const auto bytes=std::filesystem::file_size(p,ec);
+    if(ec||bytes>65536){fail(e,"MissingOrOversized: Environment Artifact must be <=64 KiB");return false;}
+    ArtifactFileScope scope(p,e);if(!scope.valid())return false;
+    ArtifactIdentity id;if(!read_active_artifact_identity(p,id,e))return false;
+    if(id.header.asset_type!=AssetType::Environment||id.header.format_version!=1||id.header.file_size>65536){fail(e,"Unsupported Environment Artifact");return false;}
+    if(!verify_binary_artifact(p,id,e))return false;
+    std::unordered_map<uint32_t,BinarySectionLocation> locations;json j;
+    if(!read_section_table(p,id,locations,e)||!read_binary_descriptor(p,locations,j,e))return false;
+    try {
+        EnvironmentAsset value;value.handle.uuid=id.uuid;value.name=id.name;
+        value.source_uuid=j.at("source_uuid");value.source_hash=j.at("source_hash");value.source_path=sentwin::core::path_from_utf8(j.at("source_path").get<std::string>());
+        value.algorithm_version=j.at("algorithm");value.parameter_version=j.at("parameters");
+        value.settings={j.at("cube_size"),j.at("diffuse_size"),j.at("lut_size"),j.at("samples")};
+        value.radiance.uuid=j.at("radiance");value.diffuse.uuid=j.at("diffuse");value.specular.uuid=j.at("specular");value.brdf_lut.uuid=j.at("brdf_lut");
+        if(!value.validate(e))return false;a=std::move(value);return true;
+    } catch(const std::exception& ex){fail(e,std::string("Invalid Environment Artifact: ")+ex.what());return false;}
+}
 bool ModelArtifactWriter::write(const ModelAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Model,".model",p,e);}
 bool ModelArtifactWriter::write(const MeshAsset&a,const std::filesystem::path&p,std::string*e){return write_binary_mesh(a,p,e);}
 bool ModelArtifactWriter::write(const MaterialAsset&a,const std::filesystem::path&p,std::string*e){return write_impl(a,AssetType::Material,".material",p,e);}
@@ -1827,12 +1866,14 @@ bool ModelArtifactReader::read(
     }
     return read_binary_mesh(p,id,a,e);
 }
-bool ModelArtifactReader::read(const std::filesystem::path&p,MaterialAsset&a,std::string*e){
+bool ModelArtifactReader::read(const std::filesystem::path&p,MaterialAsset&a,std::string*e,ArtifactLoadStatistics* statistics){
+    ArtifactStatisticsScope scope(statistics);
     ArtifactFileScope file_scope(p, e);
     if (!file_scope.valid()) return false;
     return read_impl(p,AssetType::Material,a,e);
 }
-bool ModelArtifactReader::read(const std::filesystem::path&p,TextureAsset&a,std::string*e){
+bool ModelArtifactReader::read(const std::filesystem::path&p,TextureAsset&a,std::string*e,ArtifactLoadStatistics* statistics){
+    ArtifactStatisticsScope scope(statistics);
     ArtifactFileScope file_scope(p, e);
     if (!file_scope.valid()) return false;
     ArtifactIdentity id;if(!read_active_artifact_identity(p,id,e))return false;
@@ -2025,6 +2066,8 @@ bool ModelArtifactVerifier::verify(
         fail(error, "Artifact type does not match the expected transaction type");
         return false;
     }
+    if (identity.header.asset_type == AssetType::Environment && identity.header.format_version == 1)
+        return verify_binary_artifact(path, identity, error);
     if (identity.header.format_version == kJsonArtifactFormatVersion)
         return verify_json_artifact(path, identity, error);
     if (identity.header.format_version == kBinaryArtifactFormatVersion ||
@@ -2035,4 +2078,4 @@ bool ModelArtifactVerifier::verify(
     fail(error, "Artifact format version is unsupported");
     return false;
 }
-} // namespace nexus::assets
+} // namespace sentwin::assets

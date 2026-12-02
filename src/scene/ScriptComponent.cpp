@@ -1,6 +1,6 @@
 #include "ScriptComponent.h"
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 const char* script_runtime_state_name(ScriptRuntimeState state) noexcept {
     switch (state) {
@@ -27,4 +27,4 @@ std::unique_ptr<Component> ScriptComponent::clone() const {
         asset_uuid_, type_id_, enabled_, properties_);
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

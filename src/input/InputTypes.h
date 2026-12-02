@@ -3,10 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace nexus::input {
+namespace sentwin::input {
 
 // Stable engine key identity. Serialized bindings must never contain GLFW codes.
-enum class NexusKey : std::uint16_t {
+enum class SenTwinKey : std::uint16_t {
     Unknown = 0,
     A = 1, B, C, D, E, F, G, H, I, J, K, L, M,
     N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
@@ -21,7 +21,7 @@ enum class NexusKey : std::uint16_t {
     Count = 112
 };
 
-enum class NexusMouseButton : std::uint8_t {
+enum class SenTwinMouseButton : std::uint8_t {
     Left = 0,
     Right,
     Middle,
@@ -41,16 +41,16 @@ struct InputVector2 {
     constexpr bool operator==(const InputVector2&) const noexcept = default;
 };
 
-constexpr std::size_t nexus_key_count() noexcept {
-    return static_cast<std::size_t>(NexusKey::Count);
+constexpr std::size_t sentwin_key_count() noexcept {
+    return static_cast<std::size_t>(SenTwinKey::Count);
 }
 
-constexpr std::size_t nexus_mouse_button_count() noexcept {
-    return static_cast<std::size_t>(NexusMouseButton::Count);
+constexpr std::size_t sentwin_mouse_button_count() noexcept {
+    return static_cast<std::size_t>(SenTwinMouseButton::Count);
 }
 
-constexpr bool valid_key(NexusKey key) noexcept {
-    return key > NexusKey::Unknown && key < NexusKey::Count;
+constexpr bool valid_key(SenTwinKey key) noexcept {
+    return key > SenTwinKey::Unknown && key < SenTwinKey::Count;
 }
 
-} // namespace nexus::input
+} // namespace sentwin::input

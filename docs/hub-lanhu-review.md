@@ -9,8 +9,8 @@ embedded into the executable; originals are retained in assets/hub/icons.
 
 ## Validation
 
-- Release NexusHub build succeeded.
-- All 16 NexusHub CTest cases passed, including native title decoration,
+- Release SenTwinHub build succeeded.
+- All 16 SenTwinHub CTest cases passed, including native title decoration,
   localisation, application, task queue, project creation/controller, end-to-end,
   multi-Editor isolation, theme/navigation, and widget geometry/interaction.
 - Existing widget tests cover Chinese/English, light/dark, multiple DPI scales,
@@ -30,7 +30,7 @@ pixel-for-pixel match across operating systems/DPI settings. Static designs do
 not define all these states. No project creation, Editor launch, installation or
 uninstallation was performed during UI checking.
 
-Executable: build/Release/NexusHub.exe.
+Executable: build/Release/SenTwinHub.exe.
 Final project screenshot: build/hub-ui-review/screenshots/dark-projects-final.png.
 
 ## Exported-code detail audit — 2026-10-14
@@ -48,11 +48,11 @@ uses a fixed 1920×1080 canvas; smaller Hub windows now use a compact search (mi
 Reference width remains 316×48 at full design width. This compact adaptation is an
 intentional usability choice prompted by the user's acceptance feedback.
 
-Release rebuilt; all 16 NexusHub tests passed after changes. A real 1100×720 light
+Release rebuilt; all 16 SenTwinHub tests passed after changes. A real 1100×720 light
 preview confirmed 237×36 search and centered alignment beside the 48px actions.
 Evidence: build/hub-ui-detail-review/screenshots/compact-search.png.
 A separate Debug Hub was running in Visual Studio during review and was left alone;
-use build/Release/NexusHub.exe to inspect this build, or rebuild Debug after ending
+use build/Release/SenTwinHub.exe to inspect this build, or rebuild Debug after ending
 that running debugging session.
 
 ## 750×422 design canvas — 2026-10-14
@@ -73,7 +73,7 @@ the design back toward its original logical dimensions.
 Real Windows capture verified 752×454 outer bounds corresponding to 750×422 client
 area. Evidence: build/hub-750-review/screenshots/projects-750.png.
 
-Release compilation and all 16 NexusHub CTest cases passed for the 750px canvas.
+Release compilation and all 16 SenTwinHub CTest cases passed for the 750px canvas.
 
 ## Superseding 1920px reference restoration — 2026-10-14
 
@@ -104,7 +104,7 @@ necessary. Rows are 56 high, with elastic path space, right-aligned Open and
 overflow actions, an Open icon, amber pending status and green ready dot.
 Typography scales with monitor DPI only. This iteration focuses on Projects.
 
-Release built successfully and all 16 NexusHub CTest cases passed. A real native
+Release built successfully and all 16 SenTwinHub CTest cases passed. A real native
 Windows capture verified 1082×752 outer bounds (1080×720 client), inline toolbar,
 selected blue row, readable paths, amber pending state and enabled green Launch
 after validation. Evidence: build/hub-project-image-review/screenshots/projects-final.png.
@@ -130,7 +130,7 @@ Real Release previews verified modal close, search filtering/clear, management
 menu opening and Settings navigation. Evidence is in
 build/hub-dark-pages-review/screenshots/{create-project,search-empty,installs,settings}.png.
 The preview uses isolated user data and real development Editor metadata. No
-Editor installation or project was created during visual checks. All 16 NexusHub
+Editor installation or project was created during visual checks. All 16 SenTwinHub
 CTest cases passed after the final changes, including DPI, creation validation
 and theme-switching checks. The user's running Debug Hub was left untouched.
 
@@ -148,7 +148,7 @@ HubIconImages.h embeds pixels; scripts/generate_hub_icon_images.py regenerates
 them from the checked-in PNGs. GPU resources are created/deleted with the Hub
 platform; controls retain their existing interaction and DPI geometry.
 
-Release built and all 16 NexusHub tests passed. Real Windows captures verify the
+Release built and all 16 SenTwinHub tests passed. Real Windows captures verify the
 new toolbar/row icons, close action, combo chevrons, checkbox, and empty artwork
 under build/hub-icon-review/screenshots.
 

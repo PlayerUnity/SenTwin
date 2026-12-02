@@ -1,9 +1,7 @@
 #pragma once
 
 #include "HubPlatform.h"
-#include "../core/EditorStartupProgress.h"
 #include <chrono>
-#include <future>
 #include "HubProjectController.h"
 #include "HubRuntimeContext.h"
 #include "ProjectCreationJob.h"
@@ -22,7 +20,7 @@
 #include <filesystem>
 #include <mutex>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct HubApplicationOptions {
     std::filesystem::path hub_executable;
@@ -41,15 +39,15 @@ public:
 private:
     void poll_editor_startup();
     struct StartupLaunch {
-        bool active = false, failed = false, exit_rechecked = false;
+        bool active = false, failed = false;
         uint64_t pid = 0, task = 0;
         std::filesystem::path status_file;
         std::filesystem::path logs;
         std::string token, project, name, stage, detail;
-        std::chrono::steady_clock::time_point started{}, next_poll{};
+        std::chrono::steady_clock::time_point started{};
         double elapsed = 0;
+        std::shared_ptr<EditorStartupWatch> watch;
     } startup_launch_;
-    std::future<std::optional<core::startup::Status>> startup_read_;
     struct WindowSettings {
         uint32_t width = 1080;
         uint32_t height = 720;
@@ -140,4 +138,4 @@ private:
     WindowSettings settings_;
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

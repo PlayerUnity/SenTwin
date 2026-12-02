@@ -4,7 +4,7 @@
 
 namespace {
 std::size_t subtree_object_count(
-    const nexus::scene::GameObjectSubtreeNodeSnapshot& node) {
+    const sentwin::scene::GameObjectSubtreeNodeSnapshot& node) {
     std::size_t count = 1;
     for (const auto& child : node.children)
         count += subtree_object_count(child);
@@ -12,7 +12,7 @@ std::size_t subtree_object_count(
 }
 }
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 DeleteGameObjectCommand::DeleteGameObjectCommand(
     std::string scene_id,
@@ -40,7 +40,7 @@ EditorCommandResult DeleteGameObjectCommand::undo(
         return EditorCommandResult::failed(
             "Delete GameObject snapshot or selection state is unavailable",
             EditorCommandError::InvalidSnapshot);
-    auto validation = nexus::scene::validate_snapshot_for_restore(
+    auto validation = sentwin::scene::validate_snapshot_for_restore(
         *snapshot_, [&](const GameObjectId& id) {
             return target->scene_game_object_exists(id);
         });
@@ -59,7 +59,7 @@ EditorCommandResult DeleteGameObjectCommand::undo(
         target->mark_delete_scene_modified();
         target->trace_delete_command(
             "Undo", target_id_,
-            nexus::scene::estimate_memory_bytes(*snapshot_),
+            sentwin::scene::estimate_memory_bytes(*snapshot_),
             subtree_object_count(snapshot_->root),
             std::chrono::duration<double, std::milli>(
                 EditorCommandClock::now() - started).count());
@@ -80,7 +80,7 @@ std::size_t DeleteGameObjectCommand::estimated_memory_bytes() const noexcept {
         metadata_.name.capacity() + metadata_.target_scene_id.capacity() +
         metadata_.merge_key.capacity();
     if (snapshot_)
-        bytes += nexus::scene::estimate_memory_bytes(*snapshot_);
+        bytes += sentwin::scene::estimate_memory_bytes(*snapshot_);
     if (selection_) {
         bytes += selection_->selected_ids.capacity() * sizeof(GameObjectId);
         for (const GameObjectId& id : selection_->selected_ids)
@@ -121,7 +121,7 @@ EditorCommandResult DeleteGameObjectCommand::remove(
         if (!snapshot_)
             return EditorCommandResult::failed(
                 error.empty() ? "Cannot capture GameObject subtree" : error);
-        auto validation = nexus::scene::validate_snapshot(*snapshot_);
+        auto validation = sentwin::scene::validate_snapshot(*snapshot_);
         if (!validation.success) {
             snapshot_.reset();
             return EditorCommandResult::failed(
@@ -140,7 +140,7 @@ EditorCommandResult DeleteGameObjectCommand::remove(
         target->mark_delete_scene_modified();
         target->trace_delete_command(
             capture ? "Execute" : "Redo", target_id_,
-            nexus::scene::estimate_memory_bytes(*snapshot_),
+            sentwin::scene::estimate_memory_bytes(*snapshot_),
             subtree_object_count(snapshot_->root),
             std::chrono::duration<double, std::milli>(
                 EditorCommandClock::now() - started).count());
@@ -148,4 +148,4 @@ EditorCommandResult DeleteGameObjectCommand::remove(
     return result;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

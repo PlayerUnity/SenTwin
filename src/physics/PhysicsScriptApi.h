@@ -5,7 +5,7 @@
 #include <optional>
 #include <vector>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 enum class PhysicsForceMode : std::uint32_t {
     Force, Acceleration, Impulse, VelocityChange
@@ -99,4 +99,4 @@ public:
         PhysicsRaycastHit&) const = 0;
 };
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

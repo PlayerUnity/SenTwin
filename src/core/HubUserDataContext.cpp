@@ -4,7 +4,7 @@
 #include <cstdlib>
 #include <fstream>
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 std::filesystem::path absolute_normal(const std::filesystem::path& path) {
     std::error_code error;
@@ -22,14 +22,14 @@ bool writable(const std::filesystem::path& path, std::string* error) {
         if (error) *error = "Cannot create Hub user directory: " + path.string();
         return false;
     }
-    const auto probe = path / ".nexus-hub-write-probe.tmp";
+    const auto probe = path / ".sentwin-hub-write-probe.tmp";
     std::ofstream stream(probe, std::ios::binary | std::ios::trunc);
     if (!stream) { if (error) *error = "Hub user directory is not writable"; return false; }
     stream.close(); std::filesystem::remove(probe, ec); return !ec;
 }
 HubUserDataContext make(const std::filesystem::path& config) {
     HubUserDataContext value;
-    value.root = absolute_normal(config / "NexusEngine/Hub");
+    value.root = absolute_normal(config / "SenTwin/Hub");
     value.settings_file = value.root / "HubSettings.json";
     value.installed_editors_file = value.root / "InstalledEditors.json";
     value.recent_projects_file = value.root / "RecentProjects.json";
@@ -41,7 +41,10 @@ HubUserDataContext HubUserDataContext::discover() {
 #ifdef _WIN32
     if (const wchar_t* path = _wgetenv(L"LOCALAPPDATA")) return from_windows_local_app_data(path);
 #else
-    if (const char* path = std::getenv("XDG_CONFIG_HOME")) return from_xdg_config_home(path);
+    if (const char* path = std::getenv("XDG_CONFIG_HOME"); path && *path && std::filesystem::path(path).is_absolute())
+        return from_xdg_config_home(path);
+    if (const char* path = std::getenv("HOME"); path && *path && std::filesystem::path(path).is_absolute())
+        return from_xdg_config_home(std::filesystem::path(path) / ".config");
 #endif
     return {};
 }
@@ -74,4 +77,4 @@ bool HubUserDataContext::migrate_recognized_legacy_files(
     }
     return true;
 }
-} // namespace nexus::core
+} // namespace sentwin::core

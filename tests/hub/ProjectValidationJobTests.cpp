@@ -13,14 +13,14 @@ std::filesystem::path create_project(
     std::string name,
     std::string uuid,
     bool create_directories = true) {
-    nexus::core::ProjectDescriptor descriptor;
+    sentwin::core::ProjectDescriptor descriptor;
     descriptor.project_name = std::move(name);
     descriptor.project_uuid = std::move(uuid);
     descriptor.engine_version = "0.1.0";
     std::filesystem::create_directories(root);
     const auto project_file = root / "Project.project";
     std::string error;
-    assert(nexus::core::ProjectDescriptorSerializer::save(
+    assert(sentwin::core::ProjectDescriptorSerializer::save(
         project_file, descriptor, &error));
     if (create_directories) {
         for (const auto& directory : {
@@ -34,10 +34,10 @@ std::filesystem::path create_project(
     return project_file;
 }
 
-std::vector<nexus::hub::ProjectValidationResult> wait_for_results(
-    nexus::hub::ProjectValidationJob& job,
+std::vector<sentwin::hub::ProjectValidationResult> wait_for_results(
+    sentwin::hub::ProjectValidationJob& job,
     size_t expected_count) {
-    std::vector<nexus::hub::ProjectValidationResult> results;
+    std::vector<sentwin::hub::ProjectValidationResult> results;
     for (int attempt = 0; attempt < 200 && results.size() < expected_count;
          ++attempt) {
         auto ready = job.take_ready_results();
@@ -53,9 +53,9 @@ std::vector<nexus::hub::ProjectValidationResult> wait_for_results(
 } // namespace
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     const auto root = std::filesystem::temp_directory_path() /
-        "NexusProjectValidationJobTests";
+        "SenTwinProjectValidationJobTests";
     std::filesystem::remove_all(root);
     const auto valid_project = create_project(
         root / "Valid", "Valid",
@@ -87,7 +87,7 @@ int main() {
     auto delayed_validator = [](const std::filesystem::path& path) {
         if (path.filename() == "Slow.project")
             std::this_thread::sleep_for(std::chrono::milliseconds(80));
-        nexus::core::ProjectLoadResult result;
+        sentwin::core::ProjectLoadResult result;
         result.success = true;
         result.context.project_file = path;
         return result;

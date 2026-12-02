@@ -6,7 +6,22 @@
 #include <memory>
 #include "../scene/Component.h"
 
-namespace nexus::editor::icons {
+namespace sentwin::editor::icons {
+enum class EditorIcon {
+    Play,
+    Pause,
+    Step,
+    Hand,
+    Move,
+    Rotate,
+    Scale,
+    Grid
+};
+
+// Draw only: uses the caller's current ImGui ID scope and existing atlas.
+bool draw_icon_button(const char* id, EditorIcon icon, bool selected,
+    const char* tooltip, const ImVec2& requested_size = ImVec2(0.0f, 0.0f));
+
 struct Entry { std::string_view name; int x=0,y=0,w=0,h=0; };
 inline std::unique_ptr<ImTextureData> texture;
 inline std::array entries{
@@ -29,6 +44,8 @@ inline std::string_view component(ComponentType type) {
     case ComponentType::Transform:return "components/component_transform";
     case ComponentType::Camera:return "components/component_camera";
     case ComponentType::DirectionalLight:return "components/component_light";
+    case ComponentType::PointLight:return "components/component_light";
+    case ComponentType::SpotLight:return "components/component_light";
     case ComponentType::MeshRenderer:return "components/component_meshrenderer";
     case ComponentType::Model:return "model_3d";
     case ComponentType::Script:return "components/component_script";

@@ -31,15 +31,15 @@ public:
         const GameObjectId& child_id,
         const GameObjectId& parent_id,
         size_t sibling_index);
-    std::optional<nexus::scene::GameObjectHierarchyLocation> location_of(
+    std::optional<sentwin::scene::GameObjectHierarchyLocation> location_of(
         const GameObjectId& id) const;
-    std::optional<nexus::scene::GameObjectReparentPlan> plan_reparent(
-        const nexus::scene::GameObjectReparentRequest& request) const;
-    std::optional<nexus::scene::GameObjectReparentPlan> can_reparent(
-        const nexus::scene::GameObjectReparentRequest& request);
+    std::optional<sentwin::scene::GameObjectReparentPlan> plan_reparent(
+        const sentwin::scene::GameObjectReparentRequest& request) const;
+    std::optional<sentwin::scene::GameObjectReparentPlan> can_reparent(
+        const sentwin::scene::GameObjectReparentRequest& request);
     bool apply_reparent(
-        const nexus::scene::GameObjectReparentRequest& request,
-        nexus::scene::GameObjectReparentPlan* applied_plan = nullptr);
+        const sentwin::scene::GameObjectReparentRequest& request,
+        sentwin::scene::GameObjectReparentPlan* applied_plan = nullptr);
     bool active_in_hierarchy(const GameObjectId& id) const;
     size_t index_of(const GameObjectId& id) const;
 

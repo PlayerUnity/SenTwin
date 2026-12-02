@@ -6,7 +6,7 @@
 #include <unistd.h>
 #endif
 
-namespace nexus::core::startup {
+namespace sentwin::core::startup {
 uint64_t process_id() noexcept {
 #ifdef _WIN32
     return GetCurrentProcessId();

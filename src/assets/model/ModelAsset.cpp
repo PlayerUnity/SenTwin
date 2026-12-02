@@ -33,7 +33,7 @@ bool handles_are_valid_and_unique(
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool ModelAsset::validate(std::string* error) const {
     if (!handle.valid()) {
@@ -169,4 +169,4 @@ void ModelAsset::recalculate_hierarchy_bounds() {
     bounds = calculate(root_node).transformed(nodes[root_node].local_transform);
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

@@ -5,7 +5,7 @@
 #include <span>
 #include <vector>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 struct UiViewport { float width = 0.0f; float height = 0.0f; };
 struct UiResolvedRect {
@@ -71,4 +71,4 @@ public:
         std::vector<UiEvent>& out) = 0;
 };
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

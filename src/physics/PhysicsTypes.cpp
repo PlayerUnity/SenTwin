@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 PhysicsResult validate_body_descriptor(
     const PhysicsBodyDescriptor& descriptor) noexcept {
@@ -50,4 +50,4 @@ PhysicsResult validate_body_descriptor(
     return {};
 }
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

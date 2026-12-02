@@ -14,7 +14,7 @@
 #include <type_traits>
 #include <unordered_set>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 bool script_snapshot_equal(
     const ScriptSnapshot& left,
@@ -62,6 +62,10 @@ ComponentType component_type(const ComponentSnapshot& snapshot) noexcept {
             return ComponentType::Camera;
         else if constexpr (std::is_same_v<T, DirectionalLightSnapshot>)
             return ComponentType::DirectionalLight;
+        else if constexpr (std::is_same_v<T, PointLightSnapshot>)
+            return ComponentType::PointLight;
+        else if constexpr (std::is_same_v<T, SpotLightSnapshot>)
+            return ComponentType::SpotLight;
         else if constexpr (std::is_same_v<T, BehaviorSnapshot>)
             return ComponentType::Behavior;
         else if constexpr (std::is_same_v<T, ScriptSnapshot>)
@@ -78,6 +82,8 @@ ComponentType component_type(const ComponentSnapshot& snapshot) noexcept {
             return ComponentType::UIImage;
         else if constexpr (std::is_same_v<T, UITextSnapshot>)
             return ComponentType::UIText;
+        else if constexpr (std::is_same_v<T, UIInputFieldSnapshot>)
+            return ComponentType::UIInputField;
         else if constexpr (std::is_same_v<T, UIButtonSnapshot>)
             return ComponentType::UIButton;
         else
@@ -101,7 +107,7 @@ std::optional<ComponentSnapshot> capture_component_snapshot(
         break;
     case ComponentType::Model:
         if (const auto* value = dynamic_cast<const ModelComponent*>(&component))
-            return ModelSnapshot{value->model_ref()};
+            return ModelSnapshot{value->model_ref(),kComponentSnapshotVersion,value->material_overrides()};
         break;
     case ComponentType::Camera:
         if (const auto* value = dynamic_cast<const CameraComponent*>(&component))
@@ -117,6 +123,14 @@ std::optional<ComponentSnapshot> capture_component_snapshot(
                 value->shadow_strength(), value->shadow_bias(),
                 value->shadow_normal_bias(), value->shadow_distance(),
                 value->shadow_resolution()};
+        break;
+    case ComponentType::PointLight:
+        if (const auto* value = dynamic_cast<const PointLightComponent*>(&component))
+            return PointLightSnapshot{value->data()};
+        break;
+    case ComponentType::SpotLight:
+        if (const auto* value = dynamic_cast<const SpotLightComponent*>(&component))
+            return SpotLightSnapshot{value->data()};
         break;
     case ComponentType::Behavior:
         if (const auto* value = dynamic_cast<const BehaviorComponent*>(&component))
@@ -169,6 +183,10 @@ std::optional<ComponentSnapshot> capture_component_snapshot(
         if (const auto* value = dynamic_cast<const UITextComponent*>(&component))
             return UITextSnapshot{value->data()};
         break;
+    case ComponentType::UIInputField:
+        if (const auto* value = dynamic_cast<const UIInputFieldComponent*>(&component))
+            return UIInputFieldSnapshot{value->data()};
+        break;
     case ComponentType::UIButton:
         if (const auto* value = dynamic_cast<const UIButtonComponent*>(&component))
             return UIButtonSnapshot{value->data()};
@@ -193,6 +211,11 @@ ComponentSnapshotResult validate_component_snapshot(
                 !finite_vector(value.local.scale))
                 return ComponentSnapshotResult::failed(
                     "Transform snapshot contains a non-finite value");
+        } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
+            if(value.material_overrides.size()>65536)return ComponentSnapshotResult::failed("Too many Model material overrides");
+            for(const auto& [slot,uuid]:value.material_overrides)
+                if(!slot.starts_with("model-slot-v1 ")||slot.size()>65536||uuid.empty()||uuid.size()>1024)
+                    return ComponentSnapshotResult::failed("Invalid Model material override");
         } else if constexpr (std::is_same_v<T, CameraSnapshot>) {
             if (!std::isfinite(value.field_of_view_degrees) ||
                 !std::isfinite(value.near_plane) ||
@@ -219,6 +242,9 @@ ComponentSnapshotResult validate_component_snapshot(
                     value.shadow_resolution))
                 return ComponentSnapshotResult::failed(
                     "Directional light snapshot contains invalid values");
+        } else if constexpr (std::is_same_v<T, PointLightSnapshot> || std::is_same_v<T, SpotLightSnapshot>) {
+            if (!valid_local_light(value.data))
+                return ComponentSnapshotResult::failed("Local light snapshot contains invalid values");
         } else if constexpr (std::is_same_v<T, MeshRendererSnapshot>) {
             if (!finite_vector(value.material.base_color) ||
                 !std::isfinite(value.material.roughness) ||
@@ -245,7 +271,8 @@ ComponentSnapshotResult validate_component_snapshot(
             }
         } else if constexpr (std::is_same_v<T, UICanvasSnapshot>) {
             UICanvasComponent probe;
-            if (value.data_version != UICanvasComponent::kDataVersion ||
+            if ((value.data_version != UICanvasComponent::kDataVersion && value.data_version != 1) ||
+                (value.data_version == 1 && value.data.render_mode != sentwin::runtime::ui::UiCanvasRenderMode::ScreenSpaceOverlay) ||
                 !probe.set_data(value.data))
                 return ComponentSnapshotResult::failed("UI Canvas snapshot contains invalid values or version");
         } else if constexpr (std::is_same_v<T, UIRectSnapshot>) {
@@ -263,6 +290,10 @@ ComponentSnapshotResult validate_component_snapshot(
             if (value.data_version != UITextComponent::kDataVersion ||
                 !probe.set_data(value.data))
                 return ComponentSnapshotResult::failed("UI Text snapshot contains invalid values or version");
+        } else if constexpr (std::is_same_v<T, UIInputFieldSnapshot>) {
+            UIInputFieldComponent probe;
+            if (value.data_version != UIInputFieldComponent::kDataVersion || !probe.set_data(value.data))
+                return ComponentSnapshotResult::failed("Invalid UI InputField configuration/version");
         } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
             UIButtonComponent probe;
             if (value.data_version != UIButtonComponent::kDataVersion ||
@@ -324,6 +355,11 @@ ComponentSnapshotResult restore_component_snapshot(
             if (!target) return ComponentSnapshotResult::failed(
                 "Component type does not match Transform snapshot");
             target->local_transform() = value.local;
+        } else if constexpr (std::is_same_v<T, PointLightSnapshot> || std::is_same_v<T, SpotLightSnapshot>) {
+            using Light = std::conditional_t<std::is_same_v<T, PointLightSnapshot>, PointLightComponent, SpotLightComponent>;
+            auto* target = dynamic_cast<Light*>(&component);
+            if (!target || !target->set_data(value.data))
+                return ComponentSnapshotResult::failed("Component does not match local light snapshot");
         } else if constexpr (std::is_same_v<T, MeshRendererSnapshot>) {
             auto* target = dynamic_cast<MeshRendererComponent*>(&component);
             if (!target) return ComponentSnapshotResult::failed(
@@ -340,6 +376,7 @@ ComponentSnapshotResult restore_component_snapshot(
             if (!target) return ComponentSnapshotResult::failed(
                 "Component type does not match Model snapshot");
             target->set_model_ref(value.model_ref);
+            target->set_material_overrides(value.material_overrides);
             target->set_runtime_instance(nullptr);
         } else if constexpr (std::is_same_v<T, CameraSnapshot>) {
             auto* target = dynamic_cast<CameraComponent*>(&component);
@@ -415,6 +452,10 @@ ComponentSnapshotResult restore_component_snapshot(
             auto* target = dynamic_cast<UIButtonComponent*>(&component);
             if (!target || !target->set_data(value.data))
                 return ComponentSnapshotResult::failed("Component type does not match UI Button snapshot");
+        } else if constexpr (std::is_same_v<T, UIInputFieldSnapshot>) {
+            auto* target = dynamic_cast<UIInputFieldComponent*>(&component);
+            if (!target || !target->set_data(value.data))
+                return ComponentSnapshotResult::failed("Component type does not match UI InputField snapshot");
         } else if constexpr (std::is_same_v<T, RigidbodySnapshot>) {
             auto* target = dynamic_cast<RigidbodyComponent*>(&component);
             if (!target) return ComponentSnapshotResult::failed(
@@ -450,12 +491,15 @@ std::size_t estimate_memory_bytes(
             bytes += value.material.texture_slot.capacity();
         } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
             bytes += value.model_ref.uuid.capacity();
+            for(const auto& [slot,uuid]:value.material_overrides)bytes+=slot.capacity()+uuid.capacity()+sizeof(slot)+sizeof(uuid);
         } else if constexpr (std::is_same_v<T, UITextSnapshot>) {
             bytes += value.data.utf8_text.capacity() + value.data.font_ref.uuid.capacity();
         } else if constexpr (std::is_same_v<T, UIImageSnapshot>) {
             bytes += value.data.texture_ref.uuid.capacity();
         } else if constexpr (std::is_same_v<T, UIButtonSnapshot>) {
             bytes += value.data.target_graphic_id.value().capacity();
+        } else if constexpr (std::is_same_v<T, UIInputFieldSnapshot>) {
+            bytes += value.data.initial_text.capacity() + value.data.placeholder.capacity();
         } else if constexpr (std::is_same_v<T, BehaviorSnapshot> ||
                              std::is_same_v<T, ScriptSnapshot>) {
             if constexpr (std::is_same_v<T, BehaviorSnapshot>)
@@ -484,4 +528,4 @@ std::size_t estimate_memory_bytes(
     return bytes;
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

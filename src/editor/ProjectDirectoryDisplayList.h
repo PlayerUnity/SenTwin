@@ -27,7 +27,7 @@ public:
         entries_.clear();
         for (const auto& entry : cache.entries(directory)) {
             if (!(entry.directory || entry.regular_file) || (entry.regular_file && entry.path.extension() == ".meta")) continue;
-            auto name = nexus::core::path_to_utf8(entry.path.filename());
+            auto name = sentwin::core::path_to_utf8(entry.path.filename());
             if (!project_panel_search_matches(name, search)) continue;
             const auto id = ProjectPanelState::identity(root, entry.path,
                 !entry.directory && resolve ? resolve(entry.path) : std::string{});

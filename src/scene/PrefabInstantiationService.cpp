@@ -4,7 +4,7 @@
 #include <functional>
 #include <unordered_map>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 bool fail(std::string* error, std::string message) {
     if (error) *error = std::move(message);
@@ -77,4 +77,4 @@ std::optional<PreparedPrefabInstance> PrefabInstantiationService::prepare(
     if (!snapshot_valid.success) { fail(error, snapshot_valid.error); return std::nullopt; }
     return result;
 }
-} // namespace nexus::scene
+} // namespace sentwin::scene

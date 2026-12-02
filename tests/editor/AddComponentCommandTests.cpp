@@ -8,68 +8,68 @@
 namespace {
 
 class AddResolver final :
-    public nexus::editor::IAddComponentCommandTargetResolver {
+    public sentwin::editor::IAddComponentCommandTargetResolver {
 public:
-    nexus::editor::EditorCommandResult add_component_for_command(
+    sentwin::editor::EditorCommandResult add_component_for_command(
         const GameObjectId& id,
         ComponentType type,
-        nexus::scene::ComponentSnapshot& created) override {
+        sentwin::scene::ComponentSnapshot& created) override {
         if (!objects.contains(id))
-            return nexus::editor::EditorCommandResult::failed(
-                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
+            return sentwin::editor::EditorCommandResult::failed(
+                "object missing", sentwin::editor::EditorCommandStatus::TargetMissing);
         if (components.contains(id))
-            return nexus::editor::EditorCommandResult::no_change(
+            return sentwin::editor::EditorCommandResult::no_change(
                 "component already exists");
         if (type != ComponentType::Camera && type != ComponentType::Behavior &&
             type != ComponentType::BoxCollider && type != ComponentType::SphereCollider &&
             type != ComponentType::Rigidbody)
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "unsupported test component",
-                nexus::editor::EditorCommandStatus::InvalidProperty);
+                sentwin::editor::EditorCommandStatus::InvalidProperty);
         if (type == ComponentType::Camera)
-            created = nexus::scene::CameraSnapshot{61.0f, 0.25f, 2048.0f};
+            created = sentwin::scene::CameraSnapshot{61.0f, 0.25f, 2048.0f};
         else if (type == ComponentType::Behavior)
-            created = nexus::scene::BehaviorSnapshot{
+            created = sentwin::scene::BehaviorSnapshot{
                 {"missing.behavior.command"}, true,
                 {{"speed", 3.0f}}, 10};
         else if (type == ComponentType::BoxCollider)
-            created = nexus::scene::BoxColliderSnapshot{};
+            created = sentwin::scene::BoxColliderSnapshot{};
         else if (type == ComponentType::Rigidbody)
-            created = nexus::scene::RigidbodySnapshot{};
+            created = sentwin::scene::RigidbodySnapshot{};
         else
-            created = nexus::scene::SphereColliderSnapshot{};
+            created = sentwin::scene::SphereColliderSnapshot{};
         components.emplace(id, created);
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
-    nexus::editor::EditorCommandResult remove_component_for_command(
+    sentwin::editor::EditorCommandResult remove_component_for_command(
         const GameObjectId& id,
         ComponentType) override {
         if (!objects.contains(id))
-            return nexus::editor::EditorCommandResult::failed(
-                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
+            return sentwin::editor::EditorCommandResult::failed(
+                "object missing", sentwin::editor::EditorCommandStatus::TargetMissing);
         if (components.erase(id) == 0)
-            return nexus::editor::EditorCommandResult::failed(
+            return sentwin::editor::EditorCommandResult::failed(
                 "component missing",
-                nexus::editor::EditorCommandStatus::ComponentMissing);
-        return nexus::editor::EditorCommandResult::ok();
+                sentwin::editor::EditorCommandStatus::ComponentMissing);
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
-    nexus::editor::EditorCommandResult restore_component_for_command(
+    sentwin::editor::EditorCommandResult restore_component_for_command(
         const GameObjectId& id,
-        const nexus::scene::ComponentSnapshot& snapshot) override {
+        const sentwin::scene::ComponentSnapshot& snapshot) override {
         if (!objects.contains(id))
-            return nexus::editor::EditorCommandResult::failed(
-                "object missing", nexus::editor::EditorCommandStatus::TargetMissing);
+            return sentwin::editor::EditorCommandResult::failed(
+                "object missing", sentwin::editor::EditorCommandStatus::TargetMissing);
         if (components.contains(id))
-            return nexus::editor::EditorCommandResult::no_change(
+            return sentwin::editor::EditorCommandResult::no_change(
                 "component already exists");
-        if (!nexus::scene::validate_component_snapshot(snapshot).success)
-            return nexus::editor::EditorCommandResult::failed(
+        if (!sentwin::scene::validate_component_snapshot(snapshot).success)
+            return sentwin::editor::EditorCommandResult::failed(
                 "invalid snapshot",
-                nexus::editor::EditorCommandStatus::InvalidSnapshot);
+                sentwin::editor::EditorCommandStatus::InvalidSnapshot);
         components.emplace(id, snapshot);
-        return nexus::editor::EditorCommandResult::ok();
+        return sentwin::editor::EditorCommandResult::ok();
     }
 
     bool supports_scene_revision() const override { return true; }
@@ -85,7 +85,7 @@ public:
     }
 
     std::unordered_set<GameObjectId> objects;
-    std::unordered_map<GameObjectId, nexus::scene::ComponentSnapshot> components;
+    std::unordered_map<GameObjectId, sentwin::scene::ComponentSnapshot> components;
     uint64_t revision = 1;
     uint64_t next_revision = 2;
 };
@@ -95,13 +95,13 @@ bool require(bool value, const char* message) {
     return value;
 }
 
-std::unique_ptr<nexus::editor::AddComponentCommand> command(
+std::unique_ptr<sentwin::editor::AddComponentCommand> command(
     const GameObjectId& id,
     std::string project = "project",
     std::string scene = "scene",
     uint64_t generation = 1,
     ComponentType type = ComponentType::Camera) {
-    return std::make_unique<nexus::editor::AddComponentCommand>(
+    return std::make_unique<sentwin::editor::AddComponentCommand>(
         std::move(project), std::move(scene), generation,
         id, type);
 }
@@ -109,7 +109,7 @@ std::unique_ptr<nexus::editor::AddComponentCommand> command(
 } // namespace
 
 int main() {
-    using namespace nexus::editor;
+    using namespace sentwin::editor;
     bool passed = true;
     AddResolver resolver;
     const GameObjectId object = GameObjectId::from_string("camera-owner");
@@ -131,14 +131,14 @@ int main() {
 
     // Later edits must not replace the command's first-execute snapshot.
     resolver.components[object] =
-        nexus::scene::CameraSnapshot{25.0f, 1.0f, 10.0f};
+        sentwin::scene::CameraSnapshot{25.0f, 1.0f, 10.0f};
     passed &= require(stack.undo(context).success &&
         !resolver.components.contains(object) && resolver.revision == 1,
         "Undo Add did not remove the component or restore revision");
     passed &= require(stack.redo(context).success &&
         resolver.components.contains(object) && resolver.revision == 2,
         "Redo Add did not restore the component or revision");
-    const auto& restored = std::get<nexus::scene::CameraSnapshot>(
+    const auto& restored = std::get<sentwin::scene::CameraSnapshot>(
         resolver.components.at(object));
     passed &= require(restored.field_of_view_degrees == 61.0f &&
         restored.near_plane == 0.25f && restored.far_plane == 2048.0f,
@@ -150,7 +150,7 @@ int main() {
     passed &= require(stack.execute(command(behavior_object, "project", "scene", 1,
             ComponentType::Behavior), context).success &&
             stack.undo(context).success && stack.redo(context).success &&
-            std::get<nexus::scene::BehaviorSnapshot>(
+            std::get<sentwin::scene::BehaviorSnapshot>(
                 resolver.components.at(behavior_object)).behavior_type_id.value ==
                 "missing.behavior.command",
         "Behavior Add/Undo/Redo did not preserve its snapshot");
@@ -163,26 +163,26 @@ int main() {
         resolver.objects.insert(collider_object);
         passed &= require(stack.execute(command(collider_object, "project", "scene", 1,
                 type), context).success &&
-                nexus::scene::component_type(resolver.components.at(collider_object)) == type &&
+                sentwin::scene::component_type(resolver.components.at(collider_object)) == type &&
                 stack.undo(context).success &&
                 !resolver.components.contains(collider_object) &&
                 stack.redo(context).success &&
-                nexus::scene::component_type(resolver.components.at(collider_object)) == type,
+                sentwin::scene::component_type(resolver.components.at(collider_object)) == type,
             "Collider Add/Undo/Redo did not retain its component type");
     }
 
     const auto script_owner = GameObjectId::from_string("script-owner");
     resolver.objects.insert(script_owner);
-    nexus::scene::ScriptSnapshot selected_script{
+    sentwin::scene::ScriptSnapshot selected_script{
         "script-source-uuid", "script.stable-type-id", true, {{"speed", 3.0f}}};
     const auto add_script = stack.execute(std::make_unique<AddComponentCommand>(
         "project", "scene", 1, script_owner, ComponentType::Script,
-        nexus::scene::ComponentSnapshot{selected_script}), context);
+        sentwin::scene::ComponentSnapshot{selected_script}), context);
     passed &= require(add_script.success &&
-        std::get<nexus::scene::ScriptSnapshot>(resolver.components.at(script_owner)).script_type_id == selected_script.script_type_id &&
+        std::get<sentwin::scene::ScriptSnapshot>(resolver.components.at(script_owner)).script_type_id == selected_script.script_type_id &&
         stack.undo(context).success && !resolver.components.contains(script_owner) &&
         stack.redo(context).success &&
-        std::get<nexus::scene::ScriptSnapshot>(resolver.components.at(script_owner)).script_asset_uuid == selected_script.script_asset_uuid,
+        std::get<sentwin::scene::ScriptSnapshot>(resolver.components.at(script_owner)).script_asset_uuid == selected_script.script_asset_uuid,
         "Named Script attachment did not preserve binding in a single Undo/Redo command");
 
     const auto history_before_duplicate = stack.statistics().undo_count;

@@ -10,9 +10,13 @@
 #include <glm/glm.hpp>
 
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <memory>
+#include <map>
+#include <list>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,11 +24,15 @@
 
 class AssetManager;
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 constexpr size_t kMaterialTextureSemanticCount = 6;
 
 struct VulkanMaterialTextureDemand {
+    // w=1 enables the explicit factor even without a texture. w=0 preserves
+    // the legacy texture-only/default/UI descriptor contract.
+    glm::vec4 emissive_factor{1,1,1,0};
+    float normal_scale=1.0f,occlusion_strength=1.0f;
     std::array<AssetHandle, kMaterialTextureSemanticCount> texture_refs;
     std::array<uint32_t, kMaterialTextureSemanticCount> texcoord_sets{};
     std::array<glm::mat3, kMaterialTextureSemanticCount> uv_transforms{
@@ -63,6 +71,7 @@ struct VulkanTextureSystemStatistics {
     uint64_t descriptor_count = 0;
     uint64_t cleanup_resources = 0;
     uint64_t cleanup_bytes = 0;
+    uint64_t sampling_mismatches = 0; // state changes, not a per-draw warning count
 };
 
 enum class VulkanUiTextureState : std::uint8_t {
@@ -85,7 +94,11 @@ struct alignas(16) VulkanMaterialGpuUvData {
     std::array<glm::mat4, kMaterialTextureSemanticCount> transforms{};
     glm::uvec4 texcoord_sets_0{0u};
     glm::uvec4 texcoord_sets_1{0u};
+    glm::vec4 emissive_factor{1,1,1,0};
+    glm::vec4 surface_strengths{1,1,0,0}; // normal XY gain, diffuse AO interpolation
 };
+static_assert(sizeof(VulkanMaterialGpuUvData)==448);
+static_assert(offsetof(VulkanMaterialGpuUvData,surface_strengths)==432);
 
 class VulkanTextureSystem {
 public:
@@ -113,11 +126,22 @@ public:
 
     VulkanTextureHandle request_material(
         const VulkanMaterialTextureDemand& demand);
+    // Reuse the same cache/upload/UV descriptors. Mask never casts a solid
+    // fallback while its alpha image is missing, invalid or still loading.
+    VulkanTextureHandle request_shadow_material(const VulkanMaterialTextureDemand&,bool mask,bool& alpha_ready);
+    uint64_t shadow_texture_generation(const AssetHandle& ref) const {
+        const auto state=residency_.find(ref.uuid);return state?state->generation:0;
+    }
     VulkanUiTextureBinding request_ui_image(const AssetHandle& texture_ref);
+    // A retained image from the SAME cache/residency authority. It becomes
+    // available only after the entire queued image upload has completed.
+    std::shared_ptr<GpuTexture> request_environment_texture(const AssetHandle&);
+    bool environment_texture_failed(const AssetHandle& ref) const {const auto s=residency_.find(ref.uuid);return s && s->state==TextureResidencyState::Failed;}
     void touch_descriptor(VkDescriptorSet descriptor_set);
     uint64_t binding_generation() const {
         return binding_generation_;
     }
+    uint64_t residency_generation() const { return residency_generation_; }
     VulkanTextureHandle fallback_handle() const {
         return fallback_handle_;
     }
@@ -135,6 +159,9 @@ private:
         std::shared_ptr<GpuTexture> texture;
         std::shared_ptr<TextureUploadTicket> ticket;
         std::optional<TextureEvictionRequest> eviction;
+        uint64_t generation = 0;
+        bool publication_observed=false;
+        std::chrono::steady_clock::time_point publication_ready_at{};
     };
 
     struct RetiredTexture {
@@ -149,15 +176,18 @@ private:
         VkDeviceMemory uv_memory = VK_NULL_HANDLE;
         uint64_t last_used_frame = 0;
         bool permanent = false;
+        std::array<AssetHandle, kMaterialTextureSemanticCount> texture_refs;
     };
 
     bool cache_texture(
-        const std::shared_ptr<assets::TextureAsset>& texture);
+        const std::shared_ptr<assets::TextureAsset>& texture,
+        const TextureResidencyKey* expected=nullptr,uint64_t generation=0);
     bool enqueue_upload(
         const TextureResidencyKey& key,
         const std::shared_ptr<assets::TextureAsset>& texture,
         std::optional<TextureEvictionRequest> eviction = std::nullopt);
     void poll_uploads();
+    void erase_pending_upload(std::list<PendingUpload>::iterator);
     void cancel_uploads(
         const std::string& uuid,
         const std::string& reason);
@@ -169,7 +199,8 @@ private:
     void collect_descriptors();
     VulkanTextureHandle create_material_handle(
         const VulkanMaterialTextureDemand& demand,
-        bool permanent = false);
+        bool permanent = false,
+        bool native_base_color_sampling = false);
     void request_if_needed(
         const AssetHandle& texture_ref,
         const char* semantic);
@@ -187,9 +218,12 @@ private:
     TextureResidencyManager residency_;
     std::unordered_map<std::string, std::shared_ptr<GpuTexture>>
         gpu_cache_;
-    std::vector<PendingUpload> pending_uploads_;
-    std::vector<RetiredTexture> retired_textures_;
-    std::unordered_map<std::string, DescriptorEntry> descriptors_;
+    std::list<PendingUpload> pending_uploads_;
+    std::multiset<std::chrono::steady_clock::time_point> publication_times_;
+    uint64_t publication_bytes_=0,publication_count_=0;
+    std::list<RetiredTexture> retired_textures_;
+    std::map<std::string, DescriptorEntry> descriptors_;
+    std::optional<std::string> descriptor_cursor_;
     std::unordered_map<uintptr_t, std::string> descriptor_keys_;
     std::unordered_set<std::string> missing_warnings_;
     std::unordered_set<std::string> ui_request_traced_;
@@ -197,6 +231,8 @@ private:
     uint64_t cleanup_resources_ = 0;
     uint64_t cleanup_bytes_ = 0;
     uint64_t binding_generation_ = 1;
+    uint64_t residency_generation_ = 1; // GPU cache membership, not descriptor churn
+    uint64_t sampling_mismatches_ = 0;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

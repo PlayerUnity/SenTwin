@@ -10,7 +10,7 @@
 #include <memory>
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class EditorEditSessionState : uint8_t {
     Idle,
@@ -42,7 +42,7 @@ struct EditorEditDescriptor {
     std::uint64_t scene_generation = 0;
     GameObjectId game_object_id;
     ComponentType component_type = ComponentType::Unknown;
-    std::optional<nexus::scene::ComponentPropertyId> property_id;
+    std::optional<sentwin::scene::ComponentPropertyId> property_id;
     std::optional<TransformCommandOperation> transform_operation;
     std::string merge_key;
     EditorEditSource source = EditorEditSource::Other;
@@ -109,4 +109,4 @@ private:
 
 using EditorTransaction = EditorEditSession;
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

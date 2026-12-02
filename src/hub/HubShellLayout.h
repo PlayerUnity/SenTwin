@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 enum class HubPage : unsigned char { Projects, Installs, Settings };
 struct HubNavigationItem { HubPage page; HubTextId text; };
 inline constexpr std::array<HubNavigationItem, 3> hub_navigation{{
@@ -72,4 +72,4 @@ struct HubProjectToolbarLayout {
                 wrap_search, wrap_buttons};
     }
 };
-} // namespace nexus::hub
+} // namespace sentwin::hub

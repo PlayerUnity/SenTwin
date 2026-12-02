@@ -4,7 +4,8 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
+class EditorStartupWatch;
 // Independent native splash, deliberately NOT owned/positioned by the Hub HWND.
 class HubStartupWindow {
 public:
@@ -12,7 +13,8 @@ public:
     ~HubStartupWindow();
     void configure(const std::filesystem::path& font);
     bool update(bool starting, bool failed, const std::string& project,
-        const std::string& stage, const std::string& detail, bool zh, bool dark);
+        const std::string& stage, const std::string& detail, bool zh, bool dark,
+        std::shared_ptr<const EditorStartupWatch> watch = {});
     bool take_dismiss();
     void close();
 private:

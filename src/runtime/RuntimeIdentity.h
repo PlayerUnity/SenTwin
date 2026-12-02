@@ -5,7 +5,7 @@
 #include <string>
 
 // Shared value identities. Player and Editor use exactly the same types/ABI.
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 struct SceneIdentity {
     std::string value;
@@ -75,5 +75,5 @@ struct SceneRenderIdentity {
     bool operator==(const SceneRenderIdentity&) const = default;
 };
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime
 

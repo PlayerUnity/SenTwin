@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct InspectorComponentMenuEntry {
     const ComponentDescriptor* descriptor = nullptr;
@@ -23,4 +23,4 @@ std::vector<InspectorComponentMenuEntry> build_inspector_component_menu(
 std::string component_constraint_reason(
     const ComponentConstraintResult& constraint);
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

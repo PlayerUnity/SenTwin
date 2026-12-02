@@ -18,7 +18,7 @@ public:
     void wait_events() override;
     void framebuffer_size(uint32_t& width, uint32_t& height) const override;
     GLFWwindow* native_handle() const override { return window_; }
-    nexus::input::IPlatformInputBackend* input_backend() noexcept override {
+    sentwin::input::IPlatformInputBackend* input_backend() noexcept override {
         return input_backend_.get();
     }
 
@@ -32,7 +32,7 @@ private:
 
 private:
     GLFWwindow* window_ = nullptr;
-    std::unique_ptr<nexus::input::GLFWPlatformInputBackend> input_backend_;
+    std::unique_ptr<sentwin::input::GLFWPlatformInputBackend> input_backend_;
     void* user_data_ = nullptr;
     ResizeCallback resize_callback_ = nullptr;
     RefreshCallback refresh_callback_ = nullptr;

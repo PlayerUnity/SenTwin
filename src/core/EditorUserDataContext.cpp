@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 std::filesystem::path normalized_absolute(const std::filesystem::path& path) {
@@ -36,7 +36,7 @@ bool ensure_writable_directory(
         return false;
     }
     const auto probe = path /
-        (".nexus-editor-write-probe-" + std::to_string(
+        (".sentwin-editor-write-probe-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()) +
          ".tmp");
     {
@@ -61,7 +61,7 @@ EditorUserDataContext from_config_root(
     const std::filesystem::path& configuration_root) {
     EditorUserDataContext result;
     result.user_settings_root = normalized_absolute(
-        configuration_root / "NexusEngine" / "Editor");
+        configuration_root / "SenTwin" / "Editor");
     result.settings_file = result.user_settings_root / "EditorSettings.json";
     result.editor_logs_root = result.user_settings_root / "Logs";
     result.sessions_root = result.user_settings_root / "Sessions";
@@ -75,9 +75,9 @@ EditorUserDataContext EditorUserDataContext::discover() {
     if (const wchar_t* local_app_data = _wgetenv(L"LOCALAPPDATA"))
         return from_windows_local_app_data(local_app_data);
 #else
-    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"))
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg && std::filesystem::path(xdg).is_absolute())
         return from_xdg_config_home(std::filesystem::u8path(xdg));
-    if (const char* user_home = std::getenv("HOME"))
+    if (const char* user_home = std::getenv("HOME"); user_home && *user_home && std::filesystem::path(user_home).is_absolute())
         return from_xdg_config_home(
             std::filesystem::u8path(user_home) / ".config");
 #endif
@@ -142,4 +142,4 @@ bool EditorUserDataContext::ensure_writable_directories(
         ensure_writable_directory(sessions_root, error);
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

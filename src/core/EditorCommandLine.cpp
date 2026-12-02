@@ -2,7 +2,7 @@
 
 #include <string_view>
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 
 EditorCommandLineResult failure(
@@ -87,7 +87,7 @@ EditorCommandLineResult EditorCommandLine::parse_arguments(
             continue;
         }
         return failure(EditorCommandLineError::UnknownArgument,
-            "Unknown NexusEditor command-line argument: " + argument,
+            "Unknown SenTwinEditor command-line argument: " + argument,
             argument);
     }
     if ((!result.startup_status.empty() || !result.startup_token.empty()) &&
@@ -110,9 +110,9 @@ const char* EditorCommandLine::error_name(EditorCommandLineError error) {
 
 std::string EditorCommandLine::help_text() {
     return
-        "Usage: NexusEditor.exe [--project <path>] [--help]\n"
-        "  --project <path>  Open a Nexus .project file\n"
+        "Usage: SenTwinEditor.exe [--project <path>] [--help]\n"
+        "  --project <path>  Open a SenTwin .project file\n"
         "  --help            Show this help text\n";
 }
 
-} // namespace nexus::core
+} // namespace sentwin::core

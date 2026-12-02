@@ -1,6 +1,6 @@
 #include "PlayEnterPreflight.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 namespace {
 
@@ -112,4 +112,4 @@ const char* play_enter_renderer_state_name(
     return "Unknown";
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

@@ -4,7 +4,7 @@
 #include <iostream>
 #include <limits>
 
-using namespace nexus::runtime::ui;
+using namespace sentwin::runtime::ui;
 
 namespace {
 bool check(bool value, const char* message) {
@@ -62,7 +62,7 @@ int main() {
     commands = build_ui_draw_commands(zero_clip, visuals);
     passed &= check(commands.size() == 1,
         "Non-finite clip Rect produced a draw command");
-    nexus::rhi::vulkan::RuntimeUIRenderPass pass;
+    sentwin::rhi::vulkan::RuntimeUIRenderPass pass;
     pass.cleanup();
     pass.cleanup();
     std::string error;

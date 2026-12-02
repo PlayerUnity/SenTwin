@@ -8,11 +8,11 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 namespace {
 
-constexpr std::array<ComponentType, 15> persistent_component_types{
+constexpr std::array<ComponentType, 18> persistent_component_types{
     ComponentType::Transform,
     ComponentType::MeshRenderer,
     ComponentType::Model,
@@ -28,6 +28,9 @@ constexpr std::array<ComponentType, 15> persistent_component_types{
     ComponentType::UIImage,
     ComponentType::UIText,
     ComponentType::UIButton,
+    ComponentType::UIInputField,
+    ComponentType::PointLight,
+    ComponentType::SpotLight,
 };
 
 SceneAuthoringSnapshotResult failed(
@@ -42,6 +45,7 @@ SceneAuthoringSnapshotResult capture_authoring_snapshot(
     const Scene& scene,
     SceneAuthoringSnapshot& snapshot) {
     SceneAuthoringSnapshot candidate;
+    candidate.configuration.display_settings = scene.display_settings();
     candidate.game_objects.reserve(scene.game_objects().size());
 
     for (const std::unique_ptr<GameObject>& object : scene.game_objects()) {
@@ -99,6 +103,8 @@ SceneAuthoringSnapshotResult validate_authoring_snapshot(
         return failed(SceneAuthoringSnapshotStatus::InvalidVersion,
             "Unsupported SceneAuthoringSnapshot version");
     }
+    if (!valid_display_settings(snapshot.configuration.display_settings))
+        return failed(SceneAuthoringSnapshotStatus::InvalidComponent, "Invalid Scene display settings");
 
     std::unordered_map<GameObjectId,
         const SceneAuthoringGameObjectSnapshot*> objects;
@@ -234,11 +240,12 @@ std::size_t estimate_snapshot_bytes(
         bytes += object.parent_id.value().capacity();
         bytes += object.components.capacity() * sizeof(ComponentSnapshot);
         for (const ComponentSnapshot& component : object.components)
-            bytes += nexus::scene::estimate_memory_bytes(component);
+            bytes += sentwin::scene::estimate_memory_bytes(component);
     }
     bytes += snapshot.configuration.active_camera_id.value().capacity();
     bytes += snapshot.configuration.directional_light_id.value().capacity();
+    bytes += snapshot.configuration.display_settings.environment.environment_uuid.capacity();
     return bytes;
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

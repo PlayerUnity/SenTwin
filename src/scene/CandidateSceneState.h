@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 enum class CandidateAssetType : std::uint8_t {
     Mesh,
@@ -69,4 +69,4 @@ CandidateSceneStateResult build_candidate_scene_state(
     CandidateSceneState& candidate,
     const CandidateAssetResolver& resolver = {});
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

@@ -1,10 +1,11 @@
 #include "scene/ShadowCasterCollector.h"
+#include "core/FrameDiagnostics.h"
 
 #include <iostream>
 
 #include <glm/gtc/matrix_transform.hpp>
 
-using namespace nexus::scene;
+using namespace sentwin::scene;
 
 namespace {
 
@@ -127,5 +128,37 @@ int main() {
         culled.stats.culled_caster_count == 1,
         "light frustum, not camera visibility, filters casters");
 
+    // Shared Mesh identity is not a node/submesh identity. Each actual draw
+    // keeps its own stable context, including an off-camera caster.
+    SceneRenderData multi;
+    auto m=chunk_model("nodes");m.mesh_ranges[0].chunk_world_bounds.clear();m.mesh_ranges[0].index_count=6;
+    m.nodes.push_back(m.nodes[0]);m.nodes[1].node_index=1;
+    auto second=m.mesh_ranges[0];second.node_index=1;second.mesh_binding_index=1;m.mesh_ranges.push_back(second);
+    auto third=second;third.submesh_index=2;third.first_index=6;m.mesh_ranges.push_back(third);
+    multi.models.push_back(m);
+    const auto distinct=ShadowCasterCollector::collect({multi,shadow_view,{}});
+    passed &= require(distinct.casters.size()==3,"same mesh on distinct nodes/submeshes must not deduplicate");
+    auto wrong=lods;for(auto& l:wrong)l.content_version="old";
+    auto versioned=data;for(auto& model:versioned.models)for(auto& range:model.mesh_ranges)range.content_version="new";
+    passed &= require(ShadowCasterCollector::collect({versioned,shadow_view,wrong}).casters.size()==1,"old content residency cannot draw new geometry");
+    SceneRenderData submeshes;auto chunked=chunk_model("chunked-submeshes");auto following=chunked.mesh_ranges[0];
+    following.chunk_world_bounds.clear();following.submesh_index=1;following.index_count=6;chunked.mesh_ranges.push_back(following);submeshes.models.push_back(chunked);
+    passed &= require(ShadowCasterCollector::collect({submeshes,shadow_view,lods}).casters.size()==2,
+        "later submesh ranges must not duplicate a chunked binding as whole geometry");
+    {namespace fd=sentwin::core::diagnostics;fd::Frame frame(true,nullptr);
+        for(int face=0;face<6;++face)ShadowCasterCollector::collect({data,shadow_view,lods});
+        passed &= require(fd::state.counters[size_t(fd::Counter::ShadowCollectCalls)]==6 &&
+            fd::state.counters[size_t(fd::Counter::ShadowMeshVisit)]==6*data.mesh_renderers.size() &&
+            fd::state.counters[size_t(fd::Counter::ShadowModelVisit)]==6*data.models.size() &&
+            fd::state.counters[size_t(fd::Counter::ShadowFrustumTests)]==30,"per-face caster work must be reported, not treated as one Point pass");}
+    {namespace fd=sentwin::core::diagnostics;fd::Frame frame(true,nullptr);
+        const auto candidates=ShadowCasterCollector::prepare(data,lods);
+        for(int face=0;face<6;++face){const auto selected=ShadowCasterCollector::filter(candidates,shadow_view);
+            passed &= require(selected.casters.size()==list.casters.size(),"shared candidates retain the same per-face result");}
+        passed &= require(fd::state.counters[size_t(fd::Counter::ShadowCollectCalls)]==1 &&
+            fd::state.counters[size_t(fd::Counter::ShadowMeshVisit)]==data.mesh_renderers.size() &&
+            fd::state.counters[size_t(fd::Counter::ShadowCandidateFilterVisit)]==30,
+            "one candidate enumeration, six independent conservative filters");
+        passed &= require(ShadowCasterCollector::filter(candidates,{}).casters.empty(),"invalid view never borrows another light's result");}
     return passed ? 0 : 1;
 }

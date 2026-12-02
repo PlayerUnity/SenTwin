@@ -1,12 +1,14 @@
 #pragma once
 
 #include "InputDeviceState.h"
+#include "TextEditingPlatform.h"
 
-namespace nexus::input {
+namespace sentwin::input {
 
 class IPlatformInputBackend {
 public:
     virtual ~IPlatformInputBackend() = default;
+    virtual ITextEditingPlatform* text_editing_platform() noexcept { return nullptr; }
     virtual void begin_frame() = 0;
     virtual void poll_platform_input() = 0;
     virtual void end_frame() = 0;
@@ -21,4 +23,4 @@ public:
     [[nodiscard]] virtual double last_poll_milliseconds() const noexcept { return 0.0; }
 };
 
-} // namespace nexus::input
+} // namespace sentwin::input

@@ -13,24 +13,24 @@ bool require(bool condition, const char* message) {
     return condition;
 }
 
-nexus::scene::SceneAuthoringGameObjectSnapshot object_snapshot(
+sentwin::scene::SceneAuthoringGameObjectSnapshot object_snapshot(
     GameObjectId id,
     GameObjectId parent,
     std::size_t sibling,
     std::string name) {
-    nexus::scene::SceneAuthoringGameObjectSnapshot result;
+    sentwin::scene::SceneAuthoringGameObjectSnapshot result;
     result.id = std::move(id);
     result.parent_id = std::move(parent);
     result.sibling_index = sibling;
     result.name = std::move(name);
-    result.components.emplace_back(nexus::scene::TransformSnapshot{});
+    result.components.emplace_back(sentwin::scene::TransformSnapshot{});
     return result;
 }
 
 } // namespace
 
 int main() {
-    using namespace nexus::scene;
+    using namespace sentwin::scene;
     bool passed = true;
 
     const GameObjectId root_id = GameObjectId::from_string("root-id");

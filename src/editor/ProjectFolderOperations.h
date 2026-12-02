@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 inline bool valid_project_folder_name(const std::string& name) {
     if (name.empty() || name == "." || name == ".." ||
         name.back() == '.' || name.back() == ' ') return false;
@@ -39,11 +39,11 @@ inline std::filesystem::path create_project_folder(const std::filesystem::path& 
         error = "只能在当前项目 Assets 下的有效目录创建文件夹";
         return {};
     }
-    const auto path = canonical_parent / nexus::core::path_from_utf8(name);
+    const auto path = canonical_parent / sentwin::core::path_from_utf8(name);
     if (!std::filesystem::create_directory(path,ec)) {
         error = ec ? ec.message() : "同名文件或文件夹已经存在";
         return {};
     }
     return path;
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

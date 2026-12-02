@@ -3,12 +3,12 @@
 #include "IEditorCommand.h"
 #include "../scene/PrefabInstantiationService.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 class IInstantiatePrefabCommandTargetResolver : public virtual IEditorCommandTargetResolver {
 public:
     virtual EditorCommandResult restore_prefab_instance(
-        const nexus::scene::PreparedPrefabInstance& instance) = 0;
+        const sentwin::scene::PreparedPrefabInstance& instance) = 0;
     virtual EditorCommandResult remove_prefab_instance(const GameObjectId& root_id) = 0;
     virtual bool prefab_game_object_exists(const GameObjectId& id) const = 0;
     virtual void select_prefab_instance(const GameObjectId& root_id) = 0;
@@ -17,7 +17,7 @@ public:
 class InstantiatePrefabCommand final : public IEditorCommand {
 public:
     InstantiatePrefabCommand(EditorCommandScope scope,
-        nexus::scene::PreparedPrefabInstance instance);
+        sentwin::scene::PreparedPrefabInstance instance);
     const EditorCommandMetadata& metadata() const noexcept override { return metadata_; }
     std::string diagnostic_target_id() const override { return instance_.identity.prefab_asset_uuid.uuid; }
     EditorCommandResult execute(EditorCommandContext&) override;
@@ -28,8 +28,8 @@ private:
     EditorCommandResult restore(EditorCommandContext&);
     IInstantiatePrefabCommandTargetResolver* resolver(EditorCommandContext&) const;
     EditorCommandScope scope_;
-    nexus::scene::PreparedPrefabInstance instance_;
+    sentwin::scene::PreparedPrefabInstance instance_;
     EditorCommandMetadata metadata_;
     bool executed_ = false;
 };
-} // namespace nexus::editor
+} // namespace sentwin::editor

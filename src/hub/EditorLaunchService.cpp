@@ -1,6 +1,7 @@
 #include "EditorLaunchService.h"
 
 #include "../core/Utf8Path.h"
+#include "../platform/LinuxDesktop.h"
 
 #include <algorithm>
 #include <chrono>
@@ -12,10 +13,12 @@
 #include <spawn.h>
 #include <signal.h>
 #include <sys/types.h>
+#include <sys/wait.h>
+#include <cerrno>
 extern char** environ;
 #endif
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 EditorLaunchResult fail(EditorLaunchError error,
@@ -119,7 +122,12 @@ bool default_process_running(uint64_t process_id) {
     CloseHandle(process);
     return running;
 #else
-    return process_id != 0 && kill(static_cast<pid_t>(process_id), 0) == 0;
+    if (process_id == 0) return false;
+    int status = 0;
+    const auto waited = waitpid(static_cast<pid_t>(process_id), &status, WNOHANG);
+    if (waited == static_cast<pid_t>(process_id)) return false;
+    if (waited == 0) return true;
+    return kill(static_cast<pid_t>(process_id), 0) == 0 || errno == EPERM;
 #endif
 }
 
@@ -146,6 +154,19 @@ bool default_focus(uint64_t process_id, std::string* error) {
     if (SetForegroundWindow(search.window) != FALSE) return true;
     if (error) *error = "Windows did not allow Editor to receive focus";
     return false;
+#elif defined(__linux__)
+    if (!std::getenv("DISPLAY")) {
+        if (error) *error = "Activating Editor requires an X11 desktop session";
+        return false;
+    }
+    std::string windows;
+    if (sentwin::platform::linux_desktop::run({"xdotool", "search", "--onlyvisible", "--pid", std::to_string(process_id)},
+            &windows, error) != 0 || windows.empty()) {
+        if (error) *error = "No visible Editor window found; install xdotool for X11 window activation";
+        return false;
+    }
+    const auto window = windows.substr(0, windows.find('\n'));
+    return sentwin::platform::linux_desktop::run({"xdotool", "windowactivate", "--sync", window}, nullptr, error) == 0;
 #else
     if (error) *error = "Focusing Editor is not implemented on this platform";
     return false;
@@ -257,4 +278,4 @@ const char* editor_launch_error_name(EditorLaunchError error) {
     return "Unknown";
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

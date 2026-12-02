@@ -6,13 +6,13 @@
 #include <iostream>
 
 int main() {
-    using nexus::core::HubUserDataContext;
+    using sentwin::core::HubUserDataContext;
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus Hub User Data \u4e2d\u6587 Tests";
+        L"SenTwin Hub User Data \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
     const auto context = HubUserDataContext::from_windows_local_app_data(root);
     assert(context.root == std::filesystem::absolute(
-        root / "NexusEngine/Hub").lexically_normal());
+        root / "SenTwin/Hub").lexically_normal());
     assert(context.settings_file.parent_path() == context.root);
     assert(context.installed_editors_file.parent_path() == context.root);
     assert(context.recent_projects_file.parent_path() == context.root);
@@ -20,7 +20,7 @@ int main() {
     std::string error;
     assert(context.ensure_writable_directories(&error));
 
-    const auto legacy = root / "NexusEngine/Editor";
+    const auto legacy = root / "SenTwin/Editor";
     std::filesystem::create_directories(legacy);
     std::ofstream(legacy / "RecentProjects.json") << "legacy";
     std::ofstream(legacy / "Unknown.cache") << "do not migrate";

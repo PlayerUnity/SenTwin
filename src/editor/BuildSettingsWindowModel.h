@@ -4,7 +4,7 @@
 #include "../assets/registry/AssetRegistry.h"
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct BuildSceneRow {
     std::string name;
@@ -48,4 +48,4 @@ private:
     bool loaded_ = false;
     bool refresh_required_ = false;
 };
-} // namespace nexus::editor
+} // namespace sentwin::editor

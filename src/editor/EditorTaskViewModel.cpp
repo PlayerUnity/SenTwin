@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 const char* editor_task_type_name(EditorTaskType type) {
     switch (type) {
@@ -78,4 +78,4 @@ void EditorTaskHistory::update(
     }
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

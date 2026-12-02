@@ -11,7 +11,7 @@
 #define NOMINMAX
 #include <windows.h>
 
-namespace nexus::build {
+namespace sentwin::build {
 namespace {
 namespace fs = std::filesystem;
 using Status = PlayerBuildStatus;
@@ -50,7 +50,7 @@ struct PlayerBuildService::Control {
         // directory exclusively created by this job, with its original resolution.
         try {
             if (owned_directory.is_absolute() &&
-                owned_directory.filename().wstring().starts_with(L".nexus-build-") &&
+                owned_directory.filename().wstring().starts_with(L".sentwin-build-") &&
                 !fs::is_symlink(owned_directory) &&
                 fs::weakly_canonical(owned_directory) == canonical_owned_directory) {
                 std::error_code ec; fs::remove_all(owned_directory, ec);
@@ -81,7 +81,7 @@ struct PlayerBuildService::Control {
             pre.output_directory = final_output;
             pre.editor_installation_root = data.editor_installation_root;
             pre.hub_installation_root = data.hub_installation_root;
-            pre.player_build_version = nexus::build::EngineVersion;
+            pre.player_build_version = sentwin::build::EngineVersion;
             pre.request_generation = request.build_generation;
             if (!dep.input_action_asset_uuids.empty()) pre.input_action_asset_uuid = dep.input_action_asset_uuids.front();
             result.preflight = PlayerBuildPreflight::evaluate(pre, stop.get_token());
@@ -97,17 +97,27 @@ struct PlayerBuildService::Control {
             check_cancel();
             if (!data.dependencies.complete()) {
                 const auto& issues = data.dependencies.diagnostics;
+                const auto failure = std::find_if(issues.begin(), issues.end(), [](const auto& issue) {
+                    return issue.severity == DependencySeverity::Error;
+                });
                 fs::path path;
-                if (!issues.empty()) {
-                    const auto* artifact = dep.artifact_registry.find_by_uuid(issues.front().asset_uuid);
-                    const auto* asset = dep.asset_registry.find_by_uuid(issues.front().asset_uuid);
+                std::string message = "Incomplete Player dependencies.";
+                if (failure != issues.end()) {
+                    const auto* artifact = dep.artifact_registry.find_by_uuid(failure->asset_uuid);
+                    const auto* asset = dep.asset_registry.find_by_uuid(failure->asset_uuid);
                     if (artifact) path = (artifact->type == assets::AssetType::ScriptAssembly ? dep.project.library_root : dep.project.artifact_root()) / artifact->relative_path;
                     else if (asset) path = dep.project.assets_root / asset->relative_path;
+                    message = failure->message;
+                    if (!failure->asset_uuid.empty()) message += " UUID: " + failure->asset_uuid;
+                    if (!failure->reference_chain.empty()) {
+                        message += " Reference chain:";
+                        for (const auto& uuid : failure->reference_chain) message += " " + uuid;
+                    }
                 }
-                fail(Status::DependencyFailed, issues.empty() ? "Incomplete Player dependencies." : issues.front().message, path);
+                fail(Status::DependencyFailed, std::move(message), path);
             }
             // Preflight has checked project/installation overlap before any writes.
-            const auto temporary = final_output.parent_path() / (".nexus-build-" + generate_asset_uuid() + ".staging");
+            const auto temporary = final_output.parent_path() / (".sentwin-build-" + generate_asset_uuid() + ".staging");
             if (!fs::create_directory(temporary)) fail(Status::IoError, "Cannot create exclusive build staging directory.", temporary);
             owned_directory = temporary;
             canonical_owned_directory = fs::weakly_canonical(temporary);
@@ -185,10 +195,10 @@ struct PlayerBuildService::Control {
                 package_require(player::player_file_sha256(path, hash, stop.get_token()), Status::ValidationFailed);
                 if (hash != expected) fail(Status::ValidationFailed, "Player runtime file checksum mismatch.", path);
             }
-            if (!fs::is_regular_file(payload / "NexusPlayer.exe")) fail(Status::ValidationFailed, "NexusPlayer.exe was not supplied.", payload / "NexusPlayer.exe");
+            if (!fs::is_regular_file(payload / "SenTwinPlayer.exe")) fail(Status::ValidationFailed, "SenTwinPlayer.exe was not supplied.", payload / "SenTwinPlayer.exe");
             if (!fs::is_regular_file(payload / "nethost.dll")) fail(Status::ValidationFailed, "Linked Player host dependency nethost.dll was not supplied.", payload / "nethost.dll");
             player::PlayerRuntimeContext context;
-            const auto startup = player::resolve_player_runtime_context(payload / "NexusPlayer.exe", {}, context);
+            const auto startup = player::resolve_player_runtime_context(payload / "SenTwinPlayer.exe", {}, context);
             if (!startup.success()) fail(Status::ValidationFailed, startup.message, startup.path);
             check_cancel();
             result.manifest = std::move(verified);
@@ -276,4 +286,4 @@ std::optional<PlayerBuildResult> PlayerBuildService::try_take_result(const std::
     lock.unlock(); control->cleanup(); control_.reset();
     return result;
 }
-} // namespace nexus::build
+} // namespace sentwin::build

@@ -16,7 +16,8 @@
 class GameObject;
 class ModelComponent;
 class ModelInstance;
-namespace nexus::rhi::vulkan {
+namespace sentwin::assets { struct MeshRenderMetadata; }
+namespace sentwin::rhi::vulkan {
 class GpuMesh;
 }
 
@@ -38,7 +39,7 @@ struct RenderProxySelectionId {
 struct RenderProxyMeshRange {
     AssetHandle mesh_ref;
     AssetHandle material_key;
-    std::shared_ptr<nexus::rhi::vulkan::GpuMesh> gpu_mesh;
+    std::shared_ptr<sentwin::rhi::vulkan::GpuMesh> gpu_mesh;
     uint32_t node_index = kInvalidRenderProxyNodeIndex;
     uint32_t mesh_binding_index = 0;
     uint32_t submesh_index = 0;
@@ -46,6 +47,8 @@ struct RenderProxyMeshRange {
     uint32_t index_count = 0;
     std::vector<Aabb> chunk_world_bounds;
     bool geometry_ready = false;
+    std::shared_ptr<const sentwin::assets::MeshRenderMetadata> metadata;
+    std::string content_version;
 };
 
 struct RenderProxyNode {
@@ -66,8 +69,8 @@ struct RenderProxyNode {
 };
 
 // A frame-scoped, flattened representation of one renderable model
-// GameObject. Scene owns the ModelInstance and GPU resources. The renderer
-// consumes node/range tables without querying GameObject or ModelComponent.
+// GameObject. Scene owns CPU instances/metadata and publishes null gpu_mesh.
+// Renderer owns the resolved copy and its GPU leases (transitional shared type).
 struct ModelRenderProxy {
     GameObjectId game_object_id;
     RenderProxySelectionId selection_id;
@@ -82,6 +85,9 @@ struct ModelRenderProxy {
     std::vector<RenderProxyNode> nodes;
     std::vector<RenderProxyMeshRange> mesh_ranges;
     std::unordered_map<std::string, uint32_t> source_node_lookup;
+    uint64_t source_resource_binding_version = 0;
+    // Includes render-only interpolation not represented by instance generation.
+    uint64_t published_pose_generation = 1;
 
     bool runtime_ready() const;
     RenderProxySelectionId node_selection(uint32_t node_index) const;

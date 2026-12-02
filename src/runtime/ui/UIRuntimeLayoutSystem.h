@@ -11,7 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 // A value-only view of the existing GameObject hierarchy. Callers may discard
 // the Scene immediately after capture; the layout system never retains it.
@@ -41,7 +41,15 @@ struct UiLayoutEntry {
     std::uint64_t layout_generation = 0;
     UiTransform2D transform{};
     std::vector<UiVec2> clip_polygon;
+    // Existing screen_rect/clip_rect are Canvas logical units for WorldSpace,
+    // output pixels for Overlay. Consumers must check this tag.
+    UiCanvasRenderMode render_mode = UiCanvasRenderMode::ScreenSpaceOverlay;
 };
+
+// Production Overlay consumers deliberately exclude World until its backend is ready.
+enum class UiLayoutCollection : std::uint8_t { OverlayOutput, IncludeWorld, WorldOnly };
+enum class UiLayoutDiagnosticCode : std::uint8_t { UnsupportedCanvasNesting, InvalidCanvasData };
+struct UiLayoutDiagnostic { GameObjectId canvas_id; UiLayoutDiagnosticCode code; };
 
 enum class UiLayoutUpdateStatus : std::uint8_t {
     Ready, ZeroViewport, InvalidSnapshot
@@ -63,12 +71,14 @@ struct UiLayoutUpdateResult {
     UiLayoutUpdateStatus status = UiLayoutUpdateStatus::InvalidSnapshot;
     std::uint64_t layout_generation = 0;
     UiLayoutStatistics statistics{};
+    std::vector<UiLayoutDiagnostic> diagnostics;
 };
 
 class UIRuntimeLayoutSystem {
 public:
     UiLayoutUpdateResult update(const UiLayoutSceneSnapshot& scene,
-        UiVec2 game_view_pixels, float dpi_scale = 1.0f);
+        UiVec2 game_view_pixels, float dpi_scale = 1.0f,
+        UiLayoutCollection collection = UiLayoutCollection::OverlayOutput);
     void invalidate() noexcept;
 
     const std::vector<UiLayoutEntry>& entries() const noexcept { return entries_; }
@@ -93,4 +103,4 @@ private:
     bool valid_viewport_ = false;
 };
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

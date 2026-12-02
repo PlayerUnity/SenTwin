@@ -14,7 +14,7 @@
 #include <windows.h>
 #endif
 
-namespace nexus::core {
+namespace sentwin::core {
 namespace {
 using Json = nlohmann::json;
 constexpr std::uintmax_t kMaxFileBytes = 4 * 1024 * 1024;
@@ -59,8 +59,8 @@ bool diagnostic_path_valid(const ProjectContext& project,
     if (path.empty() || path.has_root_path()) return false;
     for (const auto& part : path)
         if (part == "..") return false;
-    return nexus::assets::asset_type_from_extension(path.extension().string()) ==
-            nexus::assets::AssetType::Scene &&
+    return sentwin::assets::asset_type_from_extension(path.extension().string()) ==
+            sentwin::assets::AssetType::Scene &&
         within(project.project_root / path, project.assets_root);
 }
 
@@ -182,7 +182,7 @@ BuildSettingsResult BuildSettingsService::validate(const ProjectContext& project
         for (const auto& scene : settings.scenes) {
             if (scene.asset_uuid.empty() || scene.asset_uuid.size() > 256 ||
                 scene.asset_uuid.find('\0') != std::string::npos ||
-                nexus::assets::is_reserved_asset_uuid(scene.asset_uuid) ||
+                sentwin::assets::is_reserved_asset_uuid(scene.asset_uuid) ||
                 !diagnostic_path_valid(project, scene.relative_path))
                 return fail(BuildSettingsError::InvalidData,
                     "Scene requires a resource UUID and an Assets-contained project-relative Scene path.",
@@ -203,7 +203,7 @@ BuildSettingsResult BuildSettingsService::validate(const ProjectContext& project
 }
 
 BuildSettingsLoadResult BuildSettingsService::load(const ProjectContext& project,
-    const nexus::assets::AssetRegistry* registry) {
+    const sentwin::assets::AssetRegistry* registry) {
     if (auto result = validate_project(project); !result.success())
         return {std::move(result), {}, {}};
     auto loaded = read_file(project, settings_path(project));
@@ -215,7 +215,7 @@ BuildSettingsLoadResult BuildSettingsService::load(const ProjectContext& project
 }
 
 BuildSettingsResult BuildSettingsService::resolve_scene_paths(const ProjectContext& project,
-    BuildSettings& settings, const nexus::assets::AssetRegistry& registry,
+    BuildSettings& settings, const sentwin::assets::AssetRegistry& registry,
     std::vector<BuildSettingsResult>* issues) {
     if (issues) issues->clear();
     if (auto result = validate(project, settings); !result.success()) return result;
@@ -225,7 +225,7 @@ BuildSettingsResult BuildSettingsService::resolve_scene_paths(const ProjectConte
         const auto* entry = registry.find_by_uuid(scene.asset_uuid);
         if (!entry || entry->missing)
             issue = fail(BuildSettingsError::SceneMissing, "Scene UUID is unavailable in this project's registry.", {}, scene.asset_uuid);
-        else if (entry->type != nexus::assets::AssetType::Scene)
+        else if (entry->type != sentwin::assets::AssetType::Scene)
             issue = fail(BuildSettingsError::SceneTypeMismatch, "Scene UUID resolves to a different asset type.", {}, scene.asset_uuid);
         else {
             try {
@@ -294,4 +294,4 @@ BuildSettingsResult BuildSettingsService::save(const ProjectContext& project,
         return fail(BuildSettingsError::IoError, e.what(), destination);
     }
 }
-} // namespace nexus::core
+} // namespace sentwin::core

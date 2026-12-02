@@ -11,7 +11,7 @@
 #include <windows.h>
 #endif
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 using Clock = std::chrono::system_clock;
@@ -314,4 +314,4 @@ void EditorInstallationRegistry::validate_all(EditorPlatform platform,
         default_editor_id_.clear();
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

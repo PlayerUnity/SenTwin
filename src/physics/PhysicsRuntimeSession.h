@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 // A Play Session owns this object. No Scene or Component pointer crosses a tick.
 // Until Collider components exist, bodies may only be created by test clients.
@@ -53,4 +53,4 @@ private:
     bool accepting_ = false;
 };
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

@@ -2,10 +2,10 @@
 
 #include <string_view>
 
-namespace nexus::build {
+namespace sentwin::build {
 
 inline constexpr std::string_view HubVersion = "@PROJECT_VERSION@";
 inline constexpr std::string_view EditorVersion = "@PROJECT_VERSION@";
 inline constexpr std::string_view EngineVersion = "@PROJECT_VERSION@";
 
-} // namespace nexus::build
+} // namespace sentwin::build

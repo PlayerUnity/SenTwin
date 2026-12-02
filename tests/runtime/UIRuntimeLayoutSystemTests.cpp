@@ -5,7 +5,7 @@
 #include <iostream>
 #include <limits>
 
-using namespace nexus::runtime::ui;
+using namespace sentwin::runtime::ui;
 
 namespace {
 bool check(bool value, const char* message) {

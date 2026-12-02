@@ -2,7 +2,7 @@
 
 #include "../import/ImportTypes.h"
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 struct MeshOptimizationStatistics {
     uint64_t index_count = 0;
@@ -11,6 +11,7 @@ struct MeshOptimizationStatistics {
     uint32_t meshlet_count = 0;
     uint32_t vertex_count_before = 0;
     uint32_t vertex_count_after = 0;
+    double lod_milliseconds = 0, meshlet_milliseconds = 0, bounds_milliseconds = 0;
 };
 
 bool optimize_mesh_and_build_chunks(
@@ -19,4 +20,4 @@ bool optimize_mesh_and_build_chunks(
     MeshOptimizationStatistics* statistics = nullptr,
     std::string* error = nullptr);
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

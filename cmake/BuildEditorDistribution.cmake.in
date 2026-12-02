@@ -1,19 +1,19 @@
-if(NOT DEFINED NEXUS_CONFIG)
-    set(NEXUS_CONFIG Release)
+if(NOT DEFINED SENTWIN_CONFIG)
+    set(SENTWIN_CONFIG Release)
 endif()
 
-set(_work "@CMAKE_CURRENT_BINARY_DIR@/distribution/${NEXUS_CONFIG}")
+set(_work "@CMAKE_CURRENT_BINARY_DIR@/distribution/${SENTWIN_CONFIG}")
 set(_install "${_work}/install")
 set(_root "${_work}/package")
-set(_output "@CMAKE_CURRENT_BINARY_DIR@/NexusEditor-@PROJECT_VERSION@-@NEXUS_PACKAGE_PLATFORM@-@NEXUS_PACKAGE_ARCHITECTURE@.zip")
+set(_output "@CMAKE_CURRENT_BINARY_DIR@/SenTwinEditor-@PROJECT_VERSION@-@SENTWIN_PACKAGE_PLATFORM@-@SENTWIN_PACKAGE_ARCHITECTURE@.zip")
 file(REMOVE_RECURSE "${_work}")
 file(MAKE_DIRECTORY "${_install}" "${_root}")
 
 execute_process(COMMAND "@CMAKE_COMMAND@" --install "@CMAKE_CURRENT_BINARY_DIR@"
-    --config "${NEXUS_CONFIG}" --component Editor --prefix "${_install}"
+    --config "${SENTWIN_CONFIG}" --component Editor --prefix "${_install}"
     RESULT_VARIABLE _installed)
 if(NOT _installed EQUAL 0)
-    message(FATAL_ERROR "Cannot stage Nexus Editor distribution")
+    message(FATAL_ERROR "Cannot stage SenTwin Editor distribution")
 endif()
 set(_source "${_install}/Editors/@PROJECT_VERSION@")
 file(COPY "${_source}/" DESTINATION "${_root}")
@@ -35,12 +35,12 @@ foreach(_path IN LISTS _files)
         "    {\"Path\":\"${_json_path}\",\"Size\":${_size},\"Sha256\":\"${_hash}\"}")
 endforeach()
 file(WRITE "${_root}/PackageManifest.json"
-"{\n  \"FormatVersion\": 1,\n  \"EditorVersion\": \"@PROJECT_VERSION@\",\n  \"Platform\": \"@NEXUS_PACKAGE_PLATFORM@\",\n  \"Architecture\": \"@NEXUS_PACKAGE_ARCHITECTURE@\",\n  \"Files\": [\n${_entries}\n  ]\n}\n")
+"{\n  \"FormatVersion\": 1,\n  \"EditorVersion\": \"@PROJECT_VERSION@\",\n  \"Platform\": \"@SENTWIN_PACKAGE_PLATFORM@\",\n  \"Architecture\": \"@SENTWIN_PACKAGE_ARCHITECTURE@\",\n  \"Files\": [\n${_entries}\n  ]\n}\n")
 
 file(REMOVE "${_output}")
 execute_process(COMMAND "@CMAKE_COMMAND@" -E tar cf "${_output}"
     --format=zip -- . WORKING_DIRECTORY "${_root}" RESULT_VARIABLE _archived)
 if(NOT _archived EQUAL 0)
-    message(FATAL_ERROR "Cannot create Nexus Editor distribution ZIP")
+    message(FATAL_ERROR "Cannot create SenTwin Editor distribution ZIP")
 endif()
 message(STATUS "Created ${_output}")

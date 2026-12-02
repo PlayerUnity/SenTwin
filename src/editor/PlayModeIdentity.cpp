@@ -1,6 +1,6 @@
 #include "PlayModeIdentity.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 PlayIdentityTransitionResult PlayIdentityModel::begin_authoring_scope(
     SceneIdentity identity) noexcept {
@@ -79,4 +79,4 @@ PlayIdentityModel::advance_runtime_render() noexcept {
     return {};
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

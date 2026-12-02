@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 BuildSettingsPanelRequest draw_build_settings_panel(BuildSettingsWindowModel& model,
     BuildSettingsBuildController& build, std::array<char, 1024>& output_path,
     bool& open, bool edits_allowed) {
@@ -111,7 +111,14 @@ BuildSettingsPanelRequest draw_build_settings_panel(BuildSettingsWindowModel& mo
     ImGui::TextUnformatted(ui::text("Output directory (new, empty path):"));
     ImGui::SetNextItemWidth(-1);
     ImGui::InputText("##PlayerBuildOutput", output_path.data(), output_path.size());
+#ifdef _WIN32
     const bool can_build = edits_allowed && model.loaded() && output_path[0] && !build.active();
+#else
+    const bool can_build = false;
+    ImGui::TextWrapped("%s", ui::locale() == ui::Locale::ChineseSimplified
+        ? "当前平台暂不支持导出独立应用，可使用 Play 在编辑器内运行项目。"
+        : "Standalone application export is unavailable on this platform. Use Play to run your project in the Editor.");
+#endif
     ImGui::BeginDisabled(!can_build);
     if (ImGui::Button(ui::text("Build"))) request = BuildSettingsPanelRequest::Build;
     ImGui::SameLine();
@@ -135,4 +142,4 @@ BuildSettingsPanelRequest draw_build_settings_panel(BuildSettingsWindowModel& mo
     ImGui::End();
     return request;
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

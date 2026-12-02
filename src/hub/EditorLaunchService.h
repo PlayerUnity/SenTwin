@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class EditorLaunchError : uint8_t {
     None,
@@ -78,4 +78,4 @@ private:
 
 const char* editor_launch_error_name(EditorLaunchError error);
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

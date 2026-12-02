@@ -1,6 +1,6 @@
 #pragma once
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 constexpr bool should_route_scene_shortcuts(
     bool control_down,
@@ -11,4 +11,4 @@ constexpr bool should_route_scene_shortcuts(
         !text_edit_session_active && !modal_or_picker_active;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

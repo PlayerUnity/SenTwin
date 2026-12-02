@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <string>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 struct ProjectPrefabDropValidation {
     bool allowed = false;
@@ -39,4 +39,4 @@ inline bool should_dispatch_project_prefab_drop(
     return delivered && target_allowed && current_frame != last_dispatched_frame;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

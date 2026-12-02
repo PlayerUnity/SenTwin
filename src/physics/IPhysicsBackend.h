@@ -5,7 +5,7 @@
 #include "PhysicsContactEvent.h"
 #include "PhysicsScriptApi.h"
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 struct PhysicsBodyCreateResult {
     PhysicsResult result;
@@ -49,4 +49,4 @@ public:
     [[nodiscard]] virtual bool body_valid(PhysicsBodyHandle handle) const = 0;
 };
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

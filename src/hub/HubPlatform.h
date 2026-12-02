@@ -10,10 +10,13 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 
-namespace nexus::hub {
+namespace sentwin::hub {
+
+class EditorStartupWatch;
 
 struct HubUiInitialization {
     std::filesystem::path font_file;
@@ -110,6 +113,7 @@ struct HubUiFrame {
     bool editor_starting = false;
     bool editor_startup_failed = false;
     std::string editor_startup_project, editor_startup_stage, editor_startup_detail;
+    std::shared_ptr<const EditorStartupWatch> editor_startup_watch;
     double editor_startup_seconds = 0;
     const std::vector<HubProjectViewModel>* projects = nullptr;
     const std::vector<HubUiNotice>* notices = nullptr;
@@ -272,4 +276,4 @@ private:
     HubPlatformShell platform_shell_;
 };
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

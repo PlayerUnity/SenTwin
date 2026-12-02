@@ -14,7 +14,7 @@ void set_error(std::string* error, const std::string& message) {
 
 } // namespace
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 StagingBufferPool::~StagingBufferPool() {
     shutdown();
@@ -205,4 +205,4 @@ StagingBufferPoolStatistics StagingBufferPool::statistics() const {
     return statistics_;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

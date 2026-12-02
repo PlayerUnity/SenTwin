@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class HubTaskType : uint8_t {
     ProjectValidation,
@@ -94,4 +94,4 @@ private:
 const char* hub_task_type_name(HubTaskType type);
 const char* hub_task_state_name(HubTaskState state);
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

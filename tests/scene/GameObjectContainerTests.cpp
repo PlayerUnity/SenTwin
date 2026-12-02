@@ -178,7 +178,7 @@ int main() {
             child_location->sibling_index == 1,
         "Root or child hierarchy location was incorrect");
 
-    using nexus::scene::GameObjectReparentKind;
+    using sentwin::scene::GameObjectReparentKind;
     const auto same_parent = positions.plan_reparent(
         {child_a.id(), root_a.id(), 99, false});
     passed &= require(

@@ -1,4 +1,5 @@
 #include "VulkanHiZPyramid.h"
+#include "GpuTimestampRecorder.h"
 
 #include "../../VulkanBufferUtils.h"
 
@@ -8,7 +9,7 @@
 #include <fstream>
 #include <stdexcept>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 std::vector<char> read_binary(const std::string& path) {
@@ -27,8 +28,9 @@ void VulkanHiZPyramid::init(
     VulkanContext* context,
     VkExtent2D extent,
     VkImageView depth_view,
-    const std::filesystem::path& shader_root) {
+    const std::filesystem::path& shader_root,uint32_t queue_family) {
     context_ = context;
+    queue_family_=queue_family;
     if (shader_root.empty() || !shader_root.is_absolute())
         throw std::invalid_argument(
             "Hi-Z ShaderRoot must come from EditorRuntimeContext");
@@ -66,11 +68,10 @@ void VulkanHiZPyramid::create_resources(VkImageView depth_view) {
         VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     query_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
     query_info.queryCount = kTrackedImages * 2;
-    check_vk(
-        vkCreateQueryPool(
-            context_->device(), &query_info, nullptr,
-            &timestamp_query_pool_),
-        "Failed to create Hi-Z timestamp query pool");
+    const auto support=timestamp_support(context_->physical_device(),queue_family_);
+    timestamp_bits_=support.bits;last_build_time_valid_=false;
+    if(support.state==gd::GpuSampleState::Valid && properties.limits.timestampComputeAndGraphics)
+        if(vkCreateQueryPool(context_->device(),&query_info,nullptr,&timestamp_query_pool_)!=VK_SUCCESS)timestamp_query_pool_=VK_NULL_HANDLE;
     timestamp_pending_.assign(kTrackedImages, false);
     image_view_ = create_vulkan_image_view(
         context_->device(), image_, VK_FORMAT_R32_SFLOAT,
@@ -188,11 +189,11 @@ void VulkanHiZPyramid::create_resources(VkImageView depth_view) {
     pipeline.stage.module = module;
     pipeline.stage.pName = "main";
     pipeline.layout = pipeline_layout_;
-    check_vk(vkCreateComputePipelines(
+    const auto result = vkCreateComputePipelines(
         context_->device(), VK_NULL_HANDLE, 1, &pipeline,
-        nullptr, &pipeline_),
-        "Failed to create Hi-Z compute pipeline");
+        nullptr, &pipeline_);
     vkDestroyShaderModule(context_->device(), module, nullptr);
+    check_vk(result, "Failed to create Hi-Z compute pipeline");
     image_initialized_ = false;
     depth_history_valid_ = false;
 }
@@ -227,32 +228,30 @@ void VulkanHiZPyramid::record_prepare(VkCommandBuffer command_buffer) {
     image_initialized_ = true;
 }
 
-void VulkanHiZPyramid::record_build(
+bool VulkanHiZPyramid::record_build(
     VkCommandBuffer command_buffer,
     uint32_t image_index) {
-    if (!depth_history_valid_) return;
-    if (image_index >= timestamp_pending_.size()) return;
+    if (!depth_history_valid_) return false;
+    if (image_index >= timestamp_pending_.size()) return false;
     record_prepare(command_buffer);
     const uint32_t query_first = image_index * 2;
-    if (timestamp_pending_[image_index]) {
-        std::array<uint64_t, 2> timestamps{};
+    if (timestamp_query_pool_ && timestamp_pending_[image_index]) {
+        std::array<uint64_t, 4> timestamps{};
+        last_build_time_valid_=false;
         if (vkGetQueryPoolResults(
                 context_->device(), timestamp_query_pool_,
                 query_first, 2, sizeof(timestamps),
-                timestamps.data(), sizeof(uint64_t),
-                VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-            timestamps[1] >= timestamps[0]) {
-            last_build_milliseconds_ =
-                static_cast<double>(
-                    timestamps[1] - timestamps[0]) *
-                timestamp_period_nanoseconds_ / 1'000'000.0;
+                timestamps.data(), sizeof(uint64_t)*2,
+                VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) == VK_SUCCESS && timestamps[1] && timestamps[3]) {
+            last_build_milliseconds_=gd::timestamp_milliseconds(timestamps[0],timestamps[2],timestamp_bits_,timestamp_period_nanoseconds_);
+            last_build_time_valid_=last_build_milliseconds_>=0;
         }
         timestamp_pending_[image_index] = false;
     }
-    vkCmdResetQueryPool(
+    if(timestamp_query_pool_)vkCmdResetQueryPool(
         command_buffer, timestamp_query_pool_,
         query_first, 2);
-    vkCmdWriteTimestamp(
+    if(timestamp_query_pool_)vkCmdWriteTimestamp(
         command_buffer,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         timestamp_query_pool_, query_first);
@@ -307,11 +306,12 @@ void VulkanHiZPyramid::record_build(
         height = std::max(1u, (height + 1) / 2);
     }
     image_initialized_ = true;
-    vkCmdWriteTimestamp(
+    if(timestamp_query_pool_)vkCmdWriteTimestamp(
         command_buffer,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         timestamp_query_pool_, query_first + 1);
-    timestamp_pending_[image_index] = true;
+    timestamp_pending_[image_index] = timestamp_query_pool_!=VK_NULL_HANDLE;
+    return true;
 }
 
 void VulkanHiZPyramid::cleanup() {
@@ -355,4 +355,4 @@ void VulkanHiZPyramid::cleanup_resources(bool preserve_pipeline) {
     depth_history_valid_ = false;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

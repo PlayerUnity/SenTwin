@@ -11,6 +11,10 @@
 #include "UIImageComponent.h"
 #include "UITextComponent.h"
 #include "UIButtonComponent.h"
+#include "UIInputFieldComponent.h"
+#include "PointLightComponent.h"
+#include "SpotLightComponent.h"
+#include "ModelMaterialSlot.h"
 #include "../assets/AssetHandle.h"
 
 #include <cstddef>
@@ -20,7 +24,7 @@
 #include <utility>
 #include <variant>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 inline constexpr std::uint32_t kComponentSnapshotVersion = 1;
 
@@ -37,6 +41,7 @@ struct MeshRendererSnapshot {
 struct ModelSnapshot {
     AssetHandle model_ref;
     std::uint32_t version = kComponentSnapshotVersion;
+    ModelMaterialOverrides material_overrides;
 };
 struct CameraSnapshot {
     float field_of_view_degrees = 45.0f;
@@ -60,6 +65,14 @@ struct BehaviorSnapshot {
     bool enabled = true;
     std::vector<SerializedBehaviorProperty> serialized_properties;
     std::int32_t execution_order = 0;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct PointLightSnapshot {
+    PointLightData data;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+struct SpotLightSnapshot {
+    SpotLightData data;
     std::uint32_t version = kComponentSnapshotVersion;
 };
 struct ScriptSnapshot {
@@ -106,28 +119,34 @@ struct RigidbodySnapshot {
     float max_angular_velocity = 47.12389f;
 };
 struct UICanvasSnapshot {
-    nexus::runtime::ui::UiCanvasData data{};
+    sentwin::runtime::ui::UiCanvasData data{};
     std::uint32_t data_version = UICanvasComponent::kDataVersion;
     std::uint32_t version = kComponentSnapshotVersion;
 };
 struct UIRectSnapshot {
-    nexus::runtime::ui::UiRectData data{};
+    sentwin::runtime::ui::UiRectData data{};
     std::uint32_t data_version = UIRectComponent::kDataVersion;
     std::uint32_t version = kComponentSnapshotVersion;
 };
 struct UIImageSnapshot {
-    nexus::runtime::ui::UiImageData data{};
+    sentwin::runtime::ui::UiImageData data{};
     std::uint32_t data_version = UIImageComponent::kDataVersion;
     std::uint32_t version = kComponentSnapshotVersion;
 };
 struct UITextSnapshot {
-    nexus::runtime::ui::UiTextData data{};
+    sentwin::runtime::ui::UiTextData data{};
     std::uint32_t data_version = UITextComponent::kDataVersion;
     std::uint32_t version = kComponentSnapshotVersion;
 };
 struct UIButtonSnapshot {
-    nexus::runtime::ui::UiButtonData data{};
+    sentwin::runtime::ui::UiButtonData data{};
     std::uint32_t data_version = UIButtonComponent::kDataVersion;
+    std::uint32_t version = kComponentSnapshotVersion;
+};
+
+struct UIInputFieldSnapshot {
+    sentwin::runtime::ui::UiInputFieldData data{};
+    std::uint32_t data_version = UIInputFieldComponent::kDataVersion;
     std::uint32_t version = kComponentSnapshotVersion;
 };
 
@@ -146,7 +165,10 @@ using ComponentSnapshot = std::variant<
     UIRectSnapshot,
     UIImageSnapshot,
     UITextSnapshot,
-    UIButtonSnapshot>;
+    UIButtonSnapshot,
+    UIInputFieldSnapshot,
+    PointLightSnapshot,
+    SpotLightSnapshot>;
 
 ComponentType component_type(const ComponentSnapshot& snapshot) noexcept;
 
@@ -176,4 +198,4 @@ bool script_snapshot_equal(
     const ScriptSnapshot& left,
     const ScriptSnapshot& right) noexcept;
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

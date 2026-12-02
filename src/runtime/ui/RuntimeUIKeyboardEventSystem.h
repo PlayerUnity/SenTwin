@@ -7,7 +7,7 @@
 #include <span>
 #include <vector>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 struct UIKeyboardCandidate {
     GameObjectId button_id;
@@ -40,11 +40,11 @@ struct UIKeyboardFrameResult {
 // previous Button; Right/Down select the next. No physical key is known here.
 class RuntimeUIKeyboardEventSystem {
 public:
-    void configure(const nexus::input::InputActionRuntime& actions,
+    void configure(const sentwin::input::InputActionRuntime& actions,
         std::uint64_t asset_generation) noexcept;
     [[nodiscard]] UIKeyboardFrameResult evaluate(const UIPointerScope& scope,
         std::span<const UIKeyboardCandidate> candidates,
-        const nexus::input::InputActionSnapshot& snapshot,
+        const sentwin::input::InputActionSnapshot& snapshot,
         bool game_view_keyboard_allowed) noexcept;
     void reset() noexcept;
 
@@ -58,8 +58,8 @@ public:
     }
 
 private:
-    [[nodiscard]] const nexus::input::InputActionStateSnapshot* action_state(
-        const nexus::input::InputActionSnapshot& snapshot,
+    [[nodiscard]] const sentwin::input::InputActionStateSnapshot* action_state(
+        const sentwin::input::InputActionSnapshot& snapshot,
         std::uint32_t index, std::uint64_t hash) const noexcept;
 
     UIPointerScope scope_;
@@ -77,4 +77,4 @@ private:
     bool ignore_submit_until_released_ = false;
 };
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

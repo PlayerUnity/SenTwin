@@ -33,11 +33,15 @@ void create_vulkan_image(
     VkMemoryPropertyFlags properties,
     VkImage& image,
     VkDeviceMemory& image_memory,
-    uint32_t mip_levels = 1);
+    uint32_t mip_levels = 1,
+    uint32_t array_layers = 1,
+    VkImageCreateFlags flags = 0);
 
 VkImageView create_vulkan_image_view(
     VkDevice device,
     VkImage image,
     VkFormat format,
     VkImageAspectFlags aspect_flags,
-    uint32_t mip_levels = 1);
+    uint32_t mip_levels = 1,
+    uint32_t array_layers = 1,
+    VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D);

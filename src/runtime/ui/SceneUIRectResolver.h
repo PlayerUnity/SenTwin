@@ -9,7 +9,7 @@
 #include <bit>
 #include <vector>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 
 // Scene adapter uses only stable IDs while traversing. No parallel UI tree,
 // cached Component pointer, ImGui, Vulkan command or platform API is created.
@@ -47,6 +47,9 @@ inline UiRectLayoutResult resolve_scene_rect(
     };
     mix_vec(viewport);
     mix_vec(canvas->data().reference_resolution);
+    mix(static_cast<std::uint32_t>(canvas->data().render_mode));
+    mix_vec(canvas->data().world_size);mix_vec(canvas->data().world_pivot);
+    mix(std::bit_cast<std::uint32_t>(canvas->data().world_units_per_ui_unit));
     mix(static_cast<std::uint32_t>(canvas->data().scale_mode));
     mix(std::bit_cast<std::uint32_t>(canvas->data().match_width_or_height));
     std::reverse(lineage.begin(), lineage.end());
@@ -70,4 +73,4 @@ inline UiRectLayoutResult resolve_scene_rect(
     return result;
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

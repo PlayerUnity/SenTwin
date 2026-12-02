@@ -1,8 +1,8 @@
-# Nexus Artifact Format
+# SenTwin Artifact Format
 
 ## 1. 目标与边界
 
-Nexus Artifact 是资源导入或预处理后的运行时格式。源 FBX、OBJ、glTF、GLB、图片和编辑器
+SenTwin Artifact 是资源导入或预处理后的运行时格式。源 FBX、OBJ、glTF、GLB、图片和编辑器
 `.mat` 都不是 Artifact；它们由 Editor/AssetCompiler 转换后，Runtime Asset Loader 只读取
 Artifact，不依赖 Assimp，也不解析源资源。
 
@@ -25,6 +25,7 @@ v1 设计目标：
 | Mesh | `.mesh` | 顶点流、索引、SubMesh、Bounds |
 | Material | `.material` | PBR 参数、纹理 Binding |
 | Texture | `.texture` | GPU 就绪纹理、Mip、Sampler、色彩空间 |
+| Environment | `.environment` | v1静态环境索引；source hash/版本/settings和4个Texture UUID，见[环境预计算](environment-precompute.md) |
 | Skeleton | `.skeleton` | 骨骼层级、逆绑定矩阵、节点映射 |
 | Animation | `.animation` | Clip、通道、关键帧 |
 
@@ -84,7 +85,7 @@ Library/ArtifactRegistry.registry
 
 | 字段 | 类型 | 规则 |
 |---|---|---|
-| magic | `byte[8]` | ASCII `NEXUSART` |
+| magic | `byte[8]` | ASCII `SENTWINART` |
 | endian_marker | `uint32` | 固定 `0x01020304` |
 | header_version | `uint16` | 当前为 `1` |
 | asset_type | `uint16` | Model/Mesh/Material/Texture/Skeleton/Animation |
@@ -252,7 +253,7 @@ Unloaded -> HeaderReady -> DependenciesReady -> CpuReady -> UploadQueued -> GpuR
 
 - Header/Metadata 可单独读取，用于 Registry 重建和依赖调度。
 - Mesh 的 Position/Index 与 Texture 的低 Mip 可优先加载，剩余 Streamable Section 后续补齐。
-- CPU Reader 只产出 Nexus CPU Asset；GPU Upload 层才创建 Vulkan 资源。
+- CPU Reader 只产出 SenTwin CPU Asset；GPU Upload 层才创建 Vulkan 资源。
 - 同一 UUID 的并发请求合并，资源发布采用不可变快照；失败不得留下半初始化对象。
 - 错误至少包含 Artifact 路径、UUID、类型、Header/Payload 版本、Section 和失败原因。
 - 缺失 Material/Texture 使用默认资源；缺失必需 Mesh/Model 不伪造几何体，并向场景返回明确失败状态。

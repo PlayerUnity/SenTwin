@@ -4,8 +4,8 @@
 
 #include <iostream>
 
-using namespace nexus::assets;
-using namespace nexus::rhi::vulkan;
+using namespace sentwin::assets;
+using namespace sentwin::rhi::vulkan;
 
 namespace {
 

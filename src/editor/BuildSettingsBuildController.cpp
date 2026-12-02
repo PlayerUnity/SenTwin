@@ -1,6 +1,6 @@
 #include "BuildSettingsBuildController.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 const char* player_build_stage_name(build::PlayerBuildStage stage) {
     using Stage = build::PlayerBuildStage;
@@ -102,4 +102,4 @@ std::optional<EditorTaskViewModel> BuildSettingsBuildController::task() const {
     return task;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

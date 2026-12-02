@@ -5,7 +5,7 @@
 #include <chrono>
 #include <fstream>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 void report(const EditorInstallationService::Progress& callback,
     EditorInstallationStage stage, float value) {
@@ -31,7 +31,7 @@ EditorInstallationResult EditorInstallationService::install_local_package(
     Progress progress, CancelCheck cancelled) {
     report(progress, EditorInstallationStage::Verifying, 0.05f);
     const auto verified = EditorDistributionPackageService::validate(
-        package_file, EditorPlatform::Windows, EditorArchitecture::X64, cancelled);
+        package_file, current_editor_platform(), current_editor_architecture(), cancelled);
     if (!verified.success()) return fail(verified.error, verified.message,
         EditorInstallationStage::Verifying);
     if (cancelled && cancelled()) return fail(EditorPackageError::Cancelled,
@@ -50,8 +50,8 @@ EditorInstallationResult EditorInstallationService::install_local_package(
         directory_name = verified.manifest.editor_version + "-" + unique_id(
             verified.manifest.editor_version);
     const auto installed = EditorDistributionPackageService::install(
-        package_file, editors_root, EditorPlatform::Windows,
-        EditorArchitecture::X64, cancelled, directory_name);
+        package_file, editors_root, current_editor_platform(),
+        current_editor_architecture(), cancelled, directory_name);
     if (!installed.success()) return fail(installed.error, installed.message,
         EditorInstallationStage::Extracting);
     const auto root = installed.installation_root;
@@ -62,7 +62,7 @@ EditorInstallationResult EditorInstallationService::install_local_package(
 
     report(progress, EditorInstallationStage::Validating, 0.55f);
     const auto manifest = EditorManifestLoader::load(root,
-        EditorPlatform::Windows, EditorArchitecture::X64);
+        current_editor_platform(), current_editor_architecture());
     if (!manifest.success()) {
         rollback();
         return fail(EditorPackageError::EditorManifestInvalid, manifest.message,
@@ -76,11 +76,11 @@ EditorInstallationResult EditorInstallationService::install_local_package(
 
     report(progress, EditorInstallationStage::Publishing, 0.75f);
     const auto marker_relative = manifest.manifest.integrity_marker.empty()
-        ? std::filesystem::path(".nexus-editor-complete")
+        ? std::filesystem::path(".sentwin-editor-complete")
         : manifest.manifest.integrity_marker;
     const auto marker = root / marker_relative;
     std::ofstream marker_stream(marker, std::ios::binary | std::ios::trunc);
-    marker_stream << "NexusEditor " << manifest.manifest.editor_version
+    marker_stream << "SenTwinEditor " << manifest.manifest.editor_version
                   << " managed installation complete\n";
     marker_stream.close();
     if (!marker_stream) {
@@ -105,7 +105,7 @@ EditorInstallationResult EditorInstallationService::install_local_package(
     installation.managed_installation = true;
     installation.integrity_marker = marker_relative;
     const auto validation = validate_editor_installation(installation,
-        EditorPlatform::Windows, EditorArchitecture::X64);
+        current_editor_platform(), current_editor_architecture());
     if (!validation.valid()) {
         rollback();
         return fail(EditorPackageError::EditorManifestInvalid,
@@ -138,4 +138,4 @@ const char* editor_installation_stage_name(EditorInstallationStage stage) {
     }
     return "Unknown";
 }
-} // namespace nexus::hub
+} // namespace sentwin::hub

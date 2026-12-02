@@ -1,7 +1,7 @@
 #pragma once
 #include "ScriptCompileJob.h"
 
-namespace nexus::editor {
+namespace sentwin::editor {
 struct ScriptCompilationFeedback {
     const char* label = "C# idle";
     bool busy = false, failed = false, retry_play = false;

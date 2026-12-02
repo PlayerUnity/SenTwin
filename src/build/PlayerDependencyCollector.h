@@ -6,7 +6,7 @@
 #include <map>
 #include <stop_token>
 
-namespace nexus::build {
+namespace sentwin::build {
 enum class DependencyCode {
     Missing, Cycle, DuplicateUuid, TypeMismatch, InvalidDocument, UnsafePath,
     StaleArtifact, ReimportRequired, ReadinessUnverified, ScriptAssemblyMissing,
@@ -39,6 +39,8 @@ struct PlayerDependencyRequest {
     assets::AssetRegistry artifact_registry;
     std::vector<assets::PersistentArtifactEntry> artifact_dependencies;
     std::vector<std::string> input_action_asset_uuids;
+    // Offline publication roots, prior to Scene environment/Renderer integration.
+    std::vector<std::string> environment_asset_uuids;
     // Supplied by the successful Script compilation catalog; never guess DLL paths.
     std::map<std::string, std::string> script_assembly_dependencies;
     // Published catalog UUID -> Library/ScriptAssemblies relative path. Not a synthetic AssetRegistry entry.
@@ -63,4 +65,4 @@ public:
     static PlayerDependencyReport collect(const PlayerDependencyRequest& request,
         std::stop_token cancellation = {});
 };
-} // namespace nexus::build
+} // namespace sentwin::build

@@ -3,6 +3,9 @@
 #include "CameraComponent.h"
 #include "BehaviorComponent.h"
 #include "DirectionalLightComponent.h"
+#include "PointLightComponent.h"
+#include "SpotLightComponent.h"
+#include "LocalShadowProperties.h"
 #include "GameObject.h"
 #include "MeshRendererComponent.h"
 #include "ModelComponent.h"
@@ -14,11 +17,12 @@
 #include "UIImageComponent.h"
 #include "UITextComponent.h"
 #include "UIButtonComponent.h"
+#include "UIInputFieldComponent.h"
 
 #include <array>
 #include <cmath>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 
 constexpr std::array<ComponentPropertyEnumOption, 2> kRigidbodyMotionOptions{{
@@ -37,6 +41,10 @@ constexpr std::array<ComponentPropertyEnumOption, 2> kUICanvasScaleModeOptions{{
     {{ComponentPropertyEnumType::UICanvasScaleMode, 0}, "Constant Pixel Size"},
     {{ComponentPropertyEnumType::UICanvasScaleMode, 1}, "Scale With Screen Size"},
 }};
+constexpr std::array<ComponentPropertyEnumOption, 2> kUICanvasRenderModeOptions{{
+    {{ComponentPropertyEnumType::UICanvasRenderMode, 0}, "Screen Space Overlay"},
+    {{ComponentPropertyEnumType::UICanvasRenderMode, 1}, "World Space"},
+}};
 constexpr std::array<ComponentPropertyEnumOption, 3> kUITextHorizontalOptions{{
     {{ComponentPropertyEnumType::UITextHorizontalAlign, 0}, "Left"},
     {{ComponentPropertyEnumType::UITextHorizontalAlign, 1}, "Center"},
@@ -48,7 +56,101 @@ constexpr std::array<ComponentPropertyEnumOption, 3> kUITextVerticalOptions{{
     {{ComponentPropertyEnumType::UITextVerticalAlign, 2}, "Bottom"},
 }};
 
-const std::array<ComponentPropertyDescriptor, 89> kProperties{{
+void apply_input_field_property(sentwin::runtime::ui::UiInputFieldData& data,
+    ComponentPropertyId id, const ComponentPropertyValue& value) {
+    switch (id) {
+    case ComponentPropertyId::UIInputFieldEnabled: data.enabled = std::get<bool>(value); break;
+    case ComponentPropertyId::UIInputFieldInteractable: data.interactable = std::get<bool>(value); break;
+    case ComponentPropertyId::UIInputFieldReadOnly: data.read_only = std::get<bool>(value); break;
+    case ComponentPropertyId::UIInputFieldPassword: data.password = std::get<bool>(value); break;
+    case ComponentPropertyId::UIInputFieldAllowPasswordPaste: data.allow_password_paste = std::get<bool>(value); break;
+    case ComponentPropertyId::UIInputFieldInitialText: data.initial_text = std::get<std::string>(value); break;
+    case ComponentPropertyId::UIInputFieldPlaceholder: data.placeholder = std::get<std::string>(value); break;
+    case ComponentPropertyId::UIInputFieldMaxGraphemes: data.max_graphemes = std::get<std::uint32_t>(value); break;
+    case ComponentPropertyId::UIInputFieldFontSize: data.font_size = std::get<float>(value); break;
+    case ComponentPropertyId::UIInputFieldPadding: data.padding = std::get<float>(value); break;
+    case ComponentPropertyId::UIInputFieldTextColor: {
+        const auto c = std::get<glm::vec4>(value); data.text_color = {c.r,c.g,c.b,c.a}; break;
+    }
+    case ComponentPropertyId::UIInputFieldBackgroundColor: {
+        const auto c = std::get<glm::vec4>(value); data.background_color = {c.r,c.g,c.b,c.a}; break;
+    }
+    default: break;
+    }
+}
+
+constexpr std::array<ComponentPropertyEnumOption, 2> kUIWorldPointerOptions{{
+    {{ComponentPropertyEnumType::UICanvasWorldPointerMode, 0}, "Disabled"},
+    {{ComponentPropertyEnumType::UICanvasWorldPointerMode, 1}, "Collider Blocking (MVP)"},
+}};
+const std::array<ComponentPropertyDescriptor, 123> kProperties{{
+    {ComponentPropertyId::PointLightCastShadows, ComponentType::PointLight, ComponentPropertyValueType::Bool, "Cast Shadows",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::PointLightShadowStrength, ComponentType::PointLight, ComponentPropertyValueType::Float, "Shadow Strength",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::PointLightShadowBias, ComponentType::PointLight, ComponentPropertyValueType::Float, "Shadow Bias",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::PointLightShadowNormalBias, ComponentType::PointLight, ComponentPropertyValueType::Float, "Shadow Normal Bias",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::PointLightShadowResolution, ComponentType::PointLight, ComponentPropertyValueType::UInt32, "Shadow Resolution",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightCastShadows, ComponentType::SpotLight, ComponentPropertyValueType::Bool, "Cast Shadows",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightShadowStrength, ComponentType::SpotLight, ComponentPropertyValueType::Float, "Shadow Strength",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightShadowBias, ComponentType::SpotLight, ComponentPropertyValueType::Float, "Shadow Bias",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightShadowNormalBias, ComponentType::SpotLight, ComponentPropertyValueType::Float, "Shadow Normal Bias",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightShadowResolution, ComponentType::SpotLight, ComponentPropertyValueType::UInt32, "Shadow Resolution",true,true,std::nullopt,{},ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::PointLightColor, ComponentType::PointLight,
+     ComponentPropertyValueType::Vec3, "Linear RGB", true, true, std::nullopt, {},
+     ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::PointLightIntensity, ComponentType::PointLight,
+     ComponentPropertyValueType::Float, "Intensity", true, true, std::nullopt, {},
+     ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::PointLightRange, ComponentType::PointLight,
+     ComponentPropertyValueType::Float, "Range", true, true, std::nullopt, {},
+     ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightColor, ComponentType::SpotLight,
+     ComponentPropertyValueType::Vec3, "Linear RGB", true, true, std::nullopt, {},
+     ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightIntensity, ComponentType::SpotLight,
+     ComponentPropertyValueType::Float, "Intensity", true, true, std::nullopt, {},
+     ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightRange, ComponentType::SpotLight,
+     ComponentPropertyValueType::Float, "Range", true, true, std::nullopt, {},
+     ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::SpotLightAngles, ComponentType::SpotLight,
+     ComponentPropertyValueType::Vec2, "Inner / Outer Spot Angle", true, true, std::nullopt, {},
+     ComponentPropertyChangeImpact::SceneOnly | ComponentPropertyChangeImpact::LocalLighting},
+    {ComponentPropertyId::UIInputFieldAllowPasswordPaste, ComponentType::UIInputField,
+     ComponentPropertyValueType::Bool, "Allow Password Paste", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldEnabled, ComponentType::UIInputField,
+     ComponentPropertyValueType::Bool, "Enabled", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldInteractable, ComponentType::UIInputField,
+     ComponentPropertyValueType::Bool, "Interactable", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldReadOnly, ComponentType::UIInputField,
+     ComponentPropertyValueType::Bool, "Read Only", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldPassword, ComponentType::UIInputField,
+     ComponentPropertyValueType::Bool, "Password", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldInitialText, ComponentType::UIInputField,
+     ComponentPropertyValueType::String, "Initial Text", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldPlaceholder, ComponentType::UIInputField,
+     ComponentPropertyValueType::String, "Placeholder", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldMaxGraphemes, ComponentType::UIInputField,
+     ComponentPropertyValueType::UInt32, "Maximum Graphemes", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldFontSize, ComponentType::UIInputField,
+     ComponentPropertyValueType::Float, "Font Size", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldPadding, ComponentType::UIInputField,
+     ComponentPropertyValueType::Float, "Padding", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldTextColor, ComponentType::UIInputField,
+     ComponentPropertyValueType::Vec4, "Text Color", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UIInputFieldBackgroundColor, ComponentType::UIInputField,
+     ComponentPropertyValueType::Vec4, "Background Color", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
     {ComponentPropertyId::CameraFieldOfViewDegrees, ComponentType::Camera,
      ComponentPropertyValueType::Float, "Field of View", true, true,
      ComponentPropertyValueRange{ComponentPropertyValue{1.0f},
@@ -309,6 +411,22 @@ const std::array<ComponentPropertyDescriptor, 89> kProperties{{
     {ComponentPropertyId::UICanvasSortOrder, ComponentType::UICanvas,
      ComponentPropertyValueType::Int32, "Sort Order", true, true,
      std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasRenderMode, ComponentType::UICanvas,
+     ComponentPropertyValueType::Enum, "Render Mode", true, true,
+     std::nullopt, kUICanvasRenderModeOptions, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasWorldSize, ComponentType::UICanvas,
+     ComponentPropertyValueType::Vec2, "World Size (UI Units)", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasWorldPivot, ComponentType::UICanvas,
+     ComponentPropertyValueType::Vec2, "World Pivot", true, true,
+     std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasWorldUnitsPerUiUnit, ComponentType::UICanvas,
+     ComponentPropertyValueType::Float, "World Units Per UI Unit", true, true,
+     ComponentPropertyValueRange{ComponentPropertyValue{1e-6f}, ComponentPropertyValue{1000.f}},
+     {}, ComponentPropertyChangeImpact::SceneOnly},
+    {ComponentPropertyId::UICanvasWorldPointerMode, ComponentType::UICanvas,
+     ComponentPropertyValueType::Enum, "World Pointer", true, true,
+     std::nullopt, kUIWorldPointerOptions, ComponentPropertyChangeImpact::SceneOnly},
     {ComponentPropertyId::UIRectEnabled, ComponentType::UIRect,
      ComponentPropertyValueType::Bool, "Enabled", true, true,
      std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
@@ -400,7 +518,7 @@ const std::array<ComponentPropertyDescriptor, 89> kProperties{{
      std::nullopt, {}, ComponentPropertyChangeImpact::SceneOnly},
 }};
 
-const nexus::scene::SerializedBehaviorProperty* behavior_property(
+const sentwin::scene::SerializedBehaviorProperty* behavior_property(
     const BehaviorComponent& component, std::string_view id) {
     for (const auto& property : component.serialized_properties())
         if (property.property_id == id) return &property;
@@ -445,10 +563,10 @@ ComponentPropertyAccessResult locate(
 }
 
 bool finite(float value) noexcept { return std::isfinite(value); }
-glm::vec2 to_glm(nexus::runtime::ui::UiVec2 value) noexcept {
+glm::vec2 to_glm(sentwin::runtime::ui::UiVec2 value) noexcept {
     return {value.x, value.y};
 }
-nexus::runtime::ui::UiVec2 to_ui(glm::vec2 value) noexcept {
+sentwin::runtime::ui::UiVec2 to_ui(glm::vec2 value) noexcept {
     return {value.x, value.y};
 }
 bool finite(const glm::vec3& value) noexcept {
@@ -528,6 +646,10 @@ ComponentPropertyAccessResult read_property(
             ComponentPropertyAccessError::NotReadable,
             "Property is not readable");
 
+    if(local_shadow_field(property_id)>=0) {
+        const auto& shadow=component_type==ComponentType::PointLight ? object->component<PointLightComponent>()->data().shadow : object->component<SpotLightComponent>()->data().shadow;
+        return ComponentPropertyAccessResult::ok(read_local_shadow(shadow,property_id));
+    }
     switch (property_id) {
     case ComponentPropertyId::CameraFieldOfViewDegrees:
         return ComponentPropertyAccessResult::ok(
@@ -541,6 +663,22 @@ ComponentPropertyAccessResult read_property(
     case ComponentPropertyId::DirectionalLightColor:
         return ComponentPropertyAccessResult::ok(
             object->component<DirectionalLightComponent>()->color());
+    case ComponentPropertyId::PointLightColor:
+        return ComponentPropertyAccessResult::ok(object->component<PointLightComponent>()->data().color);
+    case ComponentPropertyId::PointLightIntensity:
+        return ComponentPropertyAccessResult::ok(object->component<PointLightComponent>()->data().intensity);
+    case ComponentPropertyId::PointLightRange:
+        return ComponentPropertyAccessResult::ok(object->component<PointLightComponent>()->data().range);
+    case ComponentPropertyId::SpotLightColor:
+        return ComponentPropertyAccessResult::ok(object->component<SpotLightComponent>()->data().color);
+    case ComponentPropertyId::SpotLightIntensity:
+        return ComponentPropertyAccessResult::ok(object->component<SpotLightComponent>()->data().intensity);
+    case ComponentPropertyId::SpotLightRange:
+        return ComponentPropertyAccessResult::ok(object->component<SpotLightComponent>()->data().range);
+    case ComponentPropertyId::SpotLightAngles: {
+        const auto& data = object->component<SpotLightComponent>()->data();
+        return ComponentPropertyAccessResult::ok(glm::vec2(data.inner_spot_angle, data.outer_spot_angle));
+    }
     case ComponentPropertyId::DirectionalLightIntensity:
         return ComponentPropertyAccessResult::ok(
             object->component<DirectionalLightComponent>()->intensity());
@@ -728,6 +866,18 @@ ComponentPropertyAccessResult read_property(
         return ComponentPropertyAccessResult::ok(object->component<UICanvasComponent>()->data().match_width_or_height);
     case ComponentPropertyId::UICanvasSortOrder:
         return ComponentPropertyAccessResult::ok(object->component<UICanvasComponent>()->data().sort_order);
+    case ComponentPropertyId::UICanvasRenderMode:
+        return ComponentPropertyAccessResult::ok(ComponentPropertyEnumValue{ComponentPropertyEnumType::UICanvasRenderMode,
+            static_cast<int>(object->component<UICanvasComponent>()->data().render_mode)});
+    case ComponentPropertyId::UICanvasWorldSize:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UICanvasComponent>()->data().world_size));
+    case ComponentPropertyId::UICanvasWorldPivot:
+        return ComponentPropertyAccessResult::ok(to_glm(object->component<UICanvasComponent>()->data().world_pivot));
+    case ComponentPropertyId::UICanvasWorldUnitsPerUiUnit:
+        return ComponentPropertyAccessResult::ok(object->component<UICanvasComponent>()->data().world_units_per_ui_unit);
+    case ComponentPropertyId::UICanvasWorldPointerMode:
+        return ComponentPropertyAccessResult::ok(ComponentPropertyEnumValue{ComponentPropertyEnumType::UICanvasWorldPointerMode,
+            static_cast<int>(object->component<UICanvasComponent>()->data().world_pointer_mode)});
     case ComponentPropertyId::UIRectEnabled:
         return ComponentPropertyAccessResult::ok(object->component<UIRectComponent>()->data().enabled);
     case ComponentPropertyId::UIRectAnchorMin:
@@ -762,6 +912,34 @@ ComponentPropertyAccessResult read_property(
         return ComponentPropertyAccessResult::ok(object->component<UIImageComponent>()->data().maintain_aspect);
     case ComponentPropertyId::UITextEnabled:
         return ComponentPropertyAccessResult::ok(object->component<UITextComponent>()->data().enabled);
+    case ComponentPropertyId::UIInputFieldEnabled:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().enabled);
+    case ComponentPropertyId::UIInputFieldInteractable:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().interactable);
+    case ComponentPropertyId::UIInputFieldReadOnly:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().read_only);
+    case ComponentPropertyId::UIInputFieldPassword:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().password);
+    case ComponentPropertyId::UIInputFieldAllowPasswordPaste:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().allow_password_paste);
+    case ComponentPropertyId::UIInputFieldInitialText:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().initial_text);
+    case ComponentPropertyId::UIInputFieldPlaceholder:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().placeholder);
+    case ComponentPropertyId::UIInputFieldMaxGraphemes:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().max_graphemes);
+    case ComponentPropertyId::UIInputFieldFontSize:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().font_size);
+    case ComponentPropertyId::UIInputFieldPadding:
+        return ComponentPropertyAccessResult::ok(object->component<UIInputFieldComponent>()->data().padding);
+    case ComponentPropertyId::UIInputFieldTextColor: {
+        const auto& c = object->component<UIInputFieldComponent>()->data().text_color;
+        return ComponentPropertyAccessResult::ok(glm::vec4(c.r,c.g,c.b,c.a));
+    }
+    case ComponentPropertyId::UIInputFieldBackgroundColor: {
+        const auto& c = object->component<UIInputFieldComponent>()->data().background_color;
+        return ComponentPropertyAccessResult::ok(glm::vec4(c.r,c.g,c.b,c.a));
+    }
     case ComponentPropertyId::UITextContent:
         return ComponentPropertyAccessResult::ok(object->component<UITextComponent>()->data().utf8_text);
     case ComponentPropertyId::UITextFontUuid:
@@ -839,13 +1017,39 @@ ComponentPropertyAccessResult validate_property_value(
                 reference.uuid);
             if (!entry) entry = scene.asset_manager().artifact_registry().find_by_uuid(
                 reference.uuid);
-            if (entry && entry->type != nexus::assets::AssetType::Texture)
+            if (entry && entry->type != sentwin::assets::AssetType::Texture)
                 return ComponentPropertyAccessResult::failed(
                     ComponentPropertyAccessError::TypeMismatch,
                     "UI Image resource UUID resolves to a non-Texture asset");
         }
     }
 
+    if (component_type == ComponentType::PointLight || component_type == ComponentType::SpotLight) {
+        bool valid = false;
+        if (component_type == ComponentType::PointLight) {
+            auto data = object->component<PointLightComponent>()->data();
+            if (property_id == ComponentPropertyId::PointLightColor) data.color = std::get<glm::vec3>(value);
+            if (property_id == ComponentPropertyId::PointLightIntensity) data.intensity = std::get<float>(value);
+            if (property_id == ComponentPropertyId::PointLightRange) data.range = std::get<float>(value);
+            if(local_shadow_field(property_id)>=0 && !set_local_shadow(data.shadow,property_id,value))
+                return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue,"Invalid local shadow configuration");
+            valid = valid_local_light(data);
+        } else {
+            auto data = object->component<SpotLightComponent>()->data();
+            if (property_id == ComponentPropertyId::SpotLightColor) data.color = std::get<glm::vec3>(value);
+            if (property_id == ComponentPropertyId::SpotLightIntensity) data.intensity = std::get<float>(value);
+            if (property_id == ComponentPropertyId::SpotLightRange) data.range = std::get<float>(value);
+            if(local_shadow_field(property_id)>=0 && !set_local_shadow(data.shadow,property_id,value))
+                return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue,"Invalid local shadow configuration");
+            if (property_id == ComponentPropertyId::SpotLightAngles) {
+                const auto angles = std::get<glm::vec2>(value);
+                data.inner_spot_angle = angles.x; data.outer_spot_angle = angles.y;
+            }
+            valid = valid_local_light(data);
+        }
+        if (!valid) return ComponentPropertyAccessResult::failed(
+            ComponentPropertyAccessError::InvalidValue, "Invalid local light values or cone angles");
+    }
     if (component_type == ComponentType::Camera) {
         const CameraComponent* camera = object->component<CameraComponent>();
         const float scalar = std::get<float>(value);
@@ -922,14 +1126,14 @@ ComponentPropertyAccessResult validate_property_value(
             if (e.type != ComponentPropertyEnumType::UITextHorizontalAlign || e.value < 0 || e.value > 2)
                 return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue,
                     "Invalid horizontal text alignment");
-            candidate.horizontal_align = static_cast<nexus::runtime::ui::UiTextHorizontalAlign>(e.value); break;
+            candidate.horizontal_align = static_cast<sentwin::runtime::ui::UiTextHorizontalAlign>(e.value); break;
         }
         case ComponentPropertyId::UITextVerticalAlign: {
             const auto e = std::get<ComponentPropertyEnumValue>(value);
             if (e.type != ComponentPropertyEnumType::UITextVerticalAlign || e.value < 0 || e.value > 2)
                 return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue,
                     "Invalid vertical text alignment");
-            candidate.vertical_align = static_cast<nexus::runtime::ui::UiTextVerticalAlign>(e.value); break;
+            candidate.vertical_align = static_cast<sentwin::runtime::ui::UiTextVerticalAlign>(e.value); break;
         }
         case ComponentPropertyId::UITextWrap: candidate.wrap = std::get<bool>(value); break;
         case ComponentPropertyId::UITextClip: candidate.clip = std::get<bool>(value); break;
@@ -951,16 +1155,39 @@ ComponentPropertyAccessResult validate_property_value(
                 (choice.value != 0 && choice.value != 1))
                 return ComponentPropertyAccessResult::failed(
                     ComponentPropertyAccessError::InvalidValue, "Invalid UI Canvas scale mode");
-            candidate.scale_mode = static_cast<nexus::runtime::ui::UiCanvasScaleMode>(choice.value);
+            candidate.scale_mode = static_cast<sentwin::runtime::ui::UiCanvasScaleMode>(choice.value);
             break;
         }
         case ComponentPropertyId::UICanvasMatchWidthOrHeight: candidate.match_width_or_height = std::get<float>(value); break;
         case ComponentPropertyId::UICanvasSortOrder: candidate.sort_order = std::get<std::int32_t>(value); break;
+        case ComponentPropertyId::UICanvasRenderMode: {
+            const auto choice = std::get<ComponentPropertyEnumValue>(value);
+            if (choice.type != ComponentPropertyEnumType::UICanvasRenderMode || choice.value < 0 || choice.value > 1)
+                return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue, "Invalid Canvas render mode");
+            candidate.render_mode = static_cast<sentwin::runtime::ui::UiCanvasRenderMode>(choice.value);
+            break;
+        }
+        case ComponentPropertyId::UICanvasWorldSize: candidate.world_size = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UICanvasWorldPivot: candidate.world_pivot = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UICanvasWorldUnitsPerUiUnit: candidate.world_units_per_ui_unit = std::get<float>(value); break;
+        case ComponentPropertyId::UICanvasWorldPointerMode: {
+            const auto choice=std::get<ComponentPropertyEnumValue>(value);
+            if(choice.type!=ComponentPropertyEnumType::UICanvasWorldPointerMode || choice.value<0 || choice.value>1)
+                return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue,"Invalid World pointer mode");
+            candidate.world_pointer_mode=static_cast<sentwin::runtime::ui::UiWorldPointerMode>(choice.value);break;
+        }
         default: break;
         }
         if (!probe.set_data(candidate))
             return ComponentPropertyAccessResult::failed(
                 ComponentPropertyAccessError::InvalidValue, "Invalid UI Canvas settings");
+    }
+    if (component_type == ComponentType::UIInputField) {
+        auto data = object->component<UIInputFieldComponent>()->data();
+        apply_input_field_property(data, property_id, value);
+        UIInputFieldComponent probe;
+        if (!probe.set_data(data)) return ComponentPropertyAccessResult::failed(
+            ComponentPropertyAccessError::InvalidValue, "Invalid InputField configuration (password requires empty initial text)");
     }
     if (component_type == ComponentType::UIButton) {
         UIButtonComponent probe;
@@ -1028,7 +1255,49 @@ ComponentPropertyAccessResult write_property(
         return ComponentPropertyAccessResult::ok(before.value, false);
 
     GameObject* object = scene.game_object(object_id);
+    if(local_shadow_field(property_id)>=0) {
+        bool changed=false;
+        if(component_type==ComponentType::PointLight) {
+            auto* light=object->component<PointLightComponent>();auto data=light->data();
+            changed=set_local_shadow(data.shadow,property_id,value)&&light->set_data(data);
+        } else {
+            auto* light=object->component<SpotLightComponent>();auto data=light->data();
+            changed=set_local_shadow(data.shadow,property_id,value)&&light->set_data(data);
+        }
+        if(!changed)return ComponentPropertyAccessResult::failed(ComponentPropertyAccessError::InvalidValue,"Invalid local shadow configuration");
+        notify_component_changed(scene,object_id,*property);
+        return ComponentPropertyAccessResult::ok(value,true);
+    }
     switch (property_id) {
+    case ComponentPropertyId::PointLightColor:
+    case ComponentPropertyId::PointLightIntensity:
+    case ComponentPropertyId::PointLightRange: {
+        auto* light = object->component<PointLightComponent>();
+        auto data = light->data();
+        if (property_id == ComponentPropertyId::PointLightColor) data.color = std::get<glm::vec3>(value);
+        if (property_id == ComponentPropertyId::PointLightIntensity) data.intensity = std::get<float>(value);
+        if (property_id == ComponentPropertyId::PointLightRange) data.range = std::get<float>(value);
+        if (!light->set_data(data)) return ComponentPropertyAccessResult::failed(
+            ComponentPropertyAccessError::InvalidValue, "Invalid Point Light values");
+        break;
+    }
+    case ComponentPropertyId::SpotLightColor:
+    case ComponentPropertyId::SpotLightIntensity:
+    case ComponentPropertyId::SpotLightRange:
+    case ComponentPropertyId::SpotLightAngles: {
+        auto* light = object->component<SpotLightComponent>();
+        auto data = light->data();
+        if (property_id == ComponentPropertyId::SpotLightColor) data.color = std::get<glm::vec3>(value);
+        if (property_id == ComponentPropertyId::SpotLightIntensity) data.intensity = std::get<float>(value);
+        if (property_id == ComponentPropertyId::SpotLightRange) data.range = std::get<float>(value);
+        if (property_id == ComponentPropertyId::SpotLightAngles) {
+            const auto angles = std::get<glm::vec2>(value);
+            data.inner_spot_angle = angles.x; data.outer_spot_angle = angles.y;
+        }
+        if (!light->set_data(data)) return ComponentPropertyAccessResult::failed(
+            ComponentPropertyAccessError::InvalidValue, "Invalid Spot Light values");
+        break;
+    }
     case ComponentPropertyId::CameraFieldOfViewDegrees:
         object->component<CameraComponent>()->set_field_of_view_degrees(
             std::get<float>(value));
@@ -1213,15 +1482,25 @@ ComponentPropertyAccessResult write_property(
     case ComponentPropertyId::UICanvasReferenceResolution:
     case ComponentPropertyId::UICanvasScaleMode:
     case ComponentPropertyId::UICanvasMatchWidthOrHeight:
-    case ComponentPropertyId::UICanvasSortOrder: {
+    case ComponentPropertyId::UICanvasSortOrder:
+    case ComponentPropertyId::UICanvasRenderMode:
+    case ComponentPropertyId::UICanvasWorldSize:
+    case ComponentPropertyId::UICanvasWorldPivot:
+    case ComponentPropertyId::UICanvasWorldUnitsPerUiUnit:
+    case ComponentPropertyId::UICanvasWorldPointerMode: {
         auto* canvas = object->component<UICanvasComponent>();
         auto data = canvas->data();
         switch (property_id) {
         case ComponentPropertyId::UICanvasEnabled: data.enabled = std::get<bool>(value); break;
         case ComponentPropertyId::UICanvasReferenceResolution: data.reference_resolution = to_ui(std::get<glm::vec2>(value)); break;
-        case ComponentPropertyId::UICanvasScaleMode: data.scale_mode = static_cast<nexus::runtime::ui::UiCanvasScaleMode>(std::get<ComponentPropertyEnumValue>(value).value); break;
+        case ComponentPropertyId::UICanvasScaleMode: data.scale_mode = static_cast<sentwin::runtime::ui::UiCanvasScaleMode>(std::get<ComponentPropertyEnumValue>(value).value); break;
         case ComponentPropertyId::UICanvasMatchWidthOrHeight: data.match_width_or_height = std::get<float>(value); break;
         case ComponentPropertyId::UICanvasSortOrder: data.sort_order = std::get<std::int32_t>(value); break;
+        case ComponentPropertyId::UICanvasRenderMode: data.render_mode = static_cast<sentwin::runtime::ui::UiCanvasRenderMode>(std::get<ComponentPropertyEnumValue>(value).value); break;
+        case ComponentPropertyId::UICanvasWorldSize: data.world_size = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UICanvasWorldPivot: data.world_pivot = to_ui(std::get<glm::vec2>(value)); break;
+        case ComponentPropertyId::UICanvasWorldUnitsPerUiUnit: data.world_units_per_ui_unit = std::get<float>(value); break;
+        case ComponentPropertyId::UICanvasWorldPointerMode: data.world_pointer_mode=static_cast<sentwin::runtime::ui::UiWorldPointerMode>(std::get<ComponentPropertyEnumValue>(value).value);break;
         default: break;
         }
         if (!canvas->set_data(data))
@@ -1283,6 +1562,26 @@ ComponentPropertyAccessResult write_property(
                 ComponentPropertyAccessError::InvalidValue, "Invalid UI Image data");
         break;
     }
+    case ComponentPropertyId::UIInputFieldEnabled:
+    case ComponentPropertyId::UIInputFieldInteractable:
+    case ComponentPropertyId::UIInputFieldReadOnly:
+    case ComponentPropertyId::UIInputFieldPassword:
+    case ComponentPropertyId::UIInputFieldInitialText:
+    case ComponentPropertyId::UIInputFieldPlaceholder:
+    case ComponentPropertyId::UIInputFieldMaxGraphemes:
+    case ComponentPropertyId::UIInputFieldFontSize:
+    case ComponentPropertyId::UIInputFieldPadding:
+    case ComponentPropertyId::UIInputFieldTextColor:
+    case ComponentPropertyId::UIInputFieldBackgroundColor:
+    case ComponentPropertyId::UIInputFieldAllowPasswordPaste:
+    {
+        auto* field = object->component<UIInputFieldComponent>();
+        auto data = field->data();
+        apply_input_field_property(data, property_id, value);
+        if (!field->set_data(data)) return ComponentPropertyAccessResult::failed(
+            ComponentPropertyAccessError::InvalidValue, "Invalid InputField configuration");
+        break;
+    }
     case ComponentPropertyId::UITextEnabled:
     case ComponentPropertyId::UITextContent:
     case ComponentPropertyId::UITextFontUuid:
@@ -1304,10 +1603,10 @@ ComponentPropertyAccessResult write_property(
             data.color = {c.r, c.g, c.b, c.a}; break;
         }
         case ComponentPropertyId::UITextHorizontalAlign: data.horizontal_align =
-            static_cast<nexus::runtime::ui::UiTextHorizontalAlign>(
+            static_cast<sentwin::runtime::ui::UiTextHorizontalAlign>(
                 std::get<ComponentPropertyEnumValue>(value).value); break;
         case ComponentPropertyId::UITextVerticalAlign: data.vertical_align =
-            static_cast<nexus::runtime::ui::UiTextVerticalAlign>(
+            static_cast<sentwin::runtime::ui::UiTextVerticalAlign>(
                 std::get<ComponentPropertyEnumValue>(value).value); break;
         case ComponentPropertyId::UITextWrap: data.wrap = std::get<bool>(value); break;
         case ComponentPropertyId::UITextClip: data.clip = std::get<bool>(value); break;
@@ -1358,4 +1657,4 @@ bool notify_component_changed(
         object_id, property.component_type, property.change_impact);
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

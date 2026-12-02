@@ -4,7 +4,7 @@
 
 #include <cstddef>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 // SiblingIndex is always the final zero-based position among objects with the
 // same ParentId. An invalid ParentId denotes the ordered Scene Root list.
@@ -38,4 +38,4 @@ struct GameObjectReparentPlan {
     GameObjectReparentKind kind = GameObjectReparentKind::NoChange;
 };
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

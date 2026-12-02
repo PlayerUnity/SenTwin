@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <thread>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 struct HubTaskContext::SharedState {
     std::atomic_bool cancel_requested{false};
@@ -242,4 +242,4 @@ const char* hub_task_state_name(HubTaskState state) {
     return "Unknown";
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

@@ -5,7 +5,7 @@
 #include <span>
 #include <limits>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 struct UIEditorSnapSettings {
     bool grid = false, alignment = true;
     float grid_step = 8, tolerance_pixels = 6;

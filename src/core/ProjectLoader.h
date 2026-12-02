@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <string>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 enum class ProjectLoadError : uint8_t {
     None,
@@ -40,4 +40,4 @@ public:
         const std::filesystem::path& project_file);
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

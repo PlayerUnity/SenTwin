@@ -1,13 +1,15 @@
 #include "../../src/rhi/vulkan/GpuUploadQueue.h"
+#include "../../src/core/FrameWorkBudget.h"
+#include "../../src/core/ResourceCommitBudget.h"
 
 #include <cstddef>
 #include <iostream>
 #include <memory>
 #include <vector>
 
-using nexus::rhi::vulkan::GpuUploadQueue;
-using nexus::rhi::vulkan::GpuImageUploadRegion;
-using nexus::rhi::vulkan::GpuUploadPayload;
+using sentwin::rhi::vulkan::GpuUploadQueue;
+using sentwin::rhi::vulkan::GpuImageUploadRegion;
+using sentwin::rhi::vulkan::GpuUploadPayload;
 
 namespace {
 
@@ -34,6 +36,45 @@ VkImage test_image() {
 int main() {
     bool passed = true;
     constexpr VkDeviceSize mib = 1024ull * 1024ull;
+    {
+        using namespace sentwin::core;
+        GpuUploadQueue queue;queue.init_for_testing(4);
+        auto owner=bytes(8);auto ticket=queue.enqueue(test_buffer(),owner,"commit-backlog");
+        ResourceCommitBudget budget;
+        {CommitFrameBinding frame(budget,1);budget.finish(CommitLane::Model,CommitReason::ModelPublish,0,20);
+            queue.process_frame();passed&=require(!ticket->complete&&queue.pending_upload_count()==1,"Budget wait lost/partially published upload");}
+        {CommitFrameBinding frame(budget,2);queue.process_frame();
+            passed&=require(!ticket->complete&&queue.statistics().frame_upload_bytes==4,"Original byte slicing changed");}
+        {CommitFrameBinding frame(budget,3);queue.process_frame();passed&=require(ticket->complete&&!ticket->failed,"Deferred upload did not finish across frames");}
+        ticket=queue.enqueue(test_buffer(),bytes(8),"cancel-during-budget-wait");
+        {CommitFrameBinding frame(budget,4);budget.finish(CommitLane::Model,CommitReason::ModelPublish,0,20);
+            const auto drained=queue.drain();passed&=require(drained.success&&ticket->complete&&ticket->failed,"Shutdown drain must bypass commit admission");}
+    }
+    {
+        sentwin::core::FrameWorkBudget budget{2, 16, 4.0};
+        passed &= require(budget.can_start(64, 100), "First oversized work item starved");
+        budget.finish(64, 10);
+        passed &= require(budget.overrun && !budget.can_start(1, 10), "Overshoot did not stop admission");
+        sentwin::core::FrameWorkBudget timed{4, 100, 4.0};
+        timed.finish(1, 1);
+        passed &= require(!timed.can_start(1, 4.1) && !timed.can_start(100, 1), "Time/byte admission failed");
+        sentwin::core::FrameWorkBudget counted{1, 100, 4.0};
+        counted.finish(1, 1);
+        passed &= require(!counted.can_start(1, 1), "Work count admission failed");
+    }
+    {
+        GpuUploadQueue queue;
+        queue.init_for_testing(16 * mib);
+        std::vector<std::shared_ptr<sentwin::rhi::vulkan::GpuUploadTicket>> tickets;
+        for (size_t index = 0; index < 1000; ++index)
+            tickets.push_back(queue.enqueue(test_buffer(), bytes(16), "many-small-copies"));
+        passed &= require(queue.retained_payload_bytes() == 16000, "Queued memory was not counted");
+        queue.process_frame();
+        passed &= require(queue.statistics().frame_copy_count <= 256 && !queue.idle(), "Copy count budget was ignored");
+        while (!queue.idle()) queue.process_frame();
+        passed &= require(queue.retained_payload_bytes() == 0 && tickets.back()->complete,
+            "Bounded small copies failed to finish or release owners");
+    }
     passed &= require(
         GpuUploadQueue::valid_frame_budget(16 * mib) &&
             GpuUploadQueue::valid_frame_budget(32 * mib) &&
@@ -62,7 +103,7 @@ int main() {
         const auto result = queue.drain();
         passed &= require(
             result.success && result.cancelled_requests == 1 &&
-                ticket->complete && ticket->failed && queue.idle(),
+                ticket->complete && ticket->failed && ticket->cancelled && queue.idle(),
             "Unsubmitted upload was not cancelled during shutdown");
         const auto rejected = queue.enqueue(
             test_buffer(), bytes(1024), "late");
@@ -126,7 +167,7 @@ int main() {
         passed &= require(
             result.success && result.cancelled_requests == 1 &&
                 completed->complete && !completed->failed &&
-                partial->complete && partial->failed && queue.idle(),
+                partial->complete && partial->failed && partial->cancelled && queue.idle(),
             "Multiple upload batches did not settle cleanly");
     }
 

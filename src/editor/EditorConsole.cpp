@@ -1,6 +1,7 @@
 #include "EditorConsole.h"
 #include "EditorTheme.h"
 #include "EditorI18n.h"
+#include "../platform/LinuxDesktop.h"
 
 #include <imgui.h>
 
@@ -152,7 +153,7 @@ const EditorConsoleEntry* EditorConsoleModel::find(uint64_t sequence) const {
 void EditorConsole::draw(
     const LocateAssetCallback& locate_asset,
     const LocateObjectCallback& locate_object,
-    std::span<const nexus::editor::ScriptCompileDiagnostic> diagnostics,
+    std::span<const sentwin::editor::ScriptCompileDiagnostic> diagnostics,
     const OpenScriptCallback& open_script) {
     bool received_messages = false;
     bool received_error = false;
@@ -170,22 +171,22 @@ void EditorConsole::draw(
     const bool reveal_scripts = reveal_scripts_;
     reveal_scripts_ = false;
     if (reveal_scripts) ImGui::SetNextWindowFocus();
-    ImGui::Begin(nexus::editor::i18n::window("Console"));
+    ImGui::Begin(sentwin::editor::i18n::window("Console"));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
         EditorTheme::size(6.0f, 3.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
         EditorTheme::size(6.0f, 3.0f));
-    if (flat_toggle_button("ConsoleClear", nexus::editor::i18n::text("Clear"), false)) {
+    if (flat_toggle_button("ConsoleClear", sentwin::editor::i18n::text("Clear"), false)) {
         model_.clear(); Log::clear_editor_messages(); selected_sequence_ = 0;
     }
     ImGui::SameLine();
-    if (flat_toggle_button("ConsoleCollapse", nexus::editor::i18n::text("Collapse"), fold_repeated_))
+    if (flat_toggle_button("ConsoleCollapse", sentwin::editor::i18n::text("Collapse"), fold_repeated_))
         fold_repeated_ = !fold_repeated_;
     ImGui::SameLine();
-    if (flat_toggle_button("ConsoleErrorPause", nexus::editor::i18n::text("Error Pause"), error_pause_))
+    if (flat_toggle_button("ConsoleErrorPause", sentwin::editor::i18n::text("Error Pause"), error_pause_))
         error_pause_ = !error_pause_;
     ImGui::SameLine();
-    if (flat_toggle_button("ConsolePause", nexus::editor::i18n::text(paused_ ? "Resume" : "Pause"), paused_))
+    if (flat_toggle_button("ConsolePause", sentwin::editor::i18n::text(paused_ ? "Resume" : "Pause"), paused_))
         paused_ = !paused_;
     const float segment_width = EditorTheme::px(56.0f);
     const float gap = EditorTheme::px(3.0f);
@@ -263,12 +264,14 @@ void EditorConsole::draw(
 
     if (ImGui::BeginPopupContextWindow("ConsoleOptions",
         ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Open Full Log"))) {
+        if (ImGui::MenuItem(sentwin::editor::i18n::text("Open Full Log"))) {
 #ifdef _WIN32
             ShellExecuteW(nullptr, L"open", Log::trace_log_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__linux__)
+            sentwin::platform::linux_desktop::open(Log::trace_log_path());
 #endif
         }
-        if (ImGui::MenuItem(nexus::editor::i18n::text("Copy Log Path")))
+        if (ImGui::MenuItem(sentwin::editor::i18n::text("Copy Log Path")))
             ImGui::SetClipboardText(Log::trace_log_path().string().c_str());
         ImGui::EndPopup();
     }
@@ -276,14 +279,14 @@ void EditorConsole::draw(
 
     if (!diagnostics.empty()) {
         if (reveal_scripts) ImGui::SetNextItemOpen(true);
-        if (EditorTheme::section_header(nexus::editor::i18n::text("C# diagnostics"))) {
+        if (EditorTheme::section_header(sentwin::editor::i18n::text("C# diagnostics"))) {
             ImGui::BeginChild("ScriptDiagnostics", {0.0f, std::min(EditorTheme::px(150.0f),
                 ImGui::GetContentRegionAvail().y * 0.45f)}, ImGuiChildFlags_Borders);
             for (std::size_t index = 0; index < diagnostics.size(); ++index) {
                 const auto& diagnostic = diagnostics[index];
                 ImGui::PushID(static_cast<int>(index));
                 if (open_script && (!diagnostic.path.empty() || !diagnostic.asset_uuid.empty())) {
-                    if (ImGui::SmallButton(nexus::editor::i18n::text("Open Source"))) open_script(diagnostic);
+                    if (ImGui::SmallButton(sentwin::editor::i18n::text("Open Source"))) open_script(diagnostic);
                     ImGui::SameLine();
                 }
                 const auto path_utf8 = diagnostic.path.generic_u8string();

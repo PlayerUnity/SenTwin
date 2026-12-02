@@ -5,7 +5,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 enum class EditorTaskType : uint8_t {
     ModelImport,
@@ -74,4 +74,4 @@ private:
     std::string recent_error_;
 };
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

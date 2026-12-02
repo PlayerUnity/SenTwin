@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 enum class ProjectValidationJobState : uint8_t {
     Queued,
@@ -84,4 +84,4 @@ bool project_validation_result_is_current(
     uint64_t current_generation,
     std::string_view selected_project_uuid);
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

@@ -4,7 +4,16 @@ if(POLICY CMP0207)
     cmake_policy(SET CMP0207 NEW)
 endif()
 
-project(NexusEngine VERSION 0.1.0 LANGUAGES CXX)
+project(SenTwin VERSION 0.1.0 LANGUAGES CXX)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    # Linux integrity checks use the system OpenSSL backend instead of BCrypt.
+    link_libraries(OpenSSL::Crypto)
+    set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
+    set(CMAKE_INSTALL_RPATH "$ORIGIN/lib")
+    set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
+endif()
 
 configure_file(
     "${CMAKE_SOURCE_DIR}/cmake/BuildVersion.h.in"
@@ -13,187 +22,195 @@ configure_file(
 include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 include(CTest)
+option(SENTWIN_BUILD_TESTS_BY_DEFAULT
+    "Include native test executables in the default build (normally build tests explicitly)" OFF)
 
 # Managed projects are intentionally isolated from the native default build.
-# Build them explicitly with --target NexusManaged; dotnet/MSBuild then performs
+# Build them explicitly with --target SenTwinManaged; dotnet/MSBuild then performs
 # project-level incremental evaluation, so native source edits do not rebuild C#.
-set(NEXUS_MANAGED_SOLUTION
-    "${CMAKE_CURRENT_SOURCE_DIR}/managed/Nexus.Managed.slnx")
-set(NEXUS_MANAGED_TEST_PROJECT
-    "${CMAKE_CURRENT_SOURCE_DIR}/managed/Nexus.ScriptTests/Nexus.ScriptTests.csproj")
-find_program(NEXUS_DOTNET_EXECUTABLE NAMES dotnet)
-if(NEXUS_DOTNET_EXECUTABLE)
-    get_filename_component(NEXUS_DEVELOPMENT_DOTNET_ROOT
-        "${NEXUS_DOTNET_EXECUTABLE}" DIRECTORY)
-    file(TO_CMAKE_PATH "${NEXUS_DEVELOPMENT_DOTNET_ROOT}"
-        NEXUS_DEVELOPMENT_DOTNET_ROOT)
+set(SENTWIN_MANAGED_SOLUTION
+    "${CMAKE_CURRENT_SOURCE_DIR}/managed/SenTwin.Managed.slnx")
+set(SENTWIN_MANAGED_TEST_PROJECT
+    "${CMAKE_CURRENT_SOURCE_DIR}/managed/SenTwin.ScriptTests/SenTwin.ScriptTests.csproj")
+find_program(SENTWIN_DOTNET_EXECUTABLE NAMES dotnet)
+if(SENTWIN_DOTNET_EXECUTABLE)
+    # Linux SDK launchers are often symlinks in /usr/bin. Hosting packs live
+    # beside the real dotnet binary, not beside the launcher symlink.
+    get_filename_component(SENTWIN_DOTNET_EXECUTABLE "${SENTWIN_DOTNET_EXECUTABLE}" REALPATH)
+    get_filename_component(SENTWIN_DEVELOPMENT_DOTNET_ROOT
+        "${SENTWIN_DOTNET_EXECUTABLE}" DIRECTORY)
+    file(TO_CMAKE_PATH "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}"
+        SENTWIN_DEVELOPMENT_DOTNET_ROOT)
 endif()
 
 if(WIN32)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
-        set(NEXUS_DOTNET_HOST_RID "win-arm64")
+        set(SENTWIN_DOTNET_HOST_RID "win-arm64")
     elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
-        set(NEXUS_DOTNET_HOST_RID "win-x64")
+        set(SENTWIN_DOTNET_HOST_RID "win-x64")
     else()
-        set(NEXUS_DOTNET_HOST_RID "win-x86")
+        set(SENTWIN_DOTNET_HOST_RID "win-x86")
     endif()
-    set(NEXUS_HOSTFXR_FILENAME "hostfxr.dll")
+    set(SENTWIN_HOSTFXR_FILENAME "hostfxr.dll")
     # Use the DLL import library. The static libnethost archive is built with
     # the release CRT and is therefore not ABI-compatible with MSVC Debug.
-    set(NEXUS_NETHOST_LIBRARY_FILENAME "nethost.lib")
-    set(NEXUS_NETHOST_RUNTIME_FILENAME "nethost.dll")
+    set(SENTWIN_NETHOST_LIBRARY_FILENAME "nethost.lib")
+    set(SENTWIN_NETHOST_RUNTIME_FILENAME "nethost.dll")
 elseif(APPLE)
-    set(NEXUS_DOTNET_HOST_RID "osx-x64")
-    set(NEXUS_HOSTFXR_FILENAME "libhostfxr.dylib")
-    set(NEXUS_NETHOST_LIBRARY_FILENAME "libnethost.a")
+    set(SENTWIN_DOTNET_HOST_RID "osx-x64")
+    set(SENTWIN_HOSTFXR_FILENAME "libhostfxr.dylib")
+    set(SENTWIN_NETHOST_LIBRARY_FILENAME "libnethost.a")
 else()
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
-        set(NEXUS_DOTNET_HOST_RID "linux-arm64")
+        set(SENTWIN_DOTNET_HOST_RID "linux-arm64")
     else()
-        set(NEXUS_DOTNET_HOST_RID "linux-x64")
+        set(SENTWIN_DOTNET_HOST_RID "linux-x64")
     endif()
-    set(NEXUS_HOSTFXR_FILENAME "libhostfxr.so")
-    set(NEXUS_NETHOST_LIBRARY_FILENAME "libnethost.a")
+    set(SENTWIN_HOSTFXR_FILENAME "libhostfxr.so")
+    set(SENTWIN_NETHOST_LIBRARY_FILENAME "libnethost.a")
 endif()
 
-if(NEXUS_DOTNET_EXECUTABLE)
-    file(GLOB NEXUS_DOTNET_HOST_PACKS LIST_DIRECTORIES true
-        "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/packs/Microsoft.NETCore.App.Host.${NEXUS_DOTNET_HOST_RID}/*")
-    list(SORT NEXUS_DOTNET_HOST_PACKS COMPARE NATURAL ORDER DESCENDING)
-    foreach(NEXUS_DOTNET_HOST_PACK IN LISTS NEXUS_DOTNET_HOST_PACKS)
-        set(NEXUS_DOTNET_HOST_NATIVE_DIR
-            "${NEXUS_DOTNET_HOST_PACK}/runtimes/${NEXUS_DOTNET_HOST_RID}/native")
-        if(EXISTS "${NEXUS_DOTNET_HOST_NATIVE_DIR}/nethost.h" AND
-           EXISTS "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_LIBRARY_FILENAME}")
+if(SENTWIN_DOTNET_EXECUTABLE)
+    file(GLOB SENTWIN_DOTNET_HOST_PACKS LIST_DIRECTORIES true
+        "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/packs/Microsoft.NETCore.App.Host.${SENTWIN_DOTNET_HOST_RID}/*")
+    list(SORT SENTWIN_DOTNET_HOST_PACKS COMPARE NATURAL ORDER DESCENDING)
+    foreach(SENTWIN_DOTNET_HOST_PACK IN LISTS SENTWIN_DOTNET_HOST_PACKS)
+        set(SENTWIN_DOTNET_HOST_NATIVE_DIR
+            "${SENTWIN_DOTNET_HOST_PACK}/runtimes/${SENTWIN_DOTNET_HOST_RID}/native")
+        if(EXISTS "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/nethost.h" AND
+           EXISTS "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_LIBRARY_FILENAME}")
             break()
         endif()
-        unset(NEXUS_DOTNET_HOST_NATIVE_DIR)
+        unset(SENTWIN_DOTNET_HOST_NATIVE_DIR)
     endforeach()
-    file(GLOB NEXUS_DEVELOPMENT_HOSTFXR_CANDIDATES
-        "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/host/fxr/*/${NEXUS_HOSTFXR_FILENAME}")
-    list(SORT NEXUS_DEVELOPMENT_HOSTFXR_CANDIDATES
+    file(GLOB SENTWIN_DEVELOPMENT_HOSTFXR_CANDIDATES
+        "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/host/fxr/*/${SENTWIN_HOSTFXR_FILENAME}")
+    list(SORT SENTWIN_DEVELOPMENT_HOSTFXR_CANDIDATES
         COMPARE NATURAL ORDER DESCENDING)
 endif()
 
-if(NOT NEXUS_DOTNET_HOST_NATIVE_DIR OR
-   NOT NEXUS_DEVELOPMENT_HOSTFXR_CANDIDATES)
+if(NOT SENTWIN_DOTNET_HOST_NATIVE_DIR OR
+   NOT SENTWIN_DEVELOPMENT_HOSTFXR_CANDIDATES)
     message(FATAL_ERROR
-        ".NET 10 Hosting Pack with nethost and hostfxr is required to build Nexus DotNetHost")
+        ".NET 10 Hosting Pack with nethost and hostfxr is required to build SenTwin DotNetHost")
 endif()
-list(GET NEXUS_DEVELOPMENT_HOSTFXR_CANDIDATES 0
-    NEXUS_DEVELOPMENT_HOSTFXR_PATH)
+list(GET SENTWIN_DEVELOPMENT_HOSTFXR_CANDIDATES 0
+    SENTWIN_DEVELOPMENT_HOSTFXR_PATH)
 
-set(NEXUS_SCRIPT_API_VERSION "1.0.0" CACHE STRING
-    "Public Nexus.ScriptCore API version recorded in EditorManifest")
-set(NEXUS_DOTNET_RUNTIME_VERSION "" CACHE STRING
-    "Private Microsoft.NETCore.App 10 runtime version packaged with NexusEditor")
-if(NOT NEXUS_DOTNET_RUNTIME_VERSION)
-    file(GLOB NEXUS_DOTNET_10_RUNTIME_CANDIDATES LIST_DIRECTORIES true
-        "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/shared/Microsoft.NETCore.App/10.*")
-    list(SORT NEXUS_DOTNET_10_RUNTIME_CANDIDATES
+set(SENTWIN_SCRIPT_API_VERSION "1.0.0" CACHE STRING
+    "Public SenTwin.ScriptCore API version recorded in EditorManifest")
+set(SENTWIN_DOTNET_RUNTIME_VERSION "" CACHE STRING
+    "Private Microsoft.NETCore.App 10 runtime version packaged with SenTwinEditor")
+if(NOT SENTWIN_DOTNET_RUNTIME_VERSION)
+    file(GLOB SENTWIN_DOTNET_10_RUNTIME_CANDIDATES LIST_DIRECTORIES true
+        "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/shared/Microsoft.NETCore.App/10.*")
+    list(SORT SENTWIN_DOTNET_10_RUNTIME_CANDIDATES
         COMPARE NATURAL ORDER DESCENDING)
-    if(NOT NEXUS_DOTNET_10_RUNTIME_CANDIDATES)
+    if(NOT SENTWIN_DOTNET_10_RUNTIME_CANDIDATES)
         message(FATAL_ERROR
-            ".NET 10 Microsoft.NETCore.App runtime is required to package NexusEditor")
+            ".NET 10 Microsoft.NETCore.App runtime is required to package SenTwinEditor")
     endif()
-    list(GET NEXUS_DOTNET_10_RUNTIME_CANDIDATES 0
-        NEXUS_DOTNET_RUNTIME_SOURCE_DIR)
-    get_filename_component(NEXUS_DOTNET_RUNTIME_VERSION
-        "${NEXUS_DOTNET_RUNTIME_SOURCE_DIR}" NAME)
+    list(GET SENTWIN_DOTNET_10_RUNTIME_CANDIDATES 0
+        SENTWIN_DOTNET_RUNTIME_SOURCE_DIR)
+    get_filename_component(SENTWIN_DOTNET_RUNTIME_VERSION
+        "${SENTWIN_DOTNET_RUNTIME_SOURCE_DIR}" NAME)
 else()
-    set(NEXUS_DOTNET_RUNTIME_SOURCE_DIR
-        "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/shared/Microsoft.NETCore.App/${NEXUS_DOTNET_RUNTIME_VERSION}")
+    set(SENTWIN_DOTNET_RUNTIME_SOURCE_DIR
+        "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/shared/Microsoft.NETCore.App/${SENTWIN_DOTNET_RUNTIME_VERSION}")
 endif()
-set(NEXUS_DOTNET_HOSTFXR_SOURCE_DIR
-    "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/host/fxr/${NEXUS_DOTNET_RUNTIME_VERSION}")
-if(NOT EXISTS "${NEXUS_DOTNET_RUNTIME_SOURCE_DIR}" OR
-   NOT EXISTS "${NEXUS_DOTNET_HOSTFXR_SOURCE_DIR}/${NEXUS_HOSTFXR_FILENAME}")
+set(SENTWIN_DOTNET_HOSTFXR_SOURCE_DIR
+    "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/host/fxr/${SENTWIN_DOTNET_RUNTIME_VERSION}")
+if(NOT EXISTS "${SENTWIN_DOTNET_RUNTIME_SOURCE_DIR}" OR
+   NOT EXISTS "${SENTWIN_DOTNET_HOSTFXR_SOURCE_DIR}/${SENTWIN_HOSTFXR_FILENAME}")
     message(FATAL_ERROR
-        "Private .NET runtime ${NEXUS_DOTNET_RUNTIME_VERSION} must contain matching Microsoft.NETCore.App and hostfxr")
+        "Private .NET runtime ${SENTWIN_DOTNET_RUNTIME_VERSION} must contain matching Microsoft.NETCore.App and hostfxr")
 endif()
 
-file(GLOB_RECURSE NEXUS_MANAGED_INPUTS CONFIGURE_DEPENDS
+file(GLOB_RECURSE SENTWIN_MANAGED_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/managed/*.cs"
     "${CMAKE_CURRENT_SOURCE_DIR}/managed/*.csproj"
     "${CMAKE_CURRENT_SOURCE_DIR}/managed/*.props"
     "${CMAKE_CURRENT_SOURCE_DIR}/managed/*.slnx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tools/Nexus.ScriptCompiler/*.cs"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tools/Nexus.ScriptCompiler/*.csproj")
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/*.cs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/*.csproj")
 
-if(NEXUS_DOTNET_EXECUTABLE)
-    add_custom_target(NexusManaged
-        COMMAND "${NEXUS_DOTNET_EXECUTABLE}" build
-            "${NEXUS_MANAGED_SOLUTION}"
+if(SENTWIN_DOTNET_EXECUTABLE)
+    add_custom_target(SenTwinManaged
+        COMMAND "${SENTWIN_DOTNET_EXECUTABLE}" build
+            "${SENTWIN_MANAGED_SOLUTION}"
             --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Debug>"
             --nologo
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        SOURCES ${NEXUS_MANAGED_INPUTS}
-        COMMENT "Building Nexus managed projects (incremental)"
+        SOURCES ${SENTWIN_MANAGED_INPUTS}
+        COMMENT "Building SenTwin managed projects (incremental)"
         VERBATIM)
 
-    add_custom_target(NexusManagedTests
-        COMMAND "${NEXUS_DOTNET_EXECUTABLE}" run
-            --project "${NEXUS_MANAGED_TEST_PROJECT}"
+    add_custom_target(SenTwinManagedTests
+        COMMAND "${SENTWIN_DOTNET_EXECUTABLE}" run
+            --project "${SENTWIN_MANAGED_TEST_PROJECT}"
             --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Debug>"
             --no-build
             --nologo
-        DEPENDS NexusManaged
+        DEPENDS SenTwinManaged
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        COMMENT "Running Nexus managed tests"
+        COMMENT "Running SenTwin managed tests"
         VERBATIM)
 
     # This staging target is intentionally not part of the default native build.
     # It is invoked by the formal Editor package target, and dotnet publish keeps
     # its own project-level incremental state between package builds.
-    set(NEXUS_MANAGED_PACKAGE_ROOT
+    set(SENTWIN_MANAGED_PACKAGE_ROOT
         "${CMAKE_CURRENT_BINARY_DIR}/managed-package/$<CONFIG>")
-    add_custom_target(NexusManagedDistribution
+    add_custom_target(SenTwinManagedDistribution
         COMMAND "${CMAKE_COMMAND}" -E make_directory
-            "${NEXUS_MANAGED_PACKAGE_ROOT}/Managed"
-            "${NEXUS_MANAGED_PACKAGE_ROOT}/Tools/Nexus.ScriptCompiler"
-        COMMAND "${NEXUS_DOTNET_EXECUTABLE}" publish
-            "${CMAKE_CURRENT_SOURCE_DIR}/managed/Nexus.ScriptHost/Nexus.ScriptHost.csproj"
+            "${SENTWIN_MANAGED_PACKAGE_ROOT}/Managed"
+            "${SENTWIN_MANAGED_PACKAGE_ROOT}/Tools/SenTwin.ScriptCompiler"
+        COMMAND "${SENTWIN_DOTNET_EXECUTABLE}" publish
+            "${CMAKE_CURRENT_SOURCE_DIR}/managed/SenTwin.ScriptHost/SenTwin.ScriptHost.csproj"
             --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>"
             --no-self-contained
-            --output "${NEXUS_MANAGED_PACKAGE_ROOT}/Managed"
+            --output "${SENTWIN_MANAGED_PACKAGE_ROOT}/Managed"
             --nologo
-        COMMAND "${NEXUS_DOTNET_EXECUTABLE}" publish
-            "${CMAKE_CURRENT_SOURCE_DIR}/tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.csproj"
+        COMMAND "${SENTWIN_DOTNET_EXECUTABLE}" publish
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.csproj"
             --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>"
             --no-self-contained
-            --output "${NEXUS_MANAGED_PACKAGE_ROOT}/Tools/Nexus.ScriptCompiler"
+            --output "${SENTWIN_MANAGED_PACKAGE_ROOT}/Tools/SenTwin.ScriptCompiler"
             --nologo
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        SOURCES ${NEXUS_MANAGED_INPUTS}
+        SOURCES ${SENTWIN_MANAGED_INPUTS}
         COMMENT "Staging managed Editor distribution (incremental)"
         VERBATIM)
+    # The build and publish commands share MSBuild intermediate directories.
+    # Serialize them when Editor and its install target are built in parallel.
+    add_dependencies(SenTwinManagedDistribution SenTwinManaged)
 
     if(BUILD_TESTING)
-        add_test(NAME NexusManagedTests
-            COMMAND "${NEXUS_DOTNET_EXECUTABLE}" run
-                --project "${NEXUS_MANAGED_TEST_PROJECT}"
+        add_test(NAME SenTwinManagedTests
+            COMMAND "${SENTWIN_DOTNET_EXECUTABLE}" run
+                --project "${SENTWIN_MANAGED_TEST_PROJECT}"
                 --configuration "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Debug>"
                 --nologo)
-        set_tests_properties(NexusManagedTests PROPERTIES LABELS Managed)
+        set_tests_properties(SenTwinManagedTests PROPERTIES LABELS Managed)
     endif()
 else()
-    add_custom_target(NexusManaged
+    add_custom_target(SenTwinManaged
         COMMAND "${CMAKE_COMMAND}" -E echo
-            "dotnet was not found; install the .NET 10 SDK to build NexusManaged"
+            "dotnet was not found; install the .NET 10 SDK to build SenTwinManaged"
         COMMAND "${CMAKE_COMMAND}" -E false
         VERBATIM)
-    add_custom_target(NexusManagedDistribution DEPENDS NexusManaged)
+    add_custom_target(SenTwinManagedDistribution DEPENDS SenTwinManaged)
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-add_library(NexusRuntimeHostServices STATIC
+add_library(SenTwinRuntimeHostServices STATIC
     src/runtime/RuntimeIdentity.h
     src/runtime/RuntimeResourcePaths.h
     src/runtime/ScriptAssemblyCatalog.h
     src/runtime/RuntimeServiceLifecycle.h
     src/runtime/RuntimeServiceLifecycle.cpp)
-target_include_directories(NexusRuntimeHostServices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(SenTwinRuntimeHostServices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(MSVC)
     # Visual Studio may compile several translation units from one target in
     # parallel even when the outer build uses -j 1. Serialize access to each
@@ -201,23 +218,28 @@ if(MSVC)
     add_compile_options(/utf-8 /FS)
 endif()
 
-add_library(NexusDotNetHost STATIC
+include(cmake/TextEditing.cmake)
+
+add_library(SenTwinDotNetHost STATIC
     src/runtime/DotNetHost.h
     src/runtime/DotNetHost.cpp
     src/runtime/NativeManagedBridge.h
     src/runtime/NativeManagedBridge.cpp
+    src/runtime/CameraQueryBridge.cpp
+    src/runtime/LocalLightBridge.h src/runtime/LocalLightBridge.cpp
+    src/runtime/RuntimeLocalLight.h src/runtime/RuntimeLocalLight.cpp
     src/scene/GameObjectId.cpp
     src/input/InputActionSnapshot.cpp
     src/input/InputActionRuntime.cpp
     src/input/InputDeviceState.cpp)
-target_include_directories(NexusDotNetHost
+target_include_directories(SenTwinDotNetHost
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    PRIVATE "${NEXUS_DOTNET_HOST_NATIVE_DIR}")
+    PRIVATE "${SENTWIN_DOTNET_HOST_NATIVE_DIR}")
 if(NOT WIN32)
-    target_compile_definitions(NexusDotNetHost PRIVATE NETHOST_USE_AS_STATIC)
+    target_compile_definitions(SenTwinDotNetHost PRIVATE NETHOST_USE_AS_STATIC)
 endif()
-target_link_libraries(NexusDotNetHost PRIVATE
-    "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_LIBRARY_FILENAME}"
+target_link_libraries(SenTwinDotNetHost PRIVATE
+    "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_LIBRARY_FILENAME}"
     ${CMAKE_DL_LIBS})
 
 find_package(Vulkan REQUIRED)
@@ -235,10 +257,31 @@ find_package(Threads REQUIRED)
 find_package(OpenGL REQUIRED)
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The Linux Editor supports authoring and Play. Player publication remains
+    # a separate Windows-only target until its runtime has been ported.
+    set(SENTWIN_SCRIPT_COMPILER_SUFFIX "")
+else()
+    set(SENTWIN_SCRIPT_COMPILER_SUFFIX "${CMAKE_EXECUTABLE_SUFFIX}")
+endif()
+
+# Pure, call-scoped coordinate/geometry queries. No editor, window, Scene,
+# renderer, Physics backend or managed-runtime dependencies.
+add_library(SenTwinCoordinateQueries STATIC
+    src/math/QueryResult.h
+    src/math/QueryNumeric.h
+    src/math/Ray.h
+    src/math/GeometryQuery.h src/math/GeometryQuery.cpp
+    src/math/ScreenMapping.h src/math/ScreenMapping.cpp
+    src/math/CoordinateQuery.h src/math/CoordinateQuery.cpp)
+target_sources(SenTwinCoordinateQueries PRIVATE src/math/ViewportInteraction.h src/math/ViewportInteraction.cpp)
+target_include_directories(SenTwinCoordinateQueries PUBLIC src)
+target_link_libraries(SenTwinCoordinateQueries PUBLIC glm::glm)
+
 # The managed host adapter translates callback-scoped RuntimeBehavior values
 # and transform mutations, but remains renderer/Vulkan independent.
-target_link_libraries(NexusDotNetHost PRIVATE
-    glm::glm nlohmann_json::nlohmann_json)
+target_link_libraries(SenTwinDotNetHost PRIVATE
+    glm::glm nlohmann_json::nlohmann_json SenTwinCoordinateQueries)
 
 find_program(GLSLANG_VALIDATOR
     NAMES glslangValidator
@@ -254,16 +297,19 @@ set(SHADER_BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_SOURCES
     "${SHADER_SOURCE_DIR}/player_present.vert"
     "${SHADER_SOURCE_DIR}/player_present.frag"
+    "${SHADER_SOURCE_DIR}/view_display.frag"
     "${SHADER_SOURCE_DIR}/selection_mask.vert"
     "${SHADER_SOURCE_DIR}/selection_mask.frag"
     "${SHADER_SOURCE_DIR}/selection_outline.frag"
     "${SHADER_SOURCE_DIR}/mesh.vert"
     "${SHADER_SOURCE_DIR}/mesh.frag"
+    "${SHADER_SOURCE_DIR}/mesh_point_shadow.frag"
     "${SHADER_SOURCE_DIR}/procedural_sky.vert"
     "${SHADER_SOURCE_DIR}/procedural_sky.frag"
     "${SHADER_SOURCE_DIR}/grid.vert"
     "${SHADER_SOURCE_DIR}/grid.frag"
     "${SHADER_SOURCE_DIR}/runtime_ui_rect.vert"
+    "${SHADER_SOURCE_DIR}/runtime_ui_world.vert"
     "${SHADER_SOURCE_DIR}/runtime_ui_rect.frag"
     "${SHADER_SOURCE_DIR}/runtime_ui_text.vert"
     "${SHADER_SOURCE_DIR}/runtime_ui_text.frag"
@@ -271,7 +317,11 @@ set(SHADER_SOURCES
     "${SHADER_SOURCE_DIR}/runtime_ui_texture.frag"
     "${SHADER_SOURCE_DIR}/asset_preview_model.vert"
     "${SHADER_SOURCE_DIR}/asset_preview_model.frag"
+    "${SHADER_SOURCE_DIR}/asset_preview_material.vert"
+    "${SHADER_SOURCE_DIR}/asset_preview_material.frag"
     "${SHADER_SOURCE_DIR}/shadow_depth.vert"
+    "${SHADER_SOURCE_DIR}/spot_shadow_depth.vert"
+    "${SHADER_SOURCE_DIR}/spot_shadow_depth.frag"
     "${SHADER_SOURCE_DIR}/hiz_build.comp"
     "${SHADER_SOURCE_DIR}/occlusion_cull.comp"
 )
@@ -285,7 +335,14 @@ foreach(SHADER_SOURCE ${SHADER_SOURCES})
         OUTPUT "${SHADER_BINARY}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_BINARY_DIR}"
         COMMAND "${GLSLANG_VALIDATOR}" -V "${SHADER_SOURCE}" -o "${SHADER_BINARY}"
-        DEPENDS "${SHADER_SOURCE}"
+        DEPENDS "${SHADER_SOURCE}" "${SHADER_SOURCE_DIR}/material_surface.glsl"
+            "${SHADER_SOURCE_DIR}/material_alpha.glsl"
+            "${SHADER_SOURCE_DIR}/spot_shadow.glsl"
+            "${SHADER_SOURCE_DIR}/point_shadow.glsl"
+            "${SHADER_SOURCE_DIR}/normal_surface.glsl"
+            "${SHADER_SOURCE_DIR}/display_transform.glsl"
+            "${SHADER_SOURCE_DIR}/pbr_lighting.glsl"
+            "${SHADER_SOURCE_DIR}/environment_lighting.glsl"
         COMMENT "Compiling shader ${SHADER_NAME}"
         VERBATIM
     )
@@ -295,7 +352,7 @@ endforeach()
 
 add_custom_target(CompileShaders DEPENDS ${SHADER_BINARIES})
 
-set(NEXUS_CORE_SOURCES
+set(SENTWIN_CORE_SOURCES
     src/core/Log.h
     src/core/Log.cpp
     src/core/Utf8Path.h
@@ -336,7 +393,8 @@ set(NEXUS_CORE_SOURCES
     src/Camera.cpp
 )
 
-set(NEXUS_SHARED_RUNTIME_SOURCES
+set(SENTWIN_SHARED_RUNTIME_SOURCES
+    src/runtime/SceneCameraQuery.h src/runtime/SceneCameraQuery.cpp
     src/physics/PhysicsSceneBridge.h
     src/physics/PhysicsSceneBridge.cpp
     src/physics/PhysicsScriptAccess.h
@@ -347,6 +405,7 @@ set(NEXUS_SHARED_RUNTIME_SOURCES
     src/runtime/RuntimeBehaviorRegistry.h
     src/runtime/RuntimeBehaviorRegistry.cpp
     src/runtime/RuntimeBehaviorWorld.h
+    src/runtime/RuntimeFixedStepClock.h
     src/runtime/RuntimeBehaviorWorld.cpp
     src/runtime/RotatorBehavior.h
     src/runtime/RotatorBehavior.cpp
@@ -358,7 +417,8 @@ set(NEXUS_SHARED_RUNTIME_SOURCES
     src/runtime/CSharpScriptRuntime.cpp
 )
 
-set(NEXUS_EDITOR_SOURCES
+set(SENTWIN_EDITOR_SOURCES
+    src/editor/CoordinateQueryDiagnostics.h src/editor/CoordinateQueryDiagnostics.cpp
     src/build/PlayerBuildPreflight.h
     src/build/PlayerBuildPreflight.cpp
     src/build/PlayerDependencyCollector.h
@@ -371,6 +431,12 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/BuildSettingsWindowModel.cpp
     src/editor/BuildSettingsPanel.h
     src/editor/BuildSettingsPanel.cpp
+    src/editor/ProjectDiagnosticsPanel.h
+    src/editor/ProjectDiagnosticsPanel.cpp
+    src/editor/ProfilerPanel.h
+    src/editor/ProfilerPanel.cpp
+    src/editor/ProfilerSession.h
+    src/editor/ProfilerModel.h
     src/editor/BuildSettingsBuildController.h
     src/editor/BuildSettingsBuildController.cpp
     src/core/PlatformShell.h
@@ -407,6 +473,11 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorConsole.cpp
     src/editor/EditorProjectPanel.h
     src/editor/EditorProjectPanel.cpp
+    src/editor/MaterialAssetCreationService.cpp
+    src/editor/MaterialAssetEditCoordinator.cpp
+    src/editor/EnvironmentImportCoordinator.cpp
+    src/assets/environment/EnvironmentImportJob.cpp
+    src/editor/MaterialTextureReference.cpp
     src/editor/ProjectFileOperations.cpp
     src/editor/PrefabCreationProjectUpdater.h
     src/editor/PrefabCreationProjectUpdater.cpp
@@ -430,6 +501,7 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorLayer.cpp
     src/editor/EditorUIEditorPanel.cpp
     src/editor/UIEditorPreview.cpp
+    src/editor/UIEditorOverlapMenu.cpp
     src/editor/EditorInspectorModel.h
     src/editor/EditorInspectorModel.cpp
     src/editor/EditorTransformEditTransaction.h
@@ -452,6 +524,7 @@ set(NEXUS_EDITOR_SOURCES
     src/scene/ScriptComponent.h
     src/scene/ScriptComponent.cpp
     src/scene/SceneRestoreTransaction.h
+    src/scene/SceneRestoreNotification.h
     src/scene/SceneRestoreTransaction.cpp
     src/editor/EditorShortcutRouting.h
     src/editor/TransformCommandOperation.h
@@ -499,7 +572,37 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/EditorHierarchyFilter.cpp
     src/editor/EditorTheme.h
     src/editor/EditorTheme.cpp
+    src/editor/EditorIconAtlas.h
+    src/editor/EditorIconAtlas.cpp
     src/editor/HierarchyPresentation.cpp
+    src/editor/HierarchyController.cpp
+    src/editor/HierarchyPanel.cpp
+    src/editor/InspectorPanel.h
+    src/editor/InspectorPanel.cpp
+    src/editor/InspectorPropertyEdit.cpp
+    src/editor/InspectorPropertyEditCoordinator.cpp
+    src/editor/InspectorEditController.cpp
+    src/editor/InspectorResourceController.cpp
+    src/editor/ModelComponentDrawer.cpp
+    src/editor/MeshRendererComponentDrawer.cpp
+    src/editor/TransformComponentDrawer.cpp
+    src/editor/CameraComponentDrawer.cpp
+    src/editor/ColliderComponentDrawer.cpp
+    src/editor/UIComponentDrawers.cpp
+    src/editor/ScriptComponentDrawer.cpp
+    src/editor/AssetInspectorPanel.cpp
+    src/editor/AssetInspectorActions.cpp
+    src/editor/InspectorObjectController.cpp
+    src/editor/BehaviorComponentDrawer.cpp
+    src/editor/InspectorPrefabSection.cpp
+    src/editor/ScriptInspectorController.cpp
+    src/editor/RigidbodyComponentDrawer.cpp
+    src/editor/DirectionalLightComponentDrawer.cpp
+    src/editor/LocalLightComponentDrawer.cpp
+    src/editor/LocalLightGizmoGeometry.h
+    src/editor/LocalLightGizmoGeometry.cpp
+    src/editor/LocalLightGizmo.h
+    src/editor/LocalLightGizmo.cpp
     src/editor/EditorPicker.h
     src/editor/EditorPicker.cpp
     src/editor/ImGuiLayer.h
@@ -514,7 +617,8 @@ set(NEXUS_EDITOR_SOURCES
     src/editor/InputActionsEditorModel.cpp
 )
 
-set(NEXUS_INPUT_SOURCES
+set(SENTWIN_INPUT_SOURCES
+    src/input/WindowsTextInput.cpp
     src/input/InputTypes.h
     src/input/InputDeviceState.h
     src/input/InputDeviceState.cpp
@@ -533,7 +637,7 @@ set(NEXUS_INPUT_SOURCES
     src/input/GLFWPlatformInputBackend.h
     src/input/GLFWPlatformInputBackend.cpp)
 
-set(NEXUS_ASSET_SOURCES
+set(SENTWIN_ASSET_SOURCES
     src/assets/AssetHandle.h
     src/assets/core/AssetBounds.h
     src/assets/core/AssetBounds.cpp
@@ -543,10 +647,13 @@ set(NEXUS_ASSET_SOURCES
     src/assets/artifact/ArtifactHeader.cpp
     src/assets/artifact/ModelArtifact.h
     src/assets/artifact/ModelArtifact.cpp
+    src/assets/environment/EnvironmentAsset.cpp
     src/assets/artifact/ModelContainerArtifact.h
     src/assets/artifact/ModelContainerArtifact.cpp
     src/assets/artifact/PersistentArtifactRegistry.h
     src/assets/artifact/PersistentArtifactRegistry.cpp
+    src/assets/artifact/RegistryIndexVerification.cpp
+    src/assets/RegistryVerificationJob.h
     src/assets/registry/AssetRegistryEntry.h
     src/assets/registry/AssetRegistryEntry.cpp
     src/assets/registry/AssetRegistry.h
@@ -595,14 +702,15 @@ set(NEXUS_ASSET_SOURCES
     src/assets/MaterialAssetSerializer.cpp
 )
 
-set(NEXUS_INPUT_ASSET_SOURCES
+set(SENTWIN_INPUT_ASSET_SOURCES
     src/assets/input/InputActionAssetSerializer.h
     src/assets/input/InputActionAssetSerializer.cpp
     src/assets/input/InputActionAssetLoadService.h
     src/assets/input/InputActionAssetLoadService.cpp
 )
 
-set(NEXUS_SCENE_SOURCES
+set(SENTWIN_SCENE_SOURCES
+    src/runtime/RuntimeLocalLight.h src/runtime/RuntimeLocalLight.cpp
     src/runtime/SceneRuntimeMutation.h
     src/runtime/SceneRuntimeMutation.cpp
     src/assets/prefab/PrefabAssetSerializer.h
@@ -662,9 +770,16 @@ set(NEXUS_SCENE_SOURCES
     src/scene/ColliderComponent.h
     src/scene/RigidbodyComponent.h
     src/scene/DirectionalLightComponent.h
+    src/scene/LocalLightData.h
+    src/scene/PointLightComponent.h
+    src/scene/SpotLightComponent.h
+    src/scene/LocalLightSerialization.h
     src/scene/DirectionalLightComponent.cpp
     src/scene/DirectionalShadowViewBuilder.h
     src/scene/DirectionalShadowViewBuilder.cpp
+    src/scene/LocalLightRenderData.h
+    src/scene/LocalLightViewBuilder.h
+    src/scene/LocalLightViewBuilder.cpp
     src/scene/DirectionalShadowMaterial.h
     src/scene/DirectionalShadowMaterial.cpp
     src/scene/ShadowCasterCollector.h
@@ -698,7 +813,7 @@ set(NEXUS_SCENE_SOURCES
     src/scene/LodResidencyController.cpp
 )
 
-set(NEXUS_VULKAN_SOURCES
+set(SENTWIN_VULKAN_SOURCES
     src/VulkanCommon.h
     src/VulkanApp.h
     src/VulkanApp.cpp
@@ -719,7 +834,7 @@ set(NEXUS_VULKAN_SOURCES
     src/VulkanRenderer.cpp
 )
 
-set(NEXUS_RUNTIME_UI_SOURCES
+set(SENTWIN_RUNTIME_UI_SOURCES
     src/runtime/ui/RuntimeUiTypes.h
     src/runtime/ui/RuntimeUiTypes.cpp
     src/runtime/ui/RuntimeUiContracts.h
@@ -733,9 +848,12 @@ set(NEXUS_RUNTIME_UI_SOURCES
     src/runtime/ui/UIRuntimeLayoutSystem.h
     src/runtime/ui/UIRuntimeLayoutSystem.cpp
     src/runtime/ui/SceneUILayoutSnapshot.h)
-list(APPEND NEXUS_RUNTIME_UI_SOURCES
+list(APPEND SENTWIN_RUNTIME_UI_SOURCES
     src/runtime/ui/SceneUIButtonHitRouting.h)
-list(APPEND NEXUS_RUNTIME_UI_SOURCES
+list(APPEND SENTWIN_RUNTIME_UI_SOURCES
+    src/runtime/ui/UIWorldCanvasGeometry.h src/runtime/ui/UIWorldCanvasGeometry.cpp
+    src/runtime/ui/SceneUIWorldCanvas.h)
+list(APPEND SENTWIN_RUNTIME_UI_SOURCES
     src/runtime/ui/UIDrawCommand.h
     src/runtime/ui/UIDrawCommand.cpp
     src/runtime/ui/UIHitTester.h
@@ -744,8 +862,13 @@ list(APPEND NEXUS_RUNTIME_UI_SOURCES
     src/runtime/ui/RuntimeUIPointerEventSystem.cpp
     src/runtime/ui/RuntimeUIKeyboardEventSystem.h
     src/runtime/ui/RuntimeUIKeyboardEventSystem.cpp)
+list(APPEND SENTWIN_RUNTIME_UI_SOURCES
+    src/runtime/ui/RuntimeUIInputFieldSystem.cpp)
+list(APPEND SENTWIN_RUNTIME_UI_SOURCES
+    src/runtime/ui/UIWorldPointer.h src/runtime/ui/UIWorldPointer.cpp
+    src/runtime/ui/SceneUIInteractionCache.h src/runtime/ui/SceneUIInteractionCache.cpp)
 
-set(NEXUS_PLATFORM_SOURCES
+set(SENTWIN_PLATFORM_SOURCES
     src/platform/window/IWindow.h
     src/platform/window/GlfwWindow.h
     src/platform/window/GlfwWindow.cpp
@@ -754,20 +877,24 @@ set(NEXUS_PLATFORM_SOURCES
 if(WIN32)
     file(TO_NATIVE_PATH
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/icons/application.ico"
-        NEXUS_ICON_NATIVE_PATH
+        SENTWIN_ICON_NATIVE_PATH
     )
-    string(REPLACE "\\" "\\\\" NEXUS_ICON_PATH "${NEXUS_ICON_NATIVE_PATH}")
+    string(REPLACE "\\" "\\\\" SENTWIN_ICON_PATH "${SENTWIN_ICON_NATIVE_PATH}")
     configure_file(
-        src/platform/window/NexusEditor.rc.in
-        "${CMAKE_CURRENT_BINARY_DIR}/NexusEditor.rc"
+        src/platform/window/SenTwinEditor.rc.in
+        "${CMAKE_CURRENT_BINARY_DIR}/SenTwinEditor.rc"
         @ONLY
     )
-    list(APPEND NEXUS_PLATFORM_SOURCES
-        "${CMAKE_CURRENT_BINARY_DIR}/NexusEditor.rc"
+    list(APPEND SENTWIN_PLATFORM_SOURCES
+        "${CMAKE_CURRENT_BINARY_DIR}/SenTwinEditor.rc"
     )
 endif()
 
-set(NEXUS_RHI_SOURCES
+set(SENTWIN_RHI_SOURCES
+    src/rhi/vulkan/VulkanViewDisplaySystem.cpp
+    src/rhi/vulkan/VulkanLocalLightSystem.h
+    src/rhi/vulkan/VulkanLocalLightSystem.cpp
+    src/rhi/vulkan/VulkanEnvironmentSystem.cpp
     src/rhi/vulkan/ui/RuntimeUIRenderPass.h
     src/rhi/vulkan/ui/RuntimeUIRenderPass.cpp
     src/rhi/vulkan/preview/PreviewRenderTarget.h
@@ -815,11 +942,16 @@ set(NEXUS_RHI_SOURCES
     src/rhi/vulkan/VulkanHiZPyramid.cpp
     src/rhi/vulkan/VulkanDirectionalShadowSystem.h
     src/rhi/vulkan/VulkanDirectionalShadowSystem.cpp
+    src/rhi/vulkan/VulkanLocalShadowResources.cpp
+    src/rhi/vulkan/VulkanSpotShadowDepthPass.cpp
+    src/rhi/vulkan/SpotShadowGeometry.cpp
+    src/rhi/vulkan/VulkanSpotShadowSystem.cpp
+    src/rhi/vulkan/VulkanPointShadowSystem.cpp
     src/rhi/vulkan/VulkanDirectionalShadowDepthPass.h
     src/rhi/vulkan/VulkanDirectionalShadowDepthPass.cpp
 )
 
-add_library(NexusAssimpImporter STATIC
+add_library(SenTwinAssimpImporter STATIC
     src/assets/import/AssimpMeshImporter.h
     src/assets/import/AssimpMeshImporter.cpp
     src/assets/import/ModelImportService.h
@@ -831,9 +963,9 @@ add_library(NexusAssimpImporter STATIC
     src/assets/texture/TextureMipGenerator.h
     src/assets/texture/TextureMipGenerator.cpp
 )
-target_include_directories(NexusAssimpImporter PRIVATE ${STB_INCLUDE_DIR})
+target_include_directories(SenTwinAssimpImporter PRIVATE ${STB_INCLUDE_DIR})
 target_link_libraries(
-    NexusAssimpImporter
+    SenTwinAssimpImporter
     PRIVATE
         assimp::assimp
         glm::glm
@@ -842,7 +974,7 @@ target_link_libraries(
 
 # Runtime-agnostic physics foundation. Jolt symbols stay in the backend TU;
 # neither Scene nor Editor headers include Jolt.
-add_library(NexusPhysics STATIC
+add_library(SenTwinPhysics STATIC
     src/physics/PhysicsTypes.h
     src/physics/PhysicsTypes.cpp
     src/physics/PhysicsBodyHandle.h
@@ -860,24 +992,31 @@ add_library(NexusPhysics STATIC
     src/physics/PhysicsSceneBuilder.cpp
     src/physics/jolt/JoltPhysicsBackend.h
     src/physics/jolt/JoltPhysicsBackend.cpp)
-target_include_directories(NexusPhysics PUBLIC src)
-target_link_libraries(NexusPhysics PRIVATE Jolt::Jolt)
+target_include_directories(SenTwinPhysics PUBLIC src)
+target_link_libraries(SenTwinPhysics PRIVATE Jolt::Jolt)
 
-add_executable(NexusEditor
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(REMOVE_ITEM SENTWIN_EDITOR_SOURCES
+        src/build/PlayerDataBuilder.cpp src/build/PlayerBuildService.cpp)
+    list(APPEND SENTWIN_EDITOR_SOURCES src/build/PlayerBuildServiceUnsupported.cpp)
+endif()
+
+add_executable(SenTwinEditor
     src/main.cpp
-    ${NEXUS_CORE_SOURCES}
-    ${NEXUS_SHARED_RUNTIME_SOURCES}
-    ${NEXUS_EDITOR_SOURCES}
-    ${NEXUS_INPUT_SOURCES}
-    ${NEXUS_INPUT_ASSET_SOURCES}
-    ${NEXUS_ASSET_SOURCES}
-    ${NEXUS_SCENE_SOURCES}
-    ${NEXUS_RUNTIME_UI_SOURCES}
-    ${NEXUS_VULKAN_SOURCES}
-    ${NEXUS_PLATFORM_SOURCES}
-    ${NEXUS_RHI_SOURCES}
+    tests/editor/ResourceMaintenanceAcceptance.cpp
+    ${SENTWIN_CORE_SOURCES}
+    ${SENTWIN_SHARED_RUNTIME_SOURCES}
+    ${SENTWIN_EDITOR_SOURCES}
+    ${SENTWIN_INPUT_SOURCES}
+    ${SENTWIN_INPUT_ASSET_SOURCES}
+    ${SENTWIN_ASSET_SOURCES}
+    ${SENTWIN_SCENE_SOURCES}
+    ${SENTWIN_RUNTIME_UI_SOURCES}
+    ${SENTWIN_VULKAN_SOURCES}
+    ${SENTWIN_PLATFORM_SOURCES}
+    ${SENTWIN_RHI_SOURCES}
 )
-target_include_directories(NexusEditor PRIVATE ${STB_INCLUDE_DIR})
+target_include_directories(SenTwinEditor PRIVATE ${STB_INCLUDE_DIR})
 if(MSVC)
     set_source_files_properties(src/editor/EditorLayer.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
@@ -887,62 +1026,105 @@ endif()
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
    NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$" AND
    NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]")
-    add_library(NexusPlayerPackage STATIC
+    add_library(SenTwinPlayerPackage STATIC
         src/player/PlayerManifest.h src/player/PlayerManifest.cpp
         src/assets/registry/AssetRegistryEntry.cpp)
-    target_include_directories(NexusPlayerPackage PUBLIC src)
-    target_link_libraries(NexusPlayerPackage PUBLIC nlohmann_json::nlohmann_json PRIVATE bcrypt)
+    target_include_directories(SenTwinPlayerPackage PUBLIC src)
+    target_link_libraries(SenTwinPlayerPackage PUBLIC nlohmann_json::nlohmann_json PRIVATE bcrypt)
     if(MSVC)
-        target_compile_options(NexusPlayerPackage PRIVATE /utf-8)
+        target_compile_options(SenTwinPlayerPackage PRIVATE /utf-8)
     endif()
-    target_link_libraries(NexusEditor PRIVATE NexusPlayerPackage)
-    add_library(NexusPlayerStartup STATIC
+    target_link_libraries(SenTwinEditor PRIVATE SenTwinPlayerPackage)
+    add_library(SenTwinPlayerStartup STATIC
         src/player/PlayerRuntimeContext.h src/player/PlayerRuntimeContext.cpp)
-    target_include_directories(NexusPlayerStartup PUBLIC src)
-    target_link_libraries(NexusPlayerStartup PUBLIC NexusPlayerPackage PRIVATE nlohmann_json::nlohmann_json)
-    target_link_libraries(NexusEditor PRIVATE NexusPlayerStartup)
-    add_library(NexusPlayerSceneServices STATIC
+    target_include_directories(SenTwinPlayerStartup PUBLIC src)
+    target_link_libraries(SenTwinPlayerStartup PUBLIC SenTwinPlayerPackage PRIVATE nlohmann_json::nlohmann_json)
+    target_link_libraries(SenTwinEditor PRIVATE SenTwinPlayerStartup)
+    add_library(SenTwinPlayerSceneServices STATIC
         src/player/PlayerSceneSession.cpp
         src/assets/input/InputActionAssetSerializer.cpp
         src/core/ProjectContext.cpp src/core/Log.cpp src/Camera.cpp src/PrimitiveMeshFactory.cpp
-        ${NEXUS_ASSET_SOURCES} ${NEXUS_SCENE_SOURCES} ${NEXUS_SHARED_RUNTIME_SOURCES}
-        ${NEXUS_RUNTIME_UI_SOURCES} ${NEXUS_INPUT_SOURCES}
+        ${SENTWIN_ASSET_SOURCES} ${SENTWIN_SCENE_SOURCES} ${SENTWIN_SHARED_RUNTIME_SOURCES}
+        ${SENTWIN_RUNTIME_UI_SOURCES} ${SENTWIN_INPUT_SOURCES}
         src/rhi/vulkan/GpuBuffer.cpp src/rhi/vulkan/GpuMesh.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp src/rhi/vulkan/GpuUploadQueue.cpp
         src/rhi/vulkan/StagingBufferPool.cpp src/rhi/vulkan/VulkanBufferPagePool.cpp
         src/VulkanBufferUtils.cpp src/VulkanMesh.cpp)
-    target_include_directories(NexusPlayerSceneServices PUBLIC src PRIVATE ${STB_INCLUDE_DIR})
-    target_link_libraries(NexusPlayerSceneServices PUBLIC NexusPlayerStartup NexusPhysics NexusDotNetHost
+    target_include_directories(SenTwinPlayerSceneServices PUBLIC src PRIVATE ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinPlayerSceneServices PUBLIC SenTwinPlayerStartup SenTwinPhysics SenTwinDotNetHost
+        SenTwinTextEditing
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog_header_only fmt::fmt-header-only nlohmann_json::nlohmann_json
-        NexusAssimpImporter Threads::Threads shell32 ole32 bcrypt)
-    add_executable(NexusPlayer
+        SenTwinAssimpImporter Threads::Threads shell32 ole32 bcrypt)
+    # Offline Editor/tool import only. Player consumes cooked EnvironmentAsset
+    # and Texture Artifacts, never the importer or its background tasks.
+    add_library(SenTwinEnvironmentImporter STATIC src/assets/environment/EnvironmentImportJob.cpp)
+    target_link_libraries(SenTwinEnvironmentImporter PUBLIC SenTwinPlayerSceneServices)
+    add_executable(SenTwinEnvironmentCompiler tools/EnvironmentCompiler.cpp src/core/ProjectLoader.cpp src/core/ProjectDescriptor.cpp)
+    target_link_libraries(SenTwinEnvironmentCompiler PRIVATE SenTwinEnvironmentImporter)
+    if(MSVC)
+        target_compile_options(SenTwinEnvironmentImporter PRIVATE /utf-8)
+        target_compile_options(SenTwinEnvironmentCompiler PRIVATE /utf-8)
+    endif()
+    if(BUILD_TESTING)
+        # Explicit diagnostic only; not part of product/all builds or CTest.
+        add_executable(SenTwinEnvironmentMeasurements EXCLUDE_FROM_ALL tests/assets/EnvironmentMeasurements.cpp)
+        target_link_libraries(SenTwinEnvironmentMeasurements PRIVATE SenTwinEnvironmentImporter psapi)
+        if(MSVC)
+            target_compile_options(SenTwinEnvironmentMeasurements PRIVATE /utf-8)
+        endif()
+        add_executable(SenTwinEnvironmentTests tests/assets/EnvironmentTests.cpp
+            src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp)
+        target_link_libraries(SenTwinEnvironmentTests PRIVATE SenTwinEnvironmentImporter)
+        target_compile_definitions(SenTwinEnvironmentTests PRIVATE
+            SENTWIN_ENV_SHADER_ROOT="${SHADER_BINARY_DIR}" SENTWIN_ENV_FONT="${CMAKE_SOURCE_DIR}/assets/editor/fonts/Inter-Regular.otf")
+        add_dependencies(SenTwinEnvironmentTests CompileShaders)
+        if(MSVC)
+            target_compile_options(SenTwinEnvironmentTests PRIVATE /utf-8)
+        endif()
+        add_test(NAME SenTwinEnvironmentTests COMMAND SenTwinEnvironmentTests)
+        add_executable(SenTwinPbrWorkflowTests tests/editor/PbrWorkflowTests.cpp
+            src/editor/EnvironmentImportCoordinator.cpp src/editor/MaterialAssetEditCoordinator.cpp)
+        target_link_libraries(SenTwinPbrWorkflowTests PRIVATE SenTwinEnvironmentImporter)
+        if(MSVC)
+            target_compile_options(SenTwinPbrWorkflowTests PRIVATE /utf-8)
+        endif()
+        add_test(NAME SenTwinPbrWorkflowTests COMMAND SenTwinPbrWorkflowTests)
+        set_tests_properties(SenTwinPbrWorkflowTests PROPERTIES TIMEOUT 120)
+        set_tests_properties(SenTwinEnvironmentTests PROPERTIES TIMEOUT 120)
+    endif()
+    add_executable(SenTwinPlayer
         src/player/PlayerMain.cpp src/player/PlayerClearWindow.h src/player/PlayerClearWindow.cpp
-        src/VulkanContext.cpp src/VulkanSwapchain.cpp
-        src/platform/window/GlfwWindow.cpp)
+        src/player/PlayerSceneWindow.cpp)
     # Same scene streaming/LOD/Chunk/Hi-Z/Shadow/UI implementation, with the
     # Editor host partition compiled out. No ImGui or EditorLayer link.
-    set(NEXUS_PLAYER_RENDER_SOURCES ${NEXUS_RHI_SOURCES})
-    list(FILTER NEXUS_PLAYER_RENDER_SOURCES EXCLUDE REGEX "/preview/|/null/|VulkanRhiRenderer|GpuBuffer|GpuMesh\\.|GpuPageAllocator|GpuUploadQueue|StagingBufferPool|VulkanBufferPagePool")
-    target_sources(NexusPlayer PRIVATE ${NEXUS_PLAYER_RENDER_SOURCES}
-        src/VulkanRenderer.cpp src/VulkanOffscreenRenderTarget.cpp
-        src/editor/EditorCamera.cpp src/player/PlayerSceneWindow.cpp src/player/PlayerVulkanPresentation.cpp)
-    target_compile_definitions(NexusPlayer PRIVATE NEXUS_STANDALONE_RENDERER=1)
-    target_include_directories(NexusPlayer PRIVATE src)
-    target_link_libraries(NexusPlayer PRIVATE NexusPlayerSceneServices delayimp)
-    set_target_properties(NexusPlayer PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Player/$<CONFIG>"
-        VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:NexusPlayer>")
+    set(SENTWIN_PLAYER_RENDER_SOURCES ${SENTWIN_RHI_SOURCES})
+    list(FILTER SENTWIN_PLAYER_RENDER_SOURCES EXCLUDE REGEX "/preview/|/null/|VulkanRhiRenderer|GpuBuffer|GpuMesh\\.|GpuPageAllocator|GpuUploadQueue|StagingBufferPool|VulkanBufferPagePool")
+    add_library(SenTwinPlayerRenderer STATIC ${SENTWIN_PLAYER_RENDER_SOURCES}
+        src/VulkanRenderer.cpp src/VulkanOffscreenRenderTarget.cpp src/VulkanContext.cpp src/VulkanSwapchain.cpp
+        src/platform/window/GlfwWindow.cpp src/editor/EditorCamera.cpp src/player/PlayerVulkanPresentation.cpp)
+    target_compile_definitions(SenTwinPlayerRenderer PUBLIC SENTWIN_STANDALONE_RENDERER=1)
+    target_include_directories(SenTwinPlayerRenderer PUBLIC src)
+    target_link_libraries(SenTwinPlayerRenderer PUBLIC SenTwinPlayerSceneServices)
     if(MSVC)
-        target_compile_options(NexusPlayer PRIVATE /utf-8)
-        target_compile_options(NexusPlayerStartup PRIVATE /utf-8)
-        target_link_options(NexusPlayer PRIVATE /DELAYLOAD:glfw3.dll /DELAYLOAD:vulkan-1.dll
+        target_compile_options(SenTwinPlayerRenderer PRIVATE /utf-8)
+    endif()
+    target_link_libraries(SenTwinPlayer PRIVATE SenTwinPlayerRenderer)
+    target_include_directories(SenTwinPlayer PRIVATE src)
+    target_link_libraries(SenTwinPlayer PRIVATE SenTwinPlayerSceneServices delayimp)
+    set_target_properties(SenTwinPlayer PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Player/$<CONFIG>"
+        VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:SenTwinPlayer>")
+    if(MSVC)
+        target_compile_options(SenTwinPlayer PRIVATE /utf-8)
+        target_compile_options(SenTwinPlayerStartup PRIVATE /utf-8)
+        target_link_options(SenTwinPlayer PRIVATE /DELAYLOAD:glfw3.dll /DELAYLOAD:vulkan-1.dll
             /DELAYLOAD:nethost.dll)
     endif()
     configure_file(cmake/PlayerManifest.json.in "${CMAKE_CURRENT_BINARY_DIR}/PlayerManifest.ClearOnly.json" @ONLY)
-    get_filename_component(NEXUS_PLAYER_VULKAN_LIB_DIR "${Vulkan_LIBRARY}" DIRECTORY)
-    find_file(NEXUS_PLAYER_VULKAN_LOADER NAMES vulkan-1.dll
+    get_filename_component(SENTWIN_PLAYER_VULKAN_LIB_DIR "${Vulkan_LIBRARY}" DIRECTORY)
+    find_file(SENTWIN_PLAYER_VULKAN_LOADER NAMES vulkan-1.dll
         HINTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin"
-            "$ENV{VULKAN_SDK}/Bin" "${NEXUS_PLAYER_VULKAN_LIB_DIR}/../Bin"
+            "$ENV{VULKAN_SDK}/Bin" "${SENTWIN_PLAYER_VULKAN_LIB_DIR}/../Bin"
         NO_DEFAULT_PATH REQUIRED)
     foreach(_player_license IN ITEMS glfw3 spdlog fmt vulkan-loader joltphysics)
         set(_license_file "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/${_player_license}/copyright")
@@ -950,124 +1132,254 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
             message(FATAL_ERROR "Player runtime license notice is missing: ${_license_file}")
         endif()
     endforeach()
-    add_dependencies(NexusPlayer CompileShaders)
-    add_custom_command(TARGET NexusPlayer POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:NexusPlayer>/Data/Shaders"
+    add_dependencies(SenTwinPlayer CompileShaders)
+    add_custom_command(TARGET SenTwinPlayer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Shaders"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/PlayerManifest.ClearOnly.json"
-            "$<TARGET_FILE_DIR:NexusPlayer>/PlayerManifest.json"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/PlayerManifest.json"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${SHADER_BINARY_DIR}"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Shaders"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:NexusPlayer>/Data/Fonts"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Shaders"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Fonts"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts/Inter-Regular.otf"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Fonts"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Fonts"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts/Inter-OFL.txt"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/Inter-OFL.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/Inter-OFL.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/dotnet-LICENSE.txt"
+            "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/dotnet-LICENSE.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/dotnet-ThirdPartyNotices.txt"
+            "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/dotnet-ThirdPartyNotices.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/glfw3/copyright"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/glfw3.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/glfw3.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/spdlog/copyright"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/spdlog.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/spdlog.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/fmt/copyright"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/fmt.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/fmt.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/vulkan-loader/copyright"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/vulkan-loader.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/vulkan-loader.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/joltphysics/copyright"
-            "$<TARGET_FILE_DIR:NexusPlayer>/Data/Licenses/Jolt-MIT.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/Jolt-MIT.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${sentwin_utf8proc_SOURCE_DIR}/LICENSE.md"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/utf8proc-LICENSE.md"
         # vcpkg applocal does not stage delay imports; copy them explicitly.
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:glfw>"
-            "$<TARGET_FILE:spdlog::spdlog>" "$<TARGET_FILE:fmt::fmt>" "${NEXUS_PLAYER_VULKAN_LOADER}"
-            "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
-            "$<TARGET_FILE_DIR:NexusPlayer>"
+            "$<TARGET_FILE:spdlog::spdlog>" "$<TARGET_FILE:fmt::fmt>" "${SENTWIN_PLAYER_VULKAN_LOADER}"
+            "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_RUNTIME_FILENAME}"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>"
         COMMENT "Staging standalone Player ClearOnly metadata and compiled shaders" VERBATIM)
     if(BUILD_TESTING)
-        add_executable(NexusPlayerSceneSessionTests tests/player/PlayerSceneSessionTests.cpp)
-        target_link_libraries(NexusPlayerSceneSessionTests PRIVATE NexusPlayerSceneServices)
-        add_test(NAME NexusPlayerSceneSessionTests COMMAND NexusPlayerSceneSessionTests)
-        set_tests_properties(NexusPlayerSceneSessionTests PROPERTIES TIMEOUT 60)
-        if(NEXUS_DOTNET_EXECUTABLE)
-            add_dependencies(NexusPlayerSceneSessionTests NexusManaged)
-            target_compile_definitions(NexusPlayerSceneSessionTests PRIVATE
-                NEXUS_PLAYER_TEST_DOTNET="${NEXUS_DOTNET_EXECUTABLE}"
-                NEXUS_PLAYER_TEST_COMPILER="${CMAKE_SOURCE_DIR}/tools/Nexus.ScriptCompiler/bin/$<CONFIG>/net10.0/Nexus.ScriptCompiler.dll"
-                NEXUS_PLAYER_TEST_MANAGED="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptHost/bin/$<CONFIG>/net10.0"
-                NEXUS_PLAYER_TEST_RUNTIME="${NEXUS_DOTNET_RUNTIME_SOURCE_DIR}"
-                NEXUS_PLAYER_TEST_FXR="${NEXUS_DOTNET_HOSTFXR_SOURCE_DIR}"
-                NEXUS_PLAYER_TEST_RUNTIME_VERSION="${NEXUS_DOTNET_RUNTIME_VERSION}")
-            add_test(NAME NexusPlayerManagedLifecycleTests COMMAND NexusPlayerSceneSessionTests --managed)
-            set_tests_properties(NexusPlayerManagedLifecycleTests PROPERTIES TIMEOUT 120)
+        add_executable(SenTwinPlayerSceneSwitchTests tests/player/PlayerSceneSwitchTests.cpp)
+        target_link_libraries(SenTwinPlayerSceneSwitchTests PRIVATE SenTwinPlayerSceneServices)
+        add_test(NAME SenTwinPlayerSceneSwitchTests COMMAND SenTwinPlayerSceneSwitchTests)
+        set_tests_properties(SenTwinPlayerSceneSwitchTests PROPERTIES TIMEOUT 60)
+        add_executable(SenTwinPlayerSceneSwitchValidationTests tests/player/PlayerSceneSwitchValidationTests.cpp)
+        target_link_libraries(SenTwinPlayerSceneSwitchValidationTests PRIVATE SenTwinPlayerRenderer)
+        target_compile_definitions(SenTwinPlayerSceneSwitchValidationTests PRIVATE
+            SENTWIN_SWITCH_SHADER_ROOT="${SHADER_BINARY_DIR}" SENTWIN_SWITCH_FONT_ROOT="${CMAKE_SOURCE_DIR}/assets/editor/fonts")
+        add_dependencies(SenTwinPlayerSceneSwitchValidationTests CompileShaders)
+        add_test(NAME SenTwinPlayerSceneSwitchValidationTests COMMAND SenTwinPlayerSceneSwitchValidationTests)
+        set_tests_properties(SenTwinPlayerSceneSwitchValidationTests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        add_executable(SenTwinPlayerScenePreparationTests tests/player/PlayerScenePreparationTests.cpp)
+        target_link_libraries(SenTwinPlayerScenePreparationTests PRIVATE SenTwinPlayerSceneServices)
+        add_test(NAME SenTwinPlayerScenePreparationTests COMMAND SenTwinPlayerScenePreparationTests)
+        set_tests_properties(SenTwinPlayerScenePreparationTests PROPERTIES TIMEOUT 60)
+        add_executable(SenTwinPlayerSceneSessionTests tests/player/PlayerSceneSessionTests.cpp)
+        target_link_libraries(SenTwinPlayerSceneSessionTests PRIVATE SenTwinPlayerSceneServices)
+        add_test(NAME SenTwinPlayerSceneSessionTests COMMAND SenTwinPlayerSceneSessionTests)
+        set_tests_properties(SenTwinPlayerSceneSessionTests PROPERTIES TIMEOUT 60)
+        if(SENTWIN_DOTNET_EXECUTABLE)
+            add_dependencies(SenTwinPlayerSceneSessionTests SenTwinManaged)
+            target_compile_definitions(SenTwinPlayerSceneSessionTests PRIVATE
+                SENTWIN_PLAYER_TEST_DOTNET="${SENTWIN_DOTNET_EXECUTABLE}"
+                SENTWIN_PLAYER_TEST_COMPILER="${CMAKE_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/bin/$<CONFIG>/net10.0/SenTwin.ScriptCompiler.dll"
+                SENTWIN_PLAYER_TEST_MANAGED="${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptHost/bin/$<CONFIG>/net10.0"
+                SENTWIN_PLAYER_TEST_RUNTIME="${SENTWIN_DOTNET_RUNTIME_SOURCE_DIR}"
+                SENTWIN_PLAYER_TEST_FXR="${SENTWIN_DOTNET_HOSTFXR_SOURCE_DIR}"
+                SENTWIN_PLAYER_TEST_RUNTIME_VERSION="${SENTWIN_DOTNET_RUNTIME_VERSION}")
+            add_test(NAME SenTwinPlayerManagedLifecycleTests COMMAND SenTwinPlayerSceneSessionTests --managed)
+            set_tests_properties(SenTwinPlayerManagedLifecycleTests PROPERTIES TIMEOUT 120)
         endif()
-        add_executable(NexusPlayerDependencyCollectorTests
+        add_executable(SenTwinPlayerDependencyCollectorTests
             tests/build/PlayerDependencyCollectorTests.cpp src/build/PlayerDependencyCollector.cpp)
-        target_link_libraries(NexusPlayerDependencyCollectorTests PRIVATE NexusPlayerSceneServices)
+        target_link_libraries(SenTwinPlayerDependencyCollectorTests PRIVATE SenTwinPlayerSceneServices)
         if(MSVC)
-            target_compile_options(NexusPlayerDependencyCollectorTests PRIVATE /utf-8)
+            target_compile_options(SenTwinPlayerDependencyCollectorTests PRIVATE /utf-8)
         endif()
-        add_test(NAME NexusPlayerDependencyCollectorTests COMMAND NexusPlayerDependencyCollectorTests)
-        set_tests_properties(NexusPlayerDependencyCollectorTests PROPERTIES TIMEOUT 60)
-        if(NEXUS_DOTNET_EXECUTABLE)
-            add_executable(NexusPlayerDataBuilderTests
+        add_test(NAME SenTwinPlayerDependencyCollectorTests COMMAND SenTwinPlayerDependencyCollectorTests)
+        set_tests_properties(SenTwinPlayerDependencyCollectorTests PROPERTIES TIMEOUT 60)
+        if(SENTWIN_DOTNET_EXECUTABLE)
+            add_executable(SenTwinPlayerDataBuilderTests
                 tests/build/PlayerDataBuilderTests.cpp src/build/PlayerDataBuilder.cpp src/build/PlayerDependencyCollector.cpp)
-            target_link_libraries(NexusPlayerDataBuilderTests PRIVATE NexusPlayerSceneServices)
-            target_compile_options(NexusPlayerDataBuilderTests PRIVATE /utf-8)
-            add_dependencies(NexusPlayerDataBuilderTests NexusManaged)
-            add_test(NAME NexusPlayerDataBuilderTests COMMAND NexusPlayerDataBuilderTests
-                "${NEXUS_DOTNET_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tools/Nexus.ScriptCompiler/bin/$<CONFIG>/net10.0/Nexus.ScriptCompiler.dll"
-                "${CMAKE_CURRENT_SOURCE_DIR}/managed/Nexus.ScriptCore/bin/$<CONFIG>/net10.0/Nexus.ScriptCore.dll")
-            set_tests_properties(NexusPlayerDataBuilderTests PROPERTIES TIMEOUT 90)
+            target_link_libraries(SenTwinPlayerDataBuilderTests PRIVATE SenTwinPlayerSceneServices)
+            target_compile_options(SenTwinPlayerDataBuilderTests PRIVATE /utf-8)
+            add_dependencies(SenTwinPlayerDataBuilderTests SenTwinManaged)
+            add_test(NAME SenTwinPlayerDataBuilderTests COMMAND SenTwinPlayerDataBuilderTests
+                "${SENTWIN_DOTNET_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/bin/$<CONFIG>/net10.0/SenTwin.ScriptCompiler.dll"
+                "${CMAKE_CURRENT_SOURCE_DIR}/managed/SenTwin.ScriptCore/bin/$<CONFIG>/net10.0/SenTwin.ScriptCore.dll")
+            set_tests_properties(SenTwinPlayerDataBuilderTests PROPERTIES TIMEOUT 90)
         endif()
-        add_executable(NexusPlayerStartupTests tests/player/PlayerStartupTests.cpp)
-        add_executable(NexusPlayerBuildServiceTests
+        add_executable(SenTwinPlayerStartupTests tests/player/PlayerStartupTests.cpp)
+        add_executable(SenTwinPlayerBuildServiceTests
             tests/build/PlayerBuildServiceTests.cpp src/build/PlayerBuildService.cpp
             src/build/PlayerBuildPreflight.cpp src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
             src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
-        target_link_libraries(NexusPlayerBuildServiceTests PRIVATE NexusPlayerSceneServices)
-        target_compile_options(NexusPlayerBuildServiceTests PRIVATE /utf-8)
-        add_test(NAME NexusPlayerBuildServiceTests COMMAND NexusPlayerBuildServiceTests)
-        set_tests_properties(NexusPlayerBuildServiceTests PROPERTIES TIMEOUT 90)
-        add_executable(NexusBuildSettingsBuildControllerTests
+        target_link_libraries(SenTwinPlayerBuildServiceTests PRIVATE SenTwinPlayerSceneServices SenTwinAssimpImporter SenTwinEnvironmentImporter)
+        target_compile_options(SenTwinPlayerBuildServiceTests PRIVATE /utf-8)
+        target_compile_definitions(SenTwinPlayerBuildServiceTests PRIVATE
+            SENTWIN_LOCAL_LIGHT_DOTNET_ROOT="${SENTWIN_DEVELOPMENT_DOTNET_ROOT}"
+            SENTWIN_LOCAL_LIGHT_DOTNET_VERSION="${SENTWIN_DOTNET_RUNTIME_VERSION}")
+        add_test(NAME SenTwinPlayerBuildServiceTests COMMAND SenTwinPlayerBuildServiceTests)
+        add_executable(SenTwinResourceMaintenanceBaselineTests
+            tests/editor/ResourceMaintenanceBaselineTests.cpp
+            src/rhi/vulkan/GpuMeshCache.cpp src/rhi/vulkan/TextureResidencyManager.cpp
+            src/rhi/vulkan/VulkanVisibilitySystem.cpp src/rhi/vulkan/ChunkResidencyManager.cpp
+            src/rhi/vulkan/MeshletVisibility.cpp src/rhi/vulkan/HiZOcclusionController.cpp)
+        target_link_libraries(SenTwinResourceMaintenanceBaselineTests PRIVATE SenTwinPlayerSceneServices)
+        target_compile_options(SenTwinResourceMaintenanceBaselineTests PRIVATE /utf-8)
+        add_test(NAME SenTwinResourceMaintenanceBaselineTests COMMAND SenTwinResourceMaintenanceBaselineTests)
+        set_tests_properties(SenTwinResourceMaintenanceBaselineTests PROPERTIES TIMEOUT 60)
+        add_executable(SenTwinRegistryStartupTests tests/assets/RegistryStartupTests.cpp)
+        add_executable(SenTwinResourceAcceptanceFixture tests/editor/ResourceAcceptanceFixture.cpp)
+        target_include_directories(SenTwinResourceAcceptanceFixture PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+        target_link_libraries(SenTwinResourceAcceptanceFixture PRIVATE SenTwinPlayerSceneServices)
+        target_compile_options(SenTwinResourceAcceptanceFixture PRIVATE /utf-8)
+        target_include_directories(SenTwinRegistryStartupTests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+        target_link_libraries(SenTwinRegistryStartupTests PRIVATE SenTwinPlayerSceneServices)
+        target_compile_options(SenTwinRegistryStartupTests PRIVATE /utf-8)
+        add_test(NAME SenTwinRegistryStartupTests COMMAND SenTwinRegistryStartupTests)
+        set_tests_properties(SenTwinRegistryStartupTests PROPERTIES TIMEOUT 90)
+        add_executable(SenTwinTextureMaintenanceValidationTests
+            tests/rhi/TextureMaintenanceValidationTests.cpp
+            src/rhi/vulkan/VulkanTextureSystem.cpp src/rhi/vulkan/TextureResidencyManager.cpp
+            src/rhi/vulkan/GpuTexture.cpp)
+        target_link_libraries(SenTwinTextureMaintenanceValidationTests PRIVATE SenTwinPlayerSceneServices)
+        target_compile_options(SenTwinTextureMaintenanceValidationTests PRIVATE /utf-8)
+        add_test(NAME SenTwinTextureMaintenanceValidationTests COMMAND SenTwinTextureMaintenanceValidationTests)
+        set_tests_properties(SenTwinTextureMaintenanceValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+        if(SENTWIN_DOTNET_EXECUTABLE)
+            add_executable(SenTwinMaterialPlayerPublicationTests
+                tests/build/MaterialWorkflowPublicationTests.cpp
+                src/editor/MaterialAssetCreationService.cpp src/editor/MaterialAssetEditCoordinator.cpp
+                src/build/PlayerBuildService.cpp src/build/PlayerBuildPreflight.cpp
+                src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
+                src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
+            target_link_libraries(SenTwinMaterialPlayerPublicationTests PRIVATE SenTwinPlayerSceneServices SenTwinAssimpImporter)
+            target_compile_options(SenTwinMaterialPlayerPublicationTests PRIVATE /utf-8)
+            target_compile_definitions(SenTwinMaterialPlayerPublicationTests PRIVATE
+                SENTWIN_MATERIAL_DOTNET_VERSION="${SENTWIN_DOTNET_RUNTIME_VERSION}")
+            add_dependencies(SenTwinMaterialPlayerPublicationTests SenTwinPlayer SenTwinManagedDistribution)
+            add_test(NAME SenTwinMaterialPlayerPublicationTests COMMAND SenTwinMaterialPlayerPublicationTests
+                "${CMAKE_BINARY_DIR}" "$<TARGET_FILE_DIR:SenTwinPlayer>"
+                "${CMAKE_BINARY_DIR}/managed-package/$<CONFIG>" "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}")
+            set_tests_properties(SenTwinMaterialPlayerPublicationTests PROPERTIES TIMEOUT 240)
+        endif()
+        if(SENTWIN_DOTNET_EXECUTABLE)
+        add_executable(SenTwinMockAccountPackageTests tests/build/MockAccountPackageTests.cpp
+            src/build/PlayerBuildService.cpp src/build/PlayerBuildPreflight.cpp src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
+            src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
+        target_link_libraries(SenTwinMockAccountPackageTests PRIVATE SenTwinPlayerSceneServices)
+        target_compile_options(SenTwinMockAccountPackageTests PRIVATE /utf-8)
+        target_compile_definitions(SenTwinMockAccountPackageTests PRIVATE
+            SENTWIN_MOCK_DOTNET_ROOT="${SENTWIN_DEVELOPMENT_DOTNET_ROOT}"
+            SENTWIN_MOCK_DOTNET_VERSION="${SENTWIN_DOTNET_RUNTIME_VERSION}")
+        add_dependencies(SenTwinMockAccountPackageTests SenTwinPlayer SenTwinManaged)
+        add_test(NAME SenTwinMockAccountDemoTests COMMAND "${CMAKE_COMMAND}"
+            -DSOURCE_ROOT=${CMAKE_SOURCE_DIR} -DBUILD_ROOT=${CMAKE_BINARY_DIR}
+            -DDOTNET=${SENTWIN_DOTNET_EXECUTABLE}
+            -DCOMPILER=${CMAKE_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/bin/$<CONFIG>/net10.0/SenTwin.ScriptCompiler.dll
+            -DSCRIPT_CORE=${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptCore/bin/$<CONFIG>/net10.0/SenTwin.ScriptCore.dll
+            -DVALIDATOR=$<TARGET_FILE:SenTwinMockAccountPackageTests>
+            -P "${CMAKE_SOURCE_DIR}/tests/build/RunMockAccountDemo.cmake")
+        set_tests_properties(SenTwinMockAccountDemoTests PROPERTIES TIMEOUT 190)
+        add_executable(SenTwinSceneSwitchPackageTests tests/build/SceneSwitchPackageTests.cpp
+            src/build/PlayerBuildService.cpp src/build/PlayerBuildPreflight.cpp src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
+            src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
+        target_link_libraries(SenTwinSceneSwitchPackageTests PRIVATE SenTwinPlayerSceneServices)
+        target_compile_options(SenTwinSceneSwitchPackageTests PRIVATE /utf-8)
+        target_compile_definitions(SenTwinSceneSwitchPackageTests PRIVATE
+            SENTWIN_SAMPLE_DOTNET_ROOT="${SENTWIN_DEVELOPMENT_DOTNET_ROOT}"
+            SENTWIN_SAMPLE_DOTNET_VERSION="${SENTWIN_DOTNET_RUNTIME_VERSION}")
+        add_dependencies(SenTwinSceneSwitchPackageTests SenTwinPlayer SenTwinManaged)
+        add_test(NAME SenTwinSceneSwitchPlayerPublicationTests COMMAND "${CMAKE_COMMAND}"
+            -DSOURCE_ROOT=${CMAKE_SOURCE_DIR} -DBUILD_ROOT=${CMAKE_BINARY_DIR}
+            -DDOTNET=${SENTWIN_DOTNET_EXECUTABLE}
+            -DCOMPILER=${CMAKE_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/bin/$<CONFIG>/net10.0/SenTwin.ScriptCompiler.dll
+            -DSCRIPT_CORE=${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptCore/bin/$<CONFIG>/net10.0/SenTwin.ScriptCore.dll
+            -DVALIDATOR=$<TARGET_FILE:SenTwinSceneSwitchPackageTests>
+            -P "${CMAKE_SOURCE_DIR}/tests/build/RunSceneSwitchDemo.cmake")
+        set_tests_properties(SenTwinSceneSwitchPlayerPublicationTests PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+        add_test(NAME SenTwinWorldCanvasPlayerPublicationTests COMMAND "${CMAKE_COMMAND}"
+            -DSOURCE_ROOT=${CMAKE_SOURCE_DIR} -DBUILD_ROOT=${CMAKE_BINARY_DIR}
+            -DDOTNET=${SENTWIN_DOTNET_EXECUTABLE}
+            -DCOMPILER=${CMAKE_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/bin/$<CONFIG>/net10.0/SenTwin.ScriptCompiler.dll
+            -DSCRIPT_CORE=${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptCore/bin/$<CONFIG>/net10.0/SenTwin.ScriptCore.dll
+            -DVALIDATOR=$<TARGET_FILE:SenTwinMockAccountPackageTests>
+            -DWORLD_UI_VALIDATOR=$<TARGET_FILE:SenTwinRuntimeUIRotationValidationTests>
+            -P "${CMAKE_SOURCE_DIR}/tests/build/RunMockAccountDemo.cmake")
+        set_tests_properties(SenTwinWorldCanvasPlayerPublicationTests PROPERTIES TIMEOUT 240)
+        endif()
+        set_tests_properties(SenTwinPlayerBuildServiceTests PROPERTIES TIMEOUT 90)
+        add_executable(SenTwinBuildSettingsBuildControllerTests
             tests/editor/BuildSettingsBuildControllerTests.cpp
             src/editor/BuildSettingsBuildController.cpp
             src/build/PlayerBuildService.cpp src/build/PlayerBuildPreflight.cpp
             src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
             src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
-        target_link_libraries(NexusBuildSettingsBuildControllerTests PRIVATE NexusPlayerSceneServices)
-        target_compile_options(NexusBuildSettingsBuildControllerTests PRIVATE /utf-8)
-        add_test(NAME NexusBuildSettingsBuildControllerTests COMMAND NexusBuildSettingsBuildControllerTests)
-        set_tests_properties(NexusBuildSettingsBuildControllerTests PROPERTIES TIMEOUT 30)
-        target_link_libraries(NexusPlayerStartupTests PRIVATE NexusPlayerStartup nlohmann_json::nlohmann_json)
+        target_link_libraries(SenTwinBuildSettingsBuildControllerTests PRIVATE SenTwinPlayerSceneServices)
+        target_compile_options(SenTwinBuildSettingsBuildControllerTests PRIVATE /utf-8)
+        add_test(NAME SenTwinBuildSettingsBuildControllerTests COMMAND SenTwinBuildSettingsBuildControllerTests)
+        set_tests_properties(SenTwinBuildSettingsBuildControllerTests PROPERTIES TIMEOUT 30)
+        target_link_libraries(SenTwinPlayerStartupTests PRIVATE SenTwinPlayerStartup nlohmann_json::nlohmann_json)
         if(MSVC)
-            target_compile_options(NexusPlayerStartupTests PRIVATE /utf-8)
+            target_compile_options(SenTwinPlayerStartupTests PRIVATE /utf-8)
         endif()
-        add_test(NAME NexusPlayerStartupTests COMMAND NexusPlayerStartupTests)
-        add_test(NAME NexusPlayerHelp COMMAND NexusPlayer --help)
-        add_test(NAME NexusPlayerVersion COMMAND NexusPlayer --version)
-        set_tests_properties(NexusPlayerHelp NexusPlayerVersion PROPERTIES
+        add_test(NAME SenTwinPlayerStartupTests COMMAND SenTwinPlayerStartupTests)
+        add_test(NAME SenTwinPlayerHelp COMMAND SenTwinPlayer --help)
+        add_test(NAME SenTwinPlayerVersion COMMAND SenTwinPlayer --version)
+        set_tests_properties(SenTwinPlayerHelp SenTwinPlayerVersion PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 10)
-        add_test(NAME NexusPlayerInvalidArguments COMMAND NexusPlayer --not-an-option)
-        set_tests_properties(NexusPlayerInvalidArguments PROPERTIES WILL_FAIL TRUE TIMEOUT 10)
-        add_test(NAME NexusPlayerMissingPackage
-            COMMAND ${CMAKE_COMMAND} "-DPLAYER=$<TARGET_FILE:NexusPlayer>"
+        add_test(NAME SenTwinPlayerInvalidArguments COMMAND SenTwinPlayer --not-an-option)
+        set_tests_properties(SenTwinPlayerInvalidArguments PROPERTIES WILL_FAIL TRUE TIMEOUT 10)
+        add_test(NAME SenTwinPlayerMissingPackage
+            COMMAND ${CMAKE_COMMAND} "-DPLAYER=$<TARGET_FILE:SenTwinPlayer>"
                 "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/player-startup-process-tests/$<CONFIG>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/player/PlayerStartupProcessTests.cmake")
-        set_tests_properties(NexusPlayerMissingPackage PROPERTIES TIMEOUT 20)
+        set_tests_properties(SenTwinPlayerMissingPackage PROPERTIES TIMEOUT 20)
     endif()
 endif()
 
-set(NEXUS_HUB_CORE_SOURCES
+# Build-only CPU precomputation: no Vulkan, Editor or Player host dependency.
+set(SENTWIN_ENVIRONMENT_ARTIFACT_SOURCES
+    src/assets/artifact/ModelArtifact.cpp src/assets/artifact/ArtifactHeader.cpp
+    src/assets/environment/EnvironmentAsset.cpp src/assets/core/AssetBounds.cpp
+    src/assets/model/MeshVertexStreams.cpp src/assets/model/ModelMeshAsset.cpp src/assets/model/ModelAsset.cpp
+    src/assets/texture/TextureAsset.cpp src/assets/material/CpuMaterialAsset.cpp src/assets/registry/AssetRegistryEntry.cpp)
+add_executable(SenTwinPreviewEnvironmentBuilder tools/BuildPreviewEnvironment.cpp ${SENTWIN_ENVIRONMENT_ARTIFACT_SOURCES})
+target_include_directories(SenTwinPreviewEnvironmentBuilder PRIVATE src)
+target_link_libraries(SenTwinPreviewEnvironmentBuilder PRIVATE glm::glm nlohmann_json::nlohmann_json)
+set(SENTWIN_PREVIEW_ENVIRONMENT_DIR "${CMAKE_CURRENT_BINARY_DIR}/environment-preview")
+add_custom_command(OUTPUT "${SENTWIN_PREVIEW_ENVIRONMENT_DIR}/brdf.texture"
+    "${SENTWIN_PREVIEW_ENVIRONMENT_DIR}/radiance.texture" "${SENTWIN_PREVIEW_ENVIRONMENT_DIR}/diffuse.texture" "${SENTWIN_PREVIEW_ENVIRONMENT_DIR}/specular.texture"
+    COMMAND $<TARGET_FILE:SenTwinPreviewEnvironmentBuilder> "${SENTWIN_PREVIEW_ENVIRONMENT_DIR}"
+    DEPENDS SenTwinPreviewEnvironmentBuilder VERBATIM)
+add_custom_target(SenTwinPreviewEnvironment DEPENDS "${SENTWIN_PREVIEW_ENVIRONMENT_DIR}/brdf.texture")
+add_dependencies(SenTwinEditor SenTwinPreviewEnvironment)
+add_custom_command(TARGET SenTwinEditor POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${SENTWIN_PREVIEW_ENVIRONMENT_DIR}" "$<TARGET_FILE_DIR:SenTwinEditor>/assets/editor/builtin/environment-preview")
+install(DIRECTORY "${SENTWIN_PREVIEW_ENVIRONMENT_DIR}/" DESTINATION "Editors/${PROJECT_VERSION}/assets/editor/builtin/environment-preview" COMPONENT Editor)
+
+set(SENTWIN_HUB_CORE_SOURCES
     src/core/Log.h
     src/core/Log.cpp
     src/core/Utf8Path.h
@@ -1090,7 +1402,7 @@ set(NEXUS_HUB_CORE_SOURCES
     src/core/RecentProjectsStore.cpp
 )
 
-add_executable(NexusHub
+add_executable(SenTwinHub
     src/hub/main.cpp
     src/hub/HubRuntimeContext.h
     src/hub/HubRuntimeContext.cpp
@@ -1147,46 +1459,80 @@ add_executable(NexusHub
     src/hub/HubStartupWindow.cpp
     src/hub/HubPlatformShell.h
     src/hub/HubPlatformShell.cpp
-    ${NEXUS_HUB_CORE_SOURCES}
+    ${SENTWIN_HUB_CORE_SOURCES}
     src/platform/window/IWindow.h
     src/platform/window/GlfwWindow.h
     src/platform/window/GlfwWindow.cpp
     src/input/InputDeviceState.cpp
     src/input/GlfwInputKeyMap.cpp
     src/input/GLFWPlatformInputBackend.cpp
+    src/input/WindowsTextInput.cpp
 )
 
-target_link_libraries(NexusHub
+target_link_libraries(SenTwinHub
     PRIVATE
+        Threads::Threads
         glfw
         OpenGL::GL
         spdlog::spdlog
         imgui::imgui
         nlohmann_json::nlohmann_json
         $<IF:$<TARGET_EXISTS:MINIZIP::minizip>,MINIZIP::minizip,MINIZIP::minizipstatic>
-        bcrypt
 )
 if(WIN32)
-    target_link_libraries(NexusHub PRIVATE comdlg32 shell32 gdiplus)
+    target_link_libraries(SenTwinHub PRIVATE bcrypt comdlg32 shell32 gdiplus)
 endif()
+target_include_directories(SenTwinHub PRIVATE ${STB_INCLUDE_DIR})
 
-target_compile_definitions(NexusHub
+target_compile_definitions(SenTwinHub
     PRIVATE
-        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
-        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
-        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:NEXUS_DEVELOPMENT_EDITOR_EXECUTABLE="$<TARGET_FILE:NexusEditor>">
-        NEXUS_DEVELOPMENT_BUILD_TYPE="$<CONFIG>"
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:SENTWIN_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:SENTWIN_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:Release>>:SENTWIN_DEVELOPMENT_EDITOR_EXECUTABLE="$<TARGET_FILE:SenTwinEditor>">
+        SENTWIN_DEVELOPMENT_BUILD_TYPE="$<CONFIG>"
 )
 
-set_property(TARGET NexusHub
+set_property(TARGET SenTwinHub
     PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-set_property(TARGET NexusHub PROPERTY WIN32_EXECUTABLE TRUE)
+set_property(TARGET SenTwinHub PROPERTY WIN32_EXECUTABLE TRUE)
 
-target_link_libraries(NexusEditor
+# Compile each public header as the first include, without a PCH or unity build.
+# This opt-in compile-only check does not link the editor or create a test exe.
+add_library(SenTwinEditorHeaderChecks OBJECT EXCLUDE_FROM_ALL
+    tests/editor/EditorLayerHeaderCheck.cpp
+    tests/editor/ImGuiLayerHeaderCheck.cpp
+    tests/editor/CameraComponentDrawerHeaderCheck.cpp
+    tests/editor/DirectionalLightComponentDrawerHeaderCheck.cpp
+    tests/editor/LocalLightHeaderCheck.cpp
+    tests/editor/InspectorPropertyEditCoordinatorHeaderCheck.cpp
+    tests/editor/TransformComponentDrawerHeaderCheck.cpp
+    tests/editor/InspectorResourceHeaderCheck.cpp
+    tests/editor/ModelComponentDrawerHeaderCheck.cpp
+    tests/editor/ColliderComponentDrawerHeaderCheck.cpp
+    tests/editor/UIComponentDrawersHeaderCheck.cpp
+    tests/editor/ScriptComponentDrawerHeaderCheck.cpp
+    tests/editor/AssetInspectorPanelHeaderCheck.cpp
+    tests/editor/InspectorIntegrationHeaderCheck.cpp
+    tests/editor/InspectorObjectControllerHeaderCheck.cpp
+    tests/editor/BehaviorComponentDrawerHeaderCheck.cpp
+    tests/editor/InspectorPrefabSectionHeaderCheck.cpp
+    tests/editor/RigidbodyComponentDrawerHeaderCheck.cpp
+    tests/editor/MeshRendererComponentDrawerHeaderCheck.cpp
+    tests/editor/InspectorEditControllerHeaderCheck.cpp)
+set_target_properties(SenTwinEditorHeaderChecks PROPERTIES
+    UNITY_BUILD OFF DISABLE_PRECOMPILE_HEADERS ON)
+target_include_directories(SenTwinEditorHeaderChecks PRIVATE src ${STB_INCLUDE_DIR})
+target_link_libraries(SenTwinEditorHeaderChecks PRIVATE
+    Vulkan::Vulkan glfw glm::glm spdlog::spdlog imgui::imgui
+    imguizmo::imguizmo nlohmann_json::nlohmann_json)
+
+target_link_libraries(SenTwinEditor
     PRIVATE
-        NexusRuntimeHostServices
-        NexusDotNetHost
-        NexusPhysics
+        SenTwinCoordinateQueries
+        SenTwinRuntimeHostServices
+        SenTwinTextEditing
+        SenTwinDotNetHost
+        SenTwinPhysics
         Vulkan::Vulkan
         glfw
         glm::glm
@@ -1194,43 +1540,54 @@ target_link_libraries(NexusEditor
         imgui::imgui
         imguizmo::imguizmo
         nlohmann_json::nlohmann_json
-        NexusAssimpImporter
+        SenTwinAssimpImporter
         Threads::Threads
 )
 if(WIN32)
-    target_link_libraries(NexusEditor PRIVATE comdlg32 shell32 bcrypt)
+    target_link_libraries(SenTwinEditor PRIVATE comdlg32 shell32 bcrypt)
 endif()
 
-# The development Editor loads Nexus.ScriptHost directly from the managed build
+# The development Editor loads SenTwin.ScriptHost directly from the managed build
 # output. Keep the native executable and managed ABI in one build transaction so
 # an incremental native rebuild cannot start against a stale ScriptHost DLL.
-add_dependencies(NexusEditor CompileShaders NexusManaged)
+add_dependencies(SenTwinEditor CompileShaders SenTwinManaged)
 
-target_compile_definitions(NexusEditor
+target_compile_definitions(SenTwinEditor
     PRIVATE
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_DOTNET_ROOT="${NEXUS_DEVELOPMENT_DOTNET_ROOT}">
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_MANAGED_ASSEMBLIES_DIR="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptHost/bin/$<CONFIG>/net10.0">
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_SCRIPT_COMPILER="${CMAKE_SOURCE_DIR}/tools/Nexus.ScriptCompiler/bin/$<CONFIG>/net10.0/Nexus.ScriptCompiler.exe">
-        $<$<CONFIG:Debug>:NEXUS_DEVELOPMENT_PROJECT_FALLBACK=1>
+        $<$<CONFIG:Debug>:SENTWIN_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
+        $<$<CONFIG:Debug>:SENTWIN_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
+        $<$<CONFIG:Debug>:SENTWIN_DEVELOPMENT_DOTNET_ROOT="${SENTWIN_DEVELOPMENT_DOTNET_ROOT}">
+        $<$<CONFIG:Debug>:SENTWIN_DEVELOPMENT_MANAGED_ASSEMBLIES_DIR="${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptHost/bin/$<CONFIG>/net10.0">
+        $<$<CONFIG:Debug>:SENTWIN_DEVELOPMENT_SCRIPT_COMPILER="${CMAKE_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/bin/$<CONFIG>/net10.0/SenTwin.ScriptCompiler${SENTWIN_SCRIPT_COMPILER_SUFFIX}">
+        $<$<CONFIG:Debug>:SENTWIN_DEVELOPMENT_PROJECT_FALLBACK=1>
+)
+
+# Hub exposes the loose Release executable as a development candidate too.
+# Keep these paths local to the entry point: changing startup paths must not
+# invalidate every Editor translation unit. Installed resources take precedence.
+set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    $<$<CONFIG:Release>:SENTWIN_DEVELOPMENT_ROOT="${CMAKE_SOURCE_DIR}">
+    $<$<CONFIG:Release>:SENTWIN_DEVELOPMENT_SHADER_DIR="${SHADER_BINARY_DIR}">
+    $<$<CONFIG:Release>:SENTWIN_DEVELOPMENT_DOTNET_ROOT="${SENTWIN_DEVELOPMENT_DOTNET_ROOT}">
+    $<$<CONFIG:Release>:SENTWIN_DEVELOPMENT_MANAGED_ASSEMBLIES_DIR="${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptHost/bin/$<CONFIG>/net10.0">
+    $<$<CONFIG:Release>:SENTWIN_DEVELOPMENT_SCRIPT_COMPILER="${CMAKE_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/bin/$<CONFIG>/net10.0/SenTwin.ScriptCompiler${SENTWIN_SCRIPT_COMPILER_SUFFIX}">
 )
 
 set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    PROPERTY VS_STARTUP_PROJECT NexusEditor)
-set_property(TARGET NexusEditor
+    PROPERTY VS_STARTUP_PROJECT SenTwinEditor)
+set_property(TARGET SenTwinEditor
     PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 if(WIN32)
-    add_custom_command(TARGET NexusEditor POST_BUILD
+    add_custom_command(TARGET SenTwinEditor POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
-            "$<TARGET_FILE_DIR:NexusEditor>"
-        COMMENT "Deploying nethost next to NexusEditor"
+            "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_RUNTIME_FILENAME}"
+            "$<TARGET_FILE_DIR:SenTwinEditor>"
+        COMMENT "Deploying nethost next to SenTwinEditor"
         VERBATIM)
 endif()
 
 # Portable Windows distribution. The installed editor resolves all writable
-# and read-only runtime paths relative to NexusEditor.exe.
+# and read-only runtime paths relative to SenTwinEditor.exe.
 if(MSVC)
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "Hub")
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT Hub)
@@ -1247,22 +1604,22 @@ install(CODE [[
 ]])
 
 if(WIN32)
-    set(NEXUS_PACKAGE_PLATFORM "windows")
-    if(NEXUS_DOTNET_HOST_RID STREQUAL "win-arm64")
-        set(NEXUS_PACKAGE_ARCHITECTURE "arm64")
-    elseif(NEXUS_DOTNET_HOST_RID STREQUAL "win-x86")
-        set(NEXUS_PACKAGE_ARCHITECTURE "x86")
+    set(SENTWIN_PACKAGE_PLATFORM "windows")
+    if(SENTWIN_DOTNET_HOST_RID STREQUAL "win-arm64")
+        set(SENTWIN_PACKAGE_ARCHITECTURE "arm64")
+    elseif(SENTWIN_DOTNET_HOST_RID STREQUAL "win-x86")
+        set(SENTWIN_PACKAGE_ARCHITECTURE "x86")
     else()
-        set(NEXUS_PACKAGE_ARCHITECTURE "x64")
+        set(SENTWIN_PACKAGE_ARCHITECTURE "x64")
     endif()
-    set(NEXUS_DOTNET_EXECUTABLE_FILENAME "dotnet.exe")
-    set(NEXUS_CORECLR_FILENAME "coreclr.dll")
-    set(NEXUS_HOSTPOLICY_FILENAME "hostpolicy.dll")
+    set(SENTWIN_DOTNET_EXECUTABLE_FILENAME "dotnet.exe")
+    set(SENTWIN_CORECLR_FILENAME "coreclr.dll")
+    set(SENTWIN_HOSTPOLICY_FILENAME "hostpolicy.dll")
     install(FILES
-        "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
+        "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_RUNTIME_FILENAME}"
         DESTINATION "Editors/${PROJECT_VERSION}"
         COMPONENT Editor)
-    install(TARGETS NexusHub
+    install(TARGETS SenTwinHub
         RUNTIME_DEPENDENCIES
             PRE_EXCLUDE_REGEXES
                 "api-ms-.*"
@@ -1272,7 +1629,7 @@ if(WIN32)
         RUNTIME DESTINATION Hub
         COMPONENT Hub
     )
-    install(TARGETS NexusEditor
+    install(TARGETS SenTwinEditor
         RUNTIME_DEPENDENCIES
             PRE_EXCLUDE_REGEXES
                 "api-ms-.*"
@@ -1284,58 +1641,62 @@ if(WIN32)
     )
     # The Editor carries only a clean Player runtime template. Project Scenes,
     # ScriptAssemblies and Artifacts are added later by PlayerBuildService.
-    set(_nexus_player_template "Editors/${PROJECT_VERSION}/Player")
-    install(TARGETS NexusPlayer RUNTIME DESTINATION "${_nexus_player_template}" COMPONENT Editor)
+    set(_sentwin_player_template "Editors/${PROJECT_VERSION}/Player")
+    install(TARGETS SenTwinPlayer RUNTIME DESTINATION "${_sentwin_player_template}" COMPONENT Editor)
     install(FILES
         "$<TARGET_FILE:glfw>" "$<TARGET_FILE:spdlog::spdlog>" "$<TARGET_FILE:fmt::fmt>"
-        "${NEXUS_PLAYER_VULKAN_LOADER}"
-        "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
-        DESTINATION "${_nexus_player_template}" COMPONENT Editor)
+        "${SENTWIN_PLAYER_VULKAN_LOADER}"
+        "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_RUNTIME_FILENAME}"
+        DESTINATION "${_sentwin_player_template}" COMPONENT Editor)
     foreach(_player_shader IN ITEMS
-            mesh.vert.spv mesh.frag.spv procedural_sky.vert.spv procedural_sky.frag.spv
+            mesh.vert.spv mesh.frag.spv mesh_point_shadow.frag.spv procedural_sky.vert.spv procedural_sky.frag.spv
             grid.vert.spv grid.frag.spv runtime_ui_rect.vert.spv runtime_ui_rect.frag.spv
+            runtime_ui_world.vert.spv
             runtime_ui_text.vert.spv runtime_ui_text.frag.spv
             runtime_ui_texture.vert.spv runtime_ui_texture.frag.spv
-            shadow_depth.vert.spv hiz_build.comp.spv occlusion_cull.comp.spv
-            player_present.vert.spv player_present.frag.spv)
+            shadow_depth.vert.spv spot_shadow_depth.vert.spv spot_shadow_depth.frag.spv hiz_build.comp.spv occlusion_cull.comp.spv
+            player_present.vert.spv player_present.frag.spv view_display.frag.spv)
         install(FILES "${SHADER_BINARY_DIR}/${_player_shader}"
-            DESTINATION "${_nexus_player_template}/Data/Shaders" COMPONENT Editor)
+            DESTINATION "${_sentwin_player_template}/Data/Shaders" COMPONENT Editor)
     endforeach()
     install(FILES "${CMAKE_SOURCE_DIR}/assets/editor/fonts/Inter-Regular.otf"
-        DESTINATION "${_nexus_player_template}/Data/Fonts" COMPONENT Editor)
+        DESTINATION "${_sentwin_player_template}/Data/Fonts" COMPONENT Editor)
     install(FILES "${CMAKE_SOURCE_DIR}/assets/editor/fonts/Inter-OFL.txt"
-        DESTINATION "${_nexus_player_template}/Data/Licenses" COMPONENT Editor)
-    install(FILES "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
-        DESTINATION "${_nexus_player_template}/Data/Licenses"
+        DESTINATION "${_sentwin_player_template}/Data/Licenses" COMPONENT Editor)
+    install(FILES "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
+        DESTINATION "${_sentwin_player_template}/Data/Licenses"
         RENAME "dotnet-LICENSE.txt" COMPONENT Editor)
-    install(FILES "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
-        DESTINATION "${_nexus_player_template}/Data/Licenses"
+    install(FILES "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
+        DESTINATION "${_sentwin_player_template}/Data/Licenses"
         RENAME "dotnet-ThirdPartyNotices.txt" COMPONENT Editor)
     foreach(_player_license IN ITEMS glfw3 spdlog fmt vulkan-loader)
         set(_license_file "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/${_player_license}/copyright")
         install(FILES "${_license_file}"
-            DESTINATION "${_nexus_player_template}/Data/Licenses"
+            DESTINATION "${_sentwin_player_template}/Data/Licenses"
             RENAME "${_player_license}.txt" COMPONENT Editor)
     endforeach()
     install(FILES "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/joltphysics/copyright"
-        DESTINATION "${_nexus_player_template}/Data/Licenses"
+        DESTINATION "${_sentwin_player_template}/Data/Licenses"
         RENAME "Jolt-MIT.txt" COMPONENT Editor)
+    install(FILES "${sentwin_utf8proc_SOURCE_DIR}/LICENSE.md"
+        DESTINATION "${_sentwin_player_template}/Data/Licenses"
+        RENAME "utf8proc-LICENSE.md" COMPONENT Editor)
 else()
     if(APPLE)
-        set(NEXUS_PACKAGE_PLATFORM "macos")
+        set(SENTWIN_PACKAGE_PLATFORM "macos")
     else()
-        set(NEXUS_PACKAGE_PLATFORM "linux")
+        set(SENTWIN_PACKAGE_PLATFORM "linux")
     endif()
-    if(NEXUS_DOTNET_HOST_RID MATCHES "arm64$")
-        set(NEXUS_PACKAGE_ARCHITECTURE "arm64")
+    if(SENTWIN_DOTNET_HOST_RID MATCHES "arm64$")
+        set(SENTWIN_PACKAGE_ARCHITECTURE "arm64")
     else()
-        set(NEXUS_PACKAGE_ARCHITECTURE "x64")
+        set(SENTWIN_PACKAGE_ARCHITECTURE "x64")
     endif()
-    set(NEXUS_DOTNET_EXECUTABLE_FILENAME "dotnet")
-    set(NEXUS_CORECLR_FILENAME "libcoreclr.so")
-    set(NEXUS_HOSTPOLICY_FILENAME "libhostpolicy.so")
-    install(TARGETS NexusHub RUNTIME DESTINATION Hub COMPONENT Hub)
-    install(TARGETS NexusEditor
+    set(SENTWIN_DOTNET_EXECUTABLE_FILENAME "dotnet")
+    set(SENTWIN_CORECLR_FILENAME "libcoreclr.so")
+    set(SENTWIN_HOSTPOLICY_FILENAME "libhostpolicy.so")
+    install(TARGETS SenTwinHub RUNTIME DESTINATION Hub COMPONENT Hub)
+    install(TARGETS SenTwinEditor
         RUNTIME DESTINATION "Editors/${PROJECT_VERSION}"
         COMPONENT Editor)
 endif()
@@ -1343,39 +1704,51 @@ endif()
 # The Editor component owns its private CoreCLR and managed toolchain. The Hub
 # component deliberately has no install rule for Runtime, Managed, or scripts.
 install(FILES
-    "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/${NEXUS_DOTNET_EXECUTABLE_FILENAME}"
+    "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/${SENTWIN_DOTNET_EXECUTABLE_FILENAME}"
     DESTINATION "Editors/${PROJECT_VERSION}/Runtime/dotnet"
+    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
     COMPONENT Editor)
-install(DIRECTORY "${NEXUS_DOTNET_HOSTFXR_SOURCE_DIR}/"
-    DESTINATION "Editors/${PROJECT_VERSION}/Runtime/dotnet/host/fxr/${NEXUS_DOTNET_RUNTIME_VERSION}"
+install(DIRECTORY "${SENTWIN_DOTNET_HOSTFXR_SOURCE_DIR}/"
+    DESTINATION "Editors/${PROJECT_VERSION}/Runtime/dotnet/host/fxr/${SENTWIN_DOTNET_RUNTIME_VERSION}"
+    USE_SOURCE_PERMISSIONS
     COMPONENT Editor)
-install(DIRECTORY "${NEXUS_DOTNET_RUNTIME_SOURCE_DIR}/"
-    DESTINATION "Editors/${PROJECT_VERSION}/Runtime/dotnet/shared/Microsoft.NETCore.App/${NEXUS_DOTNET_RUNTIME_VERSION}"
+install(DIRECTORY "${SENTWIN_DOTNET_RUNTIME_SOURCE_DIR}/"
+    DESTINATION "Editors/${PROJECT_VERSION}/Runtime/dotnet/shared/Microsoft.NETCore.App/${SENTWIN_DOTNET_RUNTIME_VERSION}"
+    USE_SOURCE_PERMISSIONS
     COMPONENT Editor)
 install(FILES
-    "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
+    "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
     DESTINATION "Editors/${PROJECT_VERSION}/Licenses/Managed"
     RENAME "dotnet-LICENSE.txt"
     COMPONENT Editor)
 install(FILES
-    "${NEXUS_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
+    "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/ThirdPartyNotices.txt"
     DESTINATION "Editors/${PROJECT_VERSION}/Licenses/Managed"
     RENAME "dotnet-ThirdPartyNotices.txt"
     COMPONENT Editor)
-set(NEXUS_JOLT_LICENSE
+install(FILES "${sentwin_utf8proc_SOURCE_DIR}/LICENSE.md"
+    DESTINATION "Editors/${PROJECT_VERSION}/Licenses"
+    RENAME "utf8proc-LICENSE.md" COMPONENT Editor)
+add_custom_command(TARGET SenTwinEditor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SenTwinEditor>/Licenses"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${sentwin_utf8proc_SOURCE_DIR}/LICENSE.md"
+        "$<TARGET_FILE_DIR:SenTwinEditor>/Licenses/utf8proc-LICENSE.md")
+set(SENTWIN_JOLT_LICENSE
     "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/joltphysics/copyright")
-if(NOT EXISTS "${NEXUS_JOLT_LICENSE}")
-    message(FATAL_ERROR "Jolt Physics license notice is missing: ${NEXUS_JOLT_LICENSE}")
+if(NOT EXISTS "${SENTWIN_JOLT_LICENSE}")
+    message(FATAL_ERROR "Jolt Physics license notice is missing: ${SENTWIN_JOLT_LICENSE}")
 endif()
-install(FILES "${NEXUS_JOLT_LICENSE}"
+install(FILES "${SENTWIN_JOLT_LICENSE}"
     DESTINATION "Editors/${PROJECT_VERSION}/Licenses/Physics"
     RENAME "Jolt-MIT.txt"
     COMPONENT Editor)
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/managed-package/$<CONFIG>/Managed/"
     DESTINATION "Editors/${PROJECT_VERSION}/Managed"
     COMPONENT Editor)
-install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/managed-package/$<CONFIG>/Tools/Nexus.ScriptCompiler/"
-    DESTINATION "Editors/${PROJECT_VERSION}/Tools/Nexus.ScriptCompiler"
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/managed-package/$<CONFIG>/Tools/SenTwin.ScriptCompiler/"
+    DESTINATION "Editors/${PROJECT_VERSION}/Tools/SenTwin.ScriptCompiler"
+    USE_SOURCE_PERMISSIONS
     COMPONENT Editor)
 install(DIRECTORY "${SHADER_BINARY_DIR}/"
     DESTINATION "Editors/${PROJECT_VERSION}/shaders"
@@ -1397,11 +1770,11 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/Templates/"
 execute_process(
     COMMAND git rev-parse --short=12 HEAD
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    OUTPUT_VARIABLE NEXUS_BUILD_COMMIT
+    OUTPUT_VARIABLE SENTWIN_BUILD_COMMIT
     OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET)
-if(NOT NEXUS_BUILD_COMMIT)
-    set(NEXUS_BUILD_COMMIT "unknown")
+if(NOT SENTWIN_BUILD_COMMIT)
+    set(SENTWIN_BUILD_COMMIT "unknown")
 endif()
 configure_file(
     "${CMAKE_SOURCE_DIR}/cmake/EditorManifest.json.in"
@@ -1410,15 +1783,15 @@ configure_file(
 file(GENERATE
     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/EditorManifest.json"
     INPUT "${CMAKE_CURRENT_BINARY_DIR}/EditorManifest.generated.json")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/.nexus-editor-complete"
-    "NexusEditor ${PROJECT_VERSION} installation complete\n")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/.sentwin-editor-complete"
+    "SenTwinEditor ${PROJECT_VERSION} installation complete\n")
 configure_file(
     "${CMAKE_SOURCE_DIR}/cmake/ManagedLicenses.json.in"
     "${CMAKE_CURRENT_BINARY_DIR}/ManagedLicenses.json"
     @ONLY)
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/EditorManifest.json"
-    "${CMAKE_CURRENT_BINARY_DIR}/.nexus-editor-complete"
+    "${CMAKE_CURRENT_BINARY_DIR}/.sentwin-editor-complete"
     DESTINATION "Editors/${PROJECT_VERSION}"
     COMPONENT Editor)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/ManagedLicenses.json"
@@ -1438,11 +1811,16 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/editor/icons/"
 )
 install(FILES "${CMAKE_SOURCE_DIR}/assets/hub/icons/hub-brand.png"
     DESTINATION "Hub/Resources/icons" COMPONENT Hub)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(SENTWIN_PACKAGE_README "README-Linux.txt")
+else()
+    set(SENTWIN_PACKAGE_README "README-Windows.txt")
+endif()
 configure_file(
-    "${CMAKE_SOURCE_DIR}/packaging/README-Windows.txt"
-    "${CMAKE_CURRENT_BINARY_DIR}/README-Windows.txt"
+    "${CMAKE_SOURCE_DIR}/packaging/${SENTWIN_PACKAGE_README}"
+    "${CMAKE_CURRENT_BINARY_DIR}/${SENTWIN_PACKAGE_README}"
     @ONLY)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/README-Windows.txt"
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${SENTWIN_PACKAGE_README}"
     DESTINATION .
     COMPONENT Hub
 )
@@ -1464,66 +1842,133 @@ if(WIN32)
         COMPONENT Editor)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(cmake/LinuxDistribution.cmake)
+endif()
+
 set(CPACK_GENERATOR "ZIP")
-set(CPACK_PACKAGE_NAME "NexusEngine")
+set(CPACK_PACKAGE_NAME "SenTwin")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
 set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
 set(CPACK_COMPONENTS_GROUPING IGNORE)
 set(CPACK_COMPONENTS_ALL Hub Editor)
 set(CPACK_ARCHIVE_HUB_FILE_NAME
-    "NexusHub-${CPACK_PACKAGE_VERSION}-${NEXUS_PACKAGE_PLATFORM}-${NEXUS_PACKAGE_ARCHITECTURE}")
+    "SenTwinHub-${CPACK_PACKAGE_VERSION}-${SENTWIN_PACKAGE_PLATFORM}-${SENTWIN_PACKAGE_ARCHITECTURE}")
 set(CPACK_ARCHIVE_EDITOR_FILE_NAME
-    "NexusEditor-${CPACK_PACKAGE_VERSION}-${NEXUS_PACKAGE_PLATFORM}-${NEXUS_PACKAGE_ARCHITECTURE}")
+    "SenTwinEditor-${CPACK_PACKAGE_VERSION}-${SENTWIN_PACKAGE_PLATFORM}-${SENTWIN_PACKAGE_ARCHITECTURE}")
 include(CPack)
 
 configure_file(
     "${CMAKE_SOURCE_DIR}/cmake/BuildEditorDistribution.cmake.in"
     "${CMAKE_CURRENT_BINARY_DIR}/BuildEditorDistribution.cmake"
     @ONLY)
-add_custom_target(NexusEditorDistributionPackage
-    COMMAND "${CMAKE_COMMAND}" -DNEXUS_CONFIG=$<CONFIG>
+add_custom_target(SenTwinEditorDistributionPackage
+    COMMAND "${CMAKE_COMMAND}" -DSENTWIN_CONFIG=$<CONFIG>
         -P "${CMAKE_CURRENT_BINARY_DIR}/BuildEditorDistribution.cmake"
-    DEPENDS NexusEditor CompileShaders NexusManagedDistribution
-    COMMENT "Building validated Nexus Editor distribution ZIP"
+    DEPENDS SenTwinEditor CompileShaders SenTwinManagedDistribution
+    COMMENT "Building validated SenTwin Editor distribution ZIP"
+    VERBATIM)
+
+# Developer installation is an explicit, dependency-complete operation. Unlike
+# INSTALL it does not first build every test executable, and unlike --install
+# alone it also prepares the private managed distribution and Player template.
+set(_sentwin_editor_install_dependencies SenTwinEditor CompileShaders SenTwinManagedDistribution)
+if(TARGET SenTwinPlayer)
+    list(APPEND _sentwin_editor_install_dependencies SenTwinPlayer)
+endif()
+add_custom_target(SenTwinEditorInstall
+    # This explicit development invocation allows installed sibling components.
+    # Plain --install/CPack keep their strict isolated-package validation.
+    COMMAND "${CMAKE_COMMAND}"
+        "-DCMAKE_INSTALL_CONFIG_NAME=$<CONFIG>"
+        "-DCMAKE_INSTALL_COMPONENT=Editor"
+        "-DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}"
+        -DSENTWIN_DEVELOPMENT_INSTALL=ON
+        -P "${CMAKE_CURRENT_BINARY_DIR}/cmake_install.cmake"
+    DEPENDS ${_sentwin_editor_install_dependencies}
+    COMMENT "Installing complete development Editor without native test builds"
+    USES_TERMINAL
     VERBATIM)
 
 # The project-specific Player output is produced by PlayerBuildService. It is
 # never synthesized from the Editor installation or the entire project tree.
-set(NEXUS_PLAYER_BUILD_OUTPUT "" CACHE PATH "Validated PlayerBuildService output to package")
-set(NEXUS_PLAYER_ZIP_OUTPUT "" CACHE FILEPATH "New portable Player ZIP path")
+set(SENTWIN_PLAYER_BUILD_OUTPUT "" CACHE PATH "Validated PlayerBuildService output to package")
+set(SENTWIN_PLAYER_ZIP_OUTPUT "" CACHE FILEPATH "New portable Player ZIP path")
 add_custom_target(VerifyPlayerPackage
-    COMMAND "${CMAKE_COMMAND}" -DPLAYER_PACKAGE_DIR=${NEXUS_PLAYER_BUILD_OUTPUT}
+    COMMAND "${CMAKE_COMMAND}" -DPLAYER_PACKAGE_DIR=${SENTWIN_PLAYER_BUILD_OUTPUT}
         -P "${CMAKE_SOURCE_DIR}/cmake/VerifyPlayerPackage.cmake"
     COMMENT "Verifying an explicitly selected Player build output"
     VERBATIM)
-add_custom_target(NexusPlayerDistributionPackage
-    COMMAND "${CMAKE_COMMAND}" -DPLAYER_PACKAGE_DIR=${NEXUS_PLAYER_BUILD_OUTPUT}
-        -DPLAYER_ZIP_OUTPUT=${NEXUS_PLAYER_ZIP_OUTPUT}
+add_custom_target(SenTwinPlayerDistributionPackage
+    COMMAND "${CMAKE_COMMAND}" -DPLAYER_PACKAGE_DIR=${SENTWIN_PLAYER_BUILD_OUTPUT}
+        -DPLAYER_ZIP_OUTPUT=${SENTWIN_PLAYER_ZIP_OUTPUT}
         -P "${CMAKE_SOURCE_DIR}/cmake/BuildPlayerDistribution.cmake"
     COMMENT "Packaging verified PlayerBuildService output as a portable ZIP"
     VERBATIM)
 
 if(BUILD_TESTING)
-    add_executable(NexusUITextLayoutTests
+    add_executable(SenTwinCoordinateQueryTests
+        tests/math/CoordinateQueryTests.cpp
+        tests/math/GeometryQueryTests.cpp
+        tests/math/ScreenMappingTests.cpp)
+    target_link_libraries(SenTwinCoordinateQueryTests PRIVATE SenTwinCoordinateQueries)
+    add_test(NAME SenTwinCoordinateQueryTests COMMAND SenTwinCoordinateQueryTests)
+
+    # Compatibility against the actual Camera implementations, without linking
+    # Scene.cpp, EditorLayer.cpp, ImGui or a Vulkan renderer/window host.
+    add_executable(SenTwinCoordinateCameraTests
+        tests/math/CoordinateCameraTests.cpp
+        src/Camera.cpp src/editor/EditorCamera.cpp
+        src/scene/CameraObject.cpp src/scene/Transform.cpp)
+    target_link_libraries(SenTwinCoordinateCameraTests PRIVATE SenTwinCoordinateQueries glfw)
+    add_test(NAME SenTwinCoordinateCameraTests COMMAND SenTwinCoordinateCameraTests)
+    add_executable(SenTwinViewportCoordinateTests tests/math/ViewportInteractionTests.cpp)
+    target_link_libraries(SenTwinViewportCoordinateTests PRIVATE SenTwinCoordinateQueries)
+    add_test(NAME SenTwinViewportCoordinateTests COMMAND SenTwinViewportCoordinateTests)
+
+    add_executable(SenTwinRuntimeUIInputFieldTests
+        src/runtime/ui/UIWorldPointer.cpp
+        src/runtime/ui/UIWorldCanvasGeometry.cpp src/assets/core/AssetBounds.cpp
+        tests/runtime/UIWorldInputFieldTests.cpp
+        tests/runtime/RuntimeUIInputFieldTests.cpp
+        tests/runtime/RuntimeUIInputFieldInteractionTests.cpp
+        src/runtime/ui/RuntimeFont.cpp src/runtime/ui/UITextLayout.cpp
+        src/runtime/ui/RuntimeUIInputFieldSystem.cpp src/runtime/ui/UIHitTester.cpp
+        src/input/InputDeviceState.cpp src/input/InputRouter.cpp src/input/InputActionRuntime.cpp
+        src/scene/GameObjectId.cpp)
+    target_link_libraries(SenTwinRuntimeUIInputFieldTests PRIVATE SenTwinTextEditing glm::glm nlohmann_json::nlohmann_json)
+    target_include_directories(SenTwinRuntimeUIInputFieldTests PRIVATE ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinRuntimeUIInputFieldTests PRIVATE SenTwinCoordinateQueries)
+    target_compile_definitions(SenTwinRuntimeUIInputFieldTests PRIVATE
+        SENTWIN_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_test(NAME SenTwinRuntimeUIInputFieldTests COMMAND SenTwinRuntimeUIInputFieldTests)
+
+    add_executable(SenTwinTextEditModelTests tests/runtime/TextEditModelTests.cpp)
+    target_link_libraries(SenTwinTextEditModelTests PRIVATE SenTwinTextEditing)
+    target_compile_definitions(SenTwinTextEditModelTests PRIVATE
+        SENTWIN_GRAPHEME_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/runtime/data/GraphemeBreakTest-17.0.0.txt")
+    add_test(NAME SenTwinTextEditModelTests COMMAND SenTwinTextEditModelTests)
+
+    add_executable(SenTwinUITextLayoutTests
         tests/runtime/UITextLayoutTests.cpp
         src/runtime/ui/RuntimeFont.cpp
         src/runtime/ui/UITextLayout.cpp
         src/scene/GameObjectId.cpp)
-    target_include_directories(NexusUITextLayoutTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_compile_definitions(NexusUITextLayoutTests PRIVATE
-        NEXUS_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
-    add_test(NAME NexusUITextLayoutTests COMMAND NexusUITextLayoutTests)
+    target_include_directories(SenTwinUITextLayoutTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_compile_definitions(SenTwinUITextLayoutTests PRIVATE
+        SENTWIN_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_test(NAME SenTwinUITextLayoutTests COMMAND SenTwinUITextLayoutTests)
 
-    add_executable(NexusRuntimeFontTests
+    add_executable(SenTwinRuntimeFontTests
         tests/runtime/RuntimeFontTests.cpp
         src/runtime/ui/RuntimeFont.cpp)
-    target_include_directories(NexusRuntimeFontTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_compile_definitions(NexusRuntimeFontTests PRIVATE
-        NEXUS_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
-    add_test(NAME NexusRuntimeFontTests COMMAND NexusRuntimeFontTests)
+    target_include_directories(SenTwinRuntimeFontTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_compile_definitions(SenTwinRuntimeFontTests PRIVATE
+        SENTWIN_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_test(NAME SenTwinRuntimeFontTests COMMAND SenTwinRuntimeFontTests)
 
-    add_executable(NexusRuntimeUIDrawCommandTests
+    add_executable(SenTwinRuntimeUIDrawCommandTests
         tests/runtime/RuntimeUIDrawCommandTests.cpp
         src/scene/GameObjectId.cpp
         src/runtime/ui/UIDrawCommand.cpp
@@ -1531,12 +1976,12 @@ if(BUILD_TESTING)
         src/runtime/ui/UITextLayout.cpp
         src/rhi/vulkan/ui/RuntimeUIRenderPass.cpp
         src/VulkanBufferUtils.cpp)
-    target_include_directories(NexusRuntimeUIDrawCommandTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_link_libraries(NexusRuntimeUIDrawCommandTests PRIVATE Vulkan::Vulkan)
-    add_test(NAME NexusRuntimeUIDrawCommandTests
-        COMMAND NexusRuntimeUIDrawCommandTests)
+    target_include_directories(SenTwinRuntimeUIDrawCommandTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinRuntimeUIDrawCommandTests PRIVATE Vulkan::Vulkan)
+    add_test(NAME SenTwinRuntimeUIDrawCommandTests
+        COMMAND SenTwinRuntimeUIDrawCommandTests)
 
-    add_executable(NexusUIHitTesterTests
+    add_executable(SenTwinUIHitTesterTests
         tests/runtime/UIHitTesterTests.cpp
         src/scene/GameObjectId.cpp
         src/runtime/ui/UIHitTester.cpp
@@ -1544,21 +1989,21 @@ if(BUILD_TESTING)
         src/runtime/ui/UIRuntimeLayoutSystem.cpp
         src/input/InputRouter.cpp
         src/input/InputDeviceState.cpp)
-    target_include_directories(NexusUIHitTesterTests PRIVATE src)
-    add_test(NAME NexusUIHitTesterTests COMMAND NexusUIHitTesterTests)
+    target_include_directories(SenTwinUIHitTesterTests PRIVATE src)
+    add_test(NAME SenTwinUIHitTesterTests COMMAND SenTwinUIHitTesterTests)
 
-    add_executable(NexusRuntimeUIPointerEventTests
+    add_executable(SenTwinRuntimeUIPointerEventTests
         tests/runtime/RuntimeUIPointerEventTests.cpp
         src/scene/GameObjectId.cpp
         src/runtime/ui/RuntimeUIPointerEventSystem.cpp
         src/runtime/ui/UIHitTester.cpp
         src/input/InputRouter.cpp
         src/input/InputDeviceState.cpp)
-    target_include_directories(NexusRuntimeUIPointerEventTests PRIVATE src)
-    add_test(NAME NexusRuntimeUIPointerEventTests
-        COMMAND NexusRuntimeUIPointerEventTests)
+    target_include_directories(SenTwinRuntimeUIPointerEventTests PRIVATE src)
+    add_test(NAME SenTwinRuntimeUIPointerEventTests
+        COMMAND SenTwinRuntimeUIPointerEventTests)
 
-    add_executable(NexusRuntimeUIKeyboardEventTests
+    add_executable(SenTwinRuntimeUIKeyboardEventTests
         tests/runtime/RuntimeUIKeyboardEventTests.cpp
         src/scene/GameObjectId.cpp
         src/runtime/ui/RuntimeUIKeyboardEventSystem.cpp
@@ -1566,44 +2011,66 @@ if(BUILD_TESTING)
         src/input/InputActionSnapshot.cpp
         src/input/InputRouter.cpp
         src/input/InputDeviceState.cpp)
-    target_include_directories(NexusRuntimeUIKeyboardEventTests PRIVATE src)
-    add_test(NAME NexusRuntimeUIKeyboardEventTests
-        COMMAND NexusRuntimeUIKeyboardEventTests)
+    target_include_directories(SenTwinRuntimeUIKeyboardEventTests PRIVATE src)
+    add_test(NAME SenTwinRuntimeUIKeyboardEventTests
+        COMMAND SenTwinRuntimeUIKeyboardEventTests)
 
-    add_executable(NexusUIRuntimeLayoutSystemTests
+    add_executable(SenTwinUIRuntimeLayoutSystemTests
         tests/runtime/UIRuntimeLayoutSystemTests.cpp
         src/scene/GameObjectId.cpp
         src/runtime/ui/UIRuntimeLayoutSystem.cpp
         src/runtime/ui/UIDrawCommand.cpp)
-    target_include_directories(NexusUIRuntimeLayoutSystemTests PRIVATE src)
-    add_test(NAME NexusUIRuntimeLayoutSystemTests
-        COMMAND NexusUIRuntimeLayoutSystemTests)
+    target_include_directories(SenTwinUIRuntimeLayoutSystemTests PRIVATE src)
+    add_test(NAME SenTwinUIRuntimeLayoutSystemTests
+        COMMAND SenTwinUIRuntimeLayoutSystemTests)
+    add_executable(SenTwinUIWorldCanvasGeometryTests
+        tests/runtime/UIWorldCanvasGeometryTests.cpp
+        src/runtime/ui/UIWorldCanvasGeometry.cpp src/runtime/ui/UIRuntimeLayoutSystem.cpp
+        src/scene/GameObjectId.cpp src/assets/core/AssetBounds.cpp)
+    target_include_directories(SenTwinUIWorldCanvasGeometryTests PRIVATE src)
+    target_link_libraries(SenTwinUIWorldCanvasGeometryTests PRIVATE glm::glm nlohmann_json::nlohmann_json)
+    add_test(NAME SenTwinUIWorldCanvasGeometryTests COMMAND SenTwinUIWorldCanvasGeometryTests)
+    add_executable(SenTwinUIWorldPointerTests tests/runtime/UIWorldPointerTests.cpp
+        src/runtime/ui/UIWorldPointer.cpp src/runtime/ui/UIWorldCanvasGeometry.cpp
+        src/runtime/ui/RuntimeUIPointerEventSystem.cpp src/runtime/ui/UIHitTester.cpp
+        src/input/InputDeviceState.cpp src/scene/GameObjectId.cpp src/assets/core/AssetBounds.cpp)
+    target_include_directories(SenTwinUIWorldPointerTests PRIVATE src)
+    target_link_libraries(SenTwinUIWorldPointerTests PRIVATE SenTwinCoordinateQueries)
+    add_test(NAME SenTwinUIWorldPointerTests COMMAND SenTwinUIWorldPointerTests)
+    add_executable(SenTwinUIWorldCanvasCacheTests tests/runtime/UIWorldCanvasCacheTests.cpp
+        src/runtime/ui/UIRuntimeLayoutSystem.cpp src/runtime/ui/UITextLayout.cpp
+        src/runtime/ui/RuntimeFont.cpp src/scene/GameObjectId.cpp)
+    target_include_directories(SenTwinUIWorldCanvasCacheTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinUIWorldCanvasCacheTests PRIVATE SenTwinCoordinateQueries)
+    target_compile_definitions(SenTwinUIWorldCanvasCacheTests PRIVATE
+        SENTWIN_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_test(NAME SenTwinUIWorldCanvasCacheTests COMMAND SenTwinUIWorldCanvasCacheTests)
 
-    add_executable(NexusRuntimeUiFoundationTests
+    add_executable(SenTwinRuntimeUiFoundationTests
         tests/runtime/RuntimeUiFoundationTests.cpp
         src/scene/GameObjectId.cpp
         src/runtime/ui/RuntimeUiTypes.cpp
         src/runtime/ui/RuntimeUiSession.cpp)
-    target_include_directories(NexusRuntimeUiFoundationTests PRIVATE src)
-    add_test(NAME NexusRuntimeUiFoundationTests
-        COMMAND NexusRuntimeUiFoundationTests)
+    target_include_directories(SenTwinRuntimeUiFoundationTests PRIVATE src)
+    add_test(NAME SenTwinRuntimeUiFoundationTests
+        COMMAND SenTwinRuntimeUiFoundationTests)
 
-    add_executable(NexusInputFoundationTests
+    add_executable(SenTwinInputFoundationTests
         tests/input/InputFoundationTests.cpp
-        ${NEXUS_INPUT_SOURCES})
-    target_include_directories(NexusInputFoundationTests PRIVATE src)
-    target_link_libraries(NexusInputFoundationTests PRIVATE glfw)
-    add_test(NAME NexusInputFoundationTests COMMAND NexusInputFoundationTests)
-    set_tests_properties(NexusInputFoundationTests PROPERTIES SKIP_RETURN_CODE 77)
+        ${SENTWIN_INPUT_SOURCES})
+    target_include_directories(SenTwinInputFoundationTests PRIVATE src)
+    target_link_libraries(SenTwinInputFoundationTests PRIVATE glfw)
+    add_test(NAME SenTwinInputFoundationTests COMMAND SenTwinInputFoundationTests)
+    set_tests_properties(SenTwinInputFoundationTests PROPERTIES SKIP_RETURN_CODE 77)
 
-    add_executable(NexusInputActionTests
+    add_executable(SenTwinInputActionTests
         tests/input/InputActionTests.cpp
-        ${NEXUS_INPUT_SOURCES})
-    target_include_directories(NexusInputActionTests PRIVATE src)
-    target_link_libraries(NexusInputActionTests PRIVATE glfw)
-    add_test(NAME NexusInputActionTests COMMAND NexusInputActionTests)
+        ${SENTWIN_INPUT_SOURCES})
+    target_include_directories(SenTwinInputActionTests PRIVATE src)
+    target_link_libraries(SenTwinInputActionTests PRIVATE glfw)
+    add_test(NAME SenTwinInputActionTests COMMAND SenTwinInputActionTests)
 
-    add_executable(NexusInputActionAssetTests
+    add_executable(SenTwinInputActionAssetTests
         tests/input/InputActionAssetTests.cpp
         src/core/ProjectContext.cpp
         src/assets/AssetUuid.cpp
@@ -1619,12 +2086,12 @@ if(BUILD_TESTING)
         src/input/InputActionRuntime.cpp
         src/editor/ProjectAssetEventQueue.cpp
         src/editor/InputActionAssetCreationService.cpp)
-    target_include_directories(NexusInputActionAssetTests PRIVATE src)
-    target_link_libraries(NexusInputActionAssetTests PRIVATE
+    target_include_directories(SenTwinInputActionAssetTests PRIVATE src)
+    target_link_libraries(SenTwinInputActionAssetTests PRIVATE
         nlohmann_json::nlohmann_json glm::glm)
-    add_test(NAME NexusInputActionAssetTests COMMAND NexusInputActionAssetTests)
+    add_test(NAME SenTwinInputActionAssetTests COMMAND SenTwinInputActionAssetTests)
 
-    add_executable(NexusInputActionsEditorModelTests
+    add_executable(SenTwinInputActionsEditorModelTests
         tests/editor/InputActionsEditorModelTests.cpp
         src/core/ProjectContext.cpp
         src/assets/AssetUuid.cpp
@@ -1632,36 +2099,36 @@ if(BUILD_TESTING)
         src/input/InputDeviceState.cpp
         src/input/InputActionRuntime.cpp
         src/editor/InputActionsEditorModel.cpp)
-    target_include_directories(NexusInputActionsEditorModelTests PRIVATE src)
-    target_link_libraries(NexusInputActionsEditorModelTests PRIVATE
+    target_include_directories(SenTwinInputActionsEditorModelTests PRIVATE src)
+    target_link_libraries(SenTwinInputActionsEditorModelTests PRIVATE
         nlohmann_json::nlohmann_json glm::glm)
-    add_test(NAME NexusInputActionsEditorModelTests
-        COMMAND NexusInputActionsEditorModelTests)
+    add_test(NAME SenTwinInputActionsEditorModelTests
+        COMMAND SenTwinInputActionsEditorModelTests)
 
-    add_test(NAME NexusEditorStartupBindingOrderTests
+    add_test(NAME SenTwinEditorStartupBindingOrderTests
         COMMAND ${CMAKE_COMMAND} -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
             -P ${CMAKE_SOURCE_DIR}/tests/editor/VerifyEditorStartupBindingOrder.cmake)
-    add_executable(NexusEditorStartupValidatorTests
+    add_executable(SenTwinEditorStartupValidatorTests
         tests/core/EditorStartupValidatorTests.cpp
         src/core/EditorStartupValidator.cpp
         src/core/EditorRuntimeContext.cpp
         src/hub/EditorManifest.cpp
         src/hub/EditorInstallation.cpp)
-    target_link_libraries(NexusEditorStartupValidatorTests PRIVATE
+    target_link_libraries(SenTwinEditorStartupValidatorTests PRIVATE
         nlohmann_json::nlohmann_json)
-    add_test(NAME NexusEditorStartupValidatorTests
-        COMMAND NexusEditorStartupValidatorTests)
+    add_test(NAME SenTwinEditorStartupValidatorTests
+        COMMAND SenTwinEditorStartupValidatorTests)
 
-    add_executable(NexusBuildVersionTests tests/core/BuildVersionTests.cpp)
-    add_test(NAME NexusBuildVersionTests COMMAND NexusBuildVersionTests)
+    add_executable(SenTwinBuildVersionTests tests/core/BuildVersionTests.cpp)
+    add_test(NAME SenTwinBuildVersionTests COMMAND SenTwinBuildVersionTests)
 
-    add_executable(NexusEditorInstallationTests
+    add_executable(SenTwinEditorInstallationTests
         tests/hub/EditorInstallationTests.cpp
         src/hub/EditorInstallation.cpp)
-    add_test(NAME NexusEditorInstallationTests
-        COMMAND NexusEditorInstallationTests)
+    add_test(NAME SenTwinEditorInstallationTests
+        COMMAND SenTwinEditorInstallationTests)
 
-    add_executable(NexusEditorInstallationRegistryTests
+    add_executable(SenTwinEditorInstallationRegistryTests
         tests/hub/EditorInstallationRegistryTests.cpp
         src/hub/EditorInstallation.cpp
         src/hub/EditorInstallationRegistry.cpp
@@ -1669,12 +2136,12 @@ if(BUILD_TESTING)
         src/core/HubUserDataContext.cpp
         src/core/EditorRuntimeContext.cpp
         src/core/ProjectContext.cpp)
-    target_link_libraries(NexusEditorInstallationRegistryTests PRIVATE
+    target_link_libraries(SenTwinEditorInstallationRegistryTests PRIVATE
         nlohmann_json::nlohmann_json)
-    add_test(NAME NexusEditorInstallationRegistryTests
-        COMMAND NexusEditorInstallationRegistryTests)
+    add_test(NAME SenTwinEditorInstallationRegistryTests
+        COMMAND SenTwinEditorInstallationRegistryTests)
 
-    add_executable(NexusEditorInstallationScannerTests
+    add_executable(SenTwinEditorInstallationScannerTests
         tests/hub/EditorInstallationScannerTests.cpp
         src/hub/EditorInstallation.cpp
         src/hub/EditorInstallationScanner.cpp
@@ -1686,20 +2153,20 @@ if(BUILD_TESTING)
         src/core/HubUserDataContext.cpp
         src/core/EditorRuntimeContext.cpp
         src/core/ProjectContext.cpp)
-    target_link_libraries(NexusEditorInstallationScannerTests PRIVATE
+    target_link_libraries(SenTwinEditorInstallationScannerTests PRIVATE
         nlohmann_json::nlohmann_json)
-    add_test(NAME NexusEditorInstallationScannerTests
-        COMMAND NexusEditorInstallationScannerTests)
+    add_test(NAME SenTwinEditorInstallationScannerTests
+        COMMAND SenTwinEditorInstallationScannerTests)
 
-    add_executable(NexusEditorManifestTests
+    add_executable(SenTwinEditorManifestTests
         tests/hub/EditorManifestTests.cpp
         src/hub/EditorManifest.cpp
         src/hub/EditorInstallation.cpp)
-    target_link_libraries(NexusEditorManifestTests PRIVATE
+    target_link_libraries(SenTwinEditorManifestTests PRIVATE
         nlohmann_json::nlohmann_json)
-    add_test(NAME NexusEditorManifestTests COMMAND NexusEditorManifestTests)
+    add_test(NAME SenTwinEditorManifestTests COMMAND SenTwinEditorManifestTests)
 
-    add_executable(NexusEditorVersionResolverTests
+    add_executable(SenTwinEditorVersionResolverTests
         tests/hub/EditorVersionResolverTests.cpp
         src/hub/EditorVersionResolver.cpp
         src/hub/EditorInstallation.cpp
@@ -1707,18 +2174,18 @@ if(BUILD_TESTING)
         src/core/HubUserDataContext.cpp
         src/core/EditorRuntimeContext.cpp
         src/core/ProjectContext.cpp)
-    target_link_libraries(NexusEditorVersionResolverTests PRIVATE
+    target_link_libraries(SenTwinEditorVersionResolverTests PRIVATE
         nlohmann_json::nlohmann_json)
-    add_test(NAME NexusEditorVersionResolverTests
-        COMMAND NexusEditorVersionResolverTests)
+    add_test(NAME SenTwinEditorVersionResolverTests
+        COMMAND SenTwinEditorVersionResolverTests)
 
-    add_executable(NexusEditorUninstallServiceTests
+    add_executable(SenTwinEditorUninstallServiceTests
         tests/hub/EditorUninstallServiceTests.cpp
         src/hub/EditorUninstallService.cpp)
-    add_test(NAME NexusEditorUninstallServiceTests
-        COMMAND NexusEditorUninstallServiceTests)
+    add_test(NAME SenTwinEditorUninstallServiceTests
+        COMMAND SenTwinEditorUninstallServiceTests)
 
-    add_executable(NexusEditorDistributionPackageTests
+    add_executable(SenTwinEditorDistributionPackageTests
         tests/hub/EditorDistributionPackageTests.cpp
         src/hub/EditorDistributionPackage.cpp
         src/hub/EditorInstallationService.cpp
@@ -1729,29 +2196,29 @@ if(BUILD_TESTING)
         src/core/EditorUserDataContext.cpp
         src/core/EditorRuntimeContext.cpp
         src/core/ProjectContext.cpp)
-    target_link_libraries(NexusEditorDistributionPackageTests PRIVATE
+    target_link_libraries(SenTwinEditorDistributionPackageTests PRIVATE
         nlohmann_json::nlohmann_json
         $<IF:$<TARGET_EXISTS:MINIZIP::minizip>,MINIZIP::minizip,MINIZIP::minizipstatic>
         bcrypt)
-    add_test(NAME NexusEditorDistributionPackageTests
-        COMMAND NexusEditorDistributionPackageTests)
+    add_test(NAME SenTwinEditorDistributionPackageTests
+        COMMAND SenTwinEditorDistributionPackageTests)
 
-    add_executable(NexusHubThemeTests
+    add_executable(SenTwinHubThemeTests
         tests/hub/HubThemeTests.cpp
         src/hub/HubTheme.cpp)
-    target_link_libraries(NexusHubThemeTests PRIVATE imgui::imgui)
-    add_test(NAME NexusHubThemeTests COMMAND NexusHubThemeTests)
+    target_link_libraries(SenTwinHubThemeTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinHubThemeTests COMMAND SenTwinHubThemeTests)
 
     if(WIN32)
-        add_executable(NexusHubWindowChromeTests tests/hub/HubWindowChromeTests.cpp
+        add_executable(SenTwinHubWindowChromeTests tests/hub/HubWindowChromeTests.cpp
             src/hub/HubWindowChrome.cpp src/hub/HubTheme.cpp)
-        target_include_directories(NexusHubWindowChromeTests PRIVATE src)
-        target_link_libraries(NexusHubWindowChromeTests PRIVATE imgui::imgui dwmapi)
-        add_test(NAME NexusHubWindowChromeTests COMMAND NexusHubWindowChromeTests)
-        set_tests_properties(NexusHubWindowChromeTests PROPERTIES SKIP_RETURN_CODE 77)
+        target_include_directories(SenTwinHubWindowChromeTests PRIVATE src)
+        target_link_libraries(SenTwinHubWindowChromeTests PRIVATE imgui::imgui dwmapi)
+        add_test(NAME SenTwinHubWindowChromeTests COMMAND SenTwinHubWindowChromeTests)
+        set_tests_properties(SenTwinHubWindowChromeTests PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 
-    add_executable(NexusHubWidgetTests
+    add_executable(SenTwinHubWidgetTests
         tests/hub/HubWidgetTests.cpp
         src/hub/HubTheme.cpp
         src/hub/HubWidgets.cpp
@@ -1760,23 +2227,23 @@ if(BUILD_TESTING)
         src/hub/HubInstallsPage.cpp
         src/hub/HubSettingsPage.cpp
         src/hub/HubLocalization.cpp)
-    target_link_libraries(NexusHubWidgetTests PRIVATE imgui::imgui)
-    target_compile_definitions(NexusHubWidgetTests PRIVATE NEXUS_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
-    add_test(NAME NexusHubWidgetTests COMMAND NexusHubWidgetTests)
+    target_link_libraries(SenTwinHubWidgetTests PRIVATE imgui::imgui)
+    target_compile_definitions(SenTwinHubWidgetTests PRIVATE SENTWIN_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    add_test(NAME SenTwinHubWidgetTests COMMAND SenTwinHubWidgetTests)
 
-    add_executable(NexusHubNavigationTests
+    add_executable(SenTwinHubNavigationTests
         tests/hub/HubNavigationTests.cpp
         src/hub/HubTheme.cpp
         src/hub/HubLocalization.cpp)
-    target_link_libraries(NexusHubNavigationTests PRIVATE imgui::imgui)
-    add_test(NAME NexusHubNavigationTests COMMAND NexusHubNavigationTests)
+    target_link_libraries(SenTwinHubNavigationTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinHubNavigationTests COMMAND SenTwinHubNavigationTests)
 
-    add_executable(NexusHubLocalizationTests
+    add_executable(SenTwinHubLocalizationTests
         tests/hub/HubLocalizationTests.cpp
         src/hub/HubLocalization.cpp)
-    add_test(NAME NexusHubLocalizationTests COMMAND NexusHubLocalizationTests)
+    add_test(NAME SenTwinHubLocalizationTests COMMAND SenTwinHubLocalizationTests)
 
-    add_executable(NexusHubRuntimeContextTests
+    add_executable(SenTwinHubRuntimeContextTests
         tests/hub/HubRuntimeContextTests.cpp
         src/hub/HubRuntimeContext.cpp
         src/hub/EditorInstallation.cpp
@@ -1784,12 +2251,12 @@ if(BUILD_TESTING)
         src/core/EditorRuntimeContext.cpp
         src/core/EditorUserDataContext.cpp
         src/core/HubUserDataContext.cpp)
-    target_link_libraries(NexusHubRuntimeContextTests PRIVATE
+    target_link_libraries(SenTwinHubRuntimeContextTests PRIVATE
         nlohmann_json::nlohmann_json)
-    add_test(NAME NexusHubRuntimeContextTests
-        COMMAND NexusHubRuntimeContextTests)
+    add_test(NAME SenTwinHubRuntimeContextTests
+        COMMAND SenTwinHubRuntimeContextTests)
 
-    add_executable(NexusHubApplicationTests
+    add_executable(SenTwinHubApplicationTests
         tests/hub/HubApplicationTests.cpp
         src/hub/HubApplication.cpp
         src/core/EditorStartupProgress.cpp
@@ -1821,28 +2288,28 @@ if(BUILD_TESTING)
         src/core/ProjectLoader.cpp
         src/core/ProjectCreationService.cpp
         src/core/RecentProjectsStore.cpp)
-    target_link_libraries(NexusHubApplicationTests PRIVATE
+    target_link_libraries(SenTwinHubApplicationTests PRIVATE
         spdlog::spdlog
         nlohmann_json::nlohmann_json
         $<IF:$<TARGET_EXISTS:MINIZIP::minizip>,MINIZIP::minizip,MINIZIP::minizipstatic>
         bcrypt)
-    add_test(NAME NexusHubApplicationTests
-        COMMAND NexusHubApplicationTests)
+    add_test(NAME SenTwinHubApplicationTests
+        COMMAND SenTwinHubApplicationTests)
 
-    add_executable(NexusEditorLaunchServiceTests
+    add_executable(SenTwinEditorLaunchServiceTests
         tests/hub/EditorLaunchServiceTests.cpp
         src/hub/EditorLaunchService.cpp
         src/hub/EditorInstallation.cpp
         src/core/ProjectContext.cpp)
-    add_test(NAME NexusEditorLaunchServiceTests
-        COMMAND NexusEditorLaunchServiceTests)
+    add_test(NAME SenTwinEditorLaunchServiceTests
+        COMMAND SenTwinEditorLaunchServiceTests)
 
-    add_executable(NexusHubTaskQueueTests
+    add_executable(SenTwinHubTaskQueueTests
         tests/hub/HubTaskQueueTests.cpp
         src/hub/HubTaskQueue.cpp)
-    add_test(NAME NexusHubTaskQueueTests COMMAND NexusHubTaskQueueTests)
+    add_test(NAME SenTwinHubTaskQueueTests COMMAND SenTwinHubTaskQueueTests)
 
-    add_executable(NexusHubErrorPresenterTests
+    add_executable(SenTwinHubErrorPresenterTests
         tests/hub/HubErrorPresenterTests.cpp
         src/hub/HubErrorPresenter.cpp
         src/hub/EditorLaunchService.cpp
@@ -1851,39 +2318,39 @@ if(BUILD_TESTING)
         src/core/ProjectDescriptor.cpp
         src/core/ProjectContext.cpp
         src/core/Log.cpp)
-    target_link_libraries(NexusHubErrorPresenterTests PRIVATE
+    target_link_libraries(SenTwinHubErrorPresenterTests PRIVATE
         nlohmann_json::nlohmann_json
         spdlog::spdlog)
-    add_test(NAME NexusHubErrorPresenterTests COMMAND NexusHubErrorPresenterTests)
+    add_test(NAME SenTwinHubErrorPresenterTests COMMAND SenTwinHubErrorPresenterTests)
 
-    add_executable(NexusHubPlatformShellTests
+    add_executable(SenTwinHubPlatformShellTests
         tests/hub/HubPlatformShellTests.cpp
         src/hub/HubPlatformShell.cpp)
-    add_test(NAME NexusHubPlatformShellTests
-        COMMAND NexusHubPlatformShellTests)
+    add_test(NAME SenTwinHubPlatformShellTests
+        COMMAND SenTwinHubPlatformShellTests)
 
-    add_executable(NexusOpenExistingProjectJobTests
+    add_executable(SenTwinOpenExistingProjectJobTests
         tests/hub/OpenExistingProjectJobTests.cpp
         src/hub/OpenExistingProjectJob.cpp
         src/core/Log.cpp
         src/core/ProjectLoader.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectContext.cpp)
-    target_link_libraries(NexusOpenExistingProjectJobTests PRIVATE
+    target_link_libraries(SenTwinOpenExistingProjectJobTests PRIVATE
         nlohmann_json::nlohmann_json
         spdlog::spdlog)
-    add_test(NAME NexusOpenExistingProjectJobTests
-        COMMAND NexusOpenExistingProjectJobTests)
+    add_test(NAME SenTwinOpenExistingProjectJobTests
+        COMMAND SenTwinOpenExistingProjectJobTests)
 
-    add_executable(NexusProjectTemplateCatalogTests
+    add_executable(SenTwinProjectTemplateCatalogTests
         tests/hub/ProjectTemplateCatalogTests.cpp
         src/hub/ProjectTemplateCatalog.cpp)
-    target_link_libraries(NexusProjectTemplateCatalogTests PRIVATE
+    target_link_libraries(SenTwinProjectTemplateCatalogTests PRIVATE
         nlohmann_json::nlohmann_json)
-    add_test(NAME NexusProjectTemplateCatalogTests
-        COMMAND NexusProjectTemplateCatalogTests)
+    add_test(NAME SenTwinProjectTemplateCatalogTests
+        COMMAND SenTwinProjectTemplateCatalogTests)
 
-    add_executable(NexusHubProjectCreationJobTests
+    add_executable(SenTwinHubProjectCreationJobTests
         tests/hub/ProjectCreationJobTests.cpp
         src/hub/ProjectCreationJob.cpp
         src/core/Log.cpp
@@ -1891,19 +2358,19 @@ if(BUILD_TESTING)
         src/core/ProjectLoader.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectContext.cpp)
-    target_link_libraries(NexusHubProjectCreationJobTests PRIVATE
+    target_link_libraries(SenTwinHubProjectCreationJobTests PRIVATE
         nlohmann_json::nlohmann_json
         spdlog::spdlog)
-    add_test(NAME NexusHubProjectCreationJobTests
-        COMMAND NexusHubProjectCreationJobTests)
+    add_test(NAME SenTwinHubProjectCreationJobTests
+        COMMAND SenTwinHubProjectCreationJobTests)
 
-    add_executable(NexusHubProjectViewModelTests
+    add_executable(SenTwinHubProjectViewModelTests
         tests/hub/HubProjectViewModelTests.cpp
         src/hub/HubProjectViewModel.cpp)
-    add_test(NAME NexusHubProjectViewModelTests
-        COMMAND NexusHubProjectViewModelTests)
+    add_test(NAME SenTwinHubProjectViewModelTests
+        COMMAND SenTwinHubProjectViewModelTests)
 
-    add_executable(NexusHubProjectControllerTests
+    add_executable(SenTwinHubProjectControllerTests
         tests/hub/HubProjectControllerTests.cpp
         src/hub/HubProjectController.cpp
         src/hub/HubProjectViewModel.cpp
@@ -1913,13 +2380,13 @@ if(BUILD_TESTING)
         src/core/ProjectContext.cpp
         src/core/RecentProjectsStore.cpp
         src/core/ProjectDescriptor.cpp)
-    target_link_libraries(NexusHubProjectControllerTests PRIVATE
+    target_link_libraries(SenTwinHubProjectControllerTests PRIVATE
         nlohmann_json::nlohmann_json
         spdlog::spdlog)
-    add_test(NAME NexusHubProjectControllerTests
-        COMMAND NexusHubProjectControllerTests)
+    add_test(NAME SenTwinHubProjectControllerTests
+        COMMAND SenTwinHubProjectControllerTests)
 
-    add_executable(NexusHubEndToEndTests
+    add_executable(SenTwinHubEndToEndTests
         tests/hub/HubEndToEndTests.cpp
         src/hub/HubProjectController.cpp
         src/hub/HubProjectViewModel.cpp
@@ -1933,12 +2400,12 @@ if(BUILD_TESTING)
         src/core/ProjectContext.cpp
         src/core/RecentProjectsStore.cpp
         src/core/ProjectDescriptor.cpp)
-    target_link_libraries(NexusHubEndToEndTests PRIVATE
+    target_link_libraries(SenTwinHubEndToEndTests PRIVATE
         nlohmann_json::nlohmann_json
         spdlog::spdlog)
-    add_test(NAME NexusHubEndToEndTests COMMAND NexusHubEndToEndTests)
+    add_test(NAME SenTwinHubEndToEndTests COMMAND SenTwinHubEndToEndTests)
 
-    add_executable(NexusHubMultiEditorIsolationTests
+    add_executable(SenTwinHubMultiEditorIsolationTests
         tests/hub/HubMultiEditorIsolationTests.cpp
         src/hub/EditorInstallation.cpp
         src/hub/EditorInstallationRegistry.cpp
@@ -1954,12 +2421,12 @@ if(BUILD_TESTING)
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp
         src/core/Log.cpp)
-    target_link_libraries(NexusHubMultiEditorIsolationTests PRIVATE
+    target_link_libraries(SenTwinHubMultiEditorIsolationTests PRIVATE
         nlohmann_json::nlohmann_json spdlog::spdlog)
-    add_test(NAME NexusHubMultiEditorIsolationTests
-        COMMAND NexusHubMultiEditorIsolationTests)
+    add_test(NAME SenTwinHubMultiEditorIsolationTests
+        COMMAND SenTwinHubMultiEditorIsolationTests)
 
-    add_executable(NexusFormalInstallationLayoutEndToEndTests
+    add_executable(SenTwinFormalInstallationLayoutEndToEndTests
         tests/hub/FormalInstallationLayoutEndToEndTests.cpp
         src/hub/HubRuntimeContext.cpp
         src/hub/EditorInstallation.cpp
@@ -1975,155 +2442,175 @@ if(BUILD_TESTING)
         src/core/ProjectLoader.cpp
         src/core/ProjectCreationService.cpp
         src/core/Log.cpp)
-    target_link_libraries(NexusFormalInstallationLayoutEndToEndTests PRIVATE
+    target_link_libraries(SenTwinFormalInstallationLayoutEndToEndTests PRIVATE
         nlohmann_json::nlohmann_json spdlog::spdlog)
-    add_test(NAME NexusFormalInstallationLayoutEndToEndTests
-        COMMAND NexusFormalInstallationLayoutEndToEndTests)
+    add_test(NAME SenTwinFormalInstallationLayoutEndToEndTests
+        COMMAND SenTwinFormalInstallationLayoutEndToEndTests)
 
-    add_executable(NexusProjectValidationJobTests
+    add_executable(SenTwinProjectValidationJobTests
         tests/hub/ProjectValidationJobTests.cpp
         src/hub/ProjectValidationJob.cpp
         src/core/Log.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp)
-    target_link_libraries(NexusProjectValidationJobTests PRIVATE
+    target_link_libraries(SenTwinProjectValidationJobTests PRIVATE
         nlohmann_json::nlohmann_json
         spdlog::spdlog)
-    add_test(NAME NexusProjectValidationJobTests
-        COMMAND NexusProjectValidationJobTests)
+    add_test(NAME SenTwinProjectValidationJobTests
+        COMMAND SenTwinProjectValidationJobTests)
 
-    add_executable(NexusRuntimeContextTests
+    add_executable(SenTwinRuntimeContextTests
         tests/core/RuntimeContextTests.cpp
         src/core/EditorRuntimeContext.cpp
         src/core/ProjectContext.cpp)
-    add_test(NAME NexusRuntimeContextTests COMMAND NexusRuntimeContextTests)
+    add_test(NAME SenTwinRuntimeContextTests COMMAND SenTwinRuntimeContextTests)
 
-    add_executable(NexusPlatformShellTests
+    add_executable(SenTwinPlatformShellTests
         tests/core/PlatformShellTests.cpp
         src/core/PlatformShell.cpp)
     if(WIN32)
-        target_link_libraries(NexusPlatformShellTests PRIVATE shell32)
+        target_link_libraries(SenTwinPlatformShellTests PRIVATE shell32)
     endif()
-    add_test(NAME NexusPlatformShellTests COMMAND NexusPlatformShellTests)
+    add_test(NAME SenTwinPlatformShellTests COMMAND SenTwinPlatformShellTests)
 
-    add_executable(NexusDotNetHostTests
-        tests/runtime/DotNetHostTests.cpp)
-    target_link_libraries(NexusDotNetHostTests PRIVATE NexusDotNetHost)
+    add_executable(SenTwinDotNetHostTests
+        tests/runtime/DotNetHostTests.cpp src/scene/ScriptComponent.cpp)
+    target_link_libraries(SenTwinDotNetHostTests PRIVATE SenTwinDotNetHost)
     if(WIN32)
-        add_custom_command(TARGET NexusDotNetHostTests POST_BUILD
+        add_custom_command(TARGET SenTwinDotNetHostTests POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${NEXUS_DOTNET_HOST_NATIVE_DIR}/${NEXUS_NETHOST_RUNTIME_FILENAME}"
-                "$<TARGET_FILE_DIR:NexusDotNetHostTests>"
-            COMMENT "Deploying nethost next to NexusDotNetHostTests"
+                "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_RUNTIME_FILENAME}"
+                "$<TARGET_FILE_DIR:SenTwinDotNetHostTests>"
+            COMMENT "Deploying nethost next to SenTwinDotNetHostTests"
             VERBATIM)
     endif()
-    target_compile_definitions(NexusDotNetHostTests PRIVATE
-        NEXUS_TEST_EDITOR_EXECUTABLE="$<TARGET_FILE:NexusEditor>"
-        NEXUS_TEST_DOTNET_ROOT="${NEXUS_DEVELOPMENT_DOTNET_ROOT}"
-        NEXUS_TEST_HOSTFXR_PATH="${NEXUS_DEVELOPMENT_HOSTFXR_PATH}"
-        NEXUS_TEST_MANAGED_ROOT="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptHost/bin/$<CONFIG>/net10.0"
-        NEXUS_TEST_SCRIPT_ASSEMBLY="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptTests/bin/$<CONFIG>/net10.0/Nexus.ScriptTests.dll")
-    target_link_libraries(NexusDotNetHostTests PRIVATE glm::glm)
-    add_test(NAME NexusManagedRuntimeFixture
+    target_compile_definitions(SenTwinDotNetHostTests PRIVATE
+        SENTWIN_TEST_EDITOR_EXECUTABLE="$<TARGET_FILE:SenTwinEditor>"
+        SENTWIN_TEST_DOTNET_ROOT="${SENTWIN_DEVELOPMENT_DOTNET_ROOT}"
+        SENTWIN_TEST_HOSTFXR_PATH="${SENTWIN_DEVELOPMENT_HOSTFXR_PATH}"
+        SENTWIN_TEST_MANAGED_ROOT="${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptHost/bin/$<CONFIG>/net10.0"
+        SENTWIN_TEST_SCRIPT_ASSEMBLY="${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptTests/bin/$<CONFIG>/net10.0/SenTwin.ScriptTests.dll")
+    target_link_libraries(SenTwinDotNetHostTests PRIVATE glm::glm)
+    add_test(NAME SenTwinManagedRuntimeFixture
         COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
             --config "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Debug>"
-            --target NexusManaged)
-    set_tests_properties(NexusManagedRuntimeFixture PROPERTIES
-        FIXTURES_SETUP NexusManagedRuntime)
-    add_test(NAME NexusDotNetHostTests COMMAND NexusDotNetHostTests)
-    set_tests_properties(NexusDotNetHostTests PROPERTIES
-        FIXTURES_REQUIRED NexusManagedRuntime)
-    add_test(NAME NexusDotNetHostAbiMismatchTests
-        COMMAND NexusDotNetHostTests --abi-mismatch)
-    set_tests_properties(NexusDotNetHostAbiMismatchTests PROPERTIES
-        FIXTURES_REQUIRED NexusManagedRuntime)
+            --target SenTwinManaged)
+    set_tests_properties(SenTwinManagedRuntimeFixture PROPERTIES
+        FIXTURES_SETUP SenTwinManagedRuntime)
+    add_test(NAME SenTwinDotNetHostTests COMMAND SenTwinDotNetHostTests)
+    set_tests_properties(SenTwinDotNetHostTests PROPERTIES
+        FIXTURES_REQUIRED SenTwinManagedRuntime)
+    add_test(NAME SenTwinDotNetHostAbiMismatchTests
+        COMMAND SenTwinDotNetHostTests --abi-mismatch)
+    set_tests_properties(SenTwinDotNetHostAbiMismatchTests PROPERTIES
+        FIXTURES_REQUIRED SenTwinManagedRuntime TIMEOUT 30)
 
-    add_executable(NexusNativeManagedBridgeAbiTests
+    add_executable(SenTwinNativeManagedBridgeAbiTests
         tests/runtime/NativeManagedBridgeAbiTests.cpp)
-    target_link_libraries(NexusNativeManagedBridgeAbiTests
-        PRIVATE NexusDotNetHost)
-    add_test(NAME NexusNativeManagedBridgeAbiTests
-        COMMAND NexusNativeManagedBridgeAbiTests)
+    target_link_libraries(SenTwinNativeManagedBridgeAbiTests
+        PRIVATE SenTwinDotNetHost)
+    add_test(NAME SenTwinNativeManagedBridgeAbiTests
+        COMMAND SenTwinNativeManagedBridgeAbiTests)
 
-    add_executable(NexusProjectLoaderTests
+    if(TARGET SenTwinPlayerSceneServices AND SENTWIN_DOTNET_EXECUTABLE)
+        add_executable(SenTwinLocalLightScriptTests tests/runtime/LocalLightScriptTests.cpp
+            src/scene/SceneRestoreTransaction.cpp src/editor/PlayModeIdentity.cpp)
+        target_link_libraries(SenTwinLocalLightScriptTests PRIVATE SenTwinPlayerSceneServices)
+        add_dependencies(SenTwinLocalLightScriptTests SenTwinManaged)
+        target_compile_definitions(SenTwinLocalLightScriptTests PRIVATE
+            SENTWIN_TEST_EDITOR_EXECUTABLE="$<TARGET_FILE:SenTwinEditor>"
+            SENTWIN_TEST_DOTNET_ROOT="${SENTWIN_DEVELOPMENT_DOTNET_ROOT}"
+            SENTWIN_TEST_HOSTFXR_PATH="${SENTWIN_DEVELOPMENT_HOSTFXR_PATH}"
+            SENTWIN_TEST_MANAGED_ROOT="${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptHost/bin/$<CONFIG>/net10.0"
+            SENTWIN_TEST_SCRIPT_ASSEMBLY="${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptTests/bin/$<CONFIG>/net10.0/SenTwin.ScriptTests.dll")
+        add_custom_command(TARGET SenTwinLocalLightScriptTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_RUNTIME_FILENAME}"
+                "$<TARGET_FILE_DIR:SenTwinLocalLightScriptTests>" VERBATIM)
+        add_test(NAME SenTwinLocalLightScriptTests COMMAND SenTwinLocalLightScriptTests)
+        set_tests_properties(SenTwinLocalLightScriptTests PROPERTIES FIXTURES_REQUIRED SenTwinManagedRuntime TIMEOUT 120)
+    endif()
+
+    add_executable(SenTwinProjectLoaderTests
         tests/core/ProjectLoaderTests.cpp
         src/core/Log.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp)
-    target_link_libraries(NexusProjectLoaderTests
+    target_link_libraries(SenTwinProjectLoaderTests
         PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
-    add_test(NAME NexusProjectLoaderTests COMMAND NexusProjectLoaderTests)
+    add_test(NAME SenTwinProjectLoaderTests COMMAND SenTwinProjectLoaderTests)
 
-    add_executable(NexusProjectCreationServiceTests
+    add_executable(SenTwinProjectCreationServiceTests
         tests/core/ProjectCreationServiceTests.cpp
         src/core/Log.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp
         src/core/ProjectCreationService.cpp)
-    target_link_libraries(NexusProjectCreationServiceTests
+    target_link_libraries(SenTwinProjectCreationServiceTests
         PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
-    add_test(NAME NexusProjectCreationServiceTests
-        COMMAND NexusProjectCreationServiceTests)
+    add_test(NAME SenTwinProjectCreationServiceTests
+        COMMAND SenTwinProjectCreationServiceTests)
 
-    add_executable(NexusEditorCommandLineTests
+    add_executable(SenTwinEditorCommandLineTests
         tests/core/EditorCommandLineTests.cpp
         src/core/EditorCommandLine.cpp)
-    add_test(NAME NexusEditorCommandLineTests
-        COMMAND NexusEditorCommandLineTests)
+    add_test(NAME SenTwinEditorCommandLineTests
+        COMMAND SenTwinEditorCommandLineTests)
 
-    add_executable(NexusEditorStartupProgressTests tests/hub/EditorStartupProgressTests.cpp src/core/EditorStartupProgress.cpp)
-    target_link_libraries(NexusEditorStartupProgressTests PRIVATE nlohmann_json::nlohmann_json)
-    add_test(NAME NexusEditorStartupProgressTests COMMAND NexusEditorStartupProgressTests)
-    add_executable(NexusHubStartupWindowTests tests/hub/HubStartupWindowTests.cpp src/hub/HubStartupWindow.cpp src/hub/HubTheme.cpp)
-    target_link_libraries(NexusHubStartupWindowTests PRIVATE imgui::imgui)
-    target_compile_definitions(NexusHubStartupWindowTests PRIVATE NEXUS_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    add_executable(SenTwinEditorStartupProgressTests tests/hub/EditorStartupProgressTests.cpp src/core/EditorStartupProgress.cpp)
+    target_link_libraries(SenTwinEditorStartupProgressTests PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+    add_test(NAME SenTwinEditorStartupProgressTests COMMAND SenTwinEditorStartupProgressTests)
+    add_executable(SenTwinHubStartupWindowTests tests/hub/HubStartupWindowTests.cpp src/hub/HubStartupWindow.cpp src/hub/HubTheme.cpp)
+    target_link_libraries(SenTwinHubStartupWindowTests PRIVATE imgui::imgui)
+    target_compile_definitions(SenTwinHubStartupWindowTests PRIVATE SENTWIN_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
     if(WIN32)
-        target_link_libraries(NexusHubStartupWindowTests PRIVATE gdiplus)
+        target_sources(SenTwinHubStartupWindowTests PRIVATE src/core/EditorStartupProgress.cpp)
+        target_link_libraries(SenTwinHubStartupWindowTests PRIVATE gdiplus nlohmann_json::nlohmann_json Threads::Threads)
     endif()
-    add_test(NAME NexusHubStartupWindowTests COMMAND NexusHubStartupWindowTests)
+    add_test(NAME SenTwinHubStartupWindowTests COMMAND SenTwinHubStartupWindowTests)
 
-    add_executable(NexusEditorStartupProjectSelectorTests
+    add_executable(SenTwinEditorStartupProjectSelectorTests
         tests/core/EditorStartupProjectSelectorTests.cpp
         src/core/Log.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp
         src/core/EditorStartupProjectSelector.cpp)
-    target_link_libraries(NexusEditorStartupProjectSelectorTests
+    target_link_libraries(SenTwinEditorStartupProjectSelectorTests
         PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
-    add_test(NAME NexusEditorStartupProjectSelectorTests
-        COMMAND NexusEditorStartupProjectSelectorTests)
+    add_test(NAME SenTwinEditorStartupProjectSelectorTests
+        COMMAND SenTwinEditorStartupProjectSelectorTests)
 
-    add_executable(NexusEditorUserDataContextTests
+    add_executable(SenTwinEditorUserDataContextTests
         tests/core/EditorUserDataContextTests.cpp
         src/core/EditorRuntimeContext.cpp
         src/core/ProjectContext.cpp
         src/core/EditorUserDataContext.cpp)
-    add_test(NAME NexusEditorUserDataContextTests
-        COMMAND NexusEditorUserDataContextTests)
+    add_test(NAME SenTwinEditorUserDataContextTests
+        COMMAND SenTwinEditorUserDataContextTests)
 
-    add_executable(NexusHubUserDataContextTests
+    add_executable(SenTwinHubUserDataContextTests
         tests/core/HubUserDataContextTests.cpp
         src/core/HubUserDataContext.cpp)
-    add_test(NAME NexusHubUserDataContextTests
-        COMMAND NexusHubUserDataContextTests)
+    add_test(NAME SenTwinHubUserDataContextTests
+        COMMAND SenTwinHubUserDataContextTests)
 
-    add_executable(NexusRecentProjectsStoreTests
+    add_executable(SenTwinRecentProjectsStoreTests
         tests/core/RecentProjectsStoreTests.cpp
         src/core/Log.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp
         src/core/RecentProjectsStore.cpp)
-    target_link_libraries(NexusRecentProjectsStoreTests
+    target_link_libraries(SenTwinRecentProjectsStoreTests
         PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
-    add_test(NAME NexusRecentProjectsStoreTests
-        COMMAND NexusRecentProjectsStoreTests)
+    add_test(NAME SenTwinRecentProjectsStoreTests
+        COMMAND SenTwinRecentProjectsStoreTests)
 
-    add_executable(NexusProjectIsolationTests
+    add_executable(SenTwinProjectIsolationTests
         tests/core/ProjectIsolationTests.cpp
         src/assets/AssetUuid.cpp
         src/core/Log.cpp
@@ -2136,26 +2623,50 @@ if(BUILD_TESTING)
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/registry/AssetRegistry.cpp
         src/assets/registry/AssetRegistryScanner.cpp)
-    target_sources(NexusProjectIsolationTests PRIVATE
+    target_sources(SenTwinProjectIsolationTests PRIVATE
         src/assets/prefab/PrefabAssetIdentity.cpp
         src/assets/input/InputActionAssetIdentity.cpp)
-    target_include_directories(NexusProjectIsolationTests PRIVATE src)
-    target_link_libraries(NexusProjectIsolationTests PRIVATE
+    target_include_directories(SenTwinProjectIsolationTests PRIVATE src)
+    target_link_libraries(SenTwinProjectIsolationTests PRIVATE
         nlohmann_json::nlohmann_json glm::glm spdlog::spdlog)
-    add_test(NAME NexusProjectIsolationTests
-        COMMAND NexusProjectIsolationTests)
+    add_test(NAME SenTwinProjectIsolationTests
+        COMMAND SenTwinProjectIsolationTests)
 
-    add_executable(NexusProjectSettingsServiceTests
+    add_executable(SenTwinMaterialAssetWorkflowTests
+        tests/assets/MaterialAssetWorkflowTests.cpp
+        src/editor/MaterialAssetEditCoordinator.cpp
+        src/editor/MaterialAssetCreationService.cpp
+        src/assets/material/CpuMaterialAsset.cpp
+        src/assets/MaterialAssetSerializer.cpp src/assets/AssetUuid.cpp
+        src/core/ProjectContext.cpp
+        src/assets/registry/AssetRegistryEntry.cpp src/assets/registry/AssetRegistry.cpp
+        src/assets/registry/AssetRegistryScanner.cpp
+        src/assets/prefab/PrefabAssetIdentity.cpp src/assets/input/InputActionAssetIdentity.cpp)
+    target_include_directories(SenTwinMaterialAssetWorkflowTests PRIVATE src)
+    target_link_libraries(SenTwinMaterialAssetWorkflowTests PRIVATE nlohmann_json::nlohmann_json glm::glm)
+    add_test(NAME SenTwinMaterialAssetWorkflowTests COMMAND SenTwinMaterialAssetWorkflowTests)
+
+    add_executable(SenTwinMaterialInspectorWorkflowTests
+        tests/editor/MaterialInspectorWorkflowTests.cpp
+        src/editor/MaterialAssetEditCoordinator.cpp
+        src/editor/MaterialTextureReference.cpp
+        src/assets/MaterialAssetSerializer.cpp
+        src/assets/material/CpuMaterialAsset.cpp)
+    target_include_directories(SenTwinMaterialInspectorWorkflowTests PRIVATE src)
+    target_link_libraries(SenTwinMaterialInspectorWorkflowTests PRIVATE glm::glm nlohmann_json::nlohmann_json)
+    add_test(NAME SenTwinMaterialInspectorWorkflowTests COMMAND SenTwinMaterialInspectorWorkflowTests)
+
+    add_executable(SenTwinProjectSettingsServiceTests
         tests/core/ProjectSettingsServiceTests.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectSettingsService.cpp)
-    target_include_directories(NexusProjectSettingsServiceTests PRIVATE src)
-    target_link_libraries(NexusProjectSettingsServiceTests PRIVATE
+    target_include_directories(SenTwinProjectSettingsServiceTests PRIVATE src)
+    target_link_libraries(SenTwinProjectSettingsServiceTests PRIVATE
         nlohmann_json::nlohmann_json)
-    add_test(NAME NexusProjectSettingsServiceTests
-        COMMAND NexusProjectSettingsServiceTests)
+    add_test(NAME SenTwinProjectSettingsServiceTests
+        COMMAND SenTwinProjectSettingsServiceTests)
 
-    add_executable(NexusBuildSettingsServiceTests
+    add_executable(SenTwinBuildSettingsServiceTests
         tests/core/BuildSettingsServiceTests.cpp
         src/core/BuildSettingsService.cpp
         src/core/ProjectContext.cpp
@@ -2166,12 +2677,12 @@ if(BUILD_TESTING)
         src/assets/prefab/PrefabAssetIdentity.cpp
         src/assets/input/InputActionAssetIdentity.cpp
         src/assets/MaterialAssetSerializer.cpp)
-    target_include_directories(NexusBuildSettingsServiceTests PRIVATE src)
-    target_link_libraries(NexusBuildSettingsServiceTests PRIVATE
+    target_include_directories(SenTwinBuildSettingsServiceTests PRIVATE src)
+    target_link_libraries(SenTwinBuildSettingsServiceTests PRIVATE
         nlohmann_json::nlohmann_json glm::glm)
-    add_test(NAME NexusBuildSettingsServiceTests COMMAND NexusBuildSettingsServiceTests)
+    add_test(NAME SenTwinBuildSettingsServiceTests COMMAND SenTwinBuildSettingsServiceTests)
 
-    add_executable(NexusBuildSettingsWindowTests
+    add_executable(SenTwinBuildSettingsWindowTests
         tests/editor/BuildSettingsWindowTests.cpp
         src/editor/BuildSettingsWindowModel.cpp
         src/core/BuildSettingsService.cpp
@@ -2179,11 +2690,11 @@ if(BUILD_TESTING)
         src/assets/AssetUuid.cpp
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/registry/AssetRegistry.cpp)
-    target_include_directories(NexusBuildSettingsWindowTests PRIVATE src)
-    target_link_libraries(NexusBuildSettingsWindowTests PRIVATE nlohmann_json::nlohmann_json)
-    add_test(NAME NexusBuildSettingsWindowTests COMMAND NexusBuildSettingsWindowTests)
+    target_include_directories(SenTwinBuildSettingsWindowTests PRIVATE src)
+    target_link_libraries(SenTwinBuildSettingsWindowTests PRIVATE nlohmann_json::nlohmann_json)
+    add_test(NAME SenTwinBuildSettingsWindowTests COMMAND SenTwinBuildSettingsWindowTests)
 
-    add_executable(NexusPlayerBuildPreflightTests
+    add_executable(SenTwinPlayerBuildPreflightTests
         tests/build/PlayerBuildPreflightTests.cpp
         src/build/PlayerBuildPreflight.cpp
         src/core/BuildSettingsService.cpp
@@ -2197,24 +2708,24 @@ if(BUILD_TESTING)
         src/assets/input/InputActionAssetSerializer.cpp
         src/input/InputActionRuntime.cpp
         src/input/InputDeviceState.cpp)
-    target_include_directories(NexusPlayerBuildPreflightTests PRIVATE src)
-    target_link_libraries(NexusPlayerBuildPreflightTests PRIVATE nlohmann_json::nlohmann_json glm::glm)
+    target_include_directories(SenTwinPlayerBuildPreflightTests PRIVATE src)
+    target_link_libraries(SenTwinPlayerBuildPreflightTests PRIVATE nlohmann_json::nlohmann_json glm::glm)
     if(WIN32)
-        target_link_libraries(NexusPlayerBuildPreflightTests PRIVATE bcrypt)
+        target_link_libraries(SenTwinPlayerBuildPreflightTests PRIVATE bcrypt)
     endif()
-    add_test(NAME NexusPlayerBuildPreflightTests COMMAND NexusPlayerBuildPreflightTests)
+    add_test(NAME SenTwinPlayerBuildPreflightTests COMMAND SenTwinPlayerBuildPreflightTests)
 
-    add_executable(NexusRuntimeServiceBoundaryTests
+    add_executable(SenTwinRuntimeServiceBoundaryTests
         tests/runtime/RuntimeServiceBoundaryTests.cpp
         src/core/ProjectContext.cpp
         src/input/InputRouter.cpp
         src/input/InputDeviceState.cpp)
-    target_include_directories(NexusRuntimeServiceBoundaryTests PRIVATE src ${Vulkan_INCLUDE_DIRS})
-    target_link_libraries(NexusRuntimeServiceBoundaryTests PRIVATE NexusRuntimeHostServices glm::glm)
-    target_compile_definitions(NexusRuntimeServiceBoundaryTests PRIVATE NEXUS_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
-    add_test(NAME NexusRuntimeServiceBoundaryTests COMMAND NexusRuntimeServiceBoundaryTests)
+    target_include_directories(SenTwinRuntimeServiceBoundaryTests PRIVATE src ${Vulkan_INCLUDE_DIRS})
+    target_link_libraries(SenTwinRuntimeServiceBoundaryTests PRIVATE SenTwinRuntimeHostServices glm::glm)
+    target_compile_definitions(SenTwinRuntimeServiceBoundaryTests PRIVATE SENTWIN_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    add_test(NAME SenTwinRuntimeServiceBoundaryTests COMMAND SenTwinRuntimeServiceBoundaryTests)
 
-    add_executable(NexusProjectStartupEndToEndTests
+    add_executable(SenTwinProjectStartupEndToEndTests
         tests/core/ProjectStartupEndToEndTests.cpp
         src/core/Log.cpp
         src/core/EditorCommandLine.cpp
@@ -2223,20 +2734,20 @@ if(BUILD_TESTING)
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp
         src/core/RecentProjectsStore.cpp)
-    target_include_directories(NexusProjectStartupEndToEndTests PRIVATE src)
-    target_link_libraries(NexusProjectStartupEndToEndTests PRIVATE
+    target_include_directories(SenTwinProjectStartupEndToEndTests PRIVATE src)
+    target_link_libraries(SenTwinProjectStartupEndToEndTests PRIVATE
         nlohmann_json::nlohmann_json spdlog::spdlog)
-    add_test(NAME NexusProjectStartupEndToEndTests
-        COMMAND NexusProjectStartupEndToEndTests)
+    add_test(NAME SenTwinProjectStartupEndToEndTests
+        COMMAND SenTwinProjectStartupEndToEndTests)
 
-    add_executable(NexusGameObjectTests
+    add_executable(SenTwinGameObjectTests
         tests/scene/GameObjectTests.cpp
         src/scene/GameObjectId.cpp
         src/scene/GameObject.cpp
     )
-    add_test(NAME NexusGameObjectTests COMMAND NexusGameObjectTests)
+    add_test(NAME SenTwinGameObjectTests COMMAND SenTwinGameObjectTests)
 
-    add_executable(NexusTransformHierarchyTests
+    add_executable(SenTwinTransformHierarchyTests
         tests/scene/TransformHierarchyTests.cpp
         src/scene/GameObjectId.cpp
         src/scene/GameObject.cpp
@@ -2244,12 +2755,12 @@ if(BUILD_TESTING)
         src/scene/TransformComponent.cpp
         src/scene/GameObjectHierarchy.cpp
     )
-    target_link_libraries(NexusTransformHierarchyTests PRIVATE glm::glm)
+    target_link_libraries(SenTwinTransformHierarchyTests PRIVATE glm::glm)
     add_test(
-        NAME NexusTransformHierarchyTests
-        COMMAND NexusTransformHierarchyTests)
+        NAME SenTwinTransformHierarchyTests
+        COMMAND SenTwinTransformHierarchyTests)
 
-    add_executable(NexusGameObjectContainerTests
+    add_executable(SenTwinGameObjectContainerTests
         tests/scene/GameObjectContainerTests.cpp
         src/scene/GameObjectId.cpp
         src/scene/GameObject.cpp
@@ -2261,12 +2772,12 @@ if(BUILD_TESTING)
         src/scene/GameObjectHierarchy.cpp
         src/scene/GameObjectContainer.cpp
     )
-    target_link_libraries(NexusGameObjectContainerTests PRIVATE glm::glm)
+    target_link_libraries(SenTwinGameObjectContainerTests PRIVATE glm::glm)
     add_test(
-        NAME NexusGameObjectContainerTests
-        COMMAND NexusGameObjectContainerTests)
+        NAME SenTwinGameObjectContainerTests
+        COMMAND SenTwinGameObjectContainerTests)
 
-    add_executable(NexusGameObjectSubtreeSnapshotCloneTests
+    add_executable(SenTwinGameObjectSubtreeSnapshotCloneTests
         tests/scene/GameObjectSubtreeSnapshotCloneTests.cpp
         src/scene/GameObjectId.cpp
         src/scene/Transform.cpp
@@ -2281,29 +2792,29 @@ if(BUILD_TESTING)
         src/scene/TransformComponent.cpp
     )
     target_include_directories(
-        NexusGameObjectSubtreeSnapshotCloneTests PRIVATE src)
+        SenTwinGameObjectSubtreeSnapshotCloneTests PRIVATE src)
     target_link_libraries(
-        NexusGameObjectSubtreeSnapshotCloneTests PRIVATE glm::glm)
+        SenTwinGameObjectSubtreeSnapshotCloneTests PRIVATE glm::glm)
     add_test(
-        NAME NexusGameObjectSubtreeSnapshotCloneTests
-        COMMAND NexusGameObjectSubtreeSnapshotCloneTests)
+        NAME SenTwinGameObjectSubtreeSnapshotCloneTests
+        COMMAND SenTwinGameObjectSubtreeSnapshotCloneTests)
 
-    add_executable(NexusEditorSelectionTests
+    add_executable(SenTwinEditorSelectionTests
         tests/editor/EditorSelectionTests.cpp
         src/editor/EditorSelection.cpp
         src/scene/GameObjectId.cpp
     )
     add_test(
-        NAME NexusEditorSelectionTests
-        COMMAND NexusEditorSelectionTests)
+        NAME SenTwinEditorSelectionTests
+        COMMAND SenTwinEditorSelectionTests)
 
-    add_executable(NexusHierarchyInteractionTests
+    add_executable(SenTwinHierarchyInteractionTests
         tests/editor/HierarchyInteractionTests.cpp
         src/editor/EditorSelection.cpp src/scene/GameObjectId.cpp)
-    target_include_directories(NexusHierarchyInteractionTests PRIVATE src)
-    add_test(NAME NexusHierarchyInteractionTests COMMAND NexusHierarchyInteractionTests)
+    target_include_directories(SenTwinHierarchyInteractionTests PRIVATE src)
+    add_test(NAME SenTwinHierarchyInteractionTests COMMAND SenTwinHierarchyInteractionTests)
 
-    add_executable(NexusEditorProjectLifecycleTests
+    add_executable(SenTwinEditorProjectLifecycleTests
         tests/editor/EditorProjectLifecycleTests.cpp
         src/editor/EditorProjectLifecycle.cpp
         src/core/Log.cpp
@@ -2311,60 +2822,60 @@ if(BUILD_TESTING)
         src/core/ProjectDescriptor.cpp
         src/core/ProjectLoader.cpp)
     target_include_directories(
-        NexusEditorProjectLifecycleTests PRIVATE src)
-    target_link_libraries(NexusEditorProjectLifecycleTests PRIVATE
+        SenTwinEditorProjectLifecycleTests PRIVATE src)
+    target_link_libraries(SenTwinEditorProjectLifecycleTests PRIVATE
         nlohmann_json::nlohmann_json spdlog::spdlog)
-    add_test(NAME NexusEditorProjectLifecycleTests
-        COMMAND NexusEditorProjectLifecycleTests)
+    add_test(NAME SenTwinEditorProjectLifecycleTests
+        COMMAND SenTwinEditorProjectLifecycleTests)
 
-    add_executable(NexusEditorInspectorModelTests
+    add_executable(SenTwinEditorInspectorModelTests
         tests/editor/EditorInspectorModelTests.cpp
         src/editor/EditorInspectorModel.cpp
         src/scene/CameraComponent.cpp
         src/scene/DirectionalLightComponent.cpp
     )
     target_include_directories(
-        NexusEditorInspectorModelTests PRIVATE src)
+        SenTwinEditorInspectorModelTests PRIVATE src)
     target_link_libraries(
-        NexusEditorInspectorModelTests PRIVATE glm::glm)
+        SenTwinEditorInspectorModelTests PRIVATE glm::glm)
     add_test(
-        NAME NexusEditorInspectorModelTests
-        COMMAND NexusEditorInspectorModelTests)
+        NAME SenTwinEditorInspectorModelTests
+        COMMAND SenTwinEditorInspectorModelTests)
 
-    add_executable(NexusComponentPropertyTests
+    add_executable(SenTwinComponentPropertyTests
         tests/scene/ComponentPropertyTests.cpp
         src/scene/ComponentProperty.cpp)
-    target_include_directories(NexusComponentPropertyTests PRIVATE src)
-    target_link_libraries(NexusComponentPropertyTests PRIVATE glm::glm)
-    add_test(NAME NexusComponentPropertyTests
-        COMMAND NexusComponentPropertyTests)
+    target_include_directories(SenTwinComponentPropertyTests PRIVATE src)
+    target_link_libraries(SenTwinComponentPropertyTests PRIVATE glm::glm)
+    add_test(NAME SenTwinComponentPropertyTests
+        COMMAND SenTwinComponentPropertyTests)
 
-    add_executable(NexusEditorTransformEditTransactionTests
+    add_executable(SenTwinEditorTransformEditTransactionTests
         tests/editor/EditorTransformEditTransactionTests.cpp
         src/editor/EditorTransformEditTransaction.cpp
         src/scene/GameObjectId.cpp
         src/scene/Transform.cpp
     )
     target_include_directories(
-        NexusEditorTransformEditTransactionTests PRIVATE src)
+        SenTwinEditorTransformEditTransactionTests PRIVATE src)
     target_link_libraries(
-        NexusEditorTransformEditTransactionTests PRIVATE glm::glm)
+        SenTwinEditorTransformEditTransactionTests PRIVATE glm::glm)
     add_test(
-        NAME NexusEditorTransformEditTransactionTests
-        COMMAND NexusEditorTransformEditTransactionTests)
+        NAME SenTwinEditorTransformEditTransactionTests
+        COMMAND SenTwinEditorTransformEditTransactionTests)
 
-    add_executable(NexusEditorCommandStackTests
+    add_executable(SenTwinEditorCommandStackTests
         tests/editor/EditorCommandStackTests.cpp
         src/editor/EditorCommandStack.cpp
         src/editor/EditorTransaction.cpp
     )
     target_include_directories(
-        NexusEditorCommandStackTests PRIVATE src)
+        SenTwinEditorCommandStackTests PRIVATE src)
     add_test(
-        NAME NexusEditorCommandStackTests
-        COMMAND NexusEditorCommandStackTests)
+        NAME SenTwinEditorCommandStackTests
+        COMMAND SenTwinEditorCommandStackTests)
 
-    add_executable(NexusTransformInspectorCommandTests
+    add_executable(SenTwinTransformInspectorCommandTests
         tests/editor/TransformInspectorCommandTests.cpp
         src/editor/EditorCommandStack.cpp
         src/editor/EditorTransaction.cpp
@@ -2373,14 +2884,14 @@ if(BUILD_TESTING)
         src/scene/Transform.cpp
     )
     target_include_directories(
-        NexusTransformInspectorCommandTests PRIVATE src)
+        SenTwinTransformInspectorCommandTests PRIVATE src)
     target_link_libraries(
-        NexusTransformInspectorCommandTests PRIVATE glm::glm)
+        SenTwinTransformInspectorCommandTests PRIVATE glm::glm)
     add_test(
-        NAME NexusTransformInspectorCommandTests
-        COMMAND NexusTransformInspectorCommandTests)
+        NAME SenTwinTransformInspectorCommandTests
+        COMMAND SenTwinTransformInspectorCommandTests)
 
-    add_executable(NexusGameObjectPropertyCommandTests
+    add_executable(SenTwinGameObjectPropertyCommandTests
         tests/editor/GameObjectPropertyCommandTests.cpp
         src/editor/EditorCommandStack.cpp
         src/editor/EditorTransaction.cpp
@@ -2393,14 +2904,14 @@ if(BUILD_TESTING)
         src/scene/GameObjectContainer.cpp
     )
     target_include_directories(
-        NexusGameObjectPropertyCommandTests PRIVATE src)
+        SenTwinGameObjectPropertyCommandTests PRIVATE src)
     target_link_libraries(
-        NexusGameObjectPropertyCommandTests PRIVATE glm::glm)
+        SenTwinGameObjectPropertyCommandTests PRIVATE glm::glm)
     add_test(
-        NAME NexusGameObjectPropertyCommandTests
-        COMMAND NexusGameObjectPropertyCommandTests)
+        NAME SenTwinGameObjectPropertyCommandTests
+        COMMAND SenTwinGameObjectPropertyCommandTests)
 
-    add_executable(NexusCreateGameObjectCommandTests
+    add_executable(SenTwinCreateGameObjectCommandTests
         tests/editor/CreateGameObjectCommandTests.cpp
         src/editor/EditorCommandStack.cpp
         src/editor/CreateGameObjectCommand.cpp
@@ -2408,14 +2919,14 @@ if(BUILD_TESTING)
         src/scene/Transform.cpp
     )
     target_include_directories(
-        NexusCreateGameObjectCommandTests PRIVATE src)
+        SenTwinCreateGameObjectCommandTests PRIVATE src)
     target_link_libraries(
-        NexusCreateGameObjectCommandTests PRIVATE glm::glm)
+        SenTwinCreateGameObjectCommandTests PRIVATE glm::glm)
     add_test(
-        NAME NexusCreateGameObjectCommandTests
-        COMMAND NexusCreateGameObjectCommandTests)
+        NAME SenTwinCreateGameObjectCommandTests
+        COMMAND SenTwinCreateGameObjectCommandTests)
 
-    add_executable(NexusDeleteGameObjectCommandTests
+    add_executable(SenTwinDeleteGameObjectCommandTests
         tests/editor/DeleteGameObjectCommandTests.cpp
         src/editor/EditorCommandStack.cpp
         src/editor/DeleteGameObjectCommand.cpp
@@ -2423,14 +2934,14 @@ if(BUILD_TESTING)
         src/scene/Transform.cpp
     )
     target_include_directories(
-        NexusDeleteGameObjectCommandTests PRIVATE src)
+        SenTwinDeleteGameObjectCommandTests PRIVATE src)
     target_link_libraries(
-        NexusDeleteGameObjectCommandTests PRIVATE glm::glm)
+        SenTwinDeleteGameObjectCommandTests PRIVATE glm::glm)
     add_test(
-        NAME NexusDeleteGameObjectCommandTests
-        COMMAND NexusDeleteGameObjectCommandTests)
+        NAME SenTwinDeleteGameObjectCommandTests
+        COMMAND SenTwinDeleteGameObjectCommandTests)
 
-    add_executable(NexusDuplicateGameObjectCommandTests
+    add_executable(SenTwinDuplicateGameObjectCommandTests
         tests/editor/DuplicateGameObjectCommandTests.cpp
         src/editor/EditorCommandStack.cpp
         src/editor/DuplicateGameObjectCommand.cpp
@@ -2447,14 +2958,14 @@ if(BUILD_TESTING)
         src/scene/Transform.cpp
     )
     target_include_directories(
-        NexusDuplicateGameObjectCommandTests PRIVATE src)
+        SenTwinDuplicateGameObjectCommandTests PRIVATE src)
     target_link_libraries(
-        NexusDuplicateGameObjectCommandTests PRIVATE glm::glm)
+        SenTwinDuplicateGameObjectCommandTests PRIVATE glm::glm)
     add_test(
-        NAME NexusDuplicateGameObjectCommandTests
-        COMMAND NexusDuplicateGameObjectCommandTests)
+        NAME SenTwinDuplicateGameObjectCommandTests
+        COMMAND SenTwinDuplicateGameObjectCommandTests)
 
-    add_executable(NexusReparentGameObjectCommandTests
+    add_executable(SenTwinReparentGameObjectCommandTests
         tests/editor/ReparentGameObjectCommandTests.cpp
         src/editor/EditorCommandStack.cpp
         src/editor/ReparentGameObjectCommand.cpp
@@ -2466,78 +2977,94 @@ if(BUILD_TESTING)
         src/scene/GameObjectContainer.cpp
     )
     target_include_directories(
-        NexusReparentGameObjectCommandTests PRIVATE src)
+        SenTwinReparentGameObjectCommandTests PRIVATE src)
     target_link_libraries(
-        NexusReparentGameObjectCommandTests PRIVATE glm::glm nlohmann_json::nlohmann_json)
+        SenTwinReparentGameObjectCommandTests PRIVATE glm::glm nlohmann_json::nlohmann_json)
     add_test(
-        NAME NexusReparentGameObjectCommandTests
-        COMMAND NexusReparentGameObjectCommandTests)
+        NAME SenTwinReparentGameObjectCommandTests
+        COMMAND SenTwinReparentGameObjectCommandTests)
 
-    add_executable(NexusScenePickingPolicyTests
+    add_executable(SenTwinScenePickingPolicyTests
         tests/editor/ScenePickingPolicyTests.cpp)
     target_include_directories(
-        NexusScenePickingPolicyTests PRIVATE src)
+        SenTwinScenePickingPolicyTests PRIVATE src)
     add_test(
-        NAME NexusScenePickingPolicyTests
-        COMMAND NexusScenePickingPolicyTests)
+        NAME SenTwinScenePickingPolicyTests
+        COMMAND SenTwinScenePickingPolicyTests)
 
-    add_executable(NexusEditorTaskViewModelTests
+    add_executable(SenTwinEditorTaskViewModelTests
         tests/editor/EditorTaskViewModelTests.cpp
         src/editor/EditorTaskViewModel.cpp)
     target_include_directories(
-        NexusEditorTaskViewModelTests PRIVATE src)
+        SenTwinEditorTaskViewModelTests PRIVATE src)
     add_test(
-        NAME NexusEditorTaskViewModelTests
-        COMMAND NexusEditorTaskViewModelTests)
+        NAME SenTwinEditorTaskViewModelTests
+        COMMAND SenTwinEditorTaskViewModelTests)
 
-    add_executable(NexusEditorPickerTests
+    add_executable(SenTwinEditorPickerTests
         tests/editor/EditorPickerTests.cpp
         src/editor/EditorPicker.cpp
         src/editor/EditorTheme.cpp)
-    target_include_directories(NexusEditorPickerTests PRIVATE src)
-    target_link_libraries(NexusEditorPickerTests PRIVATE imgui::imgui)
-    add_test(NAME NexusEditorPickerTests COMMAND NexusEditorPickerTests)
+    target_include_directories(SenTwinEditorPickerTests PRIVATE src)
+    target_link_libraries(SenTwinEditorPickerTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinEditorPickerTests COMMAND SenTwinEditorPickerTests)
 
-    add_executable(NexusEditorThemeTests
+    add_executable(SenTwinEditorThemeTests
         tests/editor/EditorThemeTests.cpp
         src/editor/EditorTheme.cpp)
-    target_include_directories(NexusEditorThemeTests PRIVATE src)
-    target_link_libraries(NexusEditorThemeTests PRIVATE imgui::imgui)
-    add_test(NAME NexusEditorThemeTests COMMAND NexusEditorThemeTests)
+    target_include_directories(SenTwinEditorThemeTests PRIVATE src)
+    target_link_libraries(SenTwinEditorThemeTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinEditorThemeTests COMMAND SenTwinEditorThemeTests)
 
-    add_executable(NexusHierarchyPresentationTests
+    add_executable(SenTwinProjectDiagnosticsPanelTests
+        tests/editor/ProjectDiagnosticsPanelTests.cpp
+        src/editor/ProjectDiagnosticsPanel.cpp
+        src/editor/EditorTheme.cpp)
+    target_include_directories(SenTwinProjectDiagnosticsPanelTests PRIVATE src)
+    target_link_libraries(SenTwinProjectDiagnosticsPanelTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinProjectDiagnosticsPanelTests COMMAND SenTwinProjectDiagnosticsPanelTests)
+    add_executable(SenTwinProfilerPanelTests tests/editor/ProfilerPanelTests.cpp src/editor/ProfilerPanel.cpp src/editor/EditorTheme.cpp)
+    target_include_directories(SenTwinProfilerPanelTests PRIVATE src)
+    target_link_libraries(SenTwinProfilerPanelTests PRIVATE imgui::imgui nlohmann_json::nlohmann_json)
+    add_test(NAME SenTwinProfilerPanelTests COMMAND SenTwinProfilerPanelTests)
+    add_executable(SenTwinProfilerModelTests tests/editor/ProfilerModelTests.cpp)
+    target_include_directories(SenTwinProfilerModelTests PRIVATE src)
+    target_link_libraries(SenTwinProfilerModelTests PRIVATE nlohmann_json::nlohmann_json)
+    add_test(NAME SenTwinProfilerModelTests COMMAND SenTwinProfilerModelTests)
+
+    add_executable(SenTwinHierarchyPresentationTests
         tests/editor/HierarchyPresentationTests.cpp
         src/editor/HierarchyPresentation.cpp
         src/editor/EditorTheme.cpp)
-    target_include_directories(NexusHierarchyPresentationTests PRIVATE src)
-    target_link_libraries(NexusHierarchyPresentationTests PRIVATE imgui::imgui)
-    add_test(NAME NexusHierarchyPresentationTests COMMAND NexusHierarchyPresentationTests)
+    target_include_directories(SenTwinHierarchyPresentationTests PRIVATE src)
+    target_link_libraries(SenTwinHierarchyPresentationTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinHierarchyPresentationTests COMMAND SenTwinHierarchyPresentationTests)
 
-    add_executable(NexusSelectionOutlineTests
+    add_executable(SenTwinSelectionOutlineTests
         tests/editor/SelectionOutlineTests.cpp src/scene/GameObjectId.cpp)
-    target_include_directories(NexusSelectionOutlineTests PRIVATE src)
-    add_test(NAME NexusSelectionOutlineTests COMMAND NexusSelectionOutlineTests)
+    target_include_directories(SenTwinSelectionOutlineTests PRIVATE src)
+    add_test(NAME SenTwinSelectionOutlineTests COMMAND SenTwinSelectionOutlineTests)
 
-    add_executable(NexusModelAssetDropTests
+    add_executable(SenTwinModelAssetDropTests
         tests/editor/ModelAssetDropTests.cpp src/scene/GameObjectId.cpp)
-    target_include_directories(NexusModelAssetDropTests PRIVATE src)
-    target_link_libraries(NexusModelAssetDropTests PRIVATE glm::glm)
-    add_test(NAME NexusModelAssetDropTests COMMAND NexusModelAssetDropTests)
+    target_include_directories(SenTwinModelAssetDropTests PRIVATE src)
+    target_link_libraries(SenTwinModelAssetDropTests PRIVATE glm::glm SenTwinCoordinateQueries)
+    add_test(NAME SenTwinModelAssetDropTests COMMAND SenTwinModelAssetDropTests)
 
-    add_executable(NexusEditorConsoleTests
+    add_executable(SenTwinEditorConsoleTests
         tests/editor/EditorConsoleTests.cpp
         src/editor/EditorConsole.cpp
         src/editor/EditorTheme.cpp
         src/core/Log.cpp)
-    target_include_directories(NexusEditorConsoleTests PRIVATE src)
-    target_link_libraries(NexusEditorConsoleTests PRIVATE
+    target_include_directories(SenTwinEditorConsoleTests PRIVATE src)
+    target_link_libraries(SenTwinEditorConsoleTests PRIVATE
         imgui::imgui spdlog::spdlog)
     if(WIN32)
-        target_link_libraries(NexusEditorConsoleTests PRIVATE shell32)
+        target_link_libraries(SenTwinEditorConsoleTests PRIVATE shell32)
     endif()
-    add_test(NAME NexusEditorConsoleTests COMMAND NexusEditorConsoleTests)
+    add_test(NAME SenTwinEditorConsoleTests COMMAND SenTwinEditorConsoleTests)
 
-    add_executable(NexusEditorSceneManagementTests
+    add_executable(SenTwinEditorSceneManagementTests
         tests/editor/EditorSceneManagementTests.cpp
         src/core/ProjectContext.cpp
         src/core/ProjectSettingsService.cpp
@@ -2546,22 +3073,30 @@ if(BUILD_TESTING)
         src/editor/EditorSceneSession.cpp
     )
     target_link_libraries(
-        NexusEditorSceneManagementTests
+        SenTwinEditorSceneManagementTests
         PRIVATE nlohmann_json::nlohmann_json)
     target_include_directories(
-        NexusEditorSceneManagementTests PRIVATE src)
+        SenTwinEditorSceneManagementTests PRIVATE src)
     add_test(
-        NAME NexusEditorSceneManagementTests
-        COMMAND NexusEditorSceneManagementTests)
+        NAME SenTwinEditorSceneManagementTests
+        COMMAND SenTwinEditorSceneManagementTests)
 
-    add_executable(NexusUIEditorPanelStateTests
+    add_executable(SenTwinUIEditorPanelStateTests
         tests/editor/UIEditorPanelStateTests.cpp
         src/scene/GameObjectId.cpp)
-    target_include_directories(NexusUIEditorPanelStateTests PRIVATE src)
-    target_link_libraries(NexusUIEditorPanelStateTests PRIVATE imgui::imgui)
-    add_test(NAME NexusUIEditorPanelStateTests COMMAND NexusUIEditorPanelStateTests)
+    target_include_directories(SenTwinUIEditorPanelStateTests PRIVATE src)
+    target_link_libraries(SenTwinUIEditorPanelStateTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinUIEditorPanelStateTests COMMAND SenTwinUIEditorPanelStateTests)
 
-    add_executable(NexusUIEditorPreviewTests
+    add_executable(SenTwinUIEditorInteractionTests
+        tests/editor/UIEditorInteractionTests.cpp
+        src/editor/EditorSelection.cpp
+        src/scene/GameObjectId.cpp)
+    target_include_directories(SenTwinUIEditorInteractionTests PRIVATE src)
+    target_link_libraries(SenTwinUIEditorInteractionTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinUIEditorInteractionTests COMMAND SenTwinUIEditorInteractionTests)
+
+    add_executable(SenTwinUIEditorPreviewTests
         tests/editor/UIEditorPreviewTests.cpp
         src/input/InputDeviceState.cpp
         src/input/InputRouter.cpp
@@ -2571,60 +3106,66 @@ if(BUILD_TESTING)
         src/runtime/ui/UITextLayout.cpp
         src/runtime/ui/RuntimeFont.cpp
         src/scene/GameObjectId.cpp)
-    target_include_directories(NexusUIEditorPreviewTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_compile_definitions(NexusUIEditorPreviewTests PRIVATE
-        NEXUS_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
-    add_test(NAME NexusUIEditorPreviewTests COMMAND NexusUIEditorPreviewTests)
+    target_include_directories(SenTwinUIEditorPreviewTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_compile_definitions(SenTwinUIEditorPreviewTests PRIVATE
+        SENTWIN_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_test(NAME SenTwinUIEditorPreviewTests COMMAND SenTwinUIEditorPreviewTests)
 
-    add_executable(NexusRuntimeUIRotationValidationTests
+    add_executable(SenTwinRuntimeUIRotationValidationTests
         tests/rhi/RuntimeUIRotationValidationTests.cpp
         src/rhi/vulkan/ui/RuntimeUIRenderPass.cpp src/VulkanOffscreenRenderTarget.cpp src/VulkanBufferUtils.cpp
         src/runtime/ui/RuntimeFont.cpp src/scene/GameObjectId.cpp src/core/Log.cpp)
-    target_include_directories(NexusRuntimeUIRotationValidationTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_link_libraries(NexusRuntimeUIRotationValidationTests PRIVATE Vulkan::Vulkan glfw glm::glm spdlog::spdlog)
-    target_compile_definitions(NexusRuntimeUIRotationValidationTests PRIVATE PREVIEW_SHADER_DIR="${SHADER_BINARY_DIR}" UI_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
-    add_dependencies(NexusRuntimeUIRotationValidationTests CompileShaders)
-    add_test(NAME NexusRuntimeUIRotationValidationTests COMMAND NexusRuntimeUIRotationValidationTests)
-    set_tests_properties(NexusRuntimeUIRotationValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    target_include_directories(SenTwinRuntimeUIRotationValidationTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinRuntimeUIRotationValidationTests PRIVATE Vulkan::Vulkan glfw glm::glm spdlog::spdlog)
+    target_compile_definitions(SenTwinRuntimeUIRotationValidationTests PRIVATE PREVIEW_SHADER_DIR="${SHADER_BINARY_DIR}" UI_TEST_FONT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts")
+    add_dependencies(SenTwinRuntimeUIRotationValidationTests CompileShaders)
+    add_test(NAME SenTwinRuntimeUIRotationValidationTests COMMAND SenTwinRuntimeUIRotationValidationTests)
+    add_test(NAME SenTwinWorldUIRenderValidationTests COMMAND SenTwinRuntimeUIRotationValidationTests --world)
+    if(TARGET SenTwinMockAccountPackageTests)
+        add_dependencies(SenTwinMockAccountPackageTests SenTwinRuntimeUIRotationValidationTests)
+    endif()
+    set_tests_properties(SenTwinWorldUIRenderValidationTests PROPERTIES SKIP_RETURN_CODE 77)
+    set_tests_properties(SenTwinRuntimeUIRotationValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
-    add_executable(NexusPlayModeIdentityTests
+    add_executable(SenTwinPlayModeIdentityTests
         tests/editor/PlayModeIdentityTests.cpp
         src/editor/PlayModeIdentity.cpp)
-    target_include_directories(NexusPlayModeIdentityTests PRIVATE src)
-    add_test(NAME NexusPlayModeIdentityTests COMMAND NexusPlayModeIdentityTests)
+    target_include_directories(SenTwinPlayModeIdentityTests PRIVATE src)
+    add_test(NAME SenTwinPlayModeIdentityTests COMMAND SenTwinPlayModeIdentityTests)
 
-    add_executable(NexusEditorPlayModeControllerTests
+    add_executable(SenTwinEditorPlayModeControllerTests
         tests/editor/EditorPlayModeControllerTests.cpp
         src/editor/EditorPlayModeController.cpp)
-    target_include_directories(NexusEditorPlayModeControllerTests PRIVATE src)
+    target_include_directories(SenTwinEditorPlayModeControllerTests PRIVATE src)
     add_test(
-        NAME NexusEditorPlayModeControllerTests
-        COMMAND NexusEditorPlayModeControllerTests)
+        NAME SenTwinEditorPlayModeControllerTests
+        COMMAND SenTwinEditorPlayModeControllerTests)
 
-    add_executable(NexusPlayEnterPreflightTests
+    add_executable(SenTwinPlayEnterPreflightTests
         tests/editor/PlayEnterPreflightTests.cpp
         src/editor/PlayEnterPreflight.cpp
         src/editor/EditorPlayModeController.cpp)
-    target_include_directories(NexusPlayEnterPreflightTests PRIVATE src)
+    target_include_directories(SenTwinPlayEnterPreflightTests PRIVATE src)
     add_test(
-        NAME NexusPlayEnterPreflightTests
-        COMMAND NexusPlayEnterPreflightTests)
+        NAME SenTwinPlayEnterPreflightTests
+        COMMAND SenTwinPlayEnterPreflightTests)
 
-    add_executable(NexusEditorHierarchyFilterTests
+    add_executable(SenTwinEditorHierarchyFilterTests
         tests/editor/EditorHierarchyFilterTests.cpp
         src/editor/EditorHierarchyFilter.cpp
         src/assets/core/AssetBounds.cpp
     )
     target_include_directories(
-        NexusEditorHierarchyFilterTests PRIVATE src)
+        SenTwinEditorHierarchyFilterTests PRIVATE src)
     target_link_libraries(
-        NexusEditorHierarchyFilterTests PRIVATE glm::glm)
+        SenTwinEditorHierarchyFilterTests PRIVATE glm::glm)
     add_test(
-        NAME NexusEditorHierarchyFilterTests
-        COMMAND NexusEditorHierarchyFilterTests)
+        NAME SenTwinEditorHierarchyFilterTests
+        COMMAND SenTwinEditorHierarchyFilterTests)
 
-    add_executable(NexusModelInstanceTests
+    add_executable(SenTwinModelInstanceTests
         tests/scene/ModelInstanceTests.cpp
+        tests/scene/ModelInstanceHeaderCheck.cpp
         src/scene/GameObjectId.cpp
         src/scene/GameObject.cpp
         src/scene/TransformComponent.cpp
@@ -2649,57 +3190,104 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/core/Log.cpp
     )
-    target_link_libraries(NexusModelInstanceTests PRIVATE
+    target_link_libraries(SenTwinModelInstanceTests PRIVATE
         Vulkan::Vulkan glm::glm spdlog::spdlog)
-    add_test(NAME NexusModelInstanceTests COMMAND NexusModelInstanceTests)
+    add_test(NAME SenTwinModelInstanceTests COMMAND SenTwinModelInstanceTests)
 
-    add_executable(NexusModelInitialCoverageTests
+    get_target_property(demand_test_sources SenTwinModelInstanceTests SOURCES)
+    list(REMOVE_ITEM demand_test_sources tests/scene/ModelInstanceTests.cpp)
+    add_executable(SenTwinModelBindingsTests tests/rhi/ModelBindingsTests.cpp ${demand_test_sources})
+    target_include_directories(SenTwinModelBindingsTests PRIVATE src)
+    target_include_directories(SenTwinModelInstanceTests PRIVATE src)
+    target_link_libraries(SenTwinModelBindingsTests PRIVATE Vulkan::Vulkan glm::glm spdlog::spdlog)
+    add_test(NAME SenTwinModelBindingsTests COMMAND SenTwinModelBindingsTests)
+    add_executable(SenTwinChunkDemandWorkingSetTests
+        tests/scene/ChunkDemandWorkingSetTests.cpp
+        ${demand_test_sources}
+        src/rhi/vulkan/VulkanVisibilitySystem.cpp
+        src/rhi/vulkan/ChunkResidencyManager.cpp
+        src/rhi/vulkan/MeshletVisibility.cpp
+        src/rhi/vulkan/HiZOcclusionController.cpp
+        src/scene/ChunkDemandSet.cpp
+        src/scene/ChunkPriorityCalculator.cpp
+        src/scene/LodResidencyController.cpp
+    )
+    target_link_libraries(SenTwinChunkDemandWorkingSetTests PRIVATE
+        Vulkan::Vulkan glm::glm spdlog::spdlog)
+    add_test(NAME SenTwinChunkDemandWorkingSetTests COMMAND SenTwinChunkDemandWorkingSetTests)
+
+    add_executable(SenTwinModelInitialCoverageTests
         tests/scene/ModelInitialCoverageTests.cpp
         src/scene/ModelInitialCoverage.cpp
     )
     add_test(
-        NAME NexusModelInitialCoverageTests
-        COMMAND NexusModelInitialCoverageTests)
+        NAME SenTwinModelInitialCoverageTests
+        COMMAND SenTwinModelInitialCoverageTests)
 
-    add_executable(NexusChunkPriorityCalculatorTests
+    add_executable(SenTwinChunkPriorityCalculatorTests
         tests/scene/ChunkPriorityCalculatorTests.cpp
         src/assets/core/AssetBounds.cpp
         src/scene/Frustum.cpp
         src/scene/ChunkPriorityCalculator.cpp
     )
     target_link_libraries(
-        NexusChunkPriorityCalculatorTests PRIVATE glm::glm)
+        SenTwinChunkPriorityCalculatorTests PRIVATE glm::glm)
     add_test(
-        NAME NexusChunkPriorityCalculatorTests
-        COMMAND NexusChunkPriorityCalculatorTests)
+        NAME SenTwinChunkPriorityCalculatorTests
+        COMMAND SenTwinChunkPriorityCalculatorTests)
 
-    add_executable(NexusChunkDemandSetTests
+    add_executable(SenTwinChunkDemandSetTests
         tests/scene/ChunkDemandSetTests.cpp
         src/scene/ChunkDemandSet.cpp
     )
     add_test(
-        NAME NexusChunkDemandSetTests
-        COMMAND NexusChunkDemandSetTests)
+        NAME SenTwinChunkDemandSetTests
+        COMMAND SenTwinChunkDemandSetTests)
 
-    add_executable(NexusModelRuntimeResourceReferenceTests
+    add_executable(SenTwinModelRuntimeResourceReferenceTests
         tests/scene/ModelRuntimeResourceReferenceTests.cpp
         src/scene/ModelRuntimeResourceReferences.cpp
     )
-    add_executable(NexusFrameDiagnosticsTests tests/core/FrameDiagnosticsTests.cpp)
-    add_test(NAME NexusFrameDiagnosticsTests COMMAND NexusFrameDiagnosticsTests)
+    add_executable(SenTwinFrameDiagnosticsTests tests/core/FrameDiagnosticsTests.cpp)
+    add_test(NAME SenTwinFrameDiagnosticsTests COMMAND SenTwinFrameDiagnosticsTests)
+    add_executable(SenTwinFrameDiagnosticsCaptureTests tests/core/FrameDiagnosticsCaptureTests.cpp)
+    target_link_libraries(SenTwinFrameDiagnosticsCaptureTests PRIVATE nlohmann_json::nlohmann_json)
+    add_test(NAME SenTwinFrameDiagnosticsCaptureTests COMMAND SenTwinFrameDiagnosticsCaptureTests)
+    add_executable(SenTwinGpuTimestampDiagnosticsTests tests/core/GpuTimestampDiagnosticsTests.cpp)
+    target_link_libraries(SenTwinGpuTimestampDiagnosticsTests PRIVATE nlohmann_json::nlohmann_json)
+    add_test(NAME SenTwinGpuTimestampDiagnosticsTests COMMAND SenTwinGpuTimestampDiagnosticsTests)
+    set(TIMESTAMP_TEST_SHADER "${CMAKE_CURRENT_BINARY_DIR}/tests/timestamp_work.comp.spv")
+    add_custom_command(OUTPUT "${TIMESTAMP_TEST_SHADER}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/tests"
+        COMMAND "${GLSLANG_VALIDATOR}" -V "${CMAKE_CURRENT_SOURCE_DIR}/tests/rhi/shaders/timestamp_work.comp" -o "${TIMESTAMP_TEST_SHADER}"
+        DEPENDS tests/rhi/shaders/timestamp_work.comp VERBATIM)
+    add_executable(SenTwinGpuTimestampValidationTests tests/rhi/GpuTimestampValidationTests.cpp "${TIMESTAMP_TEST_SHADER}")
+    target_include_directories(SenTwinGpuTimestampValidationTests PRIVATE src)
+    target_link_libraries(SenTwinGpuTimestampValidationTests PRIVATE Vulkan::Vulkan)
+    target_compile_definitions(SenTwinGpuTimestampValidationTests PRIVATE TIMESTAMP_SHADER_PATH="${TIMESTAMP_TEST_SHADER}")
+    add_test(NAME SenTwinGpuTimestampValidationTests COMMAND SenTwinGpuTimestampValidationTests)
+    set_tests_properties(SenTwinGpuTimestampValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    add_executable(SenTwinInstanceBufferUpdateCacheTests tests/rhi/InstanceBufferUpdateCacheTests.cpp)
+    target_link_libraries(SenTwinInstanceBufferUpdateCacheTests PRIVATE glm::glm)
+    add_test(NAME SenTwinInstanceBufferUpdateCacheTests COMMAND SenTwinInstanceBufferUpdateCacheTests)
+    add_executable(SenTwinIndexedCommandPreparationTests tests/rhi/IndexedCommandPreparationTests.cpp)
+    target_link_libraries(SenTwinIndexedCommandPreparationTests PRIVATE Vulkan::Vulkan)
+    add_test(NAME SenTwinIndexedCommandPreparationTests COMMAND SenTwinIndexedCommandPreparationTests)
+    add_executable(SenTwinBatchSplitDiagnosticsTests tests/rhi/BatchSplitDiagnosticsTests.cpp)
+    add_test(NAME SenTwinBatchSplitDiagnosticsTests COMMAND SenTwinBatchSplitDiagnosticsTests)
     add_test(
-        NAME NexusModelRuntimeResourceReferenceTests
-        COMMAND NexusModelRuntimeResourceReferenceTests)
+        NAME SenTwinModelRuntimeResourceReferenceTests
+        COMMAND SenTwinModelRuntimeResourceReferenceTests)
 
-    add_executable(NexusLodResidencyControllerTests
+    add_executable(SenTwinLodResidencyControllerTests
         tests/scene/LodResidencyControllerTests.cpp
         src/scene/LodResidencyController.cpp
     )
     add_test(
-        NAME NexusLodResidencyControllerTests
-        COMMAND NexusLodResidencyControllerTests)
+        NAME SenTwinLodResidencyControllerTests
+        COMMAND SenTwinLodResidencyControllerTests)
 
-    add_executable(NexusAssetRegistryTests
+    add_executable(SenTwinAssetRegistryTests
         tests/assets/AssetRegistryTests.cpp
         src/assets/AssetUuid.cpp
         src/assets/registry/AssetRegistryEntry.cpp
@@ -2712,10 +3300,10 @@ if(BUILD_TESTING)
         src/assets/artifact/ArtifactHeader.cpp
         src/assets/MaterialAssetSerializer.cpp
     )
-    target_link_libraries(NexusAssetRegistryTests PRIVATE nlohmann_json::nlohmann_json glm::glm)
-    add_test(NAME NexusAssetRegistryTests COMMAND NexusAssetRegistryTests)
+    target_link_libraries(SenTwinAssetRegistryTests PRIVATE nlohmann_json::nlohmann_json glm::glm)
+    add_test(NAME SenTwinAssetRegistryTests COMMAND SenTwinAssetRegistryTests)
 
-    add_executable(NexusAssetImportTests
+    add_executable(SenTwinAssetImportTests
         tests/assets/AssimpMeshImporterTests.cpp
         src/assets/core/AssetBounds.cpp
         src/assets/model/MeshVertexStreams.cpp
@@ -2725,10 +3313,10 @@ if(BUILD_TESTING)
         src/assets/material/CpuMaterialAsset.cpp
         src/assets/import/ImportTypes.cpp
     )
-    target_link_libraries(NexusAssetImportTests PRIVATE NexusAssimpImporter glm::glm)
-    add_test(NAME NexusAssetImportTests COMMAND NexusAssetImportTests)
+    target_link_libraries(SenTwinAssetImportTests PRIVATE SenTwinAssimpImporter glm::glm)
+    add_test(NAME SenTwinAssetImportTests COMMAND SenTwinAssetImportTests)
 
-    add_executable(NexusTextureColorSpaceTests
+    add_executable(SenTwinTextureColorSpaceTests
         tests/assets/TextureColorSpaceTests.cpp
         src/assets/texture/TextureAsset.cpp
         src/assets/texture/DefaultTextureAssets.cpp
@@ -2740,22 +3328,47 @@ if(BUILD_TESTING)
         src/core/Log.cpp
     )
     target_link_libraries(
-        NexusTextureColorSpaceTests
+        SenTwinTextureColorSpaceTests
         PRIVATE Vulkan::Vulkan glfw spdlog::spdlog)
     add_test(
-        NAME NexusTextureColorSpaceTests
-        COMMAND NexusTextureColorSpaceTests)
+        NAME SenTwinTextureColorSpaceTests
+        COMMAND SenTwinTextureColorSpaceTests)
 
-    add_executable(NexusModelArtifactTests
+    add_executable(SenTwinSurfaceNormalTests tests/math/SurfaceNormalTests.cpp)
+    add_executable(SenTwinPbrLightingTests tests/math/PbrLightingTests.cpp)
+    target_include_directories(SenTwinPbrLightingTests PRIVATE src)
+    target_link_libraries(SenTwinPbrLightingTests PRIVATE glm::glm nlohmann_json::nlohmann_json)
+    add_test(NAME SenTwinPbrLightingTests COMMAND SenTwinPbrLightingTests)
+    add_executable(SenTwinViewDisplaySettingsTests tests/scene/ViewDisplaySettingsTests.cpp
+        src/editor/EditorTransaction.cpp src/editor/EditorCommandStack.cpp)
+    target_link_libraries(SenTwinViewDisplaySettingsTests PRIVATE SenTwinPlayerSceneServices)
+    add_test(NAME SenTwinViewDisplaySettingsTests COMMAND SenTwinViewDisplaySettingsTests)
+    add_executable(SenTwinViewDisplayValidationTests tests/rhi/ViewDisplayValidationTests.cpp
+        src/rhi/vulkan/VulkanViewDisplaySystem.cpp src/rhi/vulkan/ui/RuntimeUIRenderPass.cpp src/VulkanOffscreenRenderTarget.cpp)
+    target_link_libraries(SenTwinViewDisplayValidationTests PRIVATE SenTwinPlayerSceneServices)
+    target_include_directories(SenTwinViewDisplayValidationTests PRIVATE ${STB_INCLUDE_DIR})
+    target_compile_definitions(SenTwinViewDisplayValidationTests PRIVATE PREVIEW_SHADER_DIR="${SHADER_BINARY_DIR}")
+    add_dependencies(SenTwinViewDisplayValidationTests CompileShaders)
+    add_test(NAME SenTwinViewDisplayValidationTests COMMAND SenTwinViewDisplayValidationTests)
+    set_tests_properties(SenTwinViewDisplayValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    target_include_directories(SenTwinSurfaceNormalTests PRIVATE src)
+    target_link_libraries(SenTwinSurfaceNormalTests PRIVATE glm::glm)
+    add_test(NAME SenTwinSurfaceNormalTests COMMAND SenTwinSurfaceNormalTests)
+
+    add_executable(SenTwinModelArtifactTests
         tests/assets/ModelArtifactTests.cpp
+        tests/assets/MaterialProjectFileOperationTests.cpp
+        src/assets/MaterialAssetSerializer.cpp
         src/editor/ProjectFileOperations.cpp
         src/core/ProjectContext.cpp
         src/editor/preview/ModelPreviewSource.cpp
         src/assets/CpuAssetCache.cpp
         src/assets/artifact/ArtifactHeader.cpp
         src/assets/artifact/ModelArtifact.cpp
+        src/assets/environment/EnvironmentAsset.cpp
         src/assets/artifact/ModelContainerArtifact.cpp
         src/assets/artifact/PersistentArtifactRegistry.cpp
+        src/assets/registry/AssetRegistry.cpp
         src/assets/import/ModelSourceMeta.cpp
         src/assets/import/ModelImportTransaction.cpp
         src/assets/import/ModelAssetDeletionService.cpp
@@ -2771,20 +3384,22 @@ if(BUILD_TESTING)
         src/assets/material/CpuMaterialAsset.cpp
     )
     target_link_libraries(
-        NexusModelArtifactTests
+        SenTwinModelArtifactTests
         PRIVATE
             nlohmann_json::nlohmann_json
             glm::glm
-            NexusAssimpImporter
+            SenTwinAssimpImporter
             Threads::Threads)
-    add_test(NAME NexusModelArtifactTests COMMAND NexusModelArtifactTests)
+    add_test(NAME SenTwinModelArtifactTests COMMAND SenTwinModelArtifactTests)
 
-    add_executable(NexusAssetLoadJobTests
+    add_executable(SenTwinAssetLoadJobTests
         tests/assets/AssetLoadJobTests.cpp
+        src/assets/MaterialAssetSerializer.cpp
         src/assets/AssetLoadJob.cpp
         src/assets/CpuAssetCache.cpp
         src/assets/artifact/ArtifactHeader.cpp
         src/assets/artifact/ModelArtifact.cpp
+        src/assets/environment/EnvironmentAsset.cpp
         src/assets/artifact/ModelContainerArtifact.cpp
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/core/AssetBounds.cpp
@@ -2795,22 +3410,22 @@ if(BUILD_TESTING)
         src/assets/material/CpuMaterialAsset.cpp
     )
     target_link_libraries(
-        NexusAssetLoadJobTests
+        SenTwinAssetLoadJobTests
         PRIVATE nlohmann_json::nlohmann_json glm::glm Threads::Threads)
-    add_test(NAME NexusAssetLoadJobTests COMMAND NexusAssetLoadJobTests)
+    add_test(NAME SenTwinAssetLoadJobTests COMMAND SenTwinAssetLoadJobTests)
 
-    add_executable(NexusStagingBufferPoolTests
+    add_executable(SenTwinStagingBufferPoolTests
         tests/rhi/StagingBufferPoolTests.cpp
         src/rhi/vulkan/StagingBufferPool.cpp
         src/VulkanBufferUtils.cpp
     )
     target_link_libraries(
-        NexusStagingBufferPoolTests PRIVATE Vulkan::Vulkan glfw)
+        SenTwinStagingBufferPoolTests PRIVATE Vulkan::Vulkan glfw)
     add_test(
-        NAME NexusStagingBufferPoolTests
-        COMMAND NexusStagingBufferPoolTests)
+        NAME SenTwinStagingBufferPoolTests
+        COMMAND SenTwinStagingBufferPoolTests)
 
-    add_executable(NexusGpuUploadQueueShutdownTests
+    add_executable(SenTwinGpuUploadQueueShutdownTests
         tests/rhi/GpuUploadQueueShutdownTests.cpp
         src/rhi/vulkan/GpuUploadQueue.cpp
         src/rhi/vulkan/StagingBufferPool.cpp
@@ -2818,33 +3433,33 @@ if(BUILD_TESTING)
         src/core/Log.cpp
     )
     target_link_libraries(
-        NexusGpuUploadQueueShutdownTests
+        SenTwinGpuUploadQueueShutdownTests
         PRIVATE Vulkan::Vulkan glfw spdlog::spdlog)
     add_test(
-        NAME NexusGpuUploadQueueShutdownTests
-        COMMAND NexusGpuUploadQueueShutdownTests)
+        NAME SenTwinGpuUploadQueueShutdownTests
+        COMMAND SenTwinGpuUploadQueueShutdownTests)
 
-    add_executable(NexusGpuPageAllocatorTests
+    add_executable(SenTwinGpuPageAllocatorTests
         tests/rhi/GpuPageAllocatorTests.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp
     )
     target_link_libraries(
-        NexusGpuPageAllocatorTests PRIVATE Vulkan::Vulkan glfw)
+        SenTwinGpuPageAllocatorTests PRIVATE Vulkan::Vulkan glfw)
     add_test(
-        NAME NexusGpuPageAllocatorTests
-        COMMAND NexusGpuPageAllocatorTests)
+        NAME SenTwinGpuPageAllocatorTests
+        COMMAND SenTwinGpuPageAllocatorTests)
 
-    add_executable(NexusChunkResidencyManagerTests
+    add_executable(SenTwinChunkResidencyManagerTests
         tests/rhi/ChunkResidencyManagerTests.cpp
         src/rhi/vulkan/ChunkResidencyManager.cpp
     )
     target_link_libraries(
-        NexusChunkResidencyManagerTests PRIVATE Vulkan::Vulkan glfw)
+        SenTwinChunkResidencyManagerTests PRIVATE Vulkan::Vulkan glfw)
     add_test(
-        NAME NexusChunkResidencyManagerTests
-        COMMAND NexusChunkResidencyManagerTests)
+        NAME SenTwinChunkResidencyManagerTests
+        COMMAND SenTwinChunkResidencyManagerTests)
 
-    add_executable(NexusChunkGpuUploadSchedulerTests
+    add_executable(SenTwinChunkGpuUploadSchedulerTests
         tests/rhi/ChunkGpuUploadSchedulerTests.cpp
         src/assets/core/AssetBounds.cpp
         src/rhi/vulkan/ChunkResidencyManager.cpp
@@ -2857,13 +3472,13 @@ if(BUILD_TESTING)
         src/core/Log.cpp
     )
     target_link_libraries(
-        NexusChunkGpuUploadSchedulerTests
+        SenTwinChunkGpuUploadSchedulerTests
         PRIVATE Vulkan::Vulkan glfw glm::glm spdlog::spdlog)
     add_test(
-        NAME NexusChunkGpuUploadSchedulerTests
-        COMMAND NexusChunkGpuUploadSchedulerTests)
+        NAME SenTwinChunkGpuUploadSchedulerTests
+        COMMAND SenTwinChunkGpuUploadSchedulerTests)
 
-    add_executable(NexusGpuMeshResidencyTests
+    add_executable(SenTwinGpuMeshResidencyTests
         tests/rhi/GpuMeshResidencyTests.cpp
         src/assets/core/AssetBounds.cpp
         src/assets/model/MeshVertexStreams.cpp
@@ -2878,48 +3493,57 @@ if(BUILD_TESTING)
         src/core/Log.cpp
     )
     target_link_libraries(
-        NexusGpuMeshResidencyTests
+        SenTwinGpuMeshResidencyTests
         PRIVATE Vulkan::Vulkan glfw glm::glm spdlog::spdlog)
     add_test(
-        NAME NexusGpuMeshResidencyTests
-        COMMAND NexusGpuMeshResidencyTests)
+        NAME SenTwinGpuMeshResidencyTests
+        COMMAND SenTwinGpuMeshResidencyTests)
 
-    add_executable(NexusMeshletVisibilityTests
+    add_executable(SenTwinMeshletVisibilityTests
         tests/rhi/MeshletVisibilityTests.cpp
         src/assets/core/AssetBounds.cpp
         src/scene/Frustum.cpp
         src/rhi/vulkan/MeshletVisibility.cpp
     )
     target_link_libraries(
-        NexusMeshletVisibilityTests
+        SenTwinMeshletVisibilityTests
         PRIVATE Vulkan::Vulkan glm::glm)
     add_test(
-        NAME NexusMeshletVisibilityTests
-        COMMAND NexusMeshletVisibilityTests)
+        NAME SenTwinMeshletVisibilityTests
+        COMMAND SenTwinMeshletVisibilityTests)
 
-    add_executable(NexusViewRenderPolicyTests
+    add_executable(SenTwinViewRenderPolicyTests
         tests/rhi/ViewRenderPolicyTests.cpp)
     add_test(
-        NAME NexusViewRenderPolicyTests
-        COMMAND NexusViewRenderPolicyTests)
+        NAME SenTwinViewRenderPolicyTests
+        COMMAND SenTwinViewRenderPolicyTests)
 
-    add_executable(NexusHiZOcclusionControllerTests
+    add_executable(SenTwinHiZOcclusionControllerTests
         tests/rhi/HiZOcclusionControllerTests.cpp
         src/rhi/vulkan/HiZOcclusionController.cpp
     )
     target_link_libraries(
-        NexusHiZOcclusionControllerTests
+        SenTwinHiZOcclusionControllerTests
         PRIVATE glm::glm)
     add_test(
-        NAME NexusHiZOcclusionControllerTests
-        COMMAND NexusHiZOcclusionControllerTests)
+        NAME SenTwinHiZOcclusionControllerTests
+        COMMAND SenTwinHiZOcclusionControllerTests)
 
-    add_executable(NexusTextureResidencyManagerTests
+    add_executable(SenTwinResourceWorkAdmissionTests tests/core/ResourceWorkAdmissionTests.cpp)
+    add_executable(SenTwinResourceCommitBudgetTests tests/core/ResourceCommitBudgetTests.cpp)
+    add_test(NAME SenTwinResourceCommitBudgetTests COMMAND SenTwinResourceCommitBudgetTests)
+    set_tests_properties(SenTwinResourceCommitBudgetTests PROPERTIES TIMEOUT 30)
+    target_link_libraries(SenTwinResourceWorkAdmissionTests PRIVATE Threads::Threads)
+    add_test(NAME SenTwinResourceWorkAdmissionTests COMMAND SenTwinResourceWorkAdmissionTests)
+    set_tests_properties(SenTwinResourceWorkAdmissionTests PROPERTIES TIMEOUT 30)
+
+    add_executable(SenTwinTextureResidencyManagerTests
         tests/rhi/TextureResidencyManagerTests.cpp
         src/rhi/vulkan/TextureResidencyManager.cpp
         src/assets/texture/DefaultTextureAssets.cpp
         src/assets/artifact/ArtifactHeader.cpp
         src/assets/artifact/ModelArtifact.cpp
+        src/assets/environment/EnvironmentAsset.cpp
         src/assets/registry/AssetRegistryEntry.cpp
         src/assets/core/AssetBounds.cpp
         src/assets/model/MeshVertexStreams.cpp
@@ -2929,73 +3553,74 @@ if(BUILD_TESTING)
         src/assets/material/CpuMaterialAsset.cpp
     )
     target_link_libraries(
-        NexusTextureResidencyManagerTests
+        SenTwinTextureResidencyManagerTests
         PRIVATE nlohmann_json::nlohmann_json glm::glm Threads::Threads)
     add_test(
-        NAME NexusTextureResidencyManagerTests
-        COMMAND NexusTextureResidencyManagerTests)
+        NAME SenTwinTextureResidencyManagerTests
+        COMMAND SenTwinTextureResidencyManagerTests)
+    set_tests_properties(SenTwinTextureResidencyManagerTests PROPERTIES TIMEOUT 30)
 
-    add_executable(NexusVulkanBufferPagePoolTests
+    add_executable(SenTwinVulkanBufferPagePoolTests
         tests/rhi/VulkanBufferPagePoolTests.cpp
         src/assets/core/AssetBounds.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp
         src/rhi/vulkan/VulkanBufferPagePool.cpp
     )
     target_link_libraries(
-        NexusVulkanBufferPagePoolTests PRIVATE Vulkan::Vulkan glfw)
+        SenTwinVulkanBufferPagePoolTests PRIVATE Vulkan::Vulkan glfw)
     add_test(
-        NAME NexusVulkanBufferPagePoolTests
-        COMMAND NexusVulkanBufferPagePoolTests)
+        NAME SenTwinVulkanBufferPagePoolTests
+        COMMAND SenTwinVulkanBufferPagePoolTests)
 
-    add_executable(NexusProjectPanelStateTests
+    add_executable(SenTwinProjectPanelStateTests
         tests/editor/ProjectPanelStateTests.cpp
         src/scene/GameObjectId.cpp
         src/editor/EditorSelection.cpp)
-    target_include_directories(NexusProjectPanelStateTests PRIVATE src)
-    add_test(NAME NexusProjectPanelStateTests COMMAND NexusProjectPanelStateTests)
+    target_include_directories(SenTwinProjectPanelStateTests PRIVATE src)
+    add_test(NAME SenTwinProjectPanelStateTests COMMAND SenTwinProjectPanelStateTests)
 
-    add_executable(NexusAssetGridLayoutTests
+    add_executable(SenTwinAssetGridLayoutTests
         tests/editor/AssetGridLayoutTests.cpp
         src/editor/EditorTheme.cpp
         src/editor/ProjectDirectoryCache.cpp)
-    target_include_directories(NexusAssetGridLayoutTests PRIVATE src)
-    target_link_libraries(NexusAssetGridLayoutTests PRIVATE imgui::imgui Threads::Threads)
-    add_test(NAME NexusAssetGridLayoutTests COMMAND NexusAssetGridLayoutTests)
+    target_include_directories(SenTwinAssetGridLayoutTests PRIVATE src)
+    target_link_libraries(SenTwinAssetGridLayoutTests PRIVATE imgui::imgui Threads::Threads)
+    add_test(NAME SenTwinAssetGridLayoutTests COMMAND SenTwinAssetGridLayoutTests)
 
-    add_executable(NexusProjectDirectoryCacheTests
+    add_executable(SenTwinProjectDirectoryCacheTests
         tests/editor/ProjectDirectoryCacheTests.cpp
         src/editor/ProjectDirectoryCache.cpp
     )
     target_link_libraries(
-        NexusProjectDirectoryCacheTests PRIVATE Threads::Threads)
+        SenTwinProjectDirectoryCacheTests PRIVATE Threads::Threads)
     add_test(
-        NAME NexusProjectDirectoryCacheTests
-        COMMAND NexusProjectDirectoryCacheTests)
+        NAME SenTwinProjectDirectoryCacheTests
+        COMMAND SenTwinProjectDirectoryCacheTests)
 
-    add_executable(NexusProjectDirectoryDisplayListTests
+    add_executable(SenTwinProjectDirectoryDisplayListTests
         tests/editor/ProjectDirectoryDisplayListTests.cpp
         src/editor/ProjectDirectoryCache.cpp)
-    target_include_directories(NexusProjectDirectoryDisplayListTests PRIVATE src)
-    target_link_libraries(NexusProjectDirectoryDisplayListTests PRIVATE Threads::Threads)
-    add_test(NAME NexusProjectDirectoryDisplayListTests COMMAND NexusProjectDirectoryDisplayListTests)
+    target_include_directories(SenTwinProjectDirectoryDisplayListTests PRIVATE src)
+    target_link_libraries(SenTwinProjectDirectoryDisplayListTests PRIVATE Threads::Threads)
+    add_test(NAME SenTwinProjectDirectoryDisplayListTests COMMAND SenTwinProjectDirectoryDisplayListTests)
 
-    add_executable(NexusProjectAssetEventQueueTests
+    add_executable(SenTwinProjectAssetEventQueueTests
         tests/editor/ProjectAssetEventQueueTests.cpp
         src/editor/ProjectAssetEventQueue.cpp
     )
     add_test(
-        NAME NexusProjectAssetEventQueueTests
-        COMMAND NexusProjectAssetEventQueueTests)
+        NAME SenTwinProjectAssetEventQueueTests
+        COMMAND SenTwinProjectAssetEventQueueTests)
 
-    add_executable(NexusScriptCreationModelTests tests/editor/ScriptCreationModelTests.cpp)
-    target_include_directories(NexusScriptCreationModelTests PRIVATE src)
-    add_test(NAME NexusScriptCreationModelTests COMMAND NexusScriptCreationModelTests)
-    add_executable(NexusScriptSourceMonitorTests tests/editor/ScriptSourceMonitorTests.cpp src/editor/ScriptSourceState.cpp)
-    target_include_directories(NexusScriptSourceMonitorTests PRIVATE src)
-    target_link_libraries(NexusScriptSourceMonitorTests PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
-    add_test(NAME NexusScriptSourceMonitorTests COMMAND NexusScriptSourceMonitorTests)
+    add_executable(SenTwinScriptCreationModelTests tests/editor/ScriptCreationModelTests.cpp)
+    target_include_directories(SenTwinScriptCreationModelTests PRIVATE src)
+    add_test(NAME SenTwinScriptCreationModelTests COMMAND SenTwinScriptCreationModelTests)
+    add_executable(SenTwinScriptSourceMonitorTests tests/editor/ScriptSourceMonitorTests.cpp src/editor/ScriptSourceState.cpp)
+    target_include_directories(SenTwinScriptSourceMonitorTests PRIVATE src)
+    target_link_libraries(SenTwinScriptSourceMonitorTests PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+    add_test(NAME SenTwinScriptSourceMonitorTests COMMAND SenTwinScriptSourceMonitorTests)
 
-    add_executable(NexusScriptCompilationServiceTests
+    add_executable(SenTwinScriptCompilationServiceTests
         tests/editor/ScriptCompilationServiceTests.cpp
         src/editor/ScriptCompileJob.cpp
         src/editor/ScriptSourceState.cpp
@@ -3004,35 +3629,35 @@ if(BUILD_TESTING)
         src/assets/registry/AssetRegistry.cpp
         src/assets/registry/AssetRegistryEntry.cpp
         src/core/Log.cpp)
-    target_include_directories(NexusScriptCompilationServiceTests PRIVATE src)
-    target_link_libraries(NexusScriptCompilationServiceTests PRIVATE
+    target_include_directories(SenTwinScriptCompilationServiceTests PRIVATE src)
+    target_link_libraries(SenTwinScriptCompilationServiceTests PRIVATE
         nlohmann_json::nlohmann_json spdlog::spdlog Threads::Threads)
-    add_test(NAME NexusScriptCompilationServiceTests
-        COMMAND NexusScriptCompilationServiceTests)
+    add_test(NAME SenTwinScriptCompilationServiceTests
+        COMMAND SenTwinScriptCompilationServiceTests)
 
-    add_executable(NexusScriptCompileJobIntegrationTests
+    add_executable(SenTwinScriptCompileJobIntegrationTests
         tests/editor/ScriptCompileJobIntegrationTests.cpp
         src/editor/ScriptCompileJob.cpp
         src/editor/ScriptSourceState.cpp)
-    target_include_directories(NexusScriptCompileJobIntegrationTests PRIVATE src)
-    target_link_libraries(NexusScriptCompileJobIntegrationTests PRIVATE
+    target_include_directories(SenTwinScriptCompileJobIntegrationTests PRIVATE src)
+    target_link_libraries(SenTwinScriptCompileJobIntegrationTests PRIVATE
         nlohmann_json::nlohmann_json Threads::Threads)
-    target_compile_definitions(NexusScriptCompileJobIntegrationTests PRIVATE
-        NEXUS_TEST_SCRIPT_CORE="${CMAKE_SOURCE_DIR}/managed/Nexus.ScriptCore/bin/$<CONFIG>/net10.0/Nexus.ScriptCore.dll"
-        NEXUS_TEST_SCRIPT_COMPILER="${CMAKE_SOURCE_DIR}/tools/Nexus.ScriptCompiler/bin/$<CONFIG>/net10.0/Nexus.ScriptCompiler.exe")
-    add_test(NAME NexusScriptCompileJobIntegrationTests
-        COMMAND NexusScriptCompileJobIntegrationTests)
-    set_tests_properties(NexusScriptCompileJobIntegrationTests PROPERTIES
-        FIXTURES_REQUIRED NexusManagedRuntime)
+    target_compile_definitions(SenTwinScriptCompileJobIntegrationTests PRIVATE
+        SENTWIN_TEST_SCRIPT_CORE="${CMAKE_SOURCE_DIR}/managed/SenTwin.ScriptCore/bin/$<CONFIG>/net10.0/SenTwin.ScriptCore.dll"
+        SENTWIN_TEST_SCRIPT_COMPILER="${CMAKE_SOURCE_DIR}/tools/SenTwin.ScriptCompiler/bin/$<CONFIG>/net10.0/SenTwin.ScriptCompiler.exe")
+    add_test(NAME SenTwinScriptCompileJobIntegrationTests
+        COMMAND SenTwinScriptCompileJobIntegrationTests)
+    set_tests_properties(SenTwinScriptCompileJobIntegrationTests PROPERTIES
+        FIXTURES_REQUIRED SenTwinManagedRuntime)
 
-    add_executable(NexusModelDeleteLifecycleTests
+    add_executable(SenTwinModelDeleteLifecycleTests
         tests/editor/ModelDeleteLifecycleTests.cpp
         src/editor/ModelDeleteJob.cpp
         src/editor/ProjectDirectoryCache.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuMesh.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp
@@ -3043,22 +3668,22 @@ if(BUILD_TESTING)
         src/VulkanMesh.cpp
     )
     target_include_directories(
-        NexusModelDeleteLifecycleTests PRIVATE ${STB_INCLUDE_DIR})
+        SenTwinModelDeleteLifecycleTests PRIVATE ${STB_INCLUDE_DIR})
     target_link_libraries(
-        NexusModelDeleteLifecycleTests
+        SenTwinModelDeleteLifecycleTests
         PRIVATE
             Vulkan::Vulkan
             glfw
             glm::glm
             spdlog::spdlog
             nlohmann_json::nlohmann_json
-            NexusAssimpImporter
+            SenTwinAssimpImporter
             Threads::Threads)
     add_test(
-        NAME NexusModelDeleteLifecycleTests
-        COMMAND NexusModelDeleteLifecycleTests)
+        NAME SenTwinModelDeleteLifecycleTests
+        COMMAND SenTwinModelDeleteLifecycleTests)
 
-    add_executable(NexusComponentPropertyRegistryTests
+    add_executable(SenTwinComponentPropertyRegistryTests
         tests/scene/ComponentPropertyRegistryTests.cpp
         src/editor/EditorCommandStack.cpp
         src/editor/EditorTransaction.cpp
@@ -3068,9 +3693,9 @@ if(BUILD_TESTING)
         src/editor/SetMeshReferenceCommand.cpp
         src/editor/SetModelReferenceCommand.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuMesh.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp
@@ -3080,47 +3705,47 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
     target_include_directories(
-        NexusComponentPropertyRegistryTests PRIVATE ${STB_INCLUDE_DIR})
+        SenTwinComponentPropertyRegistryTests PRIVATE ${STB_INCLUDE_DIR})
     target_link_libraries(
-        NexusComponentPropertyRegistryTests PRIVATE
+        SenTwinComponentPropertyRegistryTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
-    add_test(NAME NexusComponentPropertyRegistryTests
-        COMMAND NexusComponentPropertyRegistryTests)
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter Threads::Threads)
+    add_test(NAME SenTwinComponentPropertyRegistryTests
+        COMMAND SenTwinComponentPropertyRegistryTests)
 
-    add_executable(NexusComponentDescriptorRegistryTests
+    add_executable(SenTwinComponentDescriptorRegistryTests
         tests/editor/ComponentDescriptorRegistryTests.cpp
         src/editor/ComponentDescriptorRegistry.cpp)
-    add_test(NAME NexusComponentDescriptorRegistryTests
-        COMMAND NexusComponentDescriptorRegistryTests)
+    add_test(NAME SenTwinComponentDescriptorRegistryTests
+        COMMAND SenTwinComponentDescriptorRegistryTests)
 
-    add_executable(NexusAssetPreviewRegistryTests
+    add_executable(SenTwinAssetPreviewRegistryTests
         tests/editor/AssetPreviewRegistryTests.cpp
         src/editor/preview/AssetPreviewRegistry.cpp)
-    target_include_directories(NexusAssetPreviewRegistryTests PRIVATE src)
-    add_test(NAME NexusAssetPreviewRegistryTests
-        COMMAND NexusAssetPreviewRegistryTests)
+    target_include_directories(SenTwinAssetPreviewRegistryTests PRIVATE src)
+    add_test(NAME SenTwinAssetPreviewRegistryTests
+        COMMAND SenTwinAssetPreviewRegistryTests)
 
-    add_executable(NexusAssetPreviewServiceTests
+    add_executable(SenTwinAssetPreviewServiceTests
         tests/editor/AssetPreviewServiceTests.cpp
         src/editor/preview/AssetPreviewRegistry.cpp
         src/editor/preview/AssetPreviewService.cpp
         src/editor/EditorTaskViewModel.cpp)
-    target_include_directories(NexusAssetPreviewServiceTests PRIVATE src)
-    add_test(NAME NexusAssetPreviewServiceTests
-        COMMAND NexusAssetPreviewServiceTests)
+    target_include_directories(SenTwinAssetPreviewServiceTests PRIVATE src)
+    add_test(NAME SenTwinAssetPreviewServiceTests
+        COMMAND SenTwinAssetPreviewServiceTests)
 
-    add_executable(NexusAssetPreviewApplicationSessionTests
+    add_executable(SenTwinAssetPreviewApplicationSessionTests
         tests/editor/AssetPreviewApplicationSessionTests.cpp
         src/editor/preview/AssetPreviewApplicationSession.cpp
         src/editor/preview/AssetPreviewService.cpp
         src/editor/preview/AssetPreviewRegistry.cpp
         src/editor/EditorTaskViewModel.cpp)
-    target_include_directories(NexusAssetPreviewApplicationSessionTests PRIVATE src)
-    add_test(NAME NexusAssetPreviewApplicationSessionTests
-        COMMAND NexusAssetPreviewApplicationSessionTests)
+    target_include_directories(SenTwinAssetPreviewApplicationSessionTests PRIVATE src)
+    add_test(NAME SenTwinAssetPreviewApplicationSessionTests
+        COMMAND SenTwinAssetPreviewApplicationSessionTests)
 
-    add_executable(NexusTexturePreviewValidationTests
+    add_executable(SenTwinTexturePreviewValidationTests
         tests/rhi/TexturePreviewValidationTests.cpp
         src/editor/preview/TexturePreviewGpuBridge.cpp
         src/editor/preview/AssetPreviewService.cpp
@@ -3132,58 +3757,60 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/assets/texture/TextureAsset.cpp
         src/core/Log.cpp)
-    target_include_directories(NexusTexturePreviewValidationTests PRIVATE src)
-    target_link_libraries(NexusTexturePreviewValidationTests PRIVATE Vulkan::Vulkan glfw spdlog::spdlog Threads::Threads)
-    add_test(NAME NexusTexturePreviewValidationTests COMMAND NexusTexturePreviewValidationTests)
-    set_tests_properties(NexusTexturePreviewValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
-    add_executable(NexusTexturePreviewGpuBridgeTests
+    target_include_directories(SenTwinTexturePreviewValidationTests PRIVATE src)
+    target_link_libraries(SenTwinTexturePreviewValidationTests PRIVATE Vulkan::Vulkan glfw spdlog::spdlog Threads::Threads)
+    add_test(NAME SenTwinTexturePreviewValidationTests COMMAND SenTwinTexturePreviewValidationTests)
+    set_tests_properties(SenTwinTexturePreviewValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+    add_executable(SenTwinTexturePreviewGpuBridgeTests
         tests/editor/TexturePreviewGpuBridgeTests.cpp
         src/editor/preview/TexturePreviewGpuBridge.cpp
         src/editor/preview/AssetPreviewService.cpp
         src/editor/preview/AssetPreviewRegistry.cpp
         src/editor/EditorTaskViewModel.cpp)
-    target_include_directories(NexusTexturePreviewGpuBridgeTests PRIVATE src)
-    target_link_libraries(NexusTexturePreviewGpuBridgeTests PRIVATE Threads::Threads)
-    add_test(NAME NexusTexturePreviewGpuBridgeTests COMMAND NexusTexturePreviewGpuBridgeTests)
-    add_executable(NexusTexturePreviewProviderTests
+    target_include_directories(SenTwinTexturePreviewGpuBridgeTests PRIVATE src)
+    target_link_libraries(SenTwinTexturePreviewGpuBridgeTests PRIVATE Threads::Threads)
+    add_test(NAME SenTwinTexturePreviewGpuBridgeTests COMMAND SenTwinTexturePreviewGpuBridgeTests)
+    add_executable(SenTwinTexturePreviewProviderTests
         tests/editor/TexturePreviewProviderTests.cpp
         src/editor/preview/AssetPreviewRegistry.cpp
         src/editor/preview/AssetPreviewService.cpp
         src/editor/EditorTaskViewModel.cpp
         src/editor/preview/TexturePreviewProvider.cpp
         src/assets/texture/TextureAsset.cpp)
-    target_include_directories(NexusTexturePreviewProviderTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_link_libraries(NexusTexturePreviewProviderTests PRIVATE Threads::Threads)
-    add_test(NAME NexusTexturePreviewProviderTests COMMAND NexusTexturePreviewProviderTests)
-    add_executable(NexusMaterialPreviewProviderTests
+    target_include_directories(SenTwinTexturePreviewProviderTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinTexturePreviewProviderTests PRIVATE Threads::Threads)
+    add_test(NAME SenTwinTexturePreviewProviderTests COMMAND SenTwinTexturePreviewProviderTests)
+    add_executable(SenTwinMaterialPreviewProviderTests
         tests/editor/MaterialPreviewProviderTests.cpp
+        src/assets/core/AssetBounds.cpp
+        src/editor/preview/ModelPreviewProvider.cpp
         src/editor/preview/AssetPreviewRegistry.cpp
         src/editor/preview/MaterialPreviewProvider.cpp
         src/assets/material/CpuMaterialAsset.cpp
         src/assets/texture/TextureAsset.cpp)
-    target_include_directories(NexusMaterialPreviewProviderTests PRIVATE src)
-    target_link_libraries(NexusMaterialPreviewProviderTests PRIVATE glm::glm)
-    add_test(NAME NexusMaterialPreviewProviderTests
-        COMMAND NexusMaterialPreviewProviderTests)
+    target_include_directories(SenTwinMaterialPreviewProviderTests PRIVATE src)
+    target_link_libraries(SenTwinMaterialPreviewProviderTests PRIVATE glm::glm)
+    add_test(NAME SenTwinMaterialPreviewProviderTests
+        COMMAND SenTwinMaterialPreviewProviderTests)
 
-    add_executable(NexusModelPreviewProviderTests
+    add_executable(SenTwinModelPreviewProviderTests
         tests/editor/ModelPreviewProviderTests.cpp
         src/editor/preview/AssetPreviewRegistry.cpp
         src/editor/preview/ModelPreviewProvider.cpp
         src/assets/core/AssetBounds.cpp)
-    target_include_directories(NexusModelPreviewProviderTests PRIVATE src)
-    target_link_libraries(NexusModelPreviewProviderTests PRIVATE glm::glm)
-    add_test(NAME NexusModelPreviewProviderTests
-        COMMAND NexusModelPreviewProviderTests)
+    target_include_directories(SenTwinModelPreviewProviderTests PRIVATE src)
+    target_link_libraries(SenTwinModelPreviewProviderTests PRIVATE glm::glm)
+    add_test(NAME SenTwinModelPreviewProviderTests
+        COMMAND SenTwinModelPreviewProviderTests)
 
-    add_executable(NexusInspectorComponentMenuTests
+    add_executable(SenTwinInspectorComponentMenuTests
         tests/editor/InspectorComponentMenuTests.cpp
         src/editor/InspectorComponentMenu.cpp
         src/editor/ComponentDescriptorRegistry.cpp)
-    add_test(NAME NexusInspectorComponentMenuTests
-        COMMAND NexusInspectorComponentMenuTests)
+    add_test(NAME SenTwinInspectorComponentMenuTests
+        COMMAND SenTwinInspectorComponentMenuTests)
 
-    add_executable(NexusComponentSnapshotTests
+    add_executable(SenTwinComponentSnapshotTests
         tests/scene/ComponentSnapshotTests.cpp
         src/scene/GameObjectId.cpp
         src/scene/ComponentSnapshot.cpp
@@ -3195,19 +3822,19 @@ if(BUILD_TESTING)
         src/scene/ModelComponent.cpp
         src/scene/TransformComponent.cpp
         src/scene/Transform.cpp)
-    target_link_libraries(NexusComponentSnapshotTests PRIVATE glm::glm)
-    add_test(NAME NexusComponentSnapshotTests COMMAND NexusComponentSnapshotTests)
+    target_link_libraries(SenTwinComponentSnapshotTests PRIVATE glm::glm)
+    add_test(NAME SenTwinComponentSnapshotTests COMMAND SenTwinComponentSnapshotTests)
 
-    add_executable(NexusSceneComponentMutationTests
+    add_executable(SenTwinSceneComponentMutationTests
         tests/scene/SceneComponentMutationTests.cpp
         src/runtime/ui/UIRuntimeLayoutSystem.cpp
         src/runtime/ui/UIDrawCommand.cpp
         src/runtime/ui/RuntimeFont.cpp
         src/runtime/ui/UITextLayout.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuMesh.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp
@@ -3217,22 +3844,22 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
     target_include_directories(
-        NexusSceneComponentMutationTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_compile_definitions(NexusSceneComponentMutationTests PRIVATE
-        NEXUS_TEST_FONT_ROOT="${CMAKE_SOURCE_DIR}/assets/editor/fonts")
+        SenTwinSceneComponentMutationTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_compile_definitions(SenTwinSceneComponentMutationTests PRIVATE
+        SENTWIN_TEST_FONT_ROOT="${CMAKE_SOURCE_DIR}/assets/editor/fonts")
     target_link_libraries(
-        NexusSceneComponentMutationTests PRIVATE
+        SenTwinSceneComponentMutationTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
-    add_test(NAME NexusSceneComponentMutationTests
-        COMMAND NexusSceneComponentMutationTests)
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter Threads::Threads)
+    add_test(NAME SenTwinSceneComponentMutationTests
+        COMMAND SenTwinSceneComponentMutationTests)
 
-    add_executable(NexusBuiltinPrimitiveTests
+    add_executable(SenTwinBuiltinPrimitiveTests
         tests/scene/BuiltinPrimitiveTests.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuMesh.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp
@@ -3242,18 +3869,18 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
     target_include_directories(
-        NexusBuiltinPrimitiveTests PRIVATE ${STB_INCLUDE_DIR})
-    target_link_libraries(NexusBuiltinPrimitiveTests PRIVATE
+        SenTwinBuiltinPrimitiveTests PRIVATE ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinBuiltinPrimitiveTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
-    add_test(NAME NexusBuiltinPrimitiveTests COMMAND NexusBuiltinPrimitiveTests)
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter Threads::Threads)
+    add_test(NAME SenTwinBuiltinPrimitiveTests COMMAND SenTwinBuiltinPrimitiveTests)
 
-    add_executable(NexusSceneAuthoringSnapshotTests
+    add_executable(SenTwinSceneAuthoringSnapshotTests
         tests/scene/SceneAuthoringSnapshotTests.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/editor/PlayModeIdentity.cpp
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuMesh.cpp
@@ -3264,16 +3891,97 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
     target_include_directories(
-        NexusSceneAuthoringSnapshotTests PRIVATE src ${STB_INCLUDE_DIR})
+        SenTwinSceneAuthoringSnapshotTests PRIVATE src ${STB_INCLUDE_DIR})
     target_link_libraries(
-        NexusSceneAuthoringSnapshotTests PRIVATE
+        SenTwinSceneAuthoringSnapshotTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
-    add_test(NAME NexusSceneAuthoringSnapshotTests
-        COMMAND NexusSceneAuthoringSnapshotTests)
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter Threads::Threads)
+    add_test(NAME SenTwinSceneAuthoringSnapshotTests
+        COMMAND SenTwinSceneAuthoringSnapshotTests)
 
-    add_executable(NexusPrefabDataTests
+    add_executable(SenTwinPrefabDataTests
+        src/runtime/ui/UIWorldCanvasGeometry.cpp
+        src/runtime/ui/UIWorldPointer.cpp src/runtime/ui/SceneUIInteractionCache.cpp
+        tests/runtime/RuntimeCameraQueryTests.cpp
+        src/runtime/SceneCameraQuery.cpp src/runtime/CameraQueryBridge.cpp
+        src/input/InputActionSnapshot.cpp src/input/InputActionRuntime.cpp
         tests/scene/PrefabDataTests.cpp
+        tests/editor/HierarchyControllerTests.cpp
+        tests/editor/HierarchyPanelTests.cpp
+        tests/editor/HierarchyUiTests.cpp
+        tests/editor/InspectorUiTests.cpp
+        tests/editor/InspectorPanelTests.cpp
+        tests/editor/CameraLightDrawerTests.cpp
+        tests/scene/LocalLightDataTests.cpp
+        src/scene/SceneRestoreTransaction.cpp
+        src/editor/PlayModeIdentity.cpp
+        tests/editor/PhysicsDrawerTests.cpp
+        tests/editor/UIComponentDrawerTests.cpp
+        tests/editor/UIEditorOverlapMenuTests.cpp
+        src/editor/UIEditorOverlapMenu.cpp
+        tests/editor/ScriptInspectorDrawerTests.cpp
+        tests/editor/AssetInspectorPanelTests.cpp
+        src/input/InputDeviceState.cpp
+        src/runtime/ui/UIRuntimeLayoutSystem.cpp
+        src/runtime/ui/UIDrawCommand.cpp
+        src/runtime/ui/UIHitTester.cpp
+        src/physics/PhysicsSceneBridge.cpp
+        tests/editor/InspectorTransformTests.cpp
+        tests/editor/InspectorResourceTests.cpp
+        src/editor/SceneRevisionState.cpp
+        src/editor/HierarchyController.cpp
+        src/editor/HierarchyPanel.cpp
+        src/editor/InspectorPanel.cpp
+        src/editor/InspectorPropertyEdit.cpp
+        src/editor/InspectorPropertyEditCoordinator.cpp
+        src/editor/InspectorEditController.cpp
+        src/editor/InspectorResourceController.cpp
+        src/editor/ModelComponentDrawer.cpp
+        src/editor/MeshRendererComponentDrawer.cpp
+        src/editor/SetModelReferenceCommand.cpp
+        src/editor/SetMeshReferenceCommand.cpp
+        src/editor/SetMaterialReferenceCommand.cpp
+        src/editor/TransformComponentDrawer.cpp
+        src/editor/TransformCommand.cpp
+        src/editor/CameraComponentDrawer.cpp
+        src/editor/ColliderComponentDrawer.cpp
+        src/editor/UIComponentDrawers.cpp
+        src/editor/ScriptComponentDrawer.cpp
+        src/editor/AssetInspectorPanel.cpp
+        src/editor/MaterialTextureReference.cpp
+        src/editor/AssetInspectorActions.cpp
+        src/editor/InspectorObjectController.cpp
+        src/editor/BehaviorComponentDrawer.cpp
+        src/editor/InspectorPrefabSection.cpp
+        src/editor/RemoveComponentCommand.cpp
+        src/runtime/RuntimeBehaviorRegistry.cpp
+        src/editor/preview/AssetPreviewService.cpp
+        src/editor/preview/AssetPreviewRegistry.cpp
+        src/editor/preview/TexturePreviewProvider.cpp
+        src/editor/EditorTaskViewModel.cpp
+        src/editor/ScriptInspectorController.cpp
+        src/editor/ScriptInspectorModel.cpp
+        src/editor/ScriptCompileJob.cpp
+        src/editor/ScriptSourceState.cpp
+        src/editor/AddComponentCommand.cpp
+        src/editor/RigidbodyComponentDrawer.cpp
+        src/editor/DirectionalLightComponentDrawer.cpp
+        src/editor/LocalLightComponentDrawer.cpp
+        src/editor/ComponentPropertyCommand.cpp
+        src/editor/EditorPicker.cpp
+        src/editor/InspectorComponentMenu.cpp
+        src/editor/ComponentDescriptorRegistry.cpp
+        src/editor/HierarchyPresentation.cpp
+        src/editor/EditorHierarchyFilter.cpp
+        src/editor/EditorTheme.cpp
+        src/editor/EditorSelection.cpp
+        src/editor/EditorCommandStack.cpp
+        src/editor/EditorTransaction.cpp
+        src/editor/CreateGameObjectCommand.cpp
+        src/editor/DeleteGameObjectCommand.cpp
+        src/editor/DuplicateGameObjectCommand.cpp
+        src/editor/GameObjectPropertyCommands.cpp
+        src/editor/ReparentGameObjectCommand.cpp
         src/editor/InstantiatePrefabCommand.cpp
         src/editor/PrefabInstanceCommand.cpp
         src/editor/PrefabCreationProjectUpdater.cpp
@@ -3281,9 +3989,9 @@ if(BUILD_TESTING)
         src/editor/ProjectAssetEventQueue.cpp
         src/editor/ProjectDirectoryCache.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuMesh.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp
@@ -3292,18 +4000,49 @@ if(BUILD_TESTING)
         src/rhi/vulkan/VulkanBufferPagePool.cpp
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
-    target_include_directories(NexusPrefabDataTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_link_libraries(NexusPrefabDataTests PRIVATE
-        Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
-    add_test(NAME NexusPrefabDataTests COMMAND NexusPrefabDataTests)
+    target_include_directories(SenTwinPrefabDataTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinPrefabDataTests PRIVATE
+        SenTwinCoordinateQueries
+        Vulkan::Vulkan glfw glm::glm spdlog::spdlog imgui::imgui
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter SenTwinPhysics Threads::Threads)
+    if(WIN32)
+        target_link_libraries(SenTwinPrefabDataTests PRIVATE opengl32)
+    else()
+        find_package(OpenGL REQUIRED)
+        target_link_libraries(SenTwinPrefabDataTests PRIVATE OpenGL::GL)
+    endif()
+    target_compile_definitions(SenTwinPrefabDataTests PRIVATE
+        HIERARCHY_UI_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+        HIERARCHY_UI_OUTPUT_ROOT="${CMAKE_CURRENT_BINARY_DIR}/Testing/HierarchyUi")
+    add_test(NAME SenTwinPrefabDataTests COMMAND SenTwinPrefabDataTests)
+    add_test(NAME SenTwinRuntimeCameraQueryTests COMMAND SenTwinPrefabDataTests --runtime-camera-query)
+    # Share the existing Scene test runtime instead of recompiling it into a second executable.
+    add_test(NAME SenTwinHierarchyControllerTests COMMAND SenTwinPrefabDataTests --hierarchy-controller)
+    add_test(NAME SenTwinHierarchyPanelTests COMMAND SenTwinPrefabDataTests --hierarchy-panel)
+    add_test(NAME SenTwinInspectorPanelTests COMMAND SenTwinPrefabDataTests --inspector-panel)
+    add_test(NAME SenTwinCameraLightDrawerTests COMMAND SenTwinPrefabDataTests --camera-light-drawers)
+    add_test(NAME SenTwinLocalLightDataTests COMMAND SenTwinPrefabDataTests --local-lights)
+    add_test(NAME SenTwinPhysicsDrawerTests COMMAND SenTwinPrefabDataTests --physics-drawers)
+    add_test(NAME SenTwinUIComponentDrawerTests COMMAND SenTwinPrefabDataTests --ui-component-drawers)
+    add_test(NAME SenTwinUIEditorOverlapMenuTests COMMAND SenTwinPrefabDataTests --ui-overlap-menu)
+    add_test(NAME SenTwinScriptInspectorDrawerTests COMMAND SenTwinPrefabDataTests --script-inspector-drawer)
+    add_test(NAME SenTwinAssetInspectorPanelTests COMMAND SenTwinPrefabDataTests --asset-inspector)
+    add_test(NAME SenTwinInspectorTransformTests COMMAND SenTwinPrefabDataTests --inspector-transform)
+    add_test(NAME SenTwinInspectorResourceTests COMMAND SenTwinPrefabDataTests --inspector-resource)
+    add_test(NAME SenTwinHierarchyUiTests COMMAND SenTwinPrefabDataTests --hierarchy-ui)
+    add_test(NAME SenTwinInspectorUiTests COMMAND SenTwinPrefabDataTests --inspector-ui)
+    add_test(NAME SenTwinInspectorUiEvidenceTests COMMAND SenTwinPrefabDataTests --inspector-ui --self-check-diff)
+    set_tests_properties(SenTwinInspectorUiTests SenTwinInspectorUiEvidenceTests PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    add_test(NAME SenTwinHierarchyUiEvidenceTests COMMAND SenTwinPrefabDataTests --hierarchy-ui --self-check-diff)
+    set_tests_properties(SenTwinHierarchyUiTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE)
+    set_tests_properties(SenTwinHierarchyUiEvidenceTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
 
-    add_executable(NexusCandidateSceneStateTests
+    add_executable(SenTwinCandidateSceneStateTests
         tests/scene/CandidateSceneStateTests.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/editor/PlayModeIdentity.cpp
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuMesh.cpp
@@ -3314,21 +4053,21 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
     target_include_directories(
-        NexusCandidateSceneStateTests PRIVATE src ${STB_INCLUDE_DIR})
+        SenTwinCandidateSceneStateTests PRIVATE src ${STB_INCLUDE_DIR})
     target_link_libraries(
-        NexusCandidateSceneStateTests PRIVATE
+        SenTwinCandidateSceneStateTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
-    add_test(NAME NexusCandidateSceneStateTests
-        COMMAND NexusCandidateSceneStateTests)
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter Threads::Threads)
+    add_test(NAME SenTwinCandidateSceneStateTests
+        COMMAND SenTwinCandidateSceneStateTests)
 
-    add_executable(NexusSceneRestoreTransactionTests
+    add_executable(SenTwinSceneRestoreTransactionTests
         tests/scene/SceneRestoreTransactionTests.cpp
         src/editor/SceneRevisionState.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/editor/PlayModeIdentity.cpp
         src/scene/SceneRestoreTransaction.cpp
         src/rhi/vulkan/GpuBuffer.cpp
@@ -3340,26 +4079,26 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
     target_include_directories(
-        NexusSceneRestoreTransactionTests PRIVATE src ${STB_INCLUDE_DIR})
+        SenTwinSceneRestoreTransactionTests PRIVATE src ${STB_INCLUDE_DIR})
     target_link_libraries(
-        NexusSceneRestoreTransactionTests PRIVATE
+        SenTwinSceneRestoreTransactionTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter NexusPhysics Threads::Threads)
-    add_test(NAME NexusSceneRestoreTransactionTests
-        COMMAND NexusSceneRestoreTransactionTests)
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter SenTwinPhysics Threads::Threads)
+    add_test(NAME SenTwinSceneRestoreTransactionTests
+        COMMAND SenTwinSceneRestoreTransactionTests)
 
-    add_executable(NexusRuntimeBehaviorTests
+    add_executable(SenTwinRuntimeBehaviorTests
         tests/runtime/RuntimeBehaviorTests.cpp
         src/runtime/RuntimeBehavior.cpp
         src/editor/PlayModeIdentity.cpp
         src/scene/ComponentProperty.cpp
         src/scene/GameObjectId.cpp
         src/scene/Transform.cpp)
-    target_include_directories(NexusRuntimeBehaviorTests PRIVATE src)
-    target_link_libraries(NexusRuntimeBehaviorTests PRIVATE glm::glm)
-    add_test(NAME NexusRuntimeBehaviorTests COMMAND NexusRuntimeBehaviorTests)
+    target_include_directories(SenTwinRuntimeBehaviorTests PRIVATE src)
+    target_link_libraries(SenTwinRuntimeBehaviorTests PRIVATE glm::glm)
+    add_test(NAME SenTwinRuntimeBehaviorTests COMMAND SenTwinRuntimeBehaviorTests)
 
-    add_executable(NexusScriptRuntimeContractTests
+    add_executable(SenTwinScriptRuntimeContractTests
         tests/runtime/ScriptRuntimeContractTests.cpp
         src/runtime/ScriptRuntime.cpp
         src/runtime/RuntimeBehavior.cpp
@@ -3369,12 +4108,12 @@ if(BUILD_TESTING)
         src/scene/GameObjectId.cpp
         src/scene/Transform.cpp
         src/editor/PlayModeIdentity.cpp)
-    target_include_directories(NexusScriptRuntimeContractTests PRIVATE src)
-    target_link_libraries(NexusScriptRuntimeContractTests PRIVATE glm::glm)
-    add_test(NAME NexusScriptRuntimeContractTests
-        COMMAND NexusScriptRuntimeContractTests)
+    target_include_directories(SenTwinScriptRuntimeContractTests PRIVATE src)
+    target_link_libraries(SenTwinScriptRuntimeContractTests PRIVATE glm::glm)
+    add_test(NAME SenTwinScriptRuntimeContractTests
+        COMMAND SenTwinScriptRuntimeContractTests)
 
-    add_executable(NexusCSharpScriptRuntimeTests
+    add_executable(SenTwinCSharpScriptRuntimeTests
         tests/runtime/CSharpScriptRuntimeTests.cpp
         src/runtime/CSharpScriptRuntime.cpp
         src/runtime/ScriptRuntime.cpp
@@ -3385,15 +4124,15 @@ if(BUILD_TESTING)
         src/scene/GameObjectId.cpp
         src/scene/Transform.cpp
         src/editor/PlayModeIdentity.cpp)
-    target_include_directories(NexusCSharpScriptRuntimeTests PRIVATE src)
-    target_link_libraries(NexusCSharpScriptRuntimeTests PRIVATE
+    target_include_directories(SenTwinCSharpScriptRuntimeTests PRIVATE src)
+    target_link_libraries(SenTwinCSharpScriptRuntimeTests PRIVATE
         glm::glm nlohmann_json::nlohmann_json)
-    add_test(NAME NexusCSharpScriptRuntimeTests
-        COMMAND NexusCSharpScriptRuntimeTests)
-    set_tests_properties(NexusCSharpScriptRuntimeTests PROPERTIES
+    add_test(NAME SenTwinCSharpScriptRuntimeTests
+        COMMAND SenTwinCSharpScriptRuntimeTests)
+    set_tests_properties(SenTwinCSharpScriptRuntimeTests PROPERTIES
         LABELS "Runtime;NoVulkan")
 
-    add_executable(NexusDirectionalShadowViewBuilderTests
+    add_executable(SenTwinDirectionalShadowViewBuilderTests
         tests/scene/DirectionalShadowViewBuilderTests.cpp
         src/scene/DirectionalShadowViewBuilder.cpp
         src/scene/DirectionalLightComponent.cpp
@@ -3401,45 +4140,160 @@ if(BUILD_TESTING)
         src/scene/Transform.cpp
         src/scene/GameObjectId.cpp
         src/assets/core/AssetBounds.cpp)
-    target_include_directories(NexusDirectionalShadowViewBuilderTests PRIVATE src)
-    target_link_libraries(NexusDirectionalShadowViewBuilderTests PRIVATE glm::glm)
-    add_test(NAME NexusDirectionalShadowViewBuilderTests
-        COMMAND NexusDirectionalShadowViewBuilderTests)
+    target_include_directories(SenTwinDirectionalShadowViewBuilderTests PRIVATE src)
+    target_link_libraries(SenTwinDirectionalShadowViewBuilderTests PRIVATE glm::glm)
+    add_test(NAME SenTwinDirectionalShadowViewBuilderTests
+        COMMAND SenTwinDirectionalShadowViewBuilderTests)
 
-    add_executable(NexusDirectionalShadowMaterialTests
+    add_executable(SenTwinLocalLightViewBuilderTests
+        tests/scene/LocalLightViewBuilderTests.cpp
+        src/editor/LocalLightGizmoGeometry.cpp
+        src/scene/LocalLightViewBuilder.cpp src/scene/Frustum.cpp
+        src/scene/GameObjectId.cpp src/assets/core/AssetBounds.cpp)
+    target_include_directories(SenTwinLocalLightViewBuilderTests PRIVATE src)
+    target_link_libraries(SenTwinLocalLightViewBuilderTests PRIVATE glm::glm)
+    target_compile_definitions(SenTwinLocalLightViewBuilderTests PRIVATE SENTWIN_TEST_CONFIGURATION="$<CONFIG>")
+    add_test(NAME SenTwinLocalLightViewBuilderTests COMMAND SenTwinLocalLightViewBuilderTests)
+    add_executable(SenTwinPointShadowViewTests tests/scene/PointShadowViewTests.cpp
+        src/scene/LocalLightViewBuilder.cpp src/scene/Frustum.cpp src/scene/GameObjectId.cpp src/assets/core/AssetBounds.cpp)
+    target_include_directories(SenTwinPointShadowViewTests PRIVATE src)
+    target_link_libraries(SenTwinPointShadowViewTests PRIVATE glm::glm)
+    add_test(NAME SenTwinPointShadowViewTests COMMAND SenTwinPointShadowViewTests)
+
+    configure_file(tests/fixtures/point-light-plane.obj.in
+        "${CMAKE_CURRENT_BINARY_DIR}/tests/point-light-plane.obj" COPYONLY)
+    add_executable(SenTwinPointLightValidationTests
+        src/rhi/vulkan/VulkanSpotShadowDepthPass.cpp
+        src/rhi/vulkan/VulkanLocalShadowResources.cpp src/rhi/vulkan/VulkanDirectionalShadowSystem.cpp
+        src/rhi/vulkan/VulkanDirectionalShadowDepthPass.cpp
+        src/VulkanOffscreenRenderTarget.cpp
+        src/assets/environment/EnvironmentAsset.cpp
+        src/rhi/vulkan/VulkanViewDisplaySystem.cpp
+        tests/rhi/PointLightValidationTests.cpp
+        src/rhi/vulkan/GpuTexture.cpp src/rhi/vulkan/GpuUploadQueue.cpp
+        src/rhi/vulkan/StagingBufferPool.cpp src/assets/texture/DefaultTextureAssets.cpp src/core/Log.cpp
+        src/rhi/vulkan/VulkanLocalLightSystem.cpp
+        src/scene/LocalLightViewBuilder.cpp src/scene/Frustum.cpp
+        src/scene/GameObjectId.cpp src/VulkanBufferUtils.cpp
+        src/assets/core/AssetBounds.cpp src/assets/model/MeshVertexStreams.cpp
+        src/assets/model/ModelMeshAsset.cpp src/assets/model/ModelAsset.cpp
+        src/assets/texture/TextureAsset.cpp src/assets/material/CpuMaterialAsset.cpp
+        src/assets/import/ImportTypes.cpp)
+    target_include_directories(SenTwinPointLightValidationTests PRIVATE src)
+    target_link_libraries(SenTwinPointLightValidationTests PRIVATE SenTwinAssimpImporter Vulkan::Vulkan glfw glm::glm spdlog::spdlog)
+    if(TARGET SenTwinPlayerSceneServices)
+        set(_point_shadow_probe "${CMAKE_CURRENT_BINARY_DIR}/Testing/Shaders/point_shadow_probe.frag.spv")
+        add_custom_command(OUTPUT "${_point_shadow_probe}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/Testing/Shaders"
+            COMMAND "${GLSLANG_VALIDATOR}" -V "${CMAKE_SOURCE_DIR}/tests/rhi/shaders/point_shadow_probe.frag" -o "${_point_shadow_probe}"
+            DEPENDS tests/rhi/shaders/point_shadow_probe.frag VERBATIM)
+        add_custom_target(SenTwinPointShadowTestShader DEPENDS "${_point_shadow_probe}")
+        add_executable(SenTwinEnvironmentSessionValidationTests tests/rhi/EnvironmentSessionValidationTests.cpp
+            src/rhi/vulkan/VulkanSpotShadowDepthPass.cpp src/rhi/vulkan/VulkanSpotShadowSystem.cpp
+            src/rhi/vulkan/VulkanPointShadowSystem.cpp
+            src/rhi/vulkan/SpotShadowGeometry.cpp src/rhi/vulkan/VulkanLocalShadowResources.cpp
+            src/rhi/vulkan/VulkanDirectionalShadowSystem.cpp src/rhi/vulkan/VulkanDirectionalShadowDepthPass.cpp
+            src/rhi/vulkan/VulkanEnvironmentSystem.cpp src/rhi/vulkan/VulkanTextureSystem.cpp
+            src/rhi/vulkan/TextureResidencyManager.cpp src/rhi/vulkan/GpuTexture.cpp
+            src/rhi/vulkan/VulkanLocalLightSystem.cpp src/rhi/vulkan/VulkanViewDisplaySystem.cpp
+            src/rhi/vulkan/VulkanSelectionOutline.cpp src/VulkanOffscreenRenderTarget.cpp)
+        target_link_libraries(SenTwinEnvironmentSessionValidationTests PRIVATE SenTwinPlayerSceneServices)
+        target_compile_definitions(SenTwinEnvironmentSessionValidationTests PRIVATE SENTWIN_TEST_CONFIGURATION="$<CONFIG>"
+            SENTWIN_POINT_DEPTH_PROBE_SHADER="${_point_shadow_probe}"
+            POINT_SHADER_DIR="${SHADER_BINARY_DIR}" POINT_MODEL_FIXTURE="${CMAKE_CURRENT_BINARY_DIR}/tests/point-light-plane.obj")
+        add_dependencies(SenTwinEnvironmentSessionValidationTests CompileShaders SenTwinPointShadowTestShader)
+        add_test(NAME SenTwinEnvironmentSessionValidationTests COMMAND SenTwinEnvironmentSessionValidationTests)
+        set_tests_properties(SenTwinEnvironmentSessionValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+        add_test(NAME SenTwinSelectionOutlineValidationTests COMMAND SenTwinEnvironmentSessionValidationTests --selection-outline)
+        set_tests_properties(SenTwinSelectionOutlineValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+            ENVIRONMENT_MODIFICATION "SENTWIN_SELECTION_VIEW=unset:")
+        add_test(NAME SenTwinPointShadowGenerationValidationTests COMMAND SenTwinEnvironmentSessionValidationTests --point-shadows)
+        set_tests_properties(SenTwinPointShadowGenerationValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+        add_test(NAME SenTwinPointShadowLightingValidationTests COMMAND SenTwinEnvironmentSessionValidationTests --point-lighting)
+        add_test(NAME SenTwinShadowCandidateReuseValidationTests COMMAND SenTwinEnvironmentSessionValidationTests --shadow-reuse)
+        set_tests_properties(SenTwinShadowCandidateReuseValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+        set_tests_properties(SenTwinPointShadowLightingValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+        add_test(NAME SenTwinPointShadowFallbackValidationTests COMMAND SenTwinEnvironmentSessionValidationTests --point-fallback)
+        set_tests_properties(SenTwinPointShadowFallbackValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+        add_test(NAME SenTwinDirectionalShadowMaskValidationTests COMMAND SenTwinEnvironmentSessionValidationTests --directional-mask)
+        add_test(NAME SenTwinDirectionalShadowMaskFallbackValidationTests COMMAND SenTwinEnvironmentSessionValidationTests --directional-mask-fallback)
+        set_tests_properties(SenTwinDirectionalShadowMaskValidationTests SenTwinDirectionalShadowMaskFallbackValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
+    target_compile_definitions(SenTwinPointLightValidationTests PRIVATE
+        SENTWIN_TEST_CONFIGURATION="$<CONFIG>"
+        POINT_SHADER_DIR="${SHADER_BINARY_DIR}"
+        POINT_MODEL_FIXTURE="${CMAKE_CURRENT_BINARY_DIR}/tests/point-light-plane.obj")
+    add_dependencies(SenTwinPointLightValidationTests CompileShaders)
+    add_test(NAME SenTwinPointLightValidationTests COMMAND SenTwinPointLightValidationTests)
+    add_test(NAME SenTwinLocalShadowAcceptanceTests COMMAND SenTwinEnvironmentSessionValidationTests --local-shadows)
+    set_tests_properties(SenTwinLocalShadowAcceptanceTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    set_tests_properties(SenTwinPointLightValidationTests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    if(TARGET SenTwinPlayerBuildServiceTests AND SENTWIN_DOTNET_EXECUTABLE)
+        add_test(NAME SenTwinPbrPlayerPublicationTests COMMAND "${CMAKE_COMMAND}"
+            -DSOURCE_ROOT=${CMAKE_SOURCE_DIR} -DBUILD_ROOT=${CMAKE_BINARY_DIR}
+            -DVALIDATOR=$<TARGET_FILE:SenTwinPlayerBuildServiceTests>
+            -DSHADER_VALIDATOR=$<TARGET_FILE:SenTwinPointLightValidationTests>
+            -P "${CMAKE_SOURCE_DIR}/tests/build/RunPbrPublication.cmake" CONFIGURATIONS Debug)
+        set_tests_properties(SenTwinPbrPlayerPublicationTests PROPERTIES TIMEOUT 250)
+        add_test(NAME SenTwinLocalLightPlayerPublicationTests COMMAND "${CMAKE_COMMAND}"
+            -DSOURCE_ROOT=${CMAKE_SOURCE_DIR} -DBUILD_ROOT=${CMAKE_BINARY_DIR}
+            -DVALIDATOR=$<TARGET_FILE:SenTwinPlayerBuildServiceTests>
+            -DSHADER_VALIDATOR=$<TARGET_FILE:SenTwinPointLightValidationTests>
+            -P "${CMAKE_SOURCE_DIR}/tests/build/RunLocalLightPublication.cmake"
+            CONFIGURATIONS Debug)
+        set_tests_properties(SenTwinLocalLightPlayerPublicationTests PROPERTIES TIMEOUT 250)
+        add_test(NAME SenTwinLocalShadowPlayerPublicationTests COMMAND "${CMAKE_COMMAND}"
+            -DSOURCE_ROOT=${CMAKE_SOURCE_DIR} -DBUILD_ROOT=${CMAKE_BINARY_DIR}
+            -DVALIDATOR=$<TARGET_FILE:SenTwinPlayerBuildServiceTests>
+            -DSHADER_VALIDATOR=$<TARGET_FILE:SenTwinPointLightValidationTests>
+            -DSHADOW_VALIDATOR=$<TARGET_FILE:SenTwinEnvironmentSessionValidationTests>
+            -P "${CMAKE_SOURCE_DIR}/tests/build/RunLocalLightPublication.cmake" CONFIGURATIONS Debug)
+        set_tests_properties(SenTwinLocalShadowPlayerPublicationTests PROPERTIES TIMEOUT 300)
+    endif()
+
+    add_executable(SenTwinDirectionalShadowMaterialTests
         tests/scene/DirectionalShadowMaterialTests.cpp
         src/scene/DirectionalShadowMaterial.cpp
         src/scene/GameObjectId.cpp
         src/assets/core/AssetBounds.cpp)
-    target_include_directories(NexusDirectionalShadowMaterialTests PRIVATE src)
-    target_link_libraries(NexusDirectionalShadowMaterialTests PRIVATE glm::glm)
-    add_test(NAME NexusDirectionalShadowMaterialTests
-        COMMAND NexusDirectionalShadowMaterialTests)
+    target_include_directories(SenTwinDirectionalShadowMaterialTests PRIVATE src)
+    target_link_libraries(SenTwinDirectionalShadowMaterialTests PRIVATE glm::glm)
+    add_test(NAME SenTwinDirectionalShadowMaterialTests
+        COMMAND SenTwinDirectionalShadowMaterialTests)
 
-    add_executable(NexusShadowCasterCollectorTests
+    add_executable(SenTwinShadowCasterCollectorTests
         tests/scene/ShadowCasterCollectorTests.cpp
         src/scene/ShadowCasterCollector.cpp
         src/scene/Frustum.cpp
         src/scene/GameObjectId.cpp
         src/assets/core/AssetBounds.cpp)
-    target_include_directories(NexusShadowCasterCollectorTests PRIVATE src)
-    target_link_libraries(NexusShadowCasterCollectorTests PRIVATE glm::glm)
-    add_test(NAME NexusShadowCasterCollectorTests
-        COMMAND NexusShadowCasterCollectorTests)
+    target_include_directories(SenTwinShadowCasterCollectorTests PRIVATE src)
+    target_link_libraries(SenTwinShadowCasterCollectorTests PRIVATE glm::glm)
+    add_test(NAME SenTwinShadowCasterCollectorTests
+        COMMAND SenTwinShadowCasterCollectorTests)
 
-    add_executable(NexusVulkanDirectionalShadowSystemTests
+    add_executable(SenTwinVulkanDirectionalShadowSystemTests
         tests/rhi/VulkanDirectionalShadowSystemTests.cpp
         src/rhi/vulkan/VulkanDirectionalShadowSystem.cpp
         src/rhi/vulkan/VulkanDirectionalShadowDepthPass.cpp
         src/VulkanBufferUtils.cpp
+        src/scene/LocalLightViewBuilder.cpp src/scene/Frustum.cpp
         src/scene/GameObjectId.cpp
         src/assets/core/AssetBounds.cpp)
-    target_include_directories(NexusVulkanDirectionalShadowSystemTests PRIVATE src)
-    target_link_libraries(NexusVulkanDirectionalShadowSystemTests PRIVATE Vulkan::Vulkan glfw)
-    add_test(NAME NexusVulkanDirectionalShadowSystemTests
-        COMMAND NexusVulkanDirectionalShadowSystemTests)
+    target_include_directories(SenTwinVulkanDirectionalShadowSystemTests PRIVATE src)
+    target_link_libraries(SenTwinVulkanDirectionalShadowSystemTests PRIVATE Vulkan::Vulkan glfw)
+    add_test(NAME SenTwinVulkanDirectionalShadowSystemTests
+        COMMAND SenTwinVulkanDirectionalShadowSystemTests)
+    add_executable(SenTwinLocalShadowResourceTests tests/rhi/LocalShadowResourceTests.cpp
+        src/rhi/vulkan/VulkanLocalShadowResources.cpp src/rhi/vulkan/VulkanDirectionalShadowSystem.cpp
+        src/rhi/vulkan/VulkanDirectionalShadowDepthPass.cpp src/VulkanBufferUtils.cpp
+        src/scene/LocalLightViewBuilder.cpp src/scene/Frustum.cpp src/scene/GameObjectId.cpp src/assets/core/AssetBounds.cpp)
+    target_include_directories(SenTwinLocalShadowResourceTests PRIVATE src)
+    target_link_libraries(SenTwinLocalShadowResourceTests PRIVATE Vulkan::Vulkan glfw)
+    add_test(NAME SenTwinLocalShadowResourceTests COMMAND SenTwinLocalShadowResourceTests)
 
-    add_executable(NexusVulkanAssetPreviewRendererTests
+    add_executable(SenTwinVulkanAssetPreviewRendererTests
+        src/rhi/vulkan/VulkanViewDisplaySystem.cpp
         src/editor/preview/ModelPreviewProvider.cpp
         tests/rhi/VulkanAssetPreviewRendererTests.cpp
         src/rhi/vulkan/preview/PreviewRenderTarget.cpp
@@ -3447,13 +4301,19 @@ if(BUILD_TESTING)
         src/editor/preview/AssetPreviewRegistry.cpp
         src/assets/core/AssetBounds.cpp
         src/VulkanBufferUtils.cpp)
-    target_include_directories(NexusVulkanAssetPreviewRendererTests PRIVATE src)
-    target_link_libraries(NexusVulkanAssetPreviewRendererTests PRIVATE
+    target_include_directories(SenTwinVulkanAssetPreviewRendererTests PRIVATE src)
+    target_link_libraries(SenTwinVulkanAssetPreviewRendererTests PRIVATE
         Vulkan::Vulkan glm::glm)
-    add_test(NAME NexusVulkanAssetPreviewRendererTests
-        COMMAND NexusVulkanAssetPreviewRendererTests)
+    add_test(NAME SenTwinVulkanAssetPreviewRendererTests
+        COMMAND SenTwinVulkanAssetPreviewRendererTests)
 
-    add_executable(NexusModelPreviewValidationTests
+    add_executable(SenTwinModelPreviewValidationTests
+        src/rhi/vulkan/GpuTexture.cpp
+        src/rhi/vulkan/GpuUploadQueue.cpp src/rhi/vulkan/StagingBufferPool.cpp src/core/Log.cpp
+        ${SENTWIN_ENVIRONMENT_ARTIFACT_SOURCES}
+        src/rhi/vulkan/VulkanViewDisplaySystem.cpp
+        src/editor/preview/MaterialPreviewProvider.cpp
+        src/assets/material/CpuMaterialAsset.cpp
         src/rhi/vulkan/preview/VulkanModelPreviewPublication.cpp
         src/editor/preview/AssetPreviewService.cpp
         src/editor/preview/AssetPreviewRegistry.cpp
@@ -3462,14 +4322,14 @@ if(BUILD_TESTING)
         src/rhi/vulkan/preview/PreviewRenderTarget.cpp
         src/editor/preview/ModelPreviewProvider.cpp
         src/assets/core/AssetBounds.cpp src/VulkanBufferUtils.cpp)
-    target_include_directories(NexusModelPreviewValidationTests PRIVATE src)
-    target_link_libraries(NexusModelPreviewValidationTests PRIVATE Vulkan::Vulkan glm::glm)
-    target_compile_definitions(NexusModelPreviewValidationTests PRIVATE PREVIEW_SHADER_DIR="${SHADER_BINARY_DIR}")
-    add_dependencies(NexusModelPreviewValidationTests CompileShaders)
-    add_test(NAME NexusModelPreviewValidationTests COMMAND NexusModelPreviewValidationTests)
-    set_tests_properties(NexusModelPreviewValidationTests PROPERTIES SKIP_RETURN_CODE 77)
+    target_include_directories(SenTwinModelPreviewValidationTests PRIVATE src)
+    target_link_libraries(SenTwinModelPreviewValidationTests PRIVATE Vulkan::Vulkan glm::glm nlohmann_json::nlohmann_json glfw spdlog::spdlog)
+    target_compile_definitions(SenTwinModelPreviewValidationTests PRIVATE PREVIEW_SHADER_DIR="${SHADER_BINARY_DIR}" PREVIEW_ENV_DIR="${SENTWIN_PREVIEW_ENVIRONMENT_DIR}")
+    add_dependencies(SenTwinModelPreviewValidationTests CompileShaders SenTwinPreviewEnvironment)
+    add_test(NAME SenTwinModelPreviewValidationTests COMMAND SenTwinModelPreviewValidationTests)
+    set_tests_properties(SenTwinModelPreviewValidationTests PROPERTIES SKIP_RETURN_CODE 77)
 
-    add_executable(NexusRuntimeBehaviorRegistryTests
+    add_executable(SenTwinRuntimeBehaviorRegistryTests
         tests/runtime/RuntimeBehaviorRegistryTests.cpp
         src/runtime/RuntimeBehaviorRegistry.cpp
         src/runtime/RuntimeBehavior.cpp
@@ -3478,17 +4338,17 @@ if(BUILD_TESTING)
         src/scene/GameObjectId.cpp
         src/scene/Transform.cpp
         src/editor/PlayModeIdentity.cpp)
-    target_include_directories(NexusRuntimeBehaviorRegistryTests PRIVATE src)
-    target_link_libraries(NexusRuntimeBehaviorRegistryTests PRIVATE glm::glm)
-    add_test(NAME NexusRuntimeBehaviorRegistryTests
-        COMMAND NexusRuntimeBehaviorRegistryTests)
+    target_include_directories(SenTwinRuntimeBehaviorRegistryTests PRIVATE src)
+    target_link_libraries(SenTwinRuntimeBehaviorRegistryTests PRIVATE glm::glm)
+    add_test(NAME SenTwinRuntimeBehaviorRegistryTests
+        COMMAND SenTwinRuntimeBehaviorRegistryTests)
 
-    add_executable(NexusRuntimeBehaviorWorldTests
+    add_executable(SenTwinRuntimeBehaviorWorldTests
         tests/runtime/RuntimeBehaviorWorldTests.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/runtime/RuntimeBehavior.cpp
         src/runtime/RuntimeBehaviorRegistry.cpp
         src/runtime/RuntimeBehaviorWorld.cpp
@@ -3505,15 +4365,15 @@ if(BUILD_TESTING)
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
     target_include_directories(
-        NexusRuntimeBehaviorWorldTests PRIVATE src ${STB_INCLUDE_DIR})
+        SenTwinRuntimeBehaviorWorldTests PRIVATE src ${STB_INCLUDE_DIR})
     target_link_libraries(
-        NexusRuntimeBehaviorWorldTests PRIVATE
+        SenTwinRuntimeBehaviorWorldTests PRIVATE
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
-    add_test(NAME NexusRuntimeBehaviorWorldTests
-        COMMAND NexusRuntimeBehaviorWorldTests)
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter Threads::Threads)
+    add_test(NAME SenTwinRuntimeBehaviorWorldTests
+        COMMAND SenTwinRuntimeBehaviorWorldTests)
 
-    add_executable(NexusAddComponentCommandTests
+    add_executable(SenTwinAddComponentCommandTests
         tests/editor/AddComponentCommandTests.cpp
         src/editor/AddComponentCommand.cpp
         src/editor/EditorCommandStack.cpp
@@ -3526,11 +4386,11 @@ if(BUILD_TESTING)
         src/scene/ModelComponent.cpp
         src/scene/TransformComponent.cpp
         src/scene/Transform.cpp)
-    target_link_libraries(NexusAddComponentCommandTests PRIVATE glm::glm)
-    add_test(NAME NexusAddComponentCommandTests
-        COMMAND NexusAddComponentCommandTests)
+    target_link_libraries(SenTwinAddComponentCommandTests PRIVATE glm::glm)
+    add_test(NAME SenTwinAddComponentCommandTests
+        COMMAND SenTwinAddComponentCommandTests)
 
-    add_executable(NexusRemoveComponentCommandTests
+    add_executable(SenTwinRemoveComponentCommandTests
         tests/editor/RemoveComponentCommandTests.cpp
         src/editor/RemoveComponentCommand.cpp
         src/editor/EditorCommandStack.cpp
@@ -3543,33 +4403,33 @@ if(BUILD_TESTING)
         src/scene/ModelComponent.cpp
         src/scene/TransformComponent.cpp
         src/scene/Transform.cpp)
-    target_link_libraries(NexusRemoveComponentCommandTests PRIVATE glm::glm)
-    add_test(NAME NexusRemoveComponentCommandTests
-        COMMAND NexusRemoveComponentCommandTests)
+    target_link_libraries(SenTwinRemoveComponentCommandTests PRIVATE glm::glm)
+    add_test(NAME SenTwinRemoveComponentCommandTests
+        COMMAND SenTwinRemoveComponentCommandTests)
 
-    add_executable(NexusPhysicsFoundationTests
+    add_executable(SenTwinPhysicsFoundationTests
         tests/physics/PhysicsFoundationTests.cpp
         src/scene/GameObjectId.cpp)
-    target_link_libraries(NexusPhysicsFoundationTests PRIVATE NexusPhysics)
-    add_test(NAME NexusPhysicsFoundationTests COMMAND NexusPhysicsFoundationTests)
-    add_executable(NexusPhysicsRuntimeSessionTests
+    target_link_libraries(SenTwinPhysicsFoundationTests PRIVATE SenTwinPhysics)
+    add_test(NAME SenTwinPhysicsFoundationTests COMMAND SenTwinPhysicsFoundationTests)
+    add_executable(SenTwinPhysicsRuntimeSessionTests
         tests/physics/PhysicsRuntimeSessionTests.cpp
         src/scene/GameObjectId.cpp)
-    target_link_libraries(NexusPhysicsRuntimeSessionTests PRIVATE NexusPhysics)
-    add_test(NAME NexusPhysicsRuntimeSessionTests COMMAND NexusPhysicsRuntimeSessionTests)
-    add_executable(NexusPhysicsContactTests
+    target_link_libraries(SenTwinPhysicsRuntimeSessionTests PRIVATE SenTwinPhysics)
+    add_test(NAME SenTwinPhysicsRuntimeSessionTests COMMAND SenTwinPhysicsRuntimeSessionTests)
+    add_executable(SenTwinPhysicsContactTests
         tests/physics/PhysicsContactTests.cpp
         src/scene/GameObjectId.cpp)
-    target_link_libraries(NexusPhysicsContactTests PRIVATE NexusPhysics)
-    add_test(NAME NexusPhysicsContactTests COMMAND NexusPhysicsContactTests)
-    add_executable(NexusPhysicsSceneBridgeTests
+    target_link_libraries(SenTwinPhysicsContactTests PRIVATE SenTwinPhysics)
+    add_test(NAME SenTwinPhysicsContactTests COMMAND SenTwinPhysicsContactTests)
+    add_executable(SenTwinPhysicsSceneBridgeTests
         tests/physics/PhysicsSceneBridgeTests.cpp
         src/physics/PhysicsSceneBridge.cpp
         src/physics/PhysicsScriptAccess.cpp
         src/PrimitiveMeshFactory.cpp
-        ${NEXUS_CORE_SOURCES}
-        ${NEXUS_ASSET_SOURCES}
-        ${NEXUS_SCENE_SOURCES}
+        ${SENTWIN_CORE_SOURCES}
+        ${SENTWIN_ASSET_SOURCES}
+        ${SENTWIN_SCENE_SOURCES}
         src/rhi/vulkan/GpuBuffer.cpp
         src/rhi/vulkan/GpuMesh.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp
@@ -3578,19 +4438,54 @@ if(BUILD_TESTING)
         src/rhi/vulkan/VulkanBufferPagePool.cpp
         src/VulkanBufferUtils.cpp
         src/VulkanMesh.cpp)
-    target_include_directories(NexusPhysicsSceneBridgeTests PRIVATE src ${STB_INCLUDE_DIR})
-    target_link_libraries(NexusPhysicsSceneBridgeTests PRIVATE
-        NexusPhysics Vulkan::Vulkan glfw glm::glm spdlog::spdlog
-        nlohmann_json::nlohmann_json NexusAssimpImporter Threads::Threads)
-    add_test(NAME NexusPhysicsSceneBridgeTests COMMAND NexusPhysicsSceneBridgeTests)
+    target_include_directories(SenTwinPhysicsSceneBridgeTests PRIVATE src ${STB_INCLUDE_DIR})
+    target_link_libraries(SenTwinPhysicsSceneBridgeTests PRIVATE
+        SenTwinPhysics Vulkan::Vulkan glfw glm::glm spdlog::spdlog
+        nlohmann_json::nlohmann_json SenTwinAssimpImporter Threads::Threads)
+    add_test(NAME SenTwinPhysicsSceneBridgeTests COMMAND SenTwinPhysicsSceneBridgeTests)
+endif()
+
+# Keep CTest registrations and individual build targets available, but do not
+# make F5 / ALL_BUILD compile hundreds of independent regression executables.
+# Explicit dependencies of SenTwinAllTestsBuild still build excluded targets.
+if(BUILD_TESTING)
+    # These focused tests compile the authored serializer without the full asset
+    # source set. The v2 texture bindings share the existing CPU validation.
+    foreach(_sentwin_material_test IN ITEMS SenTwinInputActionAssetTests
+        SenTwinProjectIsolationTests SenTwinMaterialAssetWorkflowTests
+        SenTwinBuildSettingsServiceTests SenTwinPlayerBuildPreflightTests SenTwinAssetRegistryTests)
+        target_sources(${_sentwin_material_test} PRIVATE src/assets/material/CpuMaterialAsset.cpp)
+    endforeach()
+    get_property(_sentwin_root_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    set(_sentwin_native_test_targets "")
+    foreach(_sentwin_target IN LISTS _sentwin_root_targets)
+        get_target_property(_sentwin_target_type "${_sentwin_target}" TYPE)
+        if(_sentwin_target_type STREQUAL "EXECUTABLE" AND _sentwin_target MATCHES "^SenTwin.*Tests$")
+            list(APPEND _sentwin_native_test_targets "${_sentwin_target}")
+            if(NOT SENTWIN_BUILD_TESTS_BY_DEFAULT)
+                set_target_properties("${_sentwin_target}" PROPERTIES EXCLUDE_FROM_ALL TRUE)
+            endif()
+        endif()
+    endforeach()
+    add_custom_target(SenTwinAllTestsBuild DEPENDS ${_sentwin_native_test_targets})
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME SenTwinBuildWorkflowTests
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/core/BuildWorkflowTests.py"
+                "${CMAKE_BINARY_DIR}")
+    endif()
 endif()
 
 # Test sources use assert() for both checks and fixture setup. Keep those
 # expressions active in Release so CTest cannot silently skip setup or hang.
 # Apply this only to sources under tests/, not to product sources/targets.
 if(BUILD_TESTING AND MSVC)
-    file(GLOB_RECURSE NEXUS_TEST_CPP_SOURCES CONFIGURE_DEPENDS
+    file(GLOB_RECURSE SENTWIN_TEST_CPP_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/tests/*.cpp")
-    set_source_files_properties(${NEXUS_TEST_CPP_SOURCES} PROPERTIES
+    # This inert opt-in driver is linked into the Editor and uses explicit
+    # require checks. Keep its NDEBUG configuration identical to the host.
+    list(REMOVE_ITEM SENTWIN_TEST_CPP_SOURCES
+        "${CMAKE_SOURCE_DIR}/tests/editor/ResourceMaintenanceAcceptance.cpp")
+    set_source_files_properties(${SENTWIN_TEST_CPP_SOURCES} PROPERTIES
         COMPILE_OPTIONS "$<$<CONFIG:Release>:/UNDEBUG>")
 endif()

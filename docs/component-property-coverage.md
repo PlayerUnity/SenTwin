@@ -1,5 +1,10 @@
 # Component Property Coverage
 
+2026-11-08: Point/Spot add CastShadows, ShadowStrength, ShadowBias, ShadowNormalBias and ShadowResolution in their existing stable property namespaces.
+All ten are command/edit-session/snapshot/Scene/Prefab/runtime-mutation fields, with validation shared by native and C# access.
+Renderer slots, image handles, readiness and generations remain runtime-only, never authored properties. Configuration does not yet enable visible local shadows.
+See [local shadow configuration/resource plan](local-shadow-plan.md).
+
 This file records which serialized component fields are eligible for the
 type-safe `ComponentPropertyRegistry`. Runtime state and asset-owned data are
 deliberately excluded.

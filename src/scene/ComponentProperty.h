@@ -12,7 +12,7 @@
 #include <string_view>
 #include <variant>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 enum class ComponentAssetReferenceKind : std::uint8_t {
     Mesh,
@@ -39,6 +39,8 @@ enum class ComponentPropertyEnumType : std::uint32_t {
     UICanvasScaleMode = 4,
     UITextHorizontalAlign = 5,
     UITextVerticalAlign = 6,
+    UICanvasRenderMode = 7,
+    UICanvasWorldPointerMode = 8,
 };
 
 struct ComponentPropertyEnumValue {
@@ -86,6 +88,7 @@ enum class ComponentPropertyChangeImpact : std::uint32_t {
     Camera = 1u << 8,
     Lighting = 1u << 9,
     ShadowSettings = 1u << 10,
+    LocalLighting = 1u << 11,
 };
 
 constexpr ComponentPropertyChangeImpact operator|(
@@ -137,4 +140,4 @@ bool component_property_values_equal(
     float tolerance = 1.0e-5f) noexcept;
 std::string component_property_value_debug_string(
     const ComponentPropertyValue& value);
-} // namespace nexus::scene
+} // namespace sentwin::scene

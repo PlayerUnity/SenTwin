@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 bool version_less(const EditorInstallation* left,
@@ -80,4 +80,4 @@ EditorVersionResolutionResult EditorVersionResolver::resolve(
     return result;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

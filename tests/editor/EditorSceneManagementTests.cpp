@@ -20,11 +20,11 @@ bool require(bool condition, const char* message) {
 } // namespace
 
 int main() {
-    using nexus::editor::EditorSceneDocumentState;
-    using nexus::editor::EditorSceneSession;
+    using sentwin::editor::EditorSceneDocumentState;
+    using sentwin::editor::EditorSceneSession;
 
     bool passed = true;
-    nexus::editor::SceneLoadRequestState load_requests;
+    sentwin::editor::SceneLoadRequestState load_requests;
     const uint64_t first_open = load_requests.begin_request();
     const uint64_t second_open = load_requests.begin_request();
     passed &= require(!load_requests.is_current(first_open) &&
@@ -33,7 +33,7 @@ int main() {
     load_requests.invalidate();
     passed &= require(!load_requests.is_current(second_open),
         "New Scene did not invalidate pending Open results");
-    nexus::editor::SceneRevisionState revision;
+    sentwin::editor::SceneRevisionState revision;
     revision.initialize_clean();
     passed &= require(!revision.is_modified(),
         "A loaded or new Untitled Scene must begin at a clean revision");
@@ -54,7 +54,7 @@ int main() {
     revision.restore_state(initial_state);
     passed &= require(revision.is_modified(),
         "Restoring a non-saved historical state reported clean");
-    const nexus::editor::SceneRevisionState::Snapshot play_revision{
+    const sentwin::editor::SceneRevisionState::Snapshot play_revision{
         revision.current_state_id(), revision.saved_state_id(),
         revision.next_state_id(), revision.mutation_generation()};
     revision.record_external_mutation();
@@ -118,7 +118,7 @@ int main() {
     passed &= require(document.path().empty() && document.modified(201) &&
         document.source_missing(),
         "deleting the current Scene must preserve memory as Untitled Unsaved");
-    nexus::editor::SceneRevisionState deleted_source_revision;
+    sentwin::editor::SceneRevisionState deleted_source_revision;
     deleted_source_revision.initialize_clean();
     deleted_source_revision.record_external_mutation();
     passed &= require(deleted_source_revision.is_modified(),
@@ -127,7 +127,7 @@ int main() {
 
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
-        "nexus-editor-scene-management-tests";
+        "sentwin-editor-scene-management-tests";
     std::error_code error_code;
     std::filesystem::remove_all(root, error_code);
     std::filesystem::create_directories(root, error_code);
@@ -148,7 +148,7 @@ int main() {
     passed &= require(!invalid.scene_path && !invalid.error.empty(),
         "invalid startup state must fail explicitly for empty-Scene fallback");
 
-    nexus::core::ProjectContext project;
+    sentwin::core::ProjectContext project;
     project.project_root = root / "Empty Project";
     project.project_uuid = "project-a-uuid";
     project.assets_root = project.project_root / "Assets";
@@ -162,7 +162,7 @@ int main() {
     // must not create a Scene file as a side effect.
     auto initial = EditorSceneSession::resolve_initial_scene(project);
     passed &= require(
-        initial.source == nexus::editor::EditorInitialSceneSource::Untitled &&
+        initial.source == sentwin::editor::EditorInitialSceneSource::Untitled &&
         initial.scene_path.empty(),
         "an empty project must start as an Untitled Scene");
     passed &= require(
@@ -181,7 +181,7 @@ int main() {
     initial = EditorSceneSession::resolve_initial_scene(project);
     passed &= require(
         initial.source ==
-            nexus::editor::EditorInitialSceneSource::ExistingProjectScene &&
+            sentwin::editor::EditorInitialSceneSource::ExistingProjectScene &&
         initial.scene_path == std::filesystem::absolute(existing_scene),
         "an existing project Scene must be selected when session is absent");
     {
@@ -198,27 +198,27 @@ int main() {
         std::ofstream stream(configured_scene, std::ios::binary);
         stream << "configured-scene-sentinel";
     }
-    auto settings = nexus::core::ProjectSettingsService::defaults();
+    auto settings = sentwin::core::ProjectSettingsService::defaults();
     settings.default_scene =
         std::filesystem::path("Scenes") /
         std::filesystem::u8path("默认场景.scene");
     error.clear();
-    passed &= require(nexus::core::ProjectSettingsService::save(
+    passed &= require(sentwin::core::ProjectSettingsService::save(
         project, settings, &error),
         "default Scene setting fixture must save");
     initial = EditorSceneSession::resolve_initial_scene(project);
     passed &= require(
-        initial.source == nexus::editor::
+        initial.source == sentwin::editor::
             EditorInitialSceneSource::ProjectSettingsDefault &&
         initial.scene_path == std::filesystem::absolute(configured_scene),
         "ProjectSettings default Scene must win over arbitrary Asset order");
     settings.default_scene.clear();
-    passed &= require(nexus::core::ProjectSettingsService::save(
+    passed &= require(sentwin::core::ProjectSettingsService::save(
         project, settings, &error),
         "default Scene setting fixture must reset");
     std::filesystem::remove(configured_scene, error_code);
 
-    nexus::editor::EditorSessionState editor_state;
+    sentwin::editor::EditorSessionState editor_state;
     editor_state.current_scene = existing_scene;
     editor_state.recent_scenes = {
         existing_scene,
@@ -290,7 +290,7 @@ int main() {
             "Existing Dock layout must load without UI Editor field");
     }
 
-    nexus::core::ProjectContext other_project = project;
+    sentwin::core::ProjectContext other_project = project;
     other_project.project_uuid = "project-b-uuid";
     const auto mismatched = EditorSceneSession::load(other_project);
     passed &= require(
@@ -308,7 +308,7 @@ int main() {
     initial = EditorSceneSession::resolve_initial_scene(project);
     passed &= require(
         initial.source ==
-            nexus::editor::EditorInitialSceneSource::ExistingProjectScene &&
+            sentwin::editor::EditorInitialSceneSource::ExistingProjectScene &&
         initial.scene_path == std::filesystem::absolute(existing_scene) &&
         !initial.diagnostic.empty(),
         "a stale session must fall back to an existing project Scene");
@@ -323,7 +323,7 @@ int main() {
     std::filesystem::remove(existing_scene, error_code);
     initial = EditorSceneSession::resolve_initial_scene(project);
     passed &= require(
-        initial.source == nexus::editor::EditorInitialSceneSource::Untitled &&
+        initial.source == sentwin::editor::EditorInitialSceneSource::Untitled &&
         initial.scene_path.empty() && !initial.diagnostic.empty(),
         "a stale session with no project Scene must open Untitled");
     passed &= require(

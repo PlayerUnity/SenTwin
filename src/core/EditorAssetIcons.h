@@ -1,7 +1,7 @@
 #pragma once
 #include <string_view>
 
-namespace nexus::core {
+namespace sentwin::core {
 enum class EditorAssetIcon { Folder, Texture, Material, Model, File, Scene, Prefab, Script,
     Shader, Audio, Font, Text, Warning, Error, Loading };
 struct EditorAssetIconDescriptor { std::string_view name, placeholder; };
@@ -37,4 +37,4 @@ constexpr EditorAssetIcon editor_asset_icon_for_extension(std::string_view ext) 
     if (ext == ".txt" || ext == ".md") return EditorAssetIcon::Text;
     return EditorAssetIcon::File;
 }
-} // namespace nexus::core
+} // namespace sentwin::core

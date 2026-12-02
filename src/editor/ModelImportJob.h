@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/FrameDiagnosticsTasks.h"
 
 #include "../assets/import/ModelImportService.h"
 #include "../assets/import/ModelImportTransaction.h"
@@ -23,8 +24,8 @@ enum class ModelImportJobState : uint8_t {
 const char* model_import_job_state_name(ModelImportJobState state);
 
 struct ModelImportJobResult {
-    nexus::assets::ModelImportServiceResult import;
-    nexus::assets::ModelImportCommitResult commit;
+    sentwin::assets::ModelImportServiceResult import;
+    sentwin::assets::ModelImportCommitResult commit;
     double import_service_milliseconds = 0.0;
     std::string error;
     bool success = false;
@@ -42,8 +43,9 @@ public:
     ModelImportJob& operator=(const ModelImportJob&) = delete;
 
     bool start(
-        nexus::assets::ModelImportRequest request,
-        std::string* error = nullptr);
+        sentwin::assets::ModelImportRequest request,
+        std::string* error = nullptr,
+        sentwin::core::diagnostics::TaskOwner diagnostic_owner = {});
     void request_cancel();
     ModelImportJobState state() const;
     bool busy() const;
@@ -52,6 +54,7 @@ public:
 
 private:
     struct Control {
+        sentwin::core::diagnostics::TaskTrace diagnostics;
         std::atomic<ModelImportJobState> state{
             ModelImportJobState::Idle};
         std::atomic_bool cancel_requested{false};
@@ -59,7 +62,7 @@ private:
 
     static ModelImportJobResult run(
         std::shared_ptr<Control> control,
-        nexus::assets::ModelImportRequest request);
+        sentwin::assets::ModelImportRequest request);
 
     std::shared_ptr<Control> control_;
     std::future<ModelImportJobResult> future_;

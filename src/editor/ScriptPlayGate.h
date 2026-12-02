@@ -1,6 +1,6 @@
 #pragma once
 #include "ScriptCompileJob.h"
-namespace nexus::editor {
+namespace sentwin::editor {
 enum class ScriptPlayReadiness { Ready, Checking, Compiling, Failed };
 inline ScriptPlayReadiness script_play_readiness(ScriptCompileJobState state,
     bool latest_failed, bool pending_events, bool integrity_current) {

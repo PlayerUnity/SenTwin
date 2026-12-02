@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace nexus::physics {
+namespace sentwin::physics {
 
 struct PhysicsWorldCreateResult {
     PhysicsResult result;
@@ -37,7 +37,8 @@ public:
     PhysicsResult set_awake(PhysicsBodyHandle handle, bool awake);
     PhysicsResult raycast(const float origin[3], const float direction[3],
         float max_distance, LayerMask layer_mask,
-        QueryTriggerInteraction trigger_interaction, PhysicsRaycastHit& hit) const;
+        QueryTriggerInteraction trigger_interaction, PhysicsRaycastHit& hit,
+        bool record_diagnostic = true) const;
     [[nodiscard]] PhysicsDebugSnapshot debug_snapshot(std::size_t max_bodies) const;
     [[nodiscard]] PhysicsDebugCounters debug_counters() const;
     std::optional<PhysicsBodyDescriptor> descriptor(PhysicsBodyHandle handle) const;
@@ -98,4 +99,4 @@ private:
     mutable std::optional<PhysicsDebugRay> last_debug_raycast_;
 };
 
-} // namespace nexus::physics
+} // namespace sentwin::physics

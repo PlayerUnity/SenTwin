@@ -2,7 +2,9 @@
 
 #include "ComponentSnapshot.h"
 #include "GameObjectId.h"
+#include "ViewDisplaySettings.h"
 
+#include <nlohmann/json_fwd.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -10,7 +12,7 @@
 
 class Scene;
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 inline constexpr std::uint32_t kSceneAuthoringSnapshotVersion = 1;
 
@@ -25,6 +27,7 @@ struct SceneAuthoringGameObjectSnapshot {
 };
 
 struct SceneAuthoringConfiguration {
+    ViewDisplaySettings display_settings;
     GameObjectId active_camera_id;
     GameObjectId directional_light_id;
 };
@@ -60,6 +63,10 @@ struct SceneAuthoringSnapshotResult {
     }
 };
 
+// CPU-only persistent decoder shared with Scene's component loader. No Scene,
+// resource requests, runtime services or global asset state are touched.
+SceneAuthoringSnapshotResult parse_component_scene_snapshot(
+    const nlohmann::json&, SceneAuthoringSnapshot& output);
 SceneAuthoringSnapshotResult capture_authoring_snapshot(
     const Scene& scene,
     SceneAuthoringSnapshot& snapshot);
@@ -68,4 +75,4 @@ SceneAuthoringSnapshotResult validate_authoring_snapshot(
 std::size_t estimate_snapshot_bytes(
     const SceneAuthoringSnapshot& snapshot) noexcept;
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

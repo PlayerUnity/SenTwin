@@ -2,7 +2,7 @@
 #include "EditorSelection.h"
 #include <optional>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 struct HierarchyKeyboardContext {
     bool focused=false, routed=false, text_input=false, active_item=false;
     bool popup=false, renaming=false, application_focused=true;

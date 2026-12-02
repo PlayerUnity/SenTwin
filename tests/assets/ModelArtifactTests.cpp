@@ -15,20 +15,114 @@
 #include "../../src/core/Utf8Path.h"
 
 #include <chrono>
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <future>
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 bool require(bool value, const std::string& message) {
     if (!value) std::cerr << message << '\n';
     return value;
 }
 
+bool material_project_move_test();
+
 int main(int argc, char** argv) {
+    if (argc == 4 && std::strcmp(argv[1], "--reimport-project") == 0) {
+        const auto fixture = std::filesystem::absolute(std::filesystem::u8path(argv[2])).lexically_normal();
+        const auto workspace_build = std::filesystem::absolute("build");
+        const auto relative = fixture.lexically_relative(workspace_build);
+        if (relative.empty() || relative.is_absolute() || *relative.begin() == "..") {
+            std::cerr << "Acceptance imports are restricted to workspace build fixtures"; return 1;
+        }
+        ModelImportRequest request;
+        request.asset_root = fixture / "Assets";
+        request.source_path = request.asset_root / std::filesystem::u8path(argv[3]);
+        request.artifact_root = fixture / "Library/Artifacts";
+        request.artifact_registry_path = fixture / "Library/ArtifactRegistry.registry";
+        if (!model_source_is_in_assets(request.asset_root, request.source_path)) return 1;
+        ModelImportJob job; std::string error;
+        const auto begin = std::chrono::steady_clock::now();
+        if (!job.start(request, &error)) { std::cerr << error; return 1; }
+        while (!job.result_ready()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        auto result = job.take_result();
+        if (!result || !result->success) { std::cerr << (result ? result->error : "No result"); return 1; }
+        std::cout << "ACCEPTANCE_REIMPORT Ms=" << std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count()
+            << " Skipped=" << result->skipped_unchanged << " Artifacts=" << result->commit.artifact_count << '\n';
+        return 0;
+    }
+    if (argc == 3 && std::strcmp(argv[1], "--measure-reimport") == 0) {
+        const auto root = std::filesystem::temp_directory_path() /
+            ("import-cache-measurement-" + std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
+        ModelImportRequest request;
+        request.source_path = std::filesystem::u8path(argv[2]);
+        request.asset_root = root / "Assets";
+        request.artifact_root = root / "Library/Artifacts";
+        request.artifact_registry_path = root / "Library/ArtifactRegistry.registry";
+        std::string error;
+        for (int run = 0; run < 2; ++run) {
+            ModelImportJob job;
+            const auto begin = std::chrono::steady_clock::now();
+            if (!job.start(request, &error)) { std::cerr << error; return 1; }
+            while (!job.result_ready()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            auto result = job.take_result();
+            if (!result || !result->success || (run == 1 && !result->skipped_unchanged)) {
+                std::cerr << "Reimport measurement failed: " << (result ? result->error : error); return 1;
+            }
+            std::cout << "REIMPORT_TIMING Run=" << run << " Ms=" <<
+                std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count()
+                << " Skipped=" << result->skipped_unchanged << " Artifacts=" << result->commit.artifact_count
+                << " ServiceMs=" << result->import_service_milliseconds
+                << " VerifyMs=" << result->commit.verify_milliseconds << std::endl;
+            request.source_path = result->import.project_source_path;
+        }
+        std::error_code cleanup;
+        std::filesystem::remove_all(root, cleanup);
+        return 0;
+    }
+    if (argc == 3 && (std::strcmp(argv[1], "--measure-container") == 0 ||
+            std::strcmp(argv[1], "--measure-container-hot") == 0)) {
+        const auto path = std::filesystem::u8path(argv[2]);
+        const bool hot = std::strcmp(argv[1], "--measure-container-hot") == 0;
+        invalidate_artifact_file_cache(path);
+        const int iterations = hot ? 4 : 1;
+        for (int iteration = 0; iteration < iterations; ++iteration) {
+        const auto start = std::chrono::steady_clock::now();
+        ModelContainerPackage package;
+        ModelContainerReadStatistics stats;
+        std::string error;
+        if (!ModelContainerIndexReader::read(path, package, &stats, &error)) {
+            std::cerr << error << '\n'; return 1;
+        }
+        const auto decode = std::chrono::steady_clock::now();
+        std::shared_ptr<ModelAsset> model;
+        std::vector<std::shared_ptr<MeshAsset>> meshes;
+        ArtifactLoadStatistics decode_stats;
+        if (!unpack_model_container_model(package, model, &error) ||
+            !unpack_model_container_meshes(package, meshes, &error, &decode_stats)) {
+            std::cerr << error << '\n'; return 1;
+        }
+        const auto end = std::chrono::steady_clock::now();
+        std::cout << "ContainerColdLoad FileOpenCount=" << stats.file.file_open_count
+                  << " ReadCallCount=" << stats.file.read_call_count << " ReadBytes=" << stats.file.read_bytes
+                  << " PayloadBytes=" << package.payload_bytes().size() << " Meshes=" << meshes.size()
+                  << " CopyBytes=" << decode_stats.copy_bytes + stats.copy_bytes
+                  << " CopyCount=" << decode_stats.copy_count + stats.copy_count
+                  << " LockWaitMs=" << stats.file.lock_wait_milliseconds
+                  << " DeserializeMs=" << std::chrono::duration<double,std::milli>(end-decode).count()
+                  << " MetadataParseMs=" << stats.metadata_parse_milliseconds
+                  << " TotalMs=" << std::chrono::duration<double,std::milli>(end-start).count() << '\n';
+        std::cout << "CONTAINER_CACHE Iteration=" << iteration << " Warmup=" << (hot && iteration == 0)
+            << " FileCacheHit=" << stats.file.cache_hit << " ChecksumCacheHit=" << stats.checksum_cache_hit << '\n';
+        }
+        return 0;
+    }
     if (argc == 3 && std::strcmp(argv[1], "--inspect-material") == 0) {
         MaterialAsset material;
         std::string error;
@@ -57,9 +151,11 @@ int main(int argc, char** argv) {
             << " Ms=" << std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count() << '\n';
         return 0; // No Registry save or Project mutation in this diagnostic mode.
     }
-    if (argc == 3 && std::strcmp(argv[1], "--import-service") == 0) {
+    if (argc == 3 && (std::strcmp(argv[1], "--import-service") == 0 ||
+            std::strcmp(argv[1], "--profile-import") == 0)) {
+        const bool profile_only = std::strcmp(argv[1], "--profile-import") == 0;
         const auto root = std::filesystem::temp_directory_path() /
-            ("nexus-import-service-verification-" + std::to_string(
+            ("sentwin-import-service-verification-" + std::to_string(
                  std::chrono::steady_clock::now().time_since_epoch().count()));
         ModelImportRequest request;
         request.source_path = std::filesystem::u8path(argv[2]);
@@ -67,16 +163,19 @@ int main(int argc, char** argv) {
         request.artifact_root = root / "Library/Artifacts";
         request.artifact_registry_path = root / "Library/ArtifactRegistry.nregistry";
         ModelImportService service;
+        const auto service_started = std::chrono::steady_clock::now();
         auto result = service.import_model(request);
+        const double service_ms = std::chrono::duration<double,std::milli>(
+            std::chrono::steady_clock::now()-service_started).count();
         ModelImportCommitResult commit_result;
         std::string error;
         ModelImportTransaction transaction;
-        const bool committed = result.success() && transaction.commit(
+        const bool committed = profile_only ? result.success() : result.success() && transaction.commit(
             result.project_source_path, request.settings,
             result.import_result, commit_result, &error,
             request.artifact_root, request.artifact_registry_path);
         ModelSourceMeta meta;
-        const bool valid = committed &&
+        const bool valid = profile_only ? committed : committed &&
             load_model_source_meta(
                 model_meta_path(result.project_source_path), meta, &error) &&
             !meta.model_artifact_uuid.empty() &&
@@ -92,6 +191,34 @@ int main(int argc, char** argv) {
                   << " artifacts=" << commit_result.artifact_count
                   << " source=" << result.project_source_path.string()
                   << '\n';
+        const auto& stats = result.import_result.statistics;
+        std::cout << "IMPORT_TIMING ParseMs=" << stats.parse_milliseconds
+                  << " ConvertMs=" << stats.convert_milliseconds << " ServiceInclusiveMs=" << service_ms
+                  << " WriteMs=" << commit_result.write_milliseconds << " VerifyMs=" << commit_result.verify_milliseconds
+                  << " PublishMs=" << commit_result.publish_milliseconds << " RegistryMs=" << commit_result.registry_milliseconds
+                  << " TransactionInclusiveMs=" << commit_result.total_milliseconds
+                  << " Nodes=" << stats.node_count << " Meshes=" << stats.mesh_count << " Chunks=" << stats.chunk_count
+                  << " Lods=" << stats.lod_count << " Meshlets=" << stats.meshlet_count
+                  << " Vertices=" << stats.vertex_count << " Indices=" << stats.index_count
+                  << " Materials=" << stats.material_count << " Textures=" << stats.texture_count
+                  << " MeshConvertInclusiveMs=" << stats.mesh_conversion_milliseconds
+                  << " MaterialConvertInclusiveMs=" << stats.material_conversion_milliseconds
+                  << " NormalTangentMs=" << stats.normal_tangent_milliseconds
+                  << " BoundsMs=" << stats.bounds_milliseconds
+                  << " OptimizationInclusiveMs=" << stats.optimization_milliseconds
+                  << " LodMs=" << stats.lod_milliseconds << " MeshletMs=" << stats.meshlet_milliseconds
+                  << " TextureReadMs=" << stats.texture_read_milliseconds
+                  << " TextureDecodeMs=" << stats.texture_decode_milliseconds
+                  << " TextureMipMs=" << stats.texture_mip_milliseconds
+                  << " DependencyMs=" << stats.dependency_milliseconds
+                  << " TextureDecodeCalls=" << stats.texture_decode_calls
+                  << " TextureCacheHits=" << stats.texture_cache_hits << '\n';
+        uint64_t texture_hash = 14695981039346656037ull, texture_bytes = 0;
+        for (const auto& texture : result.import_result.textures) {
+            texture_bytes += texture->data.size();
+            for (std::byte value : texture->data) { texture_hash ^= std::to_integer<uint8_t>(value); texture_hash *= 1099511628211ull; }
+        }
+        std::cout << "IMPORT_OUTPUT TextureBytes=" << texture_bytes << " TextureHash=" << texture_hash << '\n';
         std::error_code cleanup_error;
         std::filesystem::remove_all(root, cleanup_error);
         return valid ? 0 : 1;
@@ -115,7 +242,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         const auto path = std::filesystem::temp_directory_path() /
-            ("nexus-container-verification-" + std::to_string(
+            ("sentwin-container-verification-" + std::to_string(
                  std::chrono::steady_clock::now().time_since_epoch().count()) +
              ".model");
         const bool written = ModelContainerIndexWriter::write(
@@ -138,9 +265,10 @@ int main(int argc, char** argv) {
         std::filesystem::remove(path, cleanup_error);
         return valid ? 0 : 1;
     }
-    const auto root = std::filesystem::temp_directory_path() / "nexus_artifact_roundtrip";
+    const auto root = std::filesystem::temp_directory_path() / "sentwin_artifact_roundtrip";
     std::error_code ec; std::filesystem::remove_all(root, ec);
     std::string error; bool passed = true;
+    passed &= require(material_project_move_test(),"Material rename/move must use existing Project operations and preserve UUID/sidecar");
     MeshImportSettings default_color_settings;
     auto tinted_color_settings = default_color_settings;
     tinted_color_settings.use_vertex_colors = true;
@@ -285,16 +413,35 @@ int main(int argc, char** argv) {
         std::vector<std::shared_ptr<MeshAsset>> lowest_meshes{lowest_mesh};
         passed &= require(pack_model_container(model,lowest_meshes,lowest_package,&error),error);
         passed &= require(ModelContainerIndexWriter::write(lowest_package,root/"PreviewLowest.model",&error),error);
-        auto lowest_source=nexus::editor::preview::create_model_preview_source({{"model",root/"PreviewLowest.model"}},{});
+        auto lowest_source=sentwin::editor::preview::create_model_preview_source({{"model",root/"PreviewLowest.model"}},{});
         auto lowest_index=lowest_source->read_index("model",error);
         if(lowest_index) {
             auto result=lowest_source->read_lowest_complete_lod(*lowest_index);
             passed &= require(result.payload && result.payload->draws[0].lod==coarse.level && coarse.level>0,"Lowest LOD selection regressed to LOD0");
         }else passed=false;
-        auto source=nexus::editor::preview::create_model_preview_source({{"model",root/"PackedContainer.model"}},{});
+        auto source=sentwin::editor::preview::create_model_preview_source({{"model",root/"PackedContainer.model"}},{});
+        {
+            using namespace sentwin::editor::preview;
+            PreviewPreparationLimits tiny;tiny.working_bytes=1;
+            passed &= require(!source->read_index("model",error,tiny) && error.starts_with("PreviewBudget:"),"Metadata admission did not reject before large allocation");
+            ModelContainerIndex bounded;
+            passed &= require(!ModelContainerIndexReader::read_metadata_only(root/"PackedContainer.model",bounded,1,&error) &&
+                error.starts_with("PreviewBudget:"),"Bounded identity read accepted oversized metadata");
+        }
         auto index=source->read_index("model",error);
         passed &= require(index.has_value(),"Bounded preview metadata failed: "+error);
         if(index) {
+            sentwin::editor::preview::PreviewPreparationLimits cancelled;
+            cancelled.cancelled=std::make_shared<std::atomic<bool>>(true);
+            passed &= require(!source->read_index("model",error,cancelled) && error=="Preview cancelled",
+                "Cancelled metadata request must stop before I/O");
+            const auto stopped=source->read_lowest_complete_lod(*index,cancelled);
+            passed &= require(stopped.status==sentwin::editor::preview::ModelPreviewLoadStatus::Cancelled && !stopped.payload,
+                "Real Model source must distinguish cancellation from invalid data");
+            sentwin::editor::preview::PreviewPreparationLimits tiny;tiny.geometry_bytes=1;
+            const auto rejected=source->read_lowest_complete_lod(*index,tiny);
+            passed &= require(rejected.status==sentwin::editor::preview::ModelPreviewLoadStatus::BudgetExceeded && !rejected.payload,
+                "Lowest complete LOD did not reject impossible upload budget");
             auto preview=source->read_lowest_complete_lod(*index);
             passed &= require(preview.payload && preview.payload->complete_outline &&
                 preview.payload->draws.size()==mesh.chunks.size(),"Lowest complete preview geometry failed: "+preview.diagnostic);
@@ -308,12 +455,13 @@ int main(int argc, char** argv) {
         passed &= require(!source->read_index("deleted-model",error),"Deleted model UUID was accepted");
     }
     ModelContainerPackage packed_roundtrip;
+    invalidate_artifact_file_cache(root/"PackedContainer.model");
     ModelContainerReadStatistics container_read_statistics;
     passed &= require(ModelContainerIndexReader::read(
         root/"PackedContainer.model", packed_roundtrip,
         &container_read_statistics, &error), error);
     passed &= require(
-        packed_roundtrip.payload == container_package.payload &&
+        std::ranges::equal(packed_roundtrip.payload_bytes(), container_package.payload_bytes()) &&
         packed_roundtrip.index.meshes[0].vertex_payload.offset ==
             packed_mesh.vertex_payload.offset &&
         packed_roundtrip.index.meshes[0].meshlet_payload.checksum ==
@@ -323,8 +471,10 @@ int main(int argc, char** argv) {
         container_read_statistics.payload_range_request_count == 4 &&
         container_read_statistics.merged_payload_read_count == 1 &&
         container_read_statistics.file.file_open_count <= 1 &&
+        container_read_statistics.metadata_parse_milliseconds >= 0 &&
         container_read_statistics.payload_read_bytes <=
-            packed_roundtrip.payload.size(),
+            packed_roundtrip.payload_bytes().size() && packed_roundtrip.payload.empty() &&
+        packed_roundtrip.shared_payload && container_read_statistics.copy_bytes == 0,
         "Adjacent Model Container Payload ranges were not merged");
     ModelContainerPackage cached_checksum_roundtrip;
     ModelContainerReadStatistics cached_checksum_statistics;
@@ -335,6 +485,41 @@ int main(int argc, char** argv) {
         cached_checksum_statistics.checksum_cache_hit &&
         cached_checksum_roundtrip.checksums_verified,
         "Unmodified Model Container checksum validation was not cached");
+    {
+        auto retained = packed_roundtrip;
+        invalidate_artifact_file_cache(root/"PackedContainer.model");
+        std::vector<std::shared_ptr<MeshAsset>> retained_meshes;
+        passed &= require(unpack_model_container_meshes(retained, retained_meshes, &error),
+            "Snapshot ownership did not survive byte-cache invalidation");
+        passed &= require(ModelContainerIndexWriter::write(retained, root/"SnapshotRoundtrip.model", &error),
+            "Writing a shared immutable payload failed");
+        invalidate_artifact_file_cache(root/"PackedContainer.model");
+        std::promise<void> begin;
+        auto ready = begin.get_future().share();
+        std::vector<std::future<ArtifactFileReadMetrics>> reads;
+        for (int i=0; i<8; ++i) reads.push_back(std::async(std::launch::async, [&, ready] {
+            ready.wait(); ArtifactFileSnapshot snapshot; ArtifactFileReadMetrics metrics; std::string diagnostic;
+            if (!acquire_artifact_file_snapshot(root/"PackedContainer.model", snapshot, &metrics, &diagnostic))
+                throw std::runtime_error(diagnostic);
+            return metrics;
+        }));
+        begin.set_value();
+        uint64_t opens=0;
+        for(auto& read:reads) opens+=read.get().file_open_count;
+        passed &= require(opens==1, "Concurrent snapshot requests did not coalesce into one physical open");
+        ArtifactFileSnapshot old_snapshot, new_snapshot;
+        passed &= require(acquire_artifact_file_snapshot(root/"PackedContainer.model", old_snapshot, nullptr, &error), error);
+        invalidate_artifact_file_cache(root/"PackedContainer.model");
+        CpuAssetCache snapshot_cache;
+        CpuAssetCacheKey snapshot_key;
+        std::string stale_error;
+        passed &= require(!old_snapshot.current() && !snapshot_cache.artifact_key(
+            old_snapshot, AssetType::Model, snapshot_key, &stale_error),
+            "An invalidated immutable snapshot published a current CPU cache identity");
+        passed &= require(acquire_artifact_file_snapshot(root/"PackedContainer.model", new_snapshot, nullptr, &error) &&
+            new_snapshot.current() && snapshot_cache.artifact_key(new_snapshot, AssetType::Model, snapshot_key, &error),
+            "A fresh snapshot did not recover after generation invalidation");
+    }
     std::shared_ptr<ModelAsset> unpacked_model;
     std::vector<std::shared_ptr<MeshAsset>> unpacked_meshes;
     passed &= require(unpack_model_container_model(
@@ -410,6 +595,25 @@ int main(int argc, char** argv) {
         !first_mesh_hit && second_mesh_hit,
         "Multiple Model instances did not share the cached CPU MeshAsset");
     auto cache_statistics = cpu_cache.statistics();
+    {
+        CpuAssetCache concurrent_cache;
+        std::promise<void> begin;
+        auto ready = begin.get_future().share();
+        std::vector<std::future<std::shared_ptr<MeshAsset>>> loads;
+        for (int i=0; i<8; ++i) loads.push_back(std::async(std::launch::async, [&, ready] {
+            ready.wait(); std::string diagnostic;
+            return concurrent_cache.load_mesh(root/"Mesh.mesh", nullptr, nullptr, &diagnostic);
+        }));
+        begin.set_value();
+        auto first = loads.front().get();
+        passed &= require(first != nullptr, "Concurrent CPU mesh load failed");
+        for (size_t i=1; i<loads.size(); ++i)
+            passed &= require(loads[i].get()==first, "Concurrent CPU mesh requests did not share one decode");
+        passed &= require(concurrent_cache.statistics().load_count==1, "Concurrent cache decoded more than once");
+        concurrent_cache.clear();
+        auto fresh = concurrent_cache.load_mesh(root/"Mesh.mesh", nullptr, nullptr, &error);
+        passed &= require(fresh && fresh!=first, "Cache clear retained an obsolete decoded entry");
+    }
     passed &= require(
         cache_statistics.cache_hits == 2 &&
         cache_statistics.cache_misses == 2 &&
@@ -564,7 +768,8 @@ int main(int argc, char** argv) {
         ModelArtifactReader::read(
             root/"Mesh.mesh",mesh2,&error,&mesh_load_statistics),
         error);
-    passed &= require(ModelArtifactReader::read(root/"Material.material",material2,&error),error);
+    ArtifactLoadStatistics dependency_statistics;
+    passed &= require(ModelArtifactReader::read(root/"Material.material",material2,&error,&dependency_statistics),error);
     passed &= require(material2.use_vertex_colors, "Material lost explicit vertex-color opt-in");
     {
         std::ifstream input(root/"Material.material", std::ios::binary);
@@ -590,7 +795,10 @@ int main(int argc, char** argv) {
             ModelArtifactReader::read(root/"PlainMaterial.material", restored, &error) &&
             !restored.use_vertex_colors, "Explicit vertex-color disable failed roundtrip");
     }
-    passed &= require(ModelArtifactReader::read(root/"Texture.texture",texture2,&error),error);
+    passed &= require(ModelArtifactReader::read(root/"Texture.texture",texture2,&error,&dependency_statistics),error);
+    passed &= require(dependency_statistics.file_read_milliseconds >= 0 &&
+        (dependency_statistics.file_cache_hit || dependency_statistics.file_open_count > 0),
+        "Material/Texture readers did not propagate existing Artifact file statistics");
     passed &= require(model2.mesh_refs==model.mesh_refs && model2.nodes.size()==1,"Model references changed");
     passed &= require(mesh2.geometry.indices==mesh.geometry.indices,"Mesh indices changed");
     passed &= require(
@@ -1006,7 +1214,7 @@ int main(int argc, char** argv) {
     transaction_import.source_path = source_path;
     transaction_import.model = std::make_shared<ModelAsset>(model);
     transaction_import.model->source_path = source_path;
-    transaction_import.model->name = nexus::core::path_to_utf8(source_path.stem());
+    transaction_import.model->name = sentwin::core::path_to_utf8(source_path.stem());
     transaction_import.model->nodes.front().name = "中文节点";
     transaction_import.meshes = {std::make_shared<MeshAsset>(mesh)};
     transaction_import.materials = {std::make_shared<MaterialAsset>(material)};
@@ -1190,7 +1398,10 @@ int main(int argc, char** argv) {
         << "f 1 2 3\n";
     std::ofstream(async_material)
         << "newmtl Surface\n"
-        << "Kd 1 0 0\n";
+        << "Kd 1 0 0\nmap_Kd Pixel.ppm\n";
+    const auto async_texture = async_source.parent_path() / "Pixel.ppm";
+    { std::ofstream image(async_texture, std::ios::binary); image << "P6\n1 1\n255\n";
+      const char pixel[3]{char(255), 0, 0}; image.write(pixel, 3); }
     ModelImportJob import_job;
     ModelImportRequest async_request;
     async_request.source_path = async_source;
@@ -1235,9 +1446,59 @@ int main(int argc, char** argv) {
         unchanged_result->commit.artifact_count == 0,
         "Unchanged Reimport did not skip Assimp and Artifact generation");
 
+    ModelSourceMeta cache_meta;
+    passed &= require(load_model_source_meta(model_meta_path(async_source), cache_meta, &error), error);
+    const auto stable_uuid = cache_meta.model_artifact_uuid;
+    const auto check_full = [&](const char* message) {
+        ModelReimportCheck check;
+        passed &= require(evaluate_model_reimport(async_source, async_request.settings,
+            async_request.artifact_root, check, &error) && check.decision == ModelReimportDecision::FullImport,
+            message);
+    };
+    for (int change = 0; change < 4; ++change) {
+        auto changed = cache_meta;
+        if (change == 0) ++changed.importer_version;
+        if (change == 1) changed.target_platform = "different-target";
+        if (change == 2) ++changed.texture_artifact_version;
+        if (change == 3) changed.version = 2; // compatible identity, stale cache key
+        passed &= require(save_model_source_meta(changed, model_meta_path(async_source), &error), error);
+        check_full("Incompatible importer/platform/schema/legacy meta reused cached import");
+    }
+    passed &= require(save_model_source_meta(cache_meta, model_meta_path(async_source), &error), error);
+    auto changed_settings = async_request.settings;
+    changed_settings.source_unit_scale = 2.0f;
+    ModelReimportCheck settings_check;
+    passed &= require(evaluate_model_reimport(async_source, changed_settings, async_request.artifact_root,
+        settings_check, &error) && settings_check.decision == ModelReimportDecision::FullImport,
+        "Changed import settings reused cache");
+    const auto container_path = async_request.artifact_root / "models" / (stable_uuid + ".model");
+    const auto saved_time = std::filesystem::last_write_time(container_path);
+    {
+        std::fstream file(container_path, std::ios::binary | std::ios::in | std::ios::out);
+        file.seekg(-1, std::ios::end); char byte{}; file.read(&byte, 1);
+        byte ^= 0x40; file.seekp(-1, std::ios::end); file.write(&byte, 1);
+    }
+    std::filesystem::last_write_time(container_path, saved_time);
+    check_full("Same-size/same-time corrupt payload was accepted as unchanged");
+    // A real job repairs the corrupt artifact, preserving persistent UUIDs.
+    ModelImportJob repair_job;
+    passed &= require(repair_job.start(async_request, &error), error);
+    while (!repair_job.result_ready()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    auto repaired = repair_job.take_result();
+    passed &= require(repaired && repaired->success && !repaired->skipped_unchanged &&
+        repaired->commit.source_meta.model_artifact_uuid == stable_uuid,
+        "Corruption recovery failed or changed stable UUID");
+    ModelImportJob canceled_job;
+    passed &= require(canceled_job.start(async_request, &error), error);
+    canceled_job.request_cancel();
+    while (!canceled_job.result_ready()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    auto canceled = canceled_job.take_result();
+    passed &= require(canceled && canceled->canceled && !canceled->success,
+        "Canceled cache check reported successful reuse");
+
     std::ofstream(async_material, std::ios::trunc)
         << "newmtl Surface\n"
-        << "Kd 0 1 0\n";
+        << "Kd 0 1 0\nmap_Kd Pixel.ppm\n";
     ModelImportJob dependency_job;
     passed &= require(
         dependency_job.start(async_request, &error), error);
@@ -1251,15 +1512,49 @@ int main(int argc, char** argv) {
         dependency_job.take_result();
     passed &= require(
         dependency_result && dependency_result->success &&
-        dependency_result->dependencies_only &&
+        !dependency_result->dependencies_only &&
         dependency_result->commit.artifact_count ==
-            dependency_result->import.import_result.materials.size() +
+            1 + dependency_result->import.import_result.materials.size() +
             dependency_result->import.import_result.textures.size(),
-        "Material dependency change rebuilt Model or Mesh Artifacts");
+        "Material-library change incorrectly assumed stable mesh/material membership");
+
+    const auto geometry_before_texture_change = calculate_model_file_hash(container_path);
+    { std::fstream image(async_texture, std::ios::binary | std::ios::in | std::ios::out);
+      image.seekp(-1, std::ios::end); image.put(char(127)); }
+    ModelReimportCheck texture_check;
+    passed &= require(evaluate_model_reimport(async_source, async_request.settings,
+        async_request.artifact_root, texture_check, &error) &&
+        texture_check.decision == ModelReimportDecision::DependenciesOnly,
+        "Texture content change did not invalidate dependency results");
+    ModelImportJob texture_job;
+    passed &= require(texture_job.start(async_request, &error), error);
+    while (!texture_job.result_ready()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    auto texture_result = texture_job.take_result();
+    passed &= require(texture_result && texture_result->success && texture_result->dependencies_only &&
+        texture_result->commit.source_meta.model_artifact_uuid == stable_uuid &&
+        calculate_model_file_hash(container_path) == geometry_before_texture_change,
+        "Texture reimport changed geometry container or persistent identity");
+
+    const auto registry_text = [&] {
+        std::ifstream input(async_request.artifact_registry_path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    }();
+    const auto published_model_hash = calculate_model_file_hash(container_path);
+    const auto published_meta_hash = calculate_model_file_hash(model_meta_path(async_source));
+    { std::ofstream broken(async_request.artifact_registry_path); broken << "broken registry"; }
+    ModelImportJob failed_publish_job;
+    passed &= require(failed_publish_job.start(async_request, &error), error);
+    while (!failed_publish_job.result_ready()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    auto failed_publish = failed_publish_job.take_result();
+    passed &= require(failed_publish && !failed_publish->success && !failed_publish->skipped_unchanged &&
+        calculate_model_file_hash(container_path) == published_model_hash &&
+        calculate_model_file_hash(model_meta_path(async_source)) == published_meta_hash,
+        "Invalid Registry reused cache or failed transaction damaged prior valid publication");
+    { std::ofstream restore(async_request.artifact_registry_path, std::ios::binary); restore << registry_text; }
 
     {
-        using namespace nexus::editor;
-        auto context = nexus::core::ProjectContext::legacy_development(async_root / "Project");
+        using namespace sentwin::editor;
+        auto context = sentwin::core::ProjectContext::legacy_development(async_root / "Project");
         context.assets_root = async_asset_root;
         // Start from the legacy Registry filename too; the move must preserve UUIDs
         // and publish a canonical incremental Registry without a full disk scan.
@@ -1311,7 +1606,7 @@ int main(int argc, char** argv) {
         operation.destination = operation.source/"child";
         const auto self_move = perform_project_file_operation(operation);
         if (self_move.success || !std::filesystem::exists(operation.source))
-            std::cerr << "Self move source=" << nexus::core::path_to_utf8(operation.source) << " result=" << self_move.error << '\n';
+            std::cerr << "Self move source=" << sentwin::core::path_to_utf8(operation.source) << " result=" << self_move.error << '\n';
         passed &= require(!self_move.success && std::filesystem::exists(operation.source),
             "Folder was moved into itself");
         operation.destination = async_asset_root/"occupied";
@@ -1390,6 +1685,101 @@ int main(int argc, char** argv) {
         const auto second_removed=perform_project_file_operation(operation);
         passed &= require(second_removed.success&&second_removed.recovery_path!=first_removed.recovery_path&&
             std::filesystem::exists(first_removed.recovery_path),"Batch item recovery paths collided");
+    }
+    {
+        const auto settings_root = root / std::filesystem::path(u8"导入 设置");
+        const auto assets = settings_root / "Assets";
+        std::filesystem::create_directories(assets);
+        const auto source = assets / std::filesystem::path(u8"设备.obj");
+        const auto pixel = assets / "Pixel.ppm";
+        { std::ofstream obj(source); obj << "mtllib Source.mtl\no Device\nusemtl Surface\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"; }
+        { std::ofstream mtl(assets / "Source.mtl"); mtl << "newmtl Surface\nKd 1 0 0\nmap_Kd Pixel.ppm\n"; }
+        { std::ofstream image(pixel, std::ios::binary); image << "P6\n1 1\n255\n"; const char data[3]{char(255), 0, 0}; image.write(data, 3); }
+        ModelImportRequest request;
+        request.source_path = source; request.asset_root = assets;
+        request.artifact_root = settings_root / "Library/Artifacts";
+        request.artifact_registry_path = settings_root / "Library/ArtifactRegistry.registry";
+        request.settings.import_materials = false;
+        request.settings.import_textures = false;
+        request.use_saved_settings = false;
+        const auto run = [&]() {
+            ModelImportJob job;
+            if (!job.start(request, &error)) return std::optional<ModelImportJobResult>{};
+            while (!job.result_ready()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            return job.take_result();
+        };
+        auto first = run();
+        passed &= require(first && first->success && !first->import.import_result.materials.empty() &&
+            first->import.import_result.textures.empty(), "Default display discarded source materials or processed disabled textures");
+        ModelSourceMeta saved;
+        passed &= require(load_model_source_meta(model_meta_path(source), saved, &error) && saved.import_settings &&
+            !saved.import_settings->import_materials && !saved.texture_sources.empty() &&
+            !saved.texture_sources.front().enabled && !saved.dependencies.empty(),
+            "Per-model settings or disabled texture dependencies did not survive reopen");
+        const auto source_uuid = saved.source_uuid;
+        const auto material_ids = saved.material_artifact_uuids;
+        request.settings = {}; // simulate changed project defaults
+        request.use_saved_settings = true;
+        auto unchanged = run();
+        passed &= require(unchanged && unchanged->success && unchanged->skipped_unchanged,
+            "Reimport overwrote saved settings with project defaults");
+        request.settings = *saved.import_settings;
+        request.settings.import_textures = true;
+        request.settings.material_remaps[material_ids.back()] = "explicit-user-material-uuid";
+        const auto custom_material = assets / "Override.mat";
+        { std::ofstream file(custom_material); file << "material dependency A"; }
+        request.material_override_paths["explicit-user-material-uuid"] = custom_material;
+        request.use_saved_settings = false;
+        auto mapped = run();
+        passed &= require(mapped && mapped->success && !mapped->import.import_result.textures.empty() &&
+            mapped->commit.source_meta.material_artifact_uuids == material_ids,
+            "Applying UUID mapping changed source material identities");
+        const auto texture_ids = mapped->commit.source_meta.texture_artifact_uuids;
+        PersistentArtifactRegistry rebuilt_mappings;
+        passed &= require(rebuilt_mappings.repair_from_disk(assets, request.artifact_root, &error), error);
+        const auto mapped_dependencies = rebuilt_mappings.dependencies(mapped->commit.source_meta.model_artifact_uuid);
+        passed &= require(std::find(mapped_dependencies.begin(), mapped_dependencies.end(),
+            "explicit-user-material-uuid") != mapped_dependencies.end(),
+            "Registry repair lost material override dependencies after reopen");
+        { std::ofstream file(custom_material); file << "material dependency B"; }
+        request.use_saved_settings = true;
+        auto custom_changed = run();
+        passed &= require(custom_changed && custom_changed->success && !custom_changed->skipped_unchanged &&
+            custom_changed->commit.source_meta.import_settings->material_remaps == request.settings.material_remaps,
+            "User material content change was ignored or lost UUID mappings on Reimport");
+        const auto moved_pixel = assets / std::filesystem::path(u8"移动 贴图.ppm");
+        std::filesystem::rename(pixel, moved_pixel);
+        request.use_saved_settings = true;
+        auto missing = run();
+        passed &= require(missing && missing->success && !missing->commit.source_meta.texture_sources.empty() &&
+            missing->commit.source_meta.texture_sources.front().missing,
+            "Moved texture did not report a missing source reference");
+        request.use_saved_settings = false;
+        request.settings.texture_relocations["Pixel.ppm"] = sentwin::core::path_to_utf8(moved_pixel);
+        auto relocated = run();
+        passed &= require(relocated && relocated->success && !relocated->commit.source_meta.texture_sources.front().missing &&
+            relocated->commit.source_meta.texture_artifact_uuids == texture_ids &&
+            relocated->commit.source_meta.source_uuid == source_uuid &&
+            relocated->commit.source_meta.import_settings->material_remaps == request.settings.material_remaps,
+            "Explicit Chinese-path relocation lost texture identity, settings or UUID material mappings");
+        request.settings.import_textures = false;
+        auto disabled = run();
+        request.settings.import_textures = true;
+        auto enabled = run();
+        passed &= require(disabled && disabled->success && enabled && enabled->success &&
+            enabled->commit.source_meta.texture_artifact_uuids == texture_ids,
+            "Disabling/re-enabling texture processing changed persistent texture UUIDs");
+        passed &= require(load_model_source_meta(model_meta_path(source), saved, &error) && saved.import_settings &&
+            saved.import_settings->texture_relocations == request.settings.texture_relocations,
+            "Texture relocation settings did not survive save/reopen");
+        saved.version = 3; saved.import_settings.reset();
+        passed &= require(save_model_source_meta(saved, model_meta_path(source), &error), error);
+        ModelSourceMeta legacy;
+        ModelReimportCheck legacy_check;
+        passed &= require(load_model_source_meta(model_meta_path(source), legacy, &error) && !legacy.import_settings &&
+            legacy.source_uuid == source_uuid && evaluate_model_reimport(source, request.settings,
+                request.artifact_root, legacy_check, &error) && legacy_check.decision == ModelReimportDecision::FullImport,
+            "Legacy Meta failed compatibility/explicit reimport without losing source UUID");
     }
     std::filesystem::remove_all(root,ec);
     return passed ? 0 : 1;

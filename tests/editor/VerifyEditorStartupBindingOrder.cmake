@@ -1,5 +1,5 @@
 # Source-level integration contract; actual editing is additionally smoke-tested
-# in NexusEditor. ImGui init calls set_contexts, which invalidates the old scope.
+# in SenTwinEditor. ImGui init calls set_contexts, which invalidates the old scope.
 file(READ "${SOURCE_ROOT}/src/VulkanRenderer.cpp" renderer)
 string(FIND "${renderer}" "imgui_layer_.init(" init_position)
 string(FIND "${renderer}" "imgui_layer_.set_scene(&scene_, editor_scene_path)" bind_position)

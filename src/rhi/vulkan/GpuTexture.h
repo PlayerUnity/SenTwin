@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 VkFormat vulkan_texture_format(assets::PixelFormat format);
 
@@ -47,6 +47,8 @@ public:
 
     VkImageView image_view() const { return image_view_; }
     VkSampler sampler() const { return sampler_; }
+    assets::PixelFormat format() const { return format_; }
+    assets::TextureDimension dimension() const {return dimension_;}
     const AssetHandle& source_handle() const { return source_handle_; }
     bool valid() const { return image_ != VK_NULL_HANDLE; }
 
@@ -57,6 +59,8 @@ private:
     VkImageView image_view_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
     AssetHandle source_handle_;
+    assets::PixelFormat format_ = assets::PixelFormat::Unknown;
+    assets::TextureDimension dimension_=assets::TextureDimension::Texture2D;
 };
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

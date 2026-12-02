@@ -48,8 +48,8 @@ int main() {
     passed &= require(
         large.mode() ==
             InitialCoverageMode::VisibleLowLodOutline &&
-        large.required_count() == 4,
-        "Large Model did not select visible low-LOD coverage");
+        large.required_count() == 6,
+        "Large Model excluded offscreen chunks from complete coverage");
     for (uint32_t index = 0; index < 4; ++index) {
         passed &= require(
             !large.mark_resident("mesh", index, 0),
@@ -58,9 +58,10 @@ int main() {
             large.mark_resident("mesh", index, 3),
             "Large Model rejected its low-LOD outline");
     }
-    passed &= require(
-        large.render_ready(),
-        "Large Model did not become ready after visible outline coverage");
+    passed &= require(!large.render_ready(), "Partial visible outline was published as complete");
+    passed &= require(large.mark_resident("mesh", 4, 3) && !large.render_ready() &&
+        large.mark_resident("mesh", 5, 3) && large.render_ready(),
+        "Whole-model outline did not wait for offscreen coverage");
 
     ModelInitialCoverage failed;
     failed.configure(chunks(2, 0));

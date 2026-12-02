@@ -3,7 +3,7 @@
 #include <iostream>
 
 namespace {
-using namespace nexus::scene;
+using namespace sentwin::scene;
 
 bool require(bool condition, const char* message) {
     if (!condition) std::cerr << message << '\n';

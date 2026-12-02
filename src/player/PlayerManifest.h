@@ -3,11 +3,12 @@
 #include "../runtime/NativeManagedBridge.h"
 #include <filesystem>
 #include <stop_token>
+#include <string_view>
 #include <vector>
 
-namespace nexus::player {
+namespace sentwin::player {
 inline constexpr std::uint32_t kPlayerManifestVersion = 2;
-inline constexpr std::uint32_t kPlayerScriptApiVersion = NEXUS_MANAGED_BRIDGE_ABI_VERSION;
+inline constexpr std::uint32_t kPlayerScriptApiVersion = SENTWIN_MANAGED_BRIDGE_ABI_VERSION;
 enum class PlayerPackageStatus {
     Success, InvalidManifest, VersionMismatch, ScriptVersionMismatch, UnsafePath,
     MissingFile, IntegrityMismatch, InvalidDependencies, ScriptCompileFailed,
@@ -67,9 +68,11 @@ PlayerPackageResult resolve_player_data_path(const std::filesystem::path& root,
     const std::filesystem::path& relative, std::filesystem::path& output);
 PlayerPackageResult player_file_sha256(const std::filesystem::path& path, std::string& output,
     std::stop_token cancellation = {});
+PlayerPackageResult player_bytes_sha256(std::string_view bytes, std::string& output,
+    std::stop_token cancellation = {});
 PlayerPackageResult validate_player_manifest(const PlayerManifest& manifest);
 PlayerPackageResult save_player_manifest(const std::filesystem::path& file, const PlayerManifest& manifest);
 PlayerPackageResult load_player_manifest(const std::filesystem::path& file, PlayerManifest& output);
 PlayerPackageResult verify_player_data(const PlayerManifest& manifest, const std::filesystem::path& data_root,
     std::stop_token cancellation = {});
-} // namespace nexus::player
+} // namespace sentwin::player

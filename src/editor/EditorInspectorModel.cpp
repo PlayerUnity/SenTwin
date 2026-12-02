@@ -5,7 +5,7 @@
 
 #include <cmath>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace {
 
 constexpr float kEpsilon = 1.0e-6f;
@@ -83,4 +83,4 @@ InspectorAssetState inspector_asset_state(
         : InspectorAssetState::Missing;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

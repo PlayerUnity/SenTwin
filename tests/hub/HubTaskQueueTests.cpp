@@ -10,7 +10,7 @@ void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
 
-void wait_until_idle(nexus::hub::HubTaskQueue& queue) {
+void wait_until_idle(sentwin::hub::HubTaskQueue& queue) {
     for (size_t i = 0; i < 500 && queue.active_count() != 0; ++i) {
         queue.poll(2);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -20,7 +20,7 @@ void wait_until_idle(nexus::hub::HubTaskQueue& queue) {
 }
 
 int main() {
-    using namespace nexus::hub;
+    using namespace sentwin::hub;
     HubTaskQueue queue(2);
     const auto completed_id = queue.submit(HubTaskType::TemplateScan,
         "Scan templates", true, [](HubTaskContext& context) {

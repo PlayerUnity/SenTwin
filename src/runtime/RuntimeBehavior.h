@@ -1,6 +1,8 @@
 #pragma once
+#include "ui/RuntimeInputFieldAccess.h"
 
 #include "RuntimeIdentity.h"
+#include "RuntimeCameraQuery.h"
 #include "../scene/ComponentProperty.h"
 #include "../scene/GameObjectId.h"
 #include "../scene/Transform.h"
@@ -9,6 +11,8 @@
 #include "../physics/PhysicsContactEvent.h"
 #include "../physics/PhysicsScriptApi.h"
 #include "ui/RuntimeUIPointerEventSystem.h"
+#include "RuntimeLocalLight.h"
+#include "RuntimeSceneSwitch.h"
 
 #include <cstdint>
 #include <string>
@@ -17,7 +21,7 @@
 #include <utility>
 #include <variant>
 
-namespace nexus::runtime {
+namespace sentwin::runtime {
 
 enum class RuntimeBehaviorStatus : std::uint8_t {
     Success,
@@ -52,7 +56,7 @@ struct RuntimeBehaviorResult {
 };
 
 using RuntimeMutationValue = std::variant<
-    Transform, bool, std::string, nexus::scene::ComponentPropertyValue>;
+    Transform, bool, std::string, sentwin::scene::ComponentPropertyValue>;
 
 struct RuntimeMutationRequest {
     enum class Kind : std::uint8_t {
@@ -63,18 +67,21 @@ struct RuntimeMutationRequest {
         SetActive,
         SetTransform,
         SetBehaviorEnabled,
+        EditInputField,
     };
 
     Kind kind = Kind::SetValue;
     std::uint64_t sequence = 0;
-    nexus::runtime::PlaySessionGeneration play_session_generation;
-    nexus::runtime::RuntimeEpoch runtime_epoch;
+    sentwin::runtime::PlaySessionGeneration play_session_generation;
+    sentwin::runtime::RuntimeEpoch runtime_epoch;
     GameObjectId target_id;
     GameObjectId parent_id;
     std::string name;
     bool active = true;
     ComponentType component_type = ComponentType::Unknown;
     std::uint32_t property_id = 0;
+    std::uint64_t component_identity = 0;
+    std::uint64_t scene_scope = 0; // Required for local-light component mutations.
     RuntimeMutationValue value = false;
 };
 
@@ -90,7 +97,7 @@ struct RuntimeGameObjectCreateResult {
     GameObjectId game_object_id;
 };
 
-using InputActionSnapshot = nexus::input::InputActionSnapshot;
+using InputActionSnapshot = sentwin::input::InputActionSnapshot;
 using RuntimeInputSnapshot [[deprecated(
     "Use immutable InputActionSnapshot")]] = InputActionSnapshot;
 
@@ -103,6 +110,8 @@ public:
 class IRuntimeMutation {
 public:
     virtual ~IRuntimeMutation() = default;
+    // Callback-scoped host capability. A RequestId is a value record, never an object handle.
+    virtual SceneSwitchReply scene_switch(const SceneSwitchCommand&) { return scene_switch_not_supported(); }
     virtual RuntimeBehaviorResult apply(
         const RuntimeMutationRequest& request) = 0;
     virtual RuntimeGameObjectCreateResult create_runtime_game_object(
@@ -113,23 +122,26 @@ public:
     }
     virtual std::optional<Transform> read_local_transform(
         const GameObjectId&) const { return std::nullopt; }
+    virtual std::optional<ui::RuntimeTextRead> read_input_field(const GameObjectId&,std::uint64_t) const { return {}; }
+    virtual std::optional<RuntimeLocalLightState> read_local_light(const RuntimeLocalLightIdentity&) const { return {}; }
 };
 
 // Callback-scoped, value-identity context. The mutation gateway is non-owning
 // and must not be retained by a Behavior beyond the callback.
 struct RuntimeBehaviorContext {
     std::string project_uuid;
-    nexus::runtime::SceneIdentity scene_identity;
-    nexus::runtime::PlaySessionGeneration play_session_generation;
-    nexus::runtime::RuntimeEpoch runtime_epoch;
+    sentwin::runtime::SceneIdentity scene_identity;
+    sentwin::runtime::PlaySessionGeneration play_session_generation;
+    sentwin::runtime::RuntimeEpoch runtime_epoch;
     GameObjectId game_object_id;
     float delta_time = 0.0f;
     float fixed_delta_time = 0.0f;
     std::shared_ptr<const InputActionSnapshot> input;
     IRuntimeMutation* runtime_mutation = nullptr;
-    nexus::physics::IRuntimePhysics* runtime_physics = nullptr;
-    const nexus::physics::PhysicsContactEvent* physics_contact = nullptr;
+    sentwin::physics::IRuntimePhysics* runtime_physics = nullptr;
+    const sentwin::physics::PhysicsContactEvent* physics_contact = nullptr;
     const ui::UIPointerEvent* ui_pointer_event = nullptr;
+    const IRuntimeCameraQuery* camera_query = nullptr;
 
     bool valid() const noexcept {
         return !project_uuid.empty() && scene_identity.valid() &&
@@ -191,8 +203,8 @@ struct RuntimeBehaviorContext {
     }
     RuntimeBehaviorResult set_runtime_ui_property(
         GameObjectId id, ComponentType type,
-        nexus::scene::ComponentPropertyId property,
-        nexus::scene::ComponentPropertyValue value) {
+        sentwin::scene::ComponentPropertyId property,
+        sentwin::scene::ComponentPropertyValue value) {
         RuntimeMutationRequest request;
         request.kind = RuntimeMutationRequest::Kind::SetValue;
         request.target_id = std::move(id);
@@ -215,17 +227,17 @@ public:
     virtual RuntimeBehaviorResult on_ui_pointer_event(RuntimeBehaviorContext&,
         const ui::UIPointerEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_collision_enter(RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) { return {}; }
+        const sentwin::physics::PhysicsContactEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_collision_stay(RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) { return {}; }
+        const sentwin::physics::PhysicsContactEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_collision_exit(RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) { return {}; }
+        const sentwin::physics::PhysicsContactEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_trigger_enter(RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) { return {}; }
+        const sentwin::physics::PhysicsContactEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_trigger_stay(RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) { return {}; }
+        const sentwin::physics::PhysicsContactEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_trigger_exit(RuntimeBehaviorContext&,
-        const nexus::physics::PhysicsContactEvent&) { return {}; }
+        const sentwin::physics::PhysicsContactEvent&) { return {}; }
     virtual RuntimeBehaviorResult on_disable(RuntimeBehaviorContext&) { return {}; }
     virtual RuntimeBehaviorResult on_destroy(RuntimeBehaviorContext&) { return {}; }
 };
@@ -253,7 +265,7 @@ public:
     RuntimeBehaviorResult update(RuntimeBehaviorContext& context) noexcept;
     RuntimeBehaviorResult late_update(RuntimeBehaviorContext& context) noexcept;
     RuntimeBehaviorResult physics_event(RuntimeBehaviorContext& context,
-        const nexus::physics::PhysicsContactEvent& event) noexcept;
+        const sentwin::physics::PhysicsContactEvent& event) noexcept;
     RuntimeBehaviorResult ui_pointer_event(RuntimeBehaviorContext& context,
         const ui::UIPointerEvent& event) noexcept;
     RuntimeBehaviorResult destroy(RuntimeBehaviorContext& context) noexcept;
@@ -271,4 +283,4 @@ private:
     RuntimeBehaviorLifecycleState state_;
 };
 
-} // namespace nexus::runtime
+} // namespace sentwin::runtime

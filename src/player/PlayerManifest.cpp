@@ -13,7 +13,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 
-namespace nexus::player {
+namespace sentwin::player {
 namespace {
 using Json = nlohmann::json;
 using Status = PlayerPackageStatus;
@@ -27,6 +27,30 @@ std::wstring path_key(const fs::path& p) {
 bool hash_valid(const std::string& hash) {
     return hash.size() == 64 && hash.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
+struct Sha256 {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    ~Sha256() { if (hash) BCryptDestroyHash(hash); if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0); }
+    bool initialize() {
+        return BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+            BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) >= 0;
+    }
+    bool append(std::string_view bytes) {
+        // BCryptHashData's input is read-only despite its legacy mutable parameter.
+        return BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
+            static_cast<ULONG>(bytes.size()), 0) >= 0;
+    }
+    PlayerPackageResult finish(std::string& output, const fs::path& path = {}) {
+        std::array<unsigned char, 32> digest;
+        if (BCryptFinishHash(hash, digest.data(), digest.size(), 0) < 0)
+            return fail(Status::InternalError, "SHA-256 finish failed.", path);
+        constexpr char hex[] = "0123456789abcdef";
+        std::string value; value.reserve(64);
+        for (auto byte : digest) { value += hex[byte >> 4]; value += hex[byte & 15]; }
+        output = std::move(value); return {};
+    }
+};
+constexpr std::size_t hash_chunk_bytes = 65536;
 }
 bool safe_player_relative_path(const fs::path& path) {
     if (path.empty() || path.is_absolute() || path.has_root_path()) return false;
@@ -55,34 +79,37 @@ PlayerPackageResult resolve_player_data_path(const fs::path& root, const fs::pat
     } catch (const std::exception& e) { return fail(Status::UnsafePath, e.what(), relative); }
 }
 PlayerPackageResult player_file_sha256(const fs::path& path, std::string& output, std::stop_token cancellation) {
-    struct Hash {
-        BCRYPT_ALG_HANDLE algorithm = nullptr;
-        BCRYPT_HASH_HANDLE hash = nullptr;
-        ~Hash() { if (hash) BCryptDestroyHash(hash); if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0); }
-    } hash;
-    if (BCryptOpenAlgorithmProvider(&hash.algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0 ||
-        BCryptCreateHash(hash.algorithm, &hash.hash, nullptr, 0, nullptr, 0, 0) < 0)
+    Sha256 hash;
+    if (!hash.initialize())
         return fail(Status::InternalError, "SHA-256 initialization failed.", path);
     std::ifstream stream(path, std::ios::binary);
     if (!stream) return fail(Status::MissingFile, "Cannot read required package input.", path);
-    std::array<unsigned char, 65536> bytes;
+    std::array<char, hash_chunk_bytes> bytes;
     while (stream) {
         if (cancellation.stop_requested()) return fail(Status::Cancelled, "Package hashing cancelled.", path);
-        stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
-        if (stream.gcount() && BCryptHashData(hash.hash, bytes.data(), static_cast<ULONG>(stream.gcount()), 0) < 0)
+        stream.read(bytes.data(), bytes.size());
+        const auto count = static_cast<std::size_t>(stream.gcount());
+        if (count && !hash.append({bytes.data(), count}))
             return fail(Status::IoError, "SHA-256 update failed.", path);
     }
     if (!stream.eof()) return fail(Status::IoError, "File read failed.", path);
-    std::array<unsigned char, 32> digest;
-    if (BCryptFinishHash(hash.hash, digest.data(), digest.size(), 0) < 0) return fail(Status::InternalError, "SHA-256 finish failed.", path);
-    constexpr char hex[] = "0123456789abcdef";
-    std::string value; value.reserve(64);
-    for (auto byte : digest) { value += hex[byte >> 4]; value += hex[byte & 15]; }
-    output = std::move(value); return {};
+    return hash.finish(output, path);
+}
+PlayerPackageResult player_bytes_sha256(std::string_view bytes, std::string& output, std::stop_token cancellation) {
+    Sha256 hash;
+    if (!hash.initialize()) return fail(Status::InternalError, "SHA-256 initialization failed.");
+    while (!bytes.empty()) {
+        if (cancellation.stop_requested()) return fail(Status::Cancelled, "Package hashing cancelled.");
+        const auto chunk = bytes.substr(0, hash_chunk_bytes);
+        if (!hash.append(chunk)) return fail(Status::IoError, "SHA-256 update failed.");
+        bytes.remove_prefix(chunk.size());
+    }
+    if (cancellation.stop_requested()) return fail(Status::Cancelled, "Package hashing cancelled.");
+    return hash.finish(output);
 }
 PlayerPackageResult validate_player_manifest(const PlayerManifest& m) {
     if (m.format_version != kPlayerManifestVersion) return fail(Status::VersionMismatch, "Unsupported PlayerManifest format.");
-    if (m.engine_version != nexus::build::EngineVersion || m.platform != "Windows" || m.architecture != "x64")
+    if (m.engine_version != sentwin::build::EngineVersion || m.platform != "Windows" || m.architecture != "x64")
         return fail(Status::VersionMismatch, "Player EngineVersion/Platform/Architecture mismatch.");
     if (m.script_api_version != kPlayerScriptApiVersion) return fail(Status::ScriptVersionMismatch, "Script API version differs from native Player.");
     if (m.project_uuid.empty() || m.project_uuid.size() > 128 ||
@@ -100,7 +127,7 @@ PlayerPackageResult validate_player_manifest(const PlayerManifest& m) {
     std::set<std::wstring> resource_paths;
     for (const auto& r : m.resources) {
         if (r.asset_uuid.empty() || r.type == assets::AssetType::Unknown ||
-            r.type == assets::AssetType::CSharpScript || r.type > assets::AssetType::Font ||
+            r.type == assets::AssetType::CSharpScript || r.type > assets::AssetType::Environment ||
             r.storage > PlayerResourceStorage::Builtin || !resources.emplace(r.asset_uuid, &r).second)
             return fail(Status::InvalidManifest, "Invalid/duplicate resource UUID/type.");
         if (r.storage != PlayerResourceStorage::Builtin) {
@@ -137,8 +164,8 @@ PlayerPackageResult validate_player_manifest(const PlayerManifest& m) {
             if (!safe_player_relative_path(p)) return fail(Status::UnsafePath, "Unsafe ScriptRuntime path.", p);
             if (!files.contains(path_key(p))) return fail(Status::InvalidDependencies, "ScriptRuntime file not covered by integrity table.", p);
         }
-        for (const auto& p : {fs::path("Managed/Nexus.ScriptCore.dll"), fs::path("Managed/Nexus.ScriptHost.dll"),
-            fs::path("Managed/Nexus.ScriptHost.runtimeconfig.json"), fs::path("DotNet/host/fxr") / m.scripts.dotnet_runtime_version / "hostfxr.dll"})
+        for (const auto& p : {fs::path("Managed/SenTwin.ScriptCore.dll"), fs::path("Managed/SenTwin.ScriptHost.dll"),
+            fs::path("Managed/SenTwin.ScriptHost.runtimeconfig.json"), fs::path("DotNet/host/fxr") / m.scripts.dotnet_runtime_version / "hostfxr.dll"})
             if (!files.contains(path_key(p))) return fail(Status::InvalidDependencies, "Required ScriptRuntime support file absent.", p);
     }
     return {};
@@ -191,7 +218,7 @@ PlayerPackageResult load_player_manifest(const fs::path& file, PlayerManifest& o
         for (const auto& v : j.at("Resources")) {
             const auto storage = v.at("Storage").get<unsigned>();
             const auto type = v.at("Type").get<unsigned>();
-            if (storage > static_cast<unsigned>(PlayerResourceStorage::Builtin) || type > static_cast<unsigned>(assets::AssetType::Font))
+            if (storage > static_cast<unsigned>(PlayerResourceStorage::Builtin) || type > static_cast<unsigned>(assets::AssetType::Environment))
                 return fail(Status::InvalidManifest, "Invalid resource storage/type.");
             m.resources.push_back({v.at("AssetUuid"), static_cast<assets::AssetType>(type),
                 static_cast<PlayerResourceStorage>(storage), core::path_from_utf8(v.at("RelativePath").get<std::string>()), v.at("FormatVersion"), v.at("Dependencies")});
@@ -218,4 +245,4 @@ PlayerPackageResult verify_player_data(const PlayerManifest& m, const fs::path& 
     }
     return {};
 }
-} // namespace nexus::player
+} // namespace sentwin::player

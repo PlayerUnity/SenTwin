@@ -2,7 +2,7 @@
 
 ## 导入流程
 
-Assimp 将 `aiMesh` 转换为 Nexus 自有 `MeshAsset` 后，才进入 Mesh 优化阶段；该阶段不得依赖 Assimp 类型。
+Assimp 将 `aiMesh` 转换为 SenTwin 自有 `MeshAsset` 后，才进入 Mesh 优化阶段；该阶段不得依赖 Assimp 类型。
 
 当前流程如下：
 

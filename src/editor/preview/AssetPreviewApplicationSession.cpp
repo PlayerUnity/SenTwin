@@ -1,6 +1,6 @@
 #include "AssetPreviewApplicationSession.h"
 
-namespace nexus::editor::preview {
+namespace sentwin::editor::preview {
 
 AssetPreviewApplicationSession::~AssetPreviewApplicationSession() { close(); }
 
@@ -73,4 +73,4 @@ void AssetPreviewApplicationSession::replace_registry(
     service_->replace_registry(registry_);
 }
 
-} // namespace nexus::editor::preview
+} // namespace sentwin::editor::preview

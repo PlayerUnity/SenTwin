@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 enum class ExistingModelPolicy : uint8_t {
     ReuseIfIdentical,
@@ -24,6 +24,8 @@ struct ModelImportRequest {
     std::filesystem::path artifact_root;
     std::filesystem::path artifact_registry_path;
     MeshImportSettings settings;
+    bool use_saved_settings = true;
+    std::map<std::string, std::filesystem::path> material_override_paths;
     ExistingModelPolicy existing_model_policy = ExistingModelPolicy::ReuseIfIdentical;
 };
 
@@ -51,4 +53,4 @@ private:
     std::vector<std::unique_ptr<IMeshImporter>> importers_;
 };
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

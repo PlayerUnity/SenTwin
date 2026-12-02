@@ -2,9 +2,15 @@
 
 #include "EditorManifest.h"
 #include "../core/Utf8Path.h"
+#include "../platform/LinuxSha256.h"
+#include "../platform/LinuxFileOperations.h"
 
+#ifdef _WIN32
 #include <Windows.h>
 #include <bcrypt.h>
+#else
+#include <unistd.h>
+#endif
 #include <minizip/unzip.h>
 #include <nlohmann/json.hpp>
 
@@ -16,8 +22,9 @@
 #include <set>
 #include <sstream>
 #include <unordered_map>
+#include <chrono>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 namespace {
 
 struct ArchiveEntry {
@@ -59,6 +66,7 @@ std::string hex(const unsigned char* bytes, size_t size) {
 }
 
 std::string sha256(const std::vector<unsigned char>& bytes) {
+#ifdef _WIN32
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
     DWORD object_size = 0, written = 0, hash_size = 0;
@@ -81,6 +89,11 @@ std::string sha256(const std::vector<unsigned char>& bytes) {
         BCryptFinishHash(hash, digest.data(), hash_size, 0) >= 0;
     BCryptDestroyHash(hash); close_algorithm();
     return okay ? hex(digest.data(), digest.size()) : std::string{};
+#else
+    sentwin::platform::LinuxSha256 hash;
+    hash.update(bytes.data(), bytes.size());
+    return hash.finish();
+#endif
 }
 
 bool read_current(unzFile archive, uint64_t size,
@@ -142,7 +155,7 @@ EditorArchitecture architecture(std::string_view value) {
 
 std::string package_name_version(const std::filesystem::path& package) {
     static const std::regex pattern(
-        R"(^NexusEditor-([0-9]+\.[0-9]+\.[0-9]+)-windows-(x64|arm64)\.zip$)",
+        R"(^SenTwinEditor-([0-9]+\.[0-9]+\.[0-9]+)-(windows|linux)-(x64|arm64)\.zip$)",
         std::regex::icase);
     std::smatch match;
     const auto name = core::path_to_utf8(package.filename());
@@ -158,7 +171,7 @@ EditorPackageResult inspect(const std::filesystem::path& package,
     const auto filename_version = package_name_version(package);
     if (filename_version.empty())
         return fail(EditorPackageError::InvalidPackageName,
-            "Expected NexusEditor-<version>-windows-<architecture>.zip", package);
+            "Expected SenTwinEditor-<version>-<windows|linux>-<architecture>.zip", package);
     const auto utf8 = core::path_to_utf8(package);
     unzFile archive = unzOpen64(utf8.c_str());
     if (!archive) return fail(EditorPackageError::ZipOpenFailed,
@@ -254,6 +267,14 @@ EditorPackageResult inspect(const std::filesystem::path& package,
                 static_cast<std::streamsize>(bytes.size()));
             if (!output) return fail(EditorPackageError::ExtractionFailed,
                 "Cannot extract archive entry: " + name, package);
+#ifdef __linux__
+            const auto entry = std::find_if(entries.begin(), entries.end(),
+                [&](const auto& value) { return core::path_to_utf8(value.path.lexically_normal()) == name; });
+            const auto executable = std::filesystem::perms::owner_exec |
+                std::filesystem::perms::group_exec | std::filesystem::perms::others_exec;
+            if (entry != entries.end() && ((entry->external_attributes >> 16) & 0111U))
+                std::filesystem::permissions(destination, executable, std::filesystem::perm_options::add);
+#endif
         }
         const auto editor = EditorManifestLoader::load(*extract_root,
             required_platform, required_architecture);
@@ -281,9 +302,14 @@ EditorPackageResult EditorDistributionPackageService::install(
     CancelCheck cancelled, std::string installation_directory_name) {
     std::filesystem::create_directories(editors_root);
     const auto temporary = editors_root / (".installing-" +
+#ifdef _WIN32
         std::to_string(GetCurrentProcessId()) + "-" +
-        std::to_string(GetTickCount64()));
-    std::filesystem::create_directories(temporary);
+#else
+        std::to_string(getpid()) + "-" +
+#endif
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!std::filesystem::create_directory(temporary))
+        return fail(EditorPackageError::ExtractionFailed, "Cannot exclusively create installation staging directory", package_file);
     auto result = inspect(package_file, required_platform, required_architecture,
         cancelled, &temporary);
     if (!result.success()) { std::error_code ignored; std::filesystem::remove_all(temporary, ignored); return result; }
@@ -296,7 +322,11 @@ EditorPackageResult EditorDistributionPackageService::install(
             "Editor version is already installed", package_file);
     }
     std::error_code error;
+#ifdef __linux__
+    sentwin::platform::linux_rename_no_replace(temporary, target, error);
+#else
     std::filesystem::rename(temporary, target, error);
+#endif
     if (error) {
         std::filesystem::remove_all(temporary, error);
         return fail(EditorPackageError::PublishFailed,
@@ -306,4 +336,4 @@ EditorPackageResult EditorDistributionPackageService::install(
     return result;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

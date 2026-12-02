@@ -10,7 +10,7 @@
 #include <windows.h>
 #endif
 
-namespace nexus::editor {
+namespace sentwin::editor {
 namespace fs = std::filesystem;
 namespace {
 bool reparse(const fs::path& path) {
@@ -208,4 +208,4 @@ ProjectFileOperationResult perform_project_file_operation(const ProjectFileOpera
         return r;
     }
 }
-} // namespace nexus::editor
+} // namespace sentwin::editor

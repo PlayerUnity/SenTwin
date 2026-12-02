@@ -4,7 +4,7 @@
 #include <memory>
 #include <optional>
 
-namespace nexus::build {
+namespace sentwin::build {
 enum class PlayerBuildStage {
     Idle, Preflight, CollectingDependencies, PreparingInputs, WritingOutput,
     ValidatingOutput, AwaitingPublication, Publishing, Completed, Failed, Cancelled, Expired
@@ -66,4 +66,4 @@ public:
 private:
     std::shared_ptr<Control> control_;
 };
-} // namespace nexus::build
+} // namespace sentwin::build

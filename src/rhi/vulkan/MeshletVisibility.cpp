@@ -4,7 +4,7 @@
 #include <cmath>
 #include <limits>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 namespace {
 
 void set_error(std::string* error, const std::string& value) {
@@ -158,4 +158,4 @@ MeshletVisibilityResult evaluate_meshlet_visibility(
     return MeshletVisibilityResult::Visible;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

@@ -1,11 +1,47 @@
-# Nexus Asset Preview implementation design
+# SenTwin Asset Preview implementation design
+
+## Final integration acceptance — 2026-11-02
+
+Budget/failure/demand regression, real Vulkan validation and six fixed-condition
+Release groups completed. The current large inputs fail stable metadata admission,
+not synthetic Ready. Residual empty-Scene CPU cost remains in measured EditorUi;
+the original industrial FPS report is not closed. See [evidence and one manual pass](model-preview-final-acceptance.md).
+
+## Consumer demand lifecycle — 2026-11-02
+
+Project visible cells and the selected Inspector renew scoped, full-Key consumer
+leases through the existing service. A 750 ms grace prevents scroll thrash; bounded
+expiry processing cancels orphan queues/CPU work without scanning historical cache.
+GPU submission remains Fence-owned, with stale publication rejected and original
+retirement preserved. Scene rebinding does not close the Project session.
+See [lifecycle, diagnostics and verification](asset-preview-demand-lifecycle.md).
+
+## Stable failures and explicit retry — 2026-11-02
+
+Cached deterministic failures remain stable under visible queries. A bounded
+failed-record quota and Project admission cooldown prevent eviction-driven
+expensive retry loops. Waiting for resource/CPU capacity/GPU work is distinct
+from cancellation and hard failure. Compare-and-retry uses a new request
+generation through the existing service/queue; Inspector and Project context
+menus share it. See [policy, recovery conditions and evidence](asset-preview-failure-policy.md).
+
+## Model budget admission correction — 2026-11-01
+
+The old 64 MiB source checks were not a complete working-set bound, and the index
+path acquired a full Model file snapshot. Large results could miss the 32 MiB CPU
+cache / 8 MiB frame-upload admission and repeatedly prepare or defer. The current
+path rejects unsupported complete requests, reads bounded metadata/LOD headers
+before geometry, accounts queued/in-flight CPU ownership, reuses immutable
+request-keyed validation, bounds GPU deferral and retains Fence-safe retirement.
+See [current budgets, policy and regression evidence](model-preview-budget.md).
+Older milestone limits and verification statements below remain historical.
 
 ## Lifecycle verification scope — 2026-09-17
 
-Final run: NexusEditor Debug built; all 14 related CTests passed without skips.
+Final run: SenTwinEditor Debug built; all 14 related CTests passed without skips.
 Texture and Model real synchronization Validation fixtures reported zero resource
 errors (two stale Steam JSON loader errors per fixture remain). The editor run
-`build/material-preview-smoke/Logs/NexusEditor-20260917-142826.log` enabled Khronos
+`build/material-preview-smoke/Logs/SenTwinEditor-20260917-142826.log` enabled Khronos
 Validation and closed normally: barrier Result=0; final ModelTickets,
 QueuedModelRequests and PreviewOwners=0; no VUID/synchronization diagnostics.
 Actual Texture and CPU Material images and AK117 Model images were observed;
@@ -208,7 +244,7 @@ existing shared Fence path). No per-preview Frame Fence is exposed to UI.
 Automatic verification includes publication gating, duplicate publication,
 replacement while old frames are in flight, deletion during upload, failed-but-
 not-completed ownership, and same-project generation isolation. A standalone
-`NexusTexturePreviewValidationTests` executes real batched image uploads and
+`SenTwinTexturePreviewValidationTests` executes real batched image uploads and
 sampled descriptor creation/destruction with Khronos synchronization validation;
 missing Vulkan/Validation support is explicitly skipped, not silently passed.
 This host reports two stale Steam implicit-layer JSON paths as loader/environment
@@ -235,7 +271,7 @@ The existing `ModelArtifactReader::read(TextureAsset&)` loads the complete artif
 there is **no low-mip range-read API**. The provider selects the smallest mip that
 still covers the requested dimensions (or the largest available undersized mip),
 then reduces it to fit while preserving aspect ratio. This saves output memory,
-not artifact I/O. Artifact formats currently emitted by Nexus' importer are RGBA8;
+not artifact I/O. Artifact formats currently emitted by SenTwin' importer are RGBA8;
 R8/RG8 are also accepted. Compressed BC/float artifact pixels are explicitly
 unsupported by this CPU adapter; no artifact format change is introduced.
 
@@ -317,9 +353,9 @@ asynchronous cache/lifecycle policy, Project visible-row scheduling, Inspector
 placeholder/interaction UI, and isolated Vulkan target ownership. Dependency
 graphs, animated previews, audio, Shader and Scene thumbnails remain unimplemented.
 
-## Current Nexus structure
+## Current SenTwin structure
 
-| Existing responsibility | Current Nexus owner | Preview implication |
+| Existing responsibility | Current SenTwin owner | Preview implication |
 | --- | --- | --- |
 | Project asset enumeration, selection, drag payloads, import/delete tasks | `EditorProjectPanel` and `ProjectDirectoryCache` | The panel may query a preview handle and draw a placeholder, but must not read or decode the selected file. Today `draw_entry()` renders type icons only. |
 | Inspector-friendly component and missing/loading state | `EditorInspectorModel` | Inspector should consume the same preview query result as Project. It must not own preview jobs or Vulkan objects. |
@@ -343,7 +379,7 @@ Notable gaps are a preview service, typed request/result contract, preview-speci
 
 The useful Infernux pattern is query/schedule/pump/publish, not its concrete classes or path-keyed cache.
 
-| Infernux concept | Nexus equivalent design |
+| Infernux concept | SenTwin equivalent design |
 | --- | --- |
 | `IResourcePreviewer` | `IAssetPreviewProvider`, registered by `AssetType`, consuming UUID-based immutable CPU input. Do not route authoritative identity by file extension. |
 | `ResourcePreviewManager` | `AssetPreviewService`, owned by the loaded editor project session and coordinated by the renderer bridge. |
@@ -355,7 +391,7 @@ The useful Infernux pattern is query/schedule/pump/publish, not its concrete cla
 | `generation`, `readyGeneration`, `inFlight` | `request_generation`, `ready_generation`, and `in_flight_generation`, validated with project, registry, artifact, renderer, and upload generations. |
 | Stale preview returned while refresh runs | Keep the last published handle until the replacement is atomically ready, unless the asset is deleted/project scope changes. |
 
-Nexus should not copy Infernux's absolute-path resource keys, UI-owned loading, Python binding surface, or shared production-residency demand. UUID and Artifact identity are already stronger Nexus primitives.
+SenTwin should not copy Infernux's absolute-path resource keys, UI-owned loading, Python binding surface, or shared production-residency demand. UUID and Artifact identity are already stronger SenTwin primitives.
 
 ## Proposed contracts
 
@@ -533,7 +569,7 @@ tests/rhi/
 5. Add Mesh, then Model preview with deterministic bounds camera and preview-only resource references.
 6. Add budgets, task aggregation, retirement tests, Validation Layer check, project-switch/shutdown tests, and documentation metrics.
 
-Each stage must preserve current Scene rendering and pass full CTest plus `NexusEditor` Debug build before continuing.
+Each stage must preserve current Scene rendering and pass full CTest plus `SenTwinEditor` Debug build before continuing.
 
 ## Explicit non-goals
 
@@ -574,7 +610,7 @@ Each stage must preserve current Scene rendering and pass full CTest plus `Nexus
 
 ### This acceptance run
 
-Debug NexusEditor build succeeded. All 16 relevant CTest cases passed. Actual GPU
+Debug SenTwinEditor build succeeded. All 16 relevant CTest cases passed. Actual GPU
 Texture upload/sampling and Model offscreen indexed drawing ran (not skipped):
 validation errors = 0 for both. Model fixture recorded 2 draws / 2 triangles and
 506 red + 506 green output pixels. The Vulkan loader separately reported two missing
@@ -625,12 +661,12 @@ and Scene preview types are also outside this acceptance.
 ## Project page comparison and regression — 2026-09-19
 
 This pass used the local Infernux `ProjectPanel.cpp` implementation and its
-1245×653 repository demo screenshot as the reference. The live Nexus Editor
+1245×653 repository demo screenshot as the reference. The live SenTwin Editor
 was observed at 856×512 and 1707×1021; a live Infernux editor with identical
 DPI, window and directory content was not available. Therefore pixel-for-pixel
 parity is **not verified**.
 
-The Nexus Project page now follows the reference structure: a single `Path:`
+The SenTwin Project page now follows the reference structure: a single `Path:`
 label, directory-only tree (200 logical px when space permits), right-side
 64 logical px grid, and `[..]` inside the grid. Back/Forward/Up, search and
 nonfunctional View controls were removed. Project-only styling sets the gray
@@ -651,17 +687,17 @@ existing deferred file-operation path; unsupported batch operations and model
 Mesh/Material subasset expansion remain absent. Project selection does not
 change GameObject selection. No new preview/asset architecture was introduced.
 
-Live Nexus observations: Texture images, Material CPU-approximation sphere,
+Live SenTwin observations: Texture images, Material CPU-approximation sphere,
 Model GPU thumbnail and the corresponding larger Inspector Material/Model
 previews were visible and Ready. The Project tree opened the Model and Material
 directories. This is visual evidence for the observed assets, not a proof for
 every texture, industrial model, drag/drop destination or directory size.
 
-Build: NexusEditor Debug succeeded. Relevant CTest: 17/17 passed, including
+Build: SenTwinEditor Debug succeeded. Relevant CTest: 17/17 passed, including
 Project state/layout/cache, preview service/providers and real Texture/Model GPU
 fixtures. GPU Validation fixtures recorded zero validation errors; the Vulkan
 loader also reported two missing optional Steam JSON manifests. The live
-Nexus startup log enabled VK_LAYER_KHRONOS_validation. Full live Editor
+SenTwin startup log enabled VK_LAYER_KHRONOS_validation. Full live Editor
 shutdown could not be completed because window automation detected user input;
 do not infer a clean shutdown from the fixture tests.
 
@@ -681,8 +717,8 @@ The GPU fixtures exercise deletion during submitted upload and Model indexed
 rendering/retirement, but cannot replace those UI/lifecycle checks.
 
 The Infernux runtime PNG icons and PingFang font have no adequate per-asset
-provenance for Nexus redistribution; they were not copied. Nexus keeps
+provenance for SenTwin redistribution; they were not copied. SenTwin keeps
 centralized text placeholders and its licensed Inter font. Independent model
 Mesh/Material subasset enumeration/expansion is a future data-model task.
-Nexus does not claim Infernux's complete asset creation, clipboard, prefab or
+SenTwin does not claim Infernux's complete asset creation, clipboard, prefab or
 subasset workflow.

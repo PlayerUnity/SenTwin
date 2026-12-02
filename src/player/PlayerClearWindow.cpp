@@ -8,7 +8,7 @@
 #include <chrono>
 #include <thread>
 
-namespace nexus::player {
+namespace sentwin::player {
 void run_player_scene_window(const PlayerRuntimeContext&, PlayerSceneSession&);
 namespace {
 class ClearWindow {
@@ -35,12 +35,12 @@ public:
         description.width = runtime.window_width;
         description.height = runtime.window_height;
         window_.create(description);
-        input_ = std::make_unique<nexus::input::InputSystem>(*window_.input_backend());
+        input_ = std::make_unique<sentwin::input::InputSystem>(*window_.input_backend());
         window_.set_user_data(this);
         window_.set_resize_callback([](void* self, uint32_t, uint32_t) {
             static_cast<ClearWindow*>(self)->resized_ = true;
         });
-        graphics_.init(window_.native_handle(), "Nexus Player");
+        graphics_.init(window_.native_handle(), "SenTwin Player");
         swapchain_started_ = true;
         swapchain_.init(&graphics_, window_.native_handle());
         create_present_semaphores();
@@ -142,7 +142,7 @@ private:
         else check_vk(result, "Player presentation failed.");
     }
     GlfwWindow window_;
-    std::unique_ptr<nexus::input::InputSystem> input_;
+    std::unique_ptr<sentwin::input::InputSystem> input_;
     PlayerSceneSession* session_ = nullptr; // Synchronous host ownership, never captured by a task.
     VulkanContext graphics_;
     VulkanSwapchain swapchain_;
@@ -158,4 +158,4 @@ void run_player_clear_window(const PlayerRuntimeContext& context, PlayerSceneSes
     if (session) run_player_scene_window(context, *session);
     else ClearWindow{}.run(context, nullptr);
 }
-} // namespace nexus::player
+} // namespace sentwin::player

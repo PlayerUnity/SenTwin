@@ -36,7 +36,7 @@ bool require(bool condition, const char* message) {
 }
 
 const glm::vec2* uv_at_position(
-    const nexus::assets::MeshAsset& mesh,
+    const sentwin::assets::MeshAsset& mesh,
     const glm::vec3& expected) {
     for (size_t index = 0;
          index < mesh.geometry.vertices.positions.size(); ++index) {
@@ -114,7 +114,7 @@ bool write_fbx_unit_fixture(
 }
 
 float maximum_bounds_extent(
-    const nexus::assets::ModelImportResult& result) {
+    const sentwin::assets::ModelImportResult& result) {
     if (!result.model || !result.model->bounds.valid())
         return 0.0f;
     const glm::vec3 extent = result.model->bounds.size();
@@ -125,7 +125,7 @@ float maximum_bounds_extent(
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--source") == 0) {
-        nexus::assets::AssimpMeshImporter importer;
+        sentwin::assets::AssimpMeshImporter importer;
         Assimp::Importer raw_importer;
         const auto* raw_scene = raw_importer.ReadFile(argv[2], 0);
         if (raw_scene) {
@@ -146,9 +146,9 @@ int main(int argc, char** argv) {
         }
         const auto result = importer.import(
             std::filesystem::u8path(argv[2]),
-            nexus::assets::MeshImportSettings{});
+            sentwin::assets::MeshImportSettings{});
         for (const auto& message : result.messages) {
-            if (message.severity == nexus::assets::ImportSeverity::Error ||
+            if (message.severity == sentwin::assets::ImportSeverity::Error ||
                 message.code == "Assimp.SkippedNonTrianglePrimitives") {
                 std::cerr << message.code << ": " << message.message << '\n';
             }
@@ -188,7 +188,7 @@ int main(int argc, char** argv) {
         return result.success ? 0 : 1;
     }
     const std::filesystem::path directory =
-        std::filesystem::temp_directory_path() / "nexus_assimp_import_test";
+        std::filesystem::temp_directory_path() / "sentwin_assimp_import_test";
     std::error_code error;
     std::filesystem::remove_all(directory, error);
     std::filesystem::create_directories(directory, error);
@@ -244,8 +244,8 @@ int main(int argc, char** argv) {
                  "f 2/2 4/4 3/3\n";
     }
 
-    nexus::assets::AssimpMeshImporter importer;
-    nexus::assets::MeshImportSettings settings;
+    sentwin::assets::AssimpMeshImporter importer;
+    sentwin::assets::MeshImportSettings settings;
     settings.max_triangles_per_chunk = 1;
 
     const std::filesystem::path meter_fbx =
@@ -260,11 +260,32 @@ int main(int argc, char** argv) {
             "Cannot create centimeter FBX fixture")) {
         return 1;
     }
-    const nexus::assets::ModelImportResult meter_result =
+    const sentwin::assets::ModelImportResult meter_result =
         importer.import(meter_fbx, settings);
-    const nexus::assets::ModelImportResult centimeter_result =
+    const sentwin::assets::ModelImportResult centimeter_result =
         importer.import(centimeter_fbx, settings);
     bool passed = true;
+    const auto mirrored_tangents=directory/"mirrored-tangents.obj";
+    {std::ofstream file(mirrored_tangents);
+        file<<"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 2 0 0\nv 3 0 0\nv 2 1 0\n"
+              "vn 0 0 1\nvt 0 0\nvt 1 0\nvt 0 1\nvt -1 0\n"
+              "f 1/1/1 2/2/1 3/3/1\nf 4/1/1 5/4/1 6/3/1\n";}
+    auto tangent_settings=settings;tangent_settings.import_textures=false;
+    const auto tangent_result=importer.import(mirrored_tangents,tangent_settings);
+    passed &= require(tangent_result.success&&!tangent_result.meshes.empty(),"Mirrored UV tangent fixture failed to import");
+    bool positive_tangent=false,negative_tangent=false;
+    for(const auto& mesh:tangent_result.meshes) {
+        const auto& v=mesh->geometry.vertices;
+        if(!require(v.tangents.size()==v.positions.size()&&v.normals.size()==v.positions.size(),
+            "Generated tangent or normal stream missing")){passed=false;continue;}
+        for(size_t i=0;i<v.tangents.size();++i) {
+            const auto& packed=v.tangents[i];const glm::vec3 t(packed);
+            passed &= require(approximately_equal(glm::length(t),1)&&approximately_equal(glm::dot(t,v.normals[i]),0),
+                "Imported tangent is not a finite unit vector orthogonal to normal");
+            positive_tangent|=packed.w==1;negative_tangent|=packed.w==-1;
+        }
+    }
+    passed &= require(positive_tangent && negative_tangent,"Mirrored UV must preserve both bitangent signs");
     passed &= require(meter_result.success && !meter_result.materials.empty() &&
         !meter_result.materials[0]->use_vertex_colors &&
         !meter_result.meshes[0]->geometry.vertices.colors0.empty(),
@@ -305,7 +326,7 @@ int main(int argc, char** argv) {
         approximately_equal(centimeter_extent, 0.01f),
         "FBX centimeter UnitScaleFactor was not converted to meters");
 
-    const nexus::assets::ModelImportResult first = importer.import(model_path, settings);
+    const sentwin::assets::ModelImportResult first = importer.import(model_path, settings);
     if (!first.success) {
         for (const auto& message : first.messages) {
             std::cerr << message.code << ": " << message.message << '\n';
@@ -373,7 +394,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path project_model =
         directory / "assets/models/heart.fbx";
     const std::filesystem::path project_texture =
-        nexus::assets::project_model_texture_dependency_path(
+        sentwin::assets::project_model_texture_dependency_path(
             project_model,
             std::filesystem::path("../TEX/heart_Diffuse.tga"));
     passed &= require(
@@ -382,7 +403,7 @@ int main(int argc, char** argv) {
                 "assets/models/heart.fbm/TEX/heart_Diffuse.tga",
         "FBX Project texture dependency path is not stable");
     const auto texture_candidates =
-        nexus::assets::model_texture_dependency_candidates(
+        sentwin::assets::model_texture_dependency_candidates(
             project_model,
             std::filesystem::path("../TEX/heart_Diffuse.tga"));
     passed &= require(
@@ -390,18 +411,18 @@ int main(int argc, char** argv) {
             texture_candidates.begin(), texture_candidates.end(),
             project_texture) != texture_candidates.end(),
         "FBX Project .fbm fallback path is not searched");
-    nexus::assets::TextureAsset mip_texture;
+    sentwin::assets::TextureAsset mip_texture;
     mip_texture.handle.uuid = "test-texture";
     mip_texture.name = "Mip Test";
-    mip_texture.format = nexus::assets::PixelFormat::Rgba8Srgb;
-    mip_texture.color_space = nexus::assets::ColorSpace::Srgb;
+    mip_texture.format = sentwin::assets::PixelFormat::Rgba8Srgb;
+    mip_texture.color_space = sentwin::assets::ColorSpace::Srgb;
     mip_texture.width = 4;
     mip_texture.height = 2;
     mip_texture.data.assign(4 * 2 * 4, std::byte{0x80});
     mip_texture.mip_levels.push_back({4, 2, 1, 0, 0, 0, 32});
     std::string mip_error;
     passed &= require(
-        nexus::assets::generate_texture_mips(mip_texture, &mip_error),
+        sentwin::assets::generate_texture_mips(mip_texture, &mip_error),
         "RGBA8 mip generation failed");
     passed &= require(
         mip_texture.mip_count == 3 &&
@@ -455,20 +476,20 @@ int main(int argc, char** argv) {
             approximately_equal(color.r, 1.0f) &&
             approximately_equal(color.g, 0.0f) &&
             approximately_equal(color.b, 0.0f),
-            "OBJ diffuse color was not mapped to Nexus base color");
+            "OBJ diffuse color was not mapped to SenTwin base color");
         const auto& material = *first.materials.back();
         const auto* base = material.texture(
-            nexus::assets::MaterialTextureSemantic::BaseColor);
+            sentwin::assets::MaterialTextureSemantic::BaseColor);
         const auto* normal = material.texture(
-            nexus::assets::MaterialTextureSemantic::Normal);
+            sentwin::assets::MaterialTextureSemantic::Normal);
         const auto* height = material.texture(
-            nexus::assets::MaterialTextureSemantic::Height);
+            sentwin::assets::MaterialTextureSemantic::Height);
         const auto* emissive = material.texture(
-            nexus::assets::MaterialTextureSemantic::Emissive);
+            sentwin::assets::MaterialTextureSemantic::Emissive);
         passed &= require(
             base && (normal || height) && emissive &&
                 material.alpha_mode ==
-                    nexus::assets::AlphaMode::Blend,
+                    sentwin::assets::AlphaMode::Blend,
             "OBJ/MTL diffuse, bump or emissive texture mapping failed");
         if (base) {
             const auto combined = std::find_if(
@@ -550,7 +571,7 @@ int main(int argc, char** argv) {
   }]}]
 })";
     }
-    const nexus::assets::ModelImportResult gltf_result =
+    const sentwin::assets::ModelImportResult gltf_result =
         importer.import(gltf_path, settings);
     passed &= require(
         gltf_result.success && !gltf_result.materials.empty(),
@@ -558,24 +579,33 @@ int main(int argc, char** argv) {
     if (gltf_result.success && !gltf_result.materials.empty()) {
         const auto& material = *gltf_result.materials.front();
         const auto* base = material.texture(
-            nexus::assets::MaterialTextureSemantic::BaseColor);
+            sentwin::assets::MaterialTextureSemantic::BaseColor);
         const auto* normal = material.texture(
-            nexus::assets::MaterialTextureSemantic::Normal);
+            sentwin::assets::MaterialTextureSemantic::Normal);
         const auto* packed = material.texture(
-            nexus::assets::MaterialTextureSemantic::MetallicRoughness);
+            sentwin::assets::MaterialTextureSemantic::MetallicRoughness);
         const auto* occlusion = material.texture(
-            nexus::assets::MaterialTextureSemantic::Occlusion);
+            sentwin::assets::MaterialTextureSemantic::Occlusion);
         const auto* emissive = material.texture(
-            nexus::assets::MaterialTextureSemantic::Emissive);
+            sentwin::assets::MaterialTextureSemantic::Emissive);
         passed &= require(
             base && normal && packed && occlusion && emissive,
             "glTF PBR texture semantics were not mapped completely");
+        if (base && normal && packed) {
+            passed &= require(base->texture_ref != normal->texture_ref && base->texture_ref != packed->texture_ref,
+                "Same source image reused one identity for sRGB color and Linear data");
+            const auto repeat = importer.import(gltf_path, settings);
+            passed &= require(repeat.success && !repeat.materials.empty() &&
+                repeat.materials.front()->texture(sentwin::assets::MaterialTextureSemantic::BaseColor)->texture_ref==base->texture_ref &&
+                repeat.materials.front()->texture(sentwin::assets::MaterialTextureSemantic::MetallicRoughness)->texture_ref==packed->texture_ref,
+                "Same source sampling interpretations did not retain stable UUIDs");
+        }
         if (packed) {
             passed &= require(
                 packed->channels.green ==
-                    nexus::assets::TextureComponent::Green &&
+                    sentwin::assets::TextureComponent::Green &&
                 packed->channels.blue ==
-                    nexus::assets::TextureComponent::Blue,
+                    sentwin::assets::TextureComponent::Blue,
                 "glTF Metallic-Roughness channel mapping is invalid");
         }
         const bool strength_mapped =
@@ -593,27 +623,27 @@ int main(int argc, char** argv) {
             if (!texture) continue;
             const bool color =
                 texture->usage ==
-                    nexus::assets::TextureUsage::Color ||
+                    sentwin::assets::TextureUsage::Color ||
                 texture->usage ==
-                    nexus::assets::TextureUsage::Emissive;
+                    sentwin::assets::TextureUsage::Emissive;
             passed &= require(
                 color
                     ? texture->color_space ==
-                        nexus::assets::ColorSpace::Srgb
+                        sentwin::assets::ColorSpace::Srgb
                     : texture->color_space ==
-                        nexus::assets::ColorSpace::Linear,
+                        sentwin::assets::ColorSpace::Linear,
                 "glTF texture color space does not match its semantic");
             passed &= require(
                 texture->sampler.mag_filter ==
-                    nexus::assets::TextureFilter::Linear &&
+                    sentwin::assets::TextureFilter::Linear &&
                 texture->sampler.min_filter ==
-                    nexus::assets::TextureFilter::Linear &&
+                    sentwin::assets::TextureFilter::Linear &&
                 texture->sampler.mip_filter ==
-                    nexus::assets::TextureFilter::Linear &&
+                    sentwin::assets::TextureFilter::Linear &&
                 texture->sampler.address_u ==
-                    nexus::assets::TextureAddressMode::Repeat &&
+                    sentwin::assets::TextureAddressMode::Repeat &&
                 texture->sampler.address_v ==
-                    nexus::assets::TextureAddressMode::ClampToEdge,
+                    sentwin::assets::TextureAddressMode::ClampToEdge,
                 "glTF sampler filter or wrap mode was not preserved");
         }
         if (!gltf_result.meshes.empty()) {
@@ -678,15 +708,15 @@ int main(int argc, char** argv) {
         write_u32(glb, 0x004e4942u);
         glb.write(binary.data(), binary.size());
     }
-    const nexus::assets::ModelImportResult glb_result =
+    const sentwin::assets::ModelImportResult glb_result =
         importer.import(glb_path, settings);
     passed &= require(
         glb_result.success &&
             glb_result.source_format ==
-                nexus::assets::ModelSourceFormat::Glb &&
+                sentwin::assets::ModelSourceFormat::Glb &&
             !glb_result.materials.empty() &&
             glb_result.materials.front()->texture(
-                nexus::assets::MaterialTextureSemantic::
+                sentwin::assets::MaterialTextureSemantic::
                     MetallicRoughness) &&
             approximately_equal(
                 glb_result.materials.front()->normal_scale,
@@ -696,7 +726,7 @@ int main(int argc, char** argv) {
                 0.4f),
         "GLB PBR texture semantics or metadata were not restored");
 
-    const nexus::assets::ModelImportResult second = importer.import(model_path, settings);
+    const sentwin::assets::ModelImportResult second = importer.import(model_path, settings);
     passed &= require(second.success, "Repeated import failed");
     if (second.success) {
         passed &= require(first.model->handle == second.model->handle,
@@ -705,11 +735,11 @@ int main(int argc, char** argv) {
             "Mesh UUID is not stable across reimport");
     }
 
-    nexus::assets::ModelImportService service;
-    nexus::assets::ModelImportRequest request;
+    sentwin::assets::ModelImportService service;
+    sentwin::assets::ModelImportRequest request;
     request.source_path = model_path;
     request.asset_root = directory / "ProjectAssets";
-    const nexus::assets::ModelImportServiceResult service_first =
+    const sentwin::assets::ModelImportServiceResult service_first =
         service.import_model(request);
     passed &= require(service_first.success(), "ModelImportService import failed");
     passed &= require(service_first.source_copied,
@@ -721,7 +751,7 @@ int main(int argc, char** argv) {
     passed &= require(std::filesystem::exists(service_first.project_source_path),
         "Copied project model source does not exist");
 
-    const nexus::assets::ModelImportServiceResult service_second =
+    const sentwin::assets::ModelImportServiceResult service_second =
         service.import_model(request);
     passed &= require(service_second.success(),
         "ModelImportService failed to reuse an identical project source");
@@ -770,12 +800,38 @@ int main(int argc, char** argv) {
     std::filesystem::copy_file(meter_fbx, unicode_fbx);
     const auto unicode_import = importer.import(unicode_fbx, settings);
     passed &= require(unicode_import.success && unicode_import.model &&
-        unicode_import.model->name == nexus::core::path_to_utf8(unicode_fbx.stem()) &&
+        unicode_import.model->name == sentwin::core::path_to_utf8(unicode_fbx.stem()) &&
         unicode_import.model->source_path == unicode_fbx,
         "Chinese FBX path or model name was not preserved");
-    passed &= require(nexus::assets::project_model_texture_dependency_root(unicode_fbx) ==
+    passed &= require(sentwin::assets::project_model_texture_dependency_root(unicode_fbx) ==
         unicode_directory / std::filesystem::path(u8"地形1029.fbm"),
         "Chinese texture dependency directory was corrupted");
+    auto default_display = settings;
+    default_display.import_materials = false;
+    default_display.import_textures = false;
+    const auto retained = importer.import(model_path, default_display);
+    passed &= require(retained.success && retained.model && !retained.model->use_imported_materials &&
+        !retained.materials.empty() && retained.textures.empty() && !retained.texture_sources.empty(),
+        "Default display/disabled textures discarded source material identities or dependency references");
+    auto embedded_off = settings;
+    embedded_off.import_embedded_textures = false;
+    const auto embedded = importer.import(gltf_path, embedded_off);
+    passed &= require(embedded.success && embedded.textures.empty() && !embedded.texture_sources.empty() &&
+        embedded.texture_sources.front().embedded && !embedded.texture_sources.front().enabled,
+        "Embedded texture processing switch lost embedded source references");
+    // A real RGBE source with radiance >1 must not silently enter RGBA8.
+    const auto hdr_path=directory/"radiance.hdr";
+    { std::ofstream hdr(hdr_path,std::ios::binary);
+      hdr << "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n";
+      const unsigned char rgbe[]{128,64,32,130}; hdr.write(reinterpret_cast<const char*>(rgbe),4); }
+    { std::ofstream mtl(directory/"hdr.mtl"); mtl << "newmtl HDR\nmap_Kd radiance.hdr\n"; }
+    const auto hdr_model=directory/"hdr.obj";
+    { std::ofstream obj(hdr_model); obj << "mtllib hdr.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl HDR\nf 1 2 3\n"; }
+    const auto hdr_result=importer.import(hdr_model,settings);
+    passed &= require(hdr_result.success && hdr_result.textures.empty() &&
+        std::any_of(hdr_result.messages.begin(),hdr_result.messages.end(),[](const auto& message) {
+            return message.code=="Assimp.TextureDecodeFailed" && message.message.find("floating-point Texture Artifact")!=std::string::npos;
+        }), "HDR radiance was silently quantized to an LDR Artifact");
     std::filesystem::remove_all(directory, error);
     return passed ? 0 : 1;
 }

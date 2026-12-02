@@ -45,7 +45,7 @@ void append_unique(
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
 
 bool supported_model_texture_dependency(
     const std::filesystem::path& path) {
@@ -99,4 +99,4 @@ std::vector<std::filesystem::path> model_texture_dependency_candidates(
     return result;
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

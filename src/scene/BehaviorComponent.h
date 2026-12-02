@@ -12,7 +12,7 @@
 #include <variant>
 #include <vector>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 struct BehaviorTypeId {
     std::string value;
@@ -94,4 +94,4 @@ bool behavior_property_value_equal(
     const BehaviorPropertyValue& left,
     const BehaviorPropertyValue& right) noexcept;
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

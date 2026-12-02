@@ -15,12 +15,12 @@ void touch(const std::filesystem::path& path) {
 } // namespace
 
 int main() {
-    using nexus::core::RecentProjectEntry;
-    using nexus::hub::HubProjectValidationState;
-    using nexus::hub::HubProjectViewModelBuilder;
+    using sentwin::core::RecentProjectEntry;
+    using sentwin::hub::HubProjectValidationState;
+    using sentwin::hub::HubProjectViewModelBuilder;
 
     const auto root = std::filesystem::temp_directory_path() /
-        L"Nexus Hub Project Card \u4e2d\u6587 Tests";
+        L"SenTwin Hub Project Card \u4e2d\u6587 Tests";
     std::filesystem::remove_all(root);
     const auto valid_file = root / L"\u6709\u6548\u9879\u76ee/Factory.project";
     const auto missing_file = root / "Missing/Missing.project";

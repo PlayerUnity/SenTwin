@@ -4,16 +4,23 @@
 #include "ModelArtifact.h"
 #include "ModelContainerArtifact.h"
 #include "../import/ModelSourceMeta.h"
+#include "../RegistryDiagnostics.h"
 
 #include <fstream>
 #include <iterator>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <unordered_map>
+#include <chrono>
+#include <mutex>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace {
 
-using namespace nexus::assets;
+using namespace sentwin::assets;
 
 void fail(std::string* error, const std::string& message) {
     if (error) *error = message;
@@ -29,7 +36,30 @@ std::vector<std::string> material_dependencies(const MaterialAsset& material) {
 
 } // namespace
 
-namespace nexus::assets {
+namespace sentwin::assets {
+
+namespace {
+nlohmann::json registry_rows(const AssetRegistry& registry) {
+    auto rows = nlohmann::json::array();
+    for (const auto& entry : registry.entries()) rows.push_back({{"uuid",entry.handle.uuid},
+        {"type",static_cast<uint8_t>(entry.type)}, {"path",core::path_to_utf8(entry.relative_path)},
+        {"bytes",entry.file_size}, {"modified",entry.last_write_time.time_since_epoch().count()}, {"missing",entry.missing}});
+    return rows;
+}
+void read_registry_rows(const nlohmann::json& rows, AssetRegistry& registry) {
+    if (!rows.is_array()) throw std::runtime_error("Invalid startup identity table");
+    for (const auto& row : rows) {
+        AssetRegistryEntry entry; entry.handle.uuid=row.at("uuid");
+        const auto type=row.at("type").get<unsigned>();
+        if (!type || type>static_cast<unsigned>(AssetType::Environment) || !row.at("bytes").is_number_unsigned())
+            throw std::runtime_error("Invalid startup identity fields");
+        entry.type=static_cast<AssetType>(type); entry.relative_path=core::path_from_utf8(row.at("path").get<std::string>());
+        entry.file_size=row.at("bytes"); entry.last_write_time=std::filesystem::file_time_type(std::filesystem::file_time_type::duration(row.at("modified").get<int64_t>()));
+        entry.missing=row.value("missing",false); std::string error;
+        if (registry.register_asset(std::move(entry),&error)!=AssetRegistrationResult::Added) throw std::runtime_error("Invalid startup index: "+error);
+    }
+}
+}
 
 bool PersistentArtifactRegistry::load(
     const std::filesystem::path& path,
@@ -37,6 +67,8 @@ bool PersistentArtifactRegistry::load(
     entries_.clear();
     dependents_by_uuid_.clear();
     source_states_.clear();
+    index_complete_=false; indexed_sources_.clear(); indexed_artifacts_.clear(); indexed_files_.clear();
+    indexed_project_uuid_.clear(); indexed_clock_.clear(); indexed_asset_root_.clear(); indexed_artifact_root_.clear();
     std::error_code filesystem_error;
     auto read_path = path;
     if (!std::filesystem::exists(read_path, filesystem_error) &&
@@ -47,30 +79,37 @@ bool PersistentArtifactRegistry::load(
     }
     if (!std::filesystem::exists(read_path, filesystem_error)) return true;
     try {
+        diagnostics::count(diagnostics::Work::FileOpenAttempts);
         std::ifstream file(read_path);
         nlohmann::json root;
         file >> root;
-        if (root.value("version", 0u) != kVersion ||
+        const auto version=root.value("version",0u);
+        if ((version != 1 && version != kVersion) ||
             !root.contains("artifacts") || !root["artifacts"].is_array()) {
             throw std::runtime_error("unsupported Registry version or shape");
         }
         for (const nlohmann::json& value : root["artifacts"]) {
             PersistentArtifactEntry entry;
             entry.uuid = value.value("uuid", "");
-            entry.type = static_cast<AssetType>(value.value("type", 0u));
-            entry.relative_path = nexus::core::path_from_utf8(
+            const auto raw_type=value.value("type",0u),raw_state=value.value("state",0u);
+            if(!raw_type || raw_type>static_cast<unsigned>(AssetType::Environment) || raw_state>static_cast<unsigned>(ArtifactLifecycleState::Deleted))
+                throw std::runtime_error("Invalid Artifact type/lifecycle state");
+            entry.type = static_cast<AssetType>(raw_type);
+            entry.relative_path = sentwin::core::path_from_utf8(
                 value.value("path", ""));
             entry.source_uuid = value.value("source_uuid", "");
-            entry.source_path = nexus::core::path_from_utf8(
+            entry.source_path = sentwin::core::path_from_utf8(
                 value.value("source_path", ""));
             entry.dependencies =
                 value.value("dependencies", std::vector<std::string>{});
             entry.format_version = value.value("format_version", 0u);
-            entry.state = static_cast<ArtifactLifecycleState>(
-                value.value("state", 0u));
+            entry.state = static_cast<ArtifactLifecycleState>(raw_state);
             if (entry.uuid.empty() || entry.type == AssetType::Unknown ||
                 entry.relative_path.empty() || entry.source_uuid.empty() ||
-                entry.format_version == 0) {
+                entry.format_version == 0 || entry.relative_path.is_absolute() || entry.relative_path.has_root_name() ||
+                std::any_of(entry.relative_path.begin(),entry.relative_path.end(),[](const auto& part){return part=="..";}) ||
+                static_cast<unsigned>(entry.type)>static_cast<unsigned>(AssetType::Environment) ||
+                static_cast<unsigned>(entry.state)>static_cast<unsigned>(ArtifactLifecycleState::Deleted) || entries_.contains(entry.uuid)) {
                 throw std::runtime_error("Registry contains an invalid entry");
             }
             entries_[entry.uuid] = std::move(entry);
@@ -80,6 +119,8 @@ bool PersistentArtifactRegistry::load(
                 const std::string source_uuid =
                     value.value("source_uuid", "");
                 if (!source_uuid.empty()) {
+                    if(value.value("state",0u)>static_cast<unsigned>(ArtifactLifecycleState::Deleted))
+                        throw std::runtime_error("Invalid source lifecycle state");
                     source_states_[source_uuid] =
                         static_cast<ArtifactLifecycleState>(
                             value.value(
@@ -95,29 +136,59 @@ bool PersistentArtifactRegistry::load(
                 entry.source_uuid, entry.state);
         }
         rebuild_reverse_dependencies();
+        if (version==kVersion && root.contains("startup_index")) {
+            const auto& cached=root.at("startup_index");
+            if (cached.at("schema")!=1) throw std::runtime_error("Unsupported startup index schema");
+            indexed_project_uuid_=cached.at("project_uuid"); indexed_clock_=cached.at("clock");
+            indexed_asset_root_=core::path_from_utf8(cached.at("assets_root").get<std::string>());
+            indexed_artifact_root_=core::path_from_utf8(cached.at("artifact_root").get<std::string>());
+            read_registry_rows(cached.at("sources"),indexed_sources_); read_registry_rows(cached.at("identities"),indexed_artifacts_);
+            for (const auto& item:cached.at("files")) {
+                const auto key=item.at("key").get<std::string>();
+                const auto relative=core::path_from_utf8(key.size()>2?key.substr(2):"");
+                if (key.size()<3 || (key[0]!='s' && key[0]!='m' && key[0]!='a') || key[1]!='/' ||
+                    relative.empty() || relative.is_absolute() || relative.has_root_name() || relative=="." ||
+                    std::any_of(relative.begin(),relative.end(),[](const auto& part){return part=="..";}) || indexed_files_.contains(key))
+                    throw std::runtime_error("Invalid startup fingerprint path");
+                RegistryFileFingerprint f; f.bytes=item.at("bytes");f.modified=item.at("modified");
+                if(!item.at("bytes").is_number_unsigned() || !item.at("modified").is_number_integer() ||
+                    (item.contains("meta_bytes") && !item.at("meta_bytes").is_number_unsigned()) ||
+                    (item.contains("meta_modified") && !item.at("meta_modified").is_number_integer()))
+                    throw std::runtime_error("Invalid startup fingerprint numbers");
+                f.meta_bytes=item.value("meta_bytes",uint64_t{}); f.meta_modified=item.value("meta_modified",int64_t{});
+                f.uuid=item.value("uuid",std::string{}); f.source_uuid=item.value("source_uuid",std::string{});
+                f.content_hash=item.value("hash",std::string{});f.format_version=item.value("format",0u);
+                f.owned_artifacts=item.value("owned",std::vector<std::string>{});f.valid=item.value("valid",true);
+                indexed_files_.emplace(key,std::move(f));
+            }
+            index_complete_=cached.at("complete").get<bool>();
+        }
         return true;
     } catch (const std::exception& exception) {
         fail(error, std::string("Cannot load Artifact Registry: ") + exception.what());
         entries_.clear();
         dependents_by_uuid_.clear();
         source_states_.clear();
+        index_complete_=false; indexed_sources_.clear(); indexed_artifacts_.clear(); indexed_files_.clear();
         return false;
     }
 }
 
 bool PersistentArtifactRegistry::save(
     const std::filesystem::path& path,
-    std::string* error) const {
+    std::string* error, const std::function<bool()>& can_publish) const {
+    std::filesystem::path temporary;
     try {
+        if (can_publish && !can_publish()) throw std::runtime_error("Registry publication cancelled");
         nlohmann::json artifacts = nlohmann::json::array();
         for (const auto& [uuid, entry] : entries_) {
             (void)uuid;
             artifacts.push_back({
                 {"uuid", entry.uuid},
                 {"type", static_cast<uint8_t>(entry.type)},
-                {"path", nexus::core::path_to_utf8(entry.relative_path)},
+                {"path", sentwin::core::path_to_utf8(entry.relative_path)},
                 {"source_uuid", entry.source_uuid},
-                {"source_path", nexus::core::path_to_utf8(entry.source_path)},
+                {"source_path", sentwin::core::path_to_utf8(entry.source_path)},
                 {"dependencies", entry.dependencies},
                 {"format_version", entry.format_version},
                 {"state", static_cast<uint8_t>(entry.state)}
@@ -134,20 +205,46 @@ bool PersistentArtifactRegistry::save(
             {"version", kVersion},
             {"artifacts", artifacts},
             {"sources", sources}};
+        if (index_complete_) {
+            auto files=nlohmann::json::array();
+            for (const auto& [key,f]:indexed_files_) files.push_back({{"key",key},{"bytes",f.bytes},{"modified",f.modified},
+                {"meta_bytes",f.meta_bytes},{"meta_modified",f.meta_modified},{"uuid",f.uuid},{"source_uuid",f.source_uuid},
+                {"hash",f.content_hash},{"format",f.format_version},{"owned",f.owned_artifacts},{"valid",f.valid}});
+            root["startup_index"]={{"schema",1},{"complete",true},{"project_uuid",indexed_project_uuid_},{"clock",indexed_clock_},
+                {"assets_root",core::path_to_utf8(indexed_asset_root_)},{"artifact_root",core::path_to_utf8(indexed_artifact_root_)},
+                {"sources",registry_rows(indexed_sources_)},{"identities",registry_rows(indexed_artifacts_)},{"files",std::move(files)}};
+        }
         std::filesystem::create_directories(path.parent_path());
-        std::filesystem::path temporary = path;
-        temporary += L".tmp";
+        const auto writable=[](const auto& target) {
+            const auto permissions=std::filesystem::status(target).permissions();
+            return (permissions & (std::filesystem::perms::owner_write|std::filesystem::perms::group_write|std::filesystem::perms::others_write))!=std::filesystem::perms::none;
+        };
+        if(!writable(path.parent_path()) || (std::filesystem::exists(path) && (!writable(path) || std::filesystem::is_symlink(path))))
+            throw std::runtime_error("Registry destination is read-only or a symbolic link");
+        static std::atomic_uint64_t sequence{0}; temporary=path;
+        temporary += ".tmp."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"."+std::to_string(++sequence);
+        diagnostics::count(diagnostics::Work::FileWriteOpenAttempts);
         std::ofstream file(temporary, std::ios::trunc);
         file << root.dump(2);
         file.close();
         if (!file) throw std::runtime_error("write failed");
+        // Serialize only the final guard+atomic replacement, not JSON building,
+        // disk enumeration or live Registry access. An import's save cannot
+        // slip between a background result's file-version check and rename.
+        static std::mutex publication_mutex;
+        const std::lock_guard publication_lock(publication_mutex);
+        if (can_publish && !can_publish()) throw std::runtime_error("Registry publication cancelled");
         std::error_code filesystem_error;
-        std::filesystem::remove(path, filesystem_error);
-        filesystem_error.clear();
+#ifdef _WIN32
+        if (!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("Atomic Registry replacement failed: "+std::to_string(GetLastError()));
+#else
         std::filesystem::rename(temporary, path, filesystem_error);
         if (filesystem_error) throw std::runtime_error(filesystem_error.message());
+#endif
         return true;
     } catch (const std::exception& exception) {
+        std::error_code ignored;if(!temporary.empty())std::filesystem::remove(temporary,ignored);
         fail(error, std::string("Cannot save Artifact Registry: ") + exception.what());
         return false;
     }
@@ -179,6 +276,9 @@ void PersistentArtifactRegistry::update_model_import(
         model_dependencies.push_back(ref.uuid);
     for (const AssetHandle& ref : result.model->material_refs)
         model_dependencies.push_back(ref.uuid);
+    for (const auto& [source, target] : result.model->material_remaps)
+        if (!target.empty() && std::find(model_dependencies.begin(), model_dependencies.end(), target) == model_dependencies.end())
+            model_dependencies.push_back(target);
     add(result.model->handle, AssetType::Model,
         std::filesystem::path("models") /
             (result.model->handle.uuid + ".model"),
@@ -364,15 +464,16 @@ bool PersistentArtifactRegistry::reconcile(
     std::error_code filesystem_error;
     for (auto& [uuid, entry] : entries_) {
         (void)uuid;
+        diagnostics::count(diagnostics::Work::FilesystemProbes,1+!entry.source_path.empty());
         const bool artifact_exists = std::filesystem::exists(
             artifact_root / entry.relative_path, filesystem_error);
         if (filesystem_error) {
             fail(error, filesystem_error.message());
             return false;
         }
-        const bool source_exists = !entry.source_path.empty() &&
+        const bool source_exists = (entry.source_path.empty() && entry.source_uuid==entry.uuid) || (!entry.source_path.empty() &&
             std::filesystem::exists(
-                entry.source_path, filesystem_error);
+                entry.source_path, filesystem_error));
         if (filesystem_error) {
             fail(error, filesystem_error.message());
             return false;
@@ -405,6 +506,7 @@ bool PersistentArtifactRegistry::repair_from_disk(
                  asset_root,
                  std::filesystem::directory_options::skip_permission_denied,
                  filesystem_error)) {
+            diagnostics::count(diagnostics::Work::SourceFilesVisited);
             if (!item.is_regular_file() ||
                 item.path().extension() != ".meta") continue;
             ModelSourceMeta meta;
@@ -427,6 +529,7 @@ bool PersistentArtifactRegistry::repair_from_disk(
                  std::filesystem::directory_options::skip_permission_denied,
                  filesystem_error)) {
             if (!item.is_regular_file()) continue;
+            diagnostics::count(diagnostics::Work::ArtifactFilesVisited);
             ArtifactIdentity identity;
             if (!read_artifact_identity(item.path(), identity, nullptr))
                 continue;
@@ -468,6 +571,7 @@ bool PersistentArtifactRegistry::repair_from_disk(
                 continue;
             }
             ++last_dependency_rebuild_count_;
+            diagnostics::count(diagnostics::Work::DependencyDecodes);
             entry.dependencies.clear();
             std::string read_error;
             if (entry.type == AssetType::Model) {
@@ -475,9 +579,12 @@ bool PersistentArtifactRegistry::repair_from_disk(
                     kModelContainerArtifactFormatVersion) {
                     ModelContainerIndex container;
                     if (ModelContainerIndexReader::read(
-                            item.path(), container, &read_error))
+                            item.path(), container, &read_error)) {
                         for (const auto& ref : container.material_refs)
                             entry.dependencies.push_back(ref.uuid);
+                        for (const auto& [source, target] : container.material_remaps)
+                            entry.dependencies.push_back(target);
+                    }
                 } else {
                     ModelAsset asset;
                     if (ModelArtifactReader::read(
@@ -486,6 +593,8 @@ bool PersistentArtifactRegistry::repair_from_disk(
                             entry.dependencies.push_back(ref.uuid);
                         for (const auto& ref : asset.material_refs)
                             entry.dependencies.push_back(ref.uuid);
+                        for (const auto& [source, target] : asset.material_remaps)
+                            entry.dependencies.push_back(target);
                     }
                 }
             } else if (entry.type == AssetType::Mesh) {
@@ -495,6 +604,12 @@ bool PersistentArtifactRegistry::repair_from_disk(
                         if (submesh.material_ref.valid())
                             entry.dependencies.push_back(
                                 submesh.material_ref.uuid);
+            } else if (entry.type == AssetType::Environment) {
+                EnvironmentAsset asset;
+                if (ModelArtifactReader::read(item.path(), asset, &read_error)) {
+                    entry.source_uuid=asset.source_uuid;entry.source_path=asset_root/asset.source_path;entry.state=ArtifactLifecycleState::Valid;
+                    for(const auto& ref:asset.dependencies())entry.dependencies.push_back(ref.uuid);
+                }
             } else if (entry.type == AssetType::Material) {
                 MaterialAsset asset;
                 if (ModelArtifactReader::read(item.path(), asset, &read_error))
@@ -511,6 +626,13 @@ bool PersistentArtifactRegistry::repair_from_disk(
         if (!discovered.contains(uuid))
             entry.state = ArtifactLifecycleState::ArtifactMissing;
         source_states_[entry.source_uuid] = entry.state;
+    }
+    for(auto& [uuid,entry]:entries_)if(entry.type==AssetType::Environment && discovered.contains(uuid) && entry.dependencies.size()==4) {
+        for(size_t i=0;i<4;++i)if(auto child=entries_.find(entry.dependencies[i]);child!=entries_.end() && discovered.contains(child->first)) {
+            child->second.source_uuid=i==3?child->first:entry.source_uuid;
+            child->second.source_path=i==3?std::filesystem::path{}:entry.source_path;
+            child->second.state=ArtifactLifecycleState::Valid;
+        }
     }
     rebuild_reverse_dependencies();
     return reconcile(artifact_root, error);
@@ -601,4 +723,4 @@ void PersistentArtifactRegistry::rebuild_reverse_dependencies() {
     }
 }
 
-} // namespace nexus::assets
+} // namespace sentwin::assets

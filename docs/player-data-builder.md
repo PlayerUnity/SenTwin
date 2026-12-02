@@ -30,4 +30,4 @@ Runtime 文件通过明确的输入列表提供；服务校验必需 Shader 和�
 
 相关测试涵盖清单往返、中文路径、UUID 索引、移动后的包加载、路径越界、版本/API、文件删除/篡改、依赖过期、取消、脚本来源一致性和失败清理。当前 Player 的最终模型/UI GPU 渲染接入仍属于后续阶段，不因数据打包成功宣称完整可发布 Player 已完成。
 
-2026-10-07 验证：NexusEditor 与 NexusPlayer Debug 构建通过；数据构建器 30 项内部检查通过，17 项相关 CTest（含 Managed 与 ScriptCompileJob 集成测试/夹具）通过。未进行完整发布包的 CLR/GPU 启动手动验收。
+2026-10-07 验证：SenTwinEditor 与 SenTwinPlayer Debug 构建通过；数据构建器 30 项内部检查通过，17 项相关 CTest（含 Managed 与 ScriptCompileJob 集成测试/夹具）通过。未进行完整发布包的 CLR/GPU 启动手动验收。

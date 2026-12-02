@@ -2,7 +2,7 @@
 
 #include <chrono>
 
-namespace nexus::hub {
+namespace sentwin::hub {
 
 OpenExistingProjectJob::~OpenExistingProjectJob() {
     if (future_.valid()) future_.wait();
@@ -54,4 +54,4 @@ OpenExistingProjectResult OpenExistingProjectJob::run(
     return result;
 }
 
-} // namespace nexus::hub
+} // namespace sentwin::hub

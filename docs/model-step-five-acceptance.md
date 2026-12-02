@@ -14,7 +14,7 @@ Scene文件4828字节，测试前SHA256为
 
 ## 5A、5B复核
 
-日志`D:/pro/Demo/Logs/NexusEditor-20261015-085832.log`。
+日志`D:/pro/Demo/Logs/SenTwinEditor-20261015-085832.log`。
 真实模型显示，静止缓存稳定；09:02:32的18帧窗口：
 
 | 阶段 | P50 ms | P95 / Max ms |
@@ -43,7 +43,7 @@ Key在此前稳定窗口约8.7ms（历史约74.7ms）；每帧材料签名复用
 
 新增BudgetSort是DemandBudget子阶段，FRAME_BUDGET_TOTAL先逐原始帧求和再取分位数。
 不能将新DemandBudget残差单独对比旧35ms。新日志：
-`D:/pro/Demo/Logs/NexusEditor-20261015-090444.log`。
+`D:/pro/Demo/Logs/SenTwinEditor-20261015-090444.log`。
 09:07:29静止17帧：Budget总P50/P95/Max=24.513/26.195/26.195ms，
 其中索引排序此前窗口约0.6ms。相对35.033ms减少约10.5ms。
 完整帧295.496/308.453/308.453ms，Demand146.277/156.944/156.944ms，

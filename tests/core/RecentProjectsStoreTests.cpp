@@ -34,9 +34,9 @@ void write_project(const std::filesystem::path& file,
 } // namespace
 
 int main() {
-    using namespace nexus::core;
+    using namespace sentwin::core;
     const auto root = std::filesystem::temp_directory_path() /
-        std::filesystem::path(u8"NexusRecentProjects测试");
+        std::filesystem::path(u8"SenTwinRecentProjects测试");
     std::filesystem::remove_all(root);
 
     const auto first_file = root / u8"中文项目/工厂.project";

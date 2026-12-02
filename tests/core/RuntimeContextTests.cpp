@@ -16,16 +16,16 @@ void touch(const std::filesystem::path& path) {
 void managed_runtime(const std::filesystem::path& root) {
 #ifdef _WIN32
     touch(root / "Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll");
-    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe");
+    touch(root / "Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.exe");
 #elif defined(__APPLE__)
     touch(root / "Runtime/dotnet/host/fxr/10.0.9/libhostfxr.dylib");
-    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler");
+    touch(root / "Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler");
 #else
     touch(root / "Runtime/dotnet/host/fxr/10.0.9/libhostfxr.so");
-    touch(root / "Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler");
+    touch(root / "Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler");
 #endif
-    touch(root / "Managed/Nexus.ScriptHost.dll");
-    touch(root / "Managed/Nexus.ScriptHost.runtimeconfig.json");
+    touch(root / "Managed/SenTwin.ScriptHost.dll");
+    touch(root / "Managed/SenTwin.ScriptHost.runtimeconfig.json");
 }
 }
 
@@ -37,7 +37,7 @@ int main() {
     require(std::filesystem::is_regular_file(source_assets / "icons/asset-preview/README.md"),
         "icon provenance resource missing");
     const auto root = std::filesystem::temp_directory_path() /
-        std::filesystem::path(u8"Nexus\u4e0a\u4e0b\u6587\u6d4b\u8bd5");
+        std::filesystem::path(u8"SenTwin\u4e0a\u4e0b\u6587\u6d4b\u8bd5");
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root / "Editor/assets/editor/fonts");
     std::filesystem::create_directories(root / "Editor/assets/editor/icons");
@@ -45,7 +45,7 @@ int main() {
     std::filesystem::create_directories(root / "Editor/Templates");
     std::filesystem::create_directories(root / "Editor/Templates/Empty");
     std::ofstream(root / "Editor/assets/editor/fonts/Inter-Regular.otf").put('\0');
-    std::ofstream(root / "Editor/assets/editor/icons/nexus.ico").put('\0');
+    std::ofstream(root / "Editor/assets/editor/icons/sentwin.ico").put('\0');
     for (const auto* shader : {"mesh.vert.spv", "mesh.frag.spv",
              "hiz_build.comp.spv", "occlusion_cull.comp.spv"})
         std::ofstream(root / "Editor/shaders" / shader).put('\0');
@@ -56,8 +56,8 @@ int main() {
     const auto unrelated_working_directory = root / u8"任意工作目录";
     std::filesystem::create_directories(unrelated_working_directory);
     std::filesystem::current_path(unrelated_working_directory);
-    const auto editor = nexus::core::EditorRuntimeContext::discover(
-        root / "Editor/NexusEditor.exe");
+    const auto editor = sentwin::core::EditorRuntimeContext::discover(
+        root / "Editor/SenTwinEditor.exe");
     std::filesystem::current_path(original_working_directory);
     require(editor.valid(), "portable editor context must be valid");
     require(editor.required_resources_available(),
@@ -68,13 +68,13 @@ int main() {
     std::ofstream(root / "Editor/shaders/mesh.vert.spv").put('\0');
     require(editor.font_root == root / "Editor/assets/editor/fonts",
             "font root must be installation relative");
-    require(editor.asset_icon_path(nexus::core::EditorAssetIcon::Folder) ==
+    require(editor.asset_icon_path(sentwin::core::EditorAssetIcon::Folder) ==
         editor.icon_root / "asset-preview/folder.png", "icon must be installation relative");
-    require(nexus::core::editor_asset_icon_for_extension(".nmat") ==
-        nexus::core::EditorAssetIcon::Material, "material icon mapping");
-    require(nexus::core::editor_asset_icon_for_extension(".cs") ==
-        nexus::core::EditorAssetIcon::Script, "C# Script icon mapping");
-    require(nexus::core::editor_asset_icon(nexus::core::EditorAssetIcon::Loading).placeholder ==
+    require(sentwin::core::editor_asset_icon_for_extension(".nmat") ==
+        sentwin::core::EditorAssetIcon::Material, "material icon mapping");
+    require(sentwin::core::editor_asset_icon_for_extension(".cs") ==
+        sentwin::core::EditorAssetIcon::Script, "C# Script icon mapping");
+    require(sentwin::core::editor_asset_icon(sentwin::core::EditorAssetIcon::Loading).placeholder ==
         "Loading", "missing artwork must have a text fallback");
     require(editor.icon_root == root / "Editor/assets/editor/icons" &&
             editor.theme_resource_root ==
@@ -86,15 +86,15 @@ int main() {
     require(editor.dotnet_root == root / "Editor/Runtime/dotnet" &&
             editor.managed_assemblies_root == root / "Editor/Managed" &&
             editor.script_host_assembly ==
-                root / "Editor/Managed/Nexus.ScriptHost.dll" &&
+                root / "Editor/Managed/SenTwin.ScriptHost.dll" &&
             editor.script_host_runtime_config ==
-                root / "Editor/Managed/Nexus.ScriptHost.runtimeconfig.json",
+                root / "Editor/Managed/SenTwin.ScriptHost.runtimeconfig.json",
         "managed runtime roots must be installation relative");
 #ifdef _WIN32
     require(editor.hostfxr_path ==
                 root / "Editor/Runtime/dotnet/host/fxr/10.0.9/hostfxr.dll" &&
             editor.script_compiler_executable ==
-                root / "Editor/Tools/Nexus.ScriptCompiler/Nexus.ScriptCompiler.exe",
+                root / "Editor/Tools/SenTwin.ScriptCompiler/SenTwin.ScriptCompiler.exe",
         "managed runtime files must be installation relative");
 #endif
     require(editor.installation_root.is_absolute() &&
@@ -112,8 +112,8 @@ int main() {
     touch(editor.script_host_assembly);
 
     const auto packaged_missing =
-        nexus::core::EditorRuntimeContext::discover(
-            root / "Packaged/NexusEditor.exe");
+        sentwin::core::EditorRuntimeContext::discover(
+            root / "Packaged/SenTwinEditor.exe");
     require(packaged_missing.editor_resources_root ==
                 root / "Packaged/assets/editor" &&
             packaged_missing.shader_root == root / "Packaged/shaders" &&
@@ -125,7 +125,7 @@ int main() {
     std::filesystem::create_directories(development / "assets/editor/fonts");
     std::filesystem::create_directories(development / "assets/editor/icons");
     touch(development / "assets/editor/fonts/Inter-Regular.otf");
-    touch(development / "assets/editor/icons/nexus.ico");
+    touch(development / "assets/editor/icons/sentwin.ico");
     touch(development / "Templates/Empty/Template.json");
     const auto development_shader_root = development / "build/shaders";
     for (const auto* shader : {"mesh.vert.spv", "mesh.frag.spv",
@@ -141,20 +141,20 @@ int main() {
     touch(development_dotnet_root / "host/fxr/10.0.10/libhostfxr.so");
 #endif
     const auto development_managed_root = development /
-        "managed/Nexus.ScriptHost/bin/Debug/net10.0";
-    touch(development_managed_root / "Nexus.ScriptHost.dll");
-    touch(development_managed_root / "Nexus.ScriptHost.runtimeconfig.json");
+        "managed/SenTwin.ScriptHost/bin/Debug/net10.0";
+    touch(development_managed_root / "SenTwin.ScriptHost.dll");
+    touch(development_managed_root / "SenTwin.ScriptHost.runtimeconfig.json");
 #ifdef _WIN32
     const auto development_compiler = development /
-        "tools/Nexus.ScriptCompiler/bin/Debug/net10.0/Nexus.ScriptCompiler.exe";
+        "tools/SenTwin.ScriptCompiler/bin/Debug/net10.0/SenTwin.ScriptCompiler.exe";
 #else
     const auto development_compiler = development /
-        "tools/Nexus.ScriptCompiler/bin/Debug/net10.0/Nexus.ScriptCompiler";
+        "tools/SenTwin.ScriptCompiler/bin/Debug/net10.0/SenTwin.ScriptCompiler";
 #endif
     touch(development_compiler);
     const auto development_context =
-        nexus::core::EditorRuntimeContext::discover(
-            root / "LooseEditor/NexusEditor.exe", development,
+        sentwin::core::EditorRuntimeContext::discover(
+            root / "LooseEditor/SenTwinEditor.exe", development,
             development_shader_root, development_dotnet_root,
             development_managed_root, development_compiler);
     require(development_context.dotnet_root == development_dotnet_root &&
@@ -166,6 +166,28 @@ int main() {
     require(development_context.valid() &&
             development_context.required_resources_available(),
         "complete development compatibility paths were not accepted");
+    const auto installed_with_development_paths =
+        sentwin::core::EditorRuntimeContext::discover(
+            root / "Editor/SenTwinEditor.exe", development,
+            development_shader_root, development_dotnet_root,
+            development_managed_root, development_compiler);
+    require(installed_with_development_paths.editor_resources_root == editor.editor_resources_root &&
+            installed_with_development_paths.shader_root == editor.shader_root &&
+            installed_with_development_paths.dotnet_root == editor.dotnet_root &&
+            installed_with_development_paths.managed_assemblies_root == editor.managed_assemblies_root &&
+            installed_with_development_paths.script_compiler_executable == editor.script_compiler_executable,
+        "installed Editor must not use compiled-in development resources or runtime");
+    require(installed_with_development_paths.required_resources_available(),
+        "installed Editor with development paths must remain self-contained");
+    std::filesystem::remove(editor.script_host_assembly);
+    const auto broken_install_with_development_paths =
+        sentwin::core::EditorRuntimeContext::discover(
+            root / "Editor/SenTwinEditor.exe", development,
+            development_shader_root, development_dotnet_root,
+            development_managed_root, development_compiler);
+    require(!broken_install_with_development_paths.required_resources_available(),
+        "missing installed runtime must not be masked by development output");
+    touch(editor.script_host_assembly);
 #ifdef _WIN32
     require(development_context.hostfxr_path ==
             development_dotnet_root / "host/fxr/10.0.10/hostfxr.dll",
@@ -177,17 +199,17 @@ int main() {
     require(!missing_directory.valid(),
         "missing .NET root directory was not detected");
     const auto relative_context =
-        nexus::core::EditorRuntimeContext::discover("NexusEditor.exe");
+        sentwin::core::EditorRuntimeContext::discover("SenTwinEditor.exe");
     require(!relative_context.valid() &&
             relative_context.installation_root.empty(),
         "relative executable path must not be resolved through current working directory");
 
-    const auto project = nexus::core::ProjectContext::legacy_development(
+    const auto project = sentwin::core::ProjectContext::legacy_development(
         root / std::filesystem::path(u8"\u9879\u76ee\u7532"),
         "UnicodeProject", "project-a");
     std::string error;
     require(project.valid(&error), error.c_str());
-    require(project.project_file == project.project_root / "NexusProject.project",
+    require(project.project_file == project.project_root / "SenTwinProject.project",
             "legacy project file must remain project-relative");
     require(project.ensure_writable_directories(&error), error.c_str());
     require(std::filesystem::is_directory(project.artifact_root()),
@@ -202,7 +224,7 @@ int main() {
     invalid.logs_root = root / "outside";
     require(!invalid.valid(), "path outside project root must be rejected");
 
-    auto blocked = nexus::core::ProjectContext::legacy_development(
+    auto blocked = sentwin::core::ProjectContext::legacy_development(
         root / "Blocked", "Blocked", "blocked");
     std::filesystem::create_directories(blocked.project_root);
     std::ofstream(blocked.library_root) << "not a directory";

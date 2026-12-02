@@ -2,14 +2,14 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 SetMaterialReferenceCommand::SetMaterialReferenceCommand(
     std::string project_uuid, std::string scene_id,
     std::uint64_t scene_generation, GameObjectId game_object_id,
-    nexus::scene::AssetReferenceSlot material_slot,
-    nexus::scene::AssetReferenceValue before,
-    nexus::scene::AssetReferenceValue after)
+    sentwin::scene::AssetReferenceSlot material_slot,
+    sentwin::scene::AssetReferenceValue before,
+    sentwin::scene::AssetReferenceValue after)
     : project_uuid_(std::move(project_uuid)),
       scene_generation_(scene_generation),
       game_object_id_(std::move(game_object_id)),
@@ -39,7 +39,7 @@ std::size_t SetMaterialReferenceCommand::estimated_memory_bytes() const noexcept
     return sizeof(*this) + project_uuid_.capacity() +
         metadata_.name.capacity() + metadata_.target_scene_id.capacity() +
         game_object_id_.value().capacity() + before_.uuid.capacity() +
-        after_.uuid.capacity();
+        after_.uuid.capacity() + material_slot_.stable_slot_id.capacity();
 }
 
 EditorCommandResult SetMaterialReferenceCommand::validate_scope(
@@ -51,7 +51,7 @@ EditorCommandResult SetMaterialReferenceCommand::validate_scope(
         return EditorCommandResult::failed(
             "Material reference target GameObjectId is invalid",
             EditorCommandError::TargetMissing);
-    if (material_slot_.asset_type != nexus::scene::AssetReferenceType::Material)
+    if (material_slot_.asset_type != sentwin::scene::AssetReferenceType::Material)
         return EditorCommandResult::failed(
             "Material command received a non-Material reference slot",
             EditorCommandError::InvalidProperty);
@@ -60,7 +60,7 @@ EditorCommandResult SetMaterialReferenceCommand::validate_scope(
 
 EditorCommandResult SetMaterialReferenceCommand::apply(
     EditorCommandContext& context,
-    const nexus::scene::AssetReferenceValue& value) const {
+    const sentwin::scene::AssetReferenceValue& value) const {
     if (auto scope = validate_scope(context); !scope.success) return scope;
     auto* target = dynamic_cast<ISetMaterialReferenceCommandTargetResolver*>(
         context.target_resolver);
@@ -74,4 +74,4 @@ EditorCommandResult SetMaterialReferenceCommand::apply(
         game_object_id_, material_slot_, value);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

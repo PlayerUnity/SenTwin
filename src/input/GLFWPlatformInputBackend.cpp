@@ -1,9 +1,44 @@
 #include "GLFWPlatformInputBackend.h"
+#include "WindowsTextInput.h"
 
 #include <unordered_map>
 #include <chrono>
 
-namespace nexus::input {
+namespace sentwin::input {
+
+bool GLFWPlatformInputBackend::supports_composition() const noexcept { return native_text_ && native_text_->available(); }
+void GLFWPlatformInputBackend::set_text_input_session(std::uint64_t token) {
+    if (supports_composition()) native_text_->activate(token);
+}
+void GLFWPlatformInputBackend::cancel_composition() { if (native_text_) native_text_->cancel(); }
+void GLFWPlatformInputBackend::set_text_input_caret(TextInputRect rect) {
+    if (native_text_) if (const auto client=text_caret_to_client(rect,text_view_)) native_text_->caret(*client);
+}
+
+TextShortcutModifier GLFWPlatformInputBackend::shortcut_modifier() const noexcept {
+#if defined(__APPLE__)
+    return TextShortcutModifier::Super;
+#else
+    return TextShortcutModifier::Control;
+#endif
+}
+std::optional<std::string> GLFWPlatformInputBackend::read_clipboard_utf8() {
+    if (!window_) return {};
+    const auto* value = glfwGetClipboardString(window_);
+    if (!value) return {};
+    constexpr std::size_t limit = 1024 * 1024;
+    std::size_t size = 0;
+    while (size <= limit && value[size]) ++size;
+    if (size > limit) return {};
+    return std::string(value, size);
+}
+bool GLFWPlatformInputBackend::write_clipboard_utf8(std::string_view value) {
+    if (!window_ || value.size() > 1024 * 1024 || value.find('\0') != std::string_view::npos) return false;
+    const std::string owned(value);
+    glfwSetClipboardString(window_, owned.c_str());
+    const auto copied = read_clipboard_utf8();
+    return copied && *copied == value;
+}
 
 GLFWPlatformInputBackend* GLFWPlatformInputBackend::from_window(GLFWwindow* window) noexcept {
     return find(window);
@@ -46,9 +81,10 @@ GLFWPlatformInputBackend::GLFWPlatformInputBackend(GLFWwindow* window)
     have_cursor_position_ = true;
     state_.set_mouse_window_position(last_cursor_position_);
     attach_callbacks();
+    native_text_=std::make_unique<WindowsTextInput>(window_,text_state_);
 }
 
-GLFWPlatformInputBackend::~GLFWPlatformInputBackend() { detach_callbacks(); }
+GLFWPlatformInputBackend::~GLFWPlatformInputBackend() { native_text_.reset(); detach_callbacks(); }
 
 void GLFWPlatformInputBackend::attach_callbacks() {
     previous_key_ = glfwSetKeyCallback(window_, key_callback);
@@ -71,7 +107,7 @@ void GLFWPlatformInputBackend::detach_callbacks() noexcept {
     window_ = nullptr;
 }
 
-void GLFWPlatformInputBackend::begin_frame() { state_.begin_frame(); }
+void GLFWPlatformInputBackend::begin_frame() { state_.begin_frame(); text_state_.begin_frame(); }
 void GLFWPlatformInputBackend::poll_platform_input() {
     const auto begin = std::chrono::steady_clock::now();
     glfwPollEvents();
@@ -80,6 +116,7 @@ void GLFWPlatformInputBackend::poll_platform_input() {
 }
 void GLFWPlatformInputBackend::end_frame() { state_.end_frame(); }
 void GLFWPlatformInputBackend::reset() {
+    set_text_input_session(0);
     state_.reset();
     if (window_)
         state_.set_window_focused(
@@ -125,20 +162,20 @@ void GLFWPlatformInputBackend::apply_cursor_mode() noexcept {
 }
 
 void GLFWPlatformInputBackend::handle_key(int key, int action) noexcept {
-    const NexusKey mapped = nexus_key_from_glfw(key);
+    const SenTwinKey mapped = sentwin_key_from_glfw(key);
     if (!valid_key(mapped)) return;
     if (action == GLFW_PRESS || action == GLFW_REPEAT) state_.set_key(mapped, true);
     else if (action == GLFW_RELEASE) state_.set_key(mapped, false);
 }
 
 void GLFWPlatformInputBackend::handle_mouse_button(int button, int action) noexcept {
-    NexusMouseButton mapped = NexusMouseButton::Count;
+    SenTwinMouseButton mapped = SenTwinMouseButton::Count;
     switch (button) {
-    case GLFW_MOUSE_BUTTON_LEFT: mapped = NexusMouseButton::Left; break;
-    case GLFW_MOUSE_BUTTON_RIGHT: mapped = NexusMouseButton::Right; break;
-    case GLFW_MOUSE_BUTTON_MIDDLE: mapped = NexusMouseButton::Middle; break;
-    case GLFW_MOUSE_BUTTON_4: mapped = NexusMouseButton::Button4; break;
-    case GLFW_MOUSE_BUTTON_5: mapped = NexusMouseButton::Button5; break;
+    case GLFW_MOUSE_BUTTON_LEFT: mapped = SenTwinMouseButton::Left; break;
+    case GLFW_MOUSE_BUTTON_RIGHT: mapped = SenTwinMouseButton::Right; break;
+    case GLFW_MOUSE_BUTTON_MIDDLE: mapped = SenTwinMouseButton::Middle; break;
+    case GLFW_MOUSE_BUTTON_4: mapped = SenTwinMouseButton::Button4; break;
+    case GLFW_MOUSE_BUTTON_5: mapped = SenTwinMouseButton::Button5; break;
     default: return;
     }
     if (action == GLFW_PRESS) state_.set_mouse_button(mapped, true);
@@ -158,10 +195,15 @@ void GLFWPlatformInputBackend::handle_scroll(double x, double y) noexcept {
     state_.add_scroll_delta({static_cast<float>(x), static_cast<float>(y)});
 }
 void GLFWPlatformInputBackend::handle_character(unsigned int codepoint) {
-    state_.append_text_utf8(utf8(codepoint));
+    if (text_state_.session) {
+        text_state_.publish(PlatformTextEventKind::Commit,utf8(codepoint));
+        if (text_state_.overflowed()) cancel_composition();
+    }
+    else state_.append_text_utf8(utf8(codepoint));
 }
 void GLFWPlatformInputBackend::handle_focus(bool focused) noexcept {
     if (!focused) {
+        set_text_input_session(0);
         editor_mouse_capture_ = false;
         cursor_locked_ = false;
         state_.set_window_focused(false);
@@ -205,4 +247,4 @@ void GLFWPlatformInputBackend::focus_callback(GLFWwindow* w, int focused) {
     if (self->previous_focus_) self->previous_focus_(w, focused);
 }
 
-} // namespace nexus::input
+} // namespace sentwin::input

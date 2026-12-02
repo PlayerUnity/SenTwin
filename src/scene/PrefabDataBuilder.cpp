@@ -6,7 +6,7 @@
 #include <functional>
 #include <unordered_set>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 namespace {
 
 PrefabDataBuildResult fail(PrefabDataBuildStatus status, std::string diagnostic) {
@@ -127,4 +127,4 @@ PrefabDataBuildResult PrefabDataBuilder::build(
     return result;
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

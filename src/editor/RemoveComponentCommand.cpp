@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 RemoveComponentCommand::RemoveComponentCommand(
     std::string project_uuid,
@@ -33,17 +33,17 @@ EditorCommandResult RemoveComponentCommand::execute(
             "Remove Component resolver is unavailable",
             EditorCommandStatus::InternalError);
 
-    nexus::scene::ComponentSnapshot captured = nexus::scene::CameraSnapshot{};
+    sentwin::scene::ComponentSnapshot captured = sentwin::scene::CameraSnapshot{};
     auto capture = target->capture_component_for_command(
         object_id_, component_type_, captured);
     if (!capture.success || capture.no_change_result() ||
         capture.status() == EditorCommandStatus::Cancelled)
         return capture;
-    if (nexus::scene::component_type(captured) != component_type_)
+    if (sentwin::scene::component_type(captured) != component_type_)
         return EditorCommandResult::failed(
             "Captured component snapshot type does not match the target",
             EditorCommandStatus::InvalidSnapshot);
-    if (auto validation = nexus::scene::validate_component_snapshot(captured);
+    if (auto validation = sentwin::scene::validate_component_snapshot(captured);
         !validation.success)
         return EditorCommandResult::failed(
             std::move(validation.error), EditorCommandStatus::InvalidSnapshot);
@@ -64,7 +64,7 @@ EditorCommandResult RemoveComponentCommand::undo(
         return EditorCommandResult::failed(
             "Remove Component snapshot is unavailable",
             EditorCommandStatus::InvalidSnapshot);
-    if (auto validation = nexus::scene::validate_component_snapshot(*snapshot_);
+    if (auto validation = sentwin::scene::validate_component_snapshot(*snapshot_);
         !validation.success)
         return EditorCommandResult::failed(
             std::move(validation.error), EditorCommandStatus::InvalidSnapshot);
@@ -83,7 +83,7 @@ EditorCommandResult RemoveComponentCommand::redo(
         return EditorCommandResult::failed(
             "Remove Component snapshot is unavailable",
             EditorCommandStatus::InvalidSnapshot);
-    if (auto validation = nexus::scene::validate_component_snapshot(*snapshot_);
+    if (auto validation = sentwin::scene::validate_component_snapshot(*snapshot_);
         !validation.success)
         return EditorCommandResult::failed(
             std::move(validation.error), EditorCommandStatus::InvalidSnapshot);
@@ -100,7 +100,7 @@ std::size_t RemoveComponentCommand::estimated_memory_bytes() const noexcept {
         metadata_.name.capacity() + metadata_.target_scene_id.capacity() +
         metadata_.merge_key.capacity() + object_id_.value().capacity();
     if (snapshot_)
-        bytes += nexus::scene::estimate_memory_bytes(*snapshot_);
+        bytes += sentwin::scene::estimate_memory_bytes(*snapshot_);
     return bytes;
 }
 
@@ -123,4 +123,4 @@ IRemoveComponentCommandTargetResolver* RemoveComponentCommand::resolver(
         context.target_resolver);
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

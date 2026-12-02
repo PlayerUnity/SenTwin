@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <string>
 
-namespace nexus::core {
+namespace sentwin::core {
 
 struct ProjectContext {
     std::filesystem::path project_file;
@@ -22,8 +22,8 @@ struct ProjectContext {
 
     static ProjectContext legacy_development(
         const std::filesystem::path& project_root,
-        std::string project_name = "NexusEngine",
-        std::string project_uuid = "nexus-development-project");
+        std::string project_name = "SenTwin",
+        std::string project_uuid = "sentwin-development-project");
 
     bool valid(std::string* error = nullptr) const;
     bool ensure_writable_directories(std::string* error = nullptr) const;
@@ -32,4 +32,4 @@ struct ProjectContext {
     std::filesystem::path editor_session_path() const;
 };
 
-} // namespace nexus::core
+} // namespace sentwin::core

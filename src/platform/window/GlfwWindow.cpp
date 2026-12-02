@@ -71,7 +71,7 @@ void GlfwWindow::create(const WindowDesc& desc) {
     // ImGui initializes later and chains these callbacks instead of replacing
     // input collection or requiring a second event loop.
     input_backend_ =
-        std::make_unique<nexus::input::GLFWPlatformInputBackend>(window_);
+        std::make_unique<sentwin::input::GLFWPlatformInputBackend>(window_);
 }
 
 void GlfwWindow::destroy() {

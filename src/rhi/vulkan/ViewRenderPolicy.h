@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace nexus::rhi::vulkan {
+namespace sentwin::rhi::vulkan {
 
 enum class ViewRenderMode : uint8_t {
     SceneOnly,
@@ -21,4 +21,4 @@ constexpr ViewRenderMode classify_view_render_mode(
     return ViewRenderMode::HiddenView;
 }
 
-} // namespace nexus::rhi::vulkan
+} // namespace sentwin::rhi::vulkan

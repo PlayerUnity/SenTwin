@@ -8,7 +8,7 @@
 #include <numeric>
 #include <unordered_set>
 
-namespace nexus::runtime::ui {
+namespace sentwin::runtime::ui {
 namespace {
 
 std::uint64_t mix(std::uint64_t hash, std::uint64_t value) noexcept {
@@ -28,10 +28,16 @@ std::uint64_t source_fingerprint(const UiLayoutNodeSnapshot& node) {
         const auto& value = *node.canvas;
         hash = mix(hash, 0xCAu);
         hash = mix(hash, value.enabled ? 1u : 0u);
-        hash = mix_vec(hash, value.reference_resolution);
-        hash = mix(hash, static_cast<std::uint8_t>(value.scale_mode));
-        hash = mix(hash, std::bit_cast<std::uint32_t>(value.match_width_or_height));
-        hash = mix(hash, static_cast<std::uint32_t>(value.sort_order));
+        hash = mix(hash, static_cast<std::uint8_t>(value.render_mode));
+        // Local layout depends on size/scaling, not the world placement,
+        // input policy or painter's sorting layer. Keep inactive mode values
+        // persistent without invalidating every descendant's text geometry.
+        if(value.render_mode==UiCanvasRenderMode::WorldSpace)hash=mix_vec(hash,value.world_size);
+        else {
+            hash = mix_vec(hash, value.reference_resolution);
+            hash = mix(hash, static_cast<std::uint8_t>(value.scale_mode));
+            hash = mix(hash, std::bit_cast<std::uint32_t>(value.match_width_or_height));
+        }
     }
     if (node.rect) {
         const auto& value = *node.rect;
@@ -82,7 +88,7 @@ void UIRuntimeLayoutSystem::invalidate() noexcept {
 
 UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
     const UiLayoutSceneSnapshot& scene, UiVec2 game_view_pixels,
-    float dpi_scale) {
+    float dpi_scale, UiLayoutCollection collection) {
     UiLayoutUpdateResult result;
     result.statistics.input_nodes = scene.nodes.size();
     if (scene.project_uuid.empty() || scene.scene_identity.empty() ||
@@ -107,7 +113,7 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
         valid_viewport_ = false;
     }
 
-    if (!valid_viewport(game_view_pixels)) {
+    if (!valid_viewport(game_view_pixels) && collection == UiLayoutCollection::OverlayOutput) {
         if (valid_viewport_ || !entries_.empty() || !cache_.empty()) ++generation_;
         valid_viewport_ = false;
         entries_.clear();
@@ -119,7 +125,9 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
     const bool viewport_changed = !valid_viewport_ ||
         viewport_ != game_view_pixels || dpi_scale_ != dpi_scale;
     result.statistics.viewport_rebuilt = viewport_changed;
-    if (viewport_changed) cache_.clear();
+    if (viewport_changed) std::erase_if(cache_, [](const auto& item) {
+        return item.second.entry.render_mode == UiCanvasRenderMode::ScreenSpaceOverlay;
+    });
     viewport_ = game_view_pixels;
     dpi_scale_ = dpi_scale;
     valid_viewport_ = true;
@@ -224,16 +232,47 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
     std::vector<Pending> pending;
     for (const auto canvas_index : canvases) {
         const auto& canvas_node = scene.nodes[canvas_index];
+        const bool world = canvas_node.canvas->render_mode == UiCanvasRenderMode::WorldSpace;
+        if (world && collection == UiLayoutCollection::OverlayOutput) continue;
+        if (!world && collection == UiLayoutCollection::WorldOnly) continue;
+        bool unsupported_nesting = false;
+        auto parent = canvas_node.parent_id;
+        while (parent.valid()) {
+            const auto ancestor = index.find(parent);
+            if (ancestor == index.end()) break;
+            const auto& node = scene.nodes[ancestor->second];
+            if (node.canvas && (world || node.canvas->render_mode == UiCanvasRenderMode::WorldSpace)) {
+                unsupported_nesting = true; break;
+            }
+            parent = node.parent_id;
+        }
+        // A World root containing any nested Canvas is unsupported as a whole.
+        if (world) for (const auto other : canvases) {
+            auto ancestor = scene.nodes[other].parent_id;
+            for (std::size_t depth = 0; ancestor.valid() && depth < count; ++depth) {
+                if (ancestor == canvas_node.id) { unsupported_nesting = true; break; }
+                const auto found = index.find(ancestor);
+                if (found == index.end()) break;
+                ancestor = scene.nodes[found->second].parent_id;
+            }
+        }
+        if (unsupported_nesting) {
+            result.diagnostics.push_back({canvas_node.id, UiLayoutDiagnosticCode::UnsupportedCanvasNesting});
+            ++result.statistics.invalid_subtrees; continue;
+        }
         if (!effective_active[canvas_index] || !canvas_node.canvas->enabled)
             continue;
         const auto canvas_result = canvas_layout(*canvas_node.canvas, game_view_pixels);
         if (!canvas_result.valid()) {
+            if (canvas_result.status == UiRectLayoutStatus::InvalidData)
+                result.diagnostics.push_back({canvas_node.id, UiLayoutDiagnosticCode::InvalidCanvasData});
             ++result.statistics.invalid_subtrees;
             continue;
         }
+        const auto root_clip = world ? canvas_result.logical_rect : viewport;
         pending.push_back({canvas_index, canvas_result.logical_rect,
-            viewport, canvas_result.canvas_scale, 0});
-        const auto viewport_corners=ui_corners(viewport);
+            root_clip, canvas_result.canvas_scale, 0});
+        const auto viewport_corners=ui_corners(root_clip);
         pending.back().clip_polygon.assign(viewport_corners.begin(),viewport_corners.end());
         while (!pending.empty()) {
             const Pending current = pending.back();
@@ -281,6 +320,7 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
                         canvas_node.canvas->sort_order, 0, ++node_generation_};
                     cached.entry.transform=transform;
                     cached.entry.clip_polygon=clip_polygon;
+                    cached.entry.render_mode=canvas_node.canvas->render_mode;
                     found = cache_.insert_or_assign(node.id, std::move(cached)).first;
                     ++result.statistics.recalculated_nodes;
                 } else {
@@ -296,6 +336,8 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
                 }
                 dependency_generation = found->second.entry.layout_generation;
                 auto entry = found->second.entry;
+                entry.canvas_sort_order = canvas_node.canvas->sort_order;
+                entry.render_mode = canvas_node.canvas->render_mode;
                 entry.paint_order = paint_order++;
                 next_entries.push_back(std::move(entry));
             }
@@ -315,7 +357,10 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
         if (!live_ids.contains(it->first)) it = cache_.erase(it);
         else ++it;
     }
-    if (scope_changed || viewport_changed || result.statistics.hierarchy_changed ||
+    const bool ordering_changed=!std::equal(next_entries.begin(),next_entries.end(),entries_.begin(),entries_.end(),
+        [](const auto& a,const auto& b){return a.game_object_id==b.game_object_id&&a.canvas_id==b.canvas_id&&
+            a.canvas_sort_order==b.canvas_sort_order&&a.paint_order==b.paint_order;});
+    if (scope_changed || viewport_changed || result.statistics.hierarchy_changed || ordering_changed ||
         result.statistics.recalculated_nodes != 0 ||
         next_entries.size() != entries_.size()) ++generation_;
     entries_ = std::move(next_entries);
@@ -325,4 +370,4 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
     return result;
 }
 
-} // namespace nexus::runtime::ui
+} // namespace sentwin::runtime::ui

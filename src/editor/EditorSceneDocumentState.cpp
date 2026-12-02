@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cctype>
 
-namespace nexus::editor {
+namespace sentwin::editor {
 
 namespace {
 
@@ -89,4 +89,4 @@ bool EditorSceneDocumentState::modified(
         current_fingerprint != saved_fingerprint_;
 }
 
-} // namespace nexus::editor
+} // namespace sentwin::editor

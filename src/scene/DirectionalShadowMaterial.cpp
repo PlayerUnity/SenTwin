@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 DirectionalShadowUniform build_directional_shadow_uniform(
     const DirectionalShadowView& view,
@@ -44,4 +44,4 @@ bool project_directional_shadow_coordinate(
         shadow_coordinate.z >= 0.0f && shadow_coordinate.z <= 1.0f;
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene

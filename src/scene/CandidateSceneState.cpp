@@ -18,7 +18,7 @@
 #include <algorithm>
 #include <cctype>
 
-namespace nexus::scene {
+namespace sentwin::scene {
 
 namespace {
 
@@ -76,6 +76,10 @@ Component* add_component_for_snapshot(
         return object.add_component<CameraComponent>();
     case ComponentType::DirectionalLight:
         return object.add_component<DirectionalLightComponent>();
+    case ComponentType::PointLight:
+        return object.add_component<PointLightComponent>();
+    case ComponentType::SpotLight:
+        return object.add_component<SpotLightComponent>();
     case ComponentType::Behavior:
         return object.add_component<BehaviorComponent>();
     case ComponentType::Script:
@@ -96,6 +100,8 @@ Component* add_component_for_snapshot(
         return object.add_component<UITextComponent>();
     case ComponentType::UIButton:
         return object.add_component<UIButtonComponent>();
+    case ComponentType::UIInputField:
+        return object.add_component<UIInputFieldComponent>();
     case ComponentType::Unknown:
     case ComponentType::Custom:
         return nullptr;
@@ -164,6 +170,9 @@ CandidateSceneStateResult build_candidate_scene_state(
                             ComponentType::Model,
                             CandidateAssetType::Model, model->model_ref.uuid);
                         !result.success()) return result;
+                    for(const auto& [slot,uuid]:model->material_overrides)
+                        if(auto result=add_binding(built,resolver,source.id,ComponentType::Model,CandidateAssetType::Material,uuid);
+                            !result.success())return result;
                 }
             }
         }
@@ -209,4 +218,4 @@ CandidateSceneStateResult build_candidate_scene_state(
     return {};
 }
 
-} // namespace nexus::scene
+} // namespace sentwin::scene
