@@ -1,6 +1,6 @@
 # SenTwin Inspector 正式集成收尾
 
-日期：2026-10-23。结论：Inspector 展示与编辑协调已独立并接入宿主，自动回归通过；正式 Vulkan Editor 人工验收尚未完成。不是整个 EditorLayer 拆分完成。
+基线：2026-10-23 的集成与后续外壳复核。Inspector 展示与编辑协调已独立并接入宿主；正式 Vulkan Editor 人工验收尚未完成。这不是整个 EditorLayer 拆分完成。[EditorLayer 职责总览](editor-layer-responsibilities.md)记录宿主边界；材质内容行为以后续[材质工作流](material-workflow-integration.md)为准。
 
 ## 边界与删除清单
 
@@ -15,6 +15,23 @@ Project Asset 编辑请求 → 原 EditorProjectPanel 保存/Registry 事件；P
 - Layer 只组装当帧借用/值、调用 Panel、接线 Project 资产保存/源码定位与组件请求，协调 UI Editor drag 清理及共享生命周期。没有旧 Inspector API 逐项转发网。
 - Scene/Selection/Revision/CommandStack/EditSession 仍为原权威对象；Name 复用已有通用改名协调，Gizmo 与 Inspector 继续借用同一会话。领域 resolver、编译服务、运行 UI 计数、GPU 上传/退休与关闭流程不迁入 Panel。
 - 保留窗口名、控件 ID/原 ID 作用域、控件顺序、默认折叠、范围/精度、Session 与原提交阶段；ModelNode 不获得 owner 编辑权限。没有新增模型、物理、脚本或 Prefab 能力。
+
+## 保留的接线和替换条件
+
+同帧 Frame 仅借用领域服务；不把完整宿主、Scene/组件地址或 Frame 捕获给后台。Panel 隐藏仍做失效处理，宿主在各面板之前统一 reconcile 共享会话。对象或 Scope 失效、Script epoch 换代时只处理本会话；失效 ModelNode 不降级为 owner 编辑。
+可能替换子树的 Prefab Revert 结束当前详情；Remove 返回 ID/类型请求，在安全点执行，不能一边使用组件引用一边删除。
+
+| 接线 | 保留理由及后续收窄条件 |
+| --- | --- |
+| `component` | 宿主按 Scope、选择和源权限重验，再交原 ObjectController。替换入口必须保留同一执行安全点。 |
+| `cancel_ui_drag` | 宿主清 UI Editor 原 drag/resize 状态，包括失败时已产生的取消。由 UI Editor 提供窄取消入口后才能迁移。 |
+| `script_sources` | 原 Project 源码定位服务负责处理；Script 元数据刷新与编译结果提交仍在宿主固定阶段，隐藏 Panel 不停止。 |
+| `asset_edit` | 交 Project 保存、身份重验和 Registry 通知，不改走 Scene Undo，也不由 Panel 写盘。 |
+| Script 与资源/Prefab 展示编排 | Panel 组装当帧展示值和 Picker，执行算法仍在各 Controller/Section。只有独立入口具备相同 Scope/epoch、只读与重读保障后才收窄。 |
+
+终审快照：Panel.cpp/h 为 **531/80** 行，直接 include **26/12**；Layer.cpp/h 仍为 **5753/704** 行、直接 include **67/74**。这些是当时数据，不是当前行数或性能结论。Panel 约 500 行是审查目标，超过 700 行应检查是否再分职责，不按行数人为压缩；也不为削减 include 造巨型中转头。
+终审 **78/78** 相关 CTest 通过，原截图基准未重录；当时的暖缓存单样本为无修改 6.64 s、Panel.cpp 15.15 s、Panel.h 46.58 s、Layer.h 40.68 s，不能证明编译提速。证据日志前缀为 `build/inspector-panel-close-review-`。
+原拆分方案、首批提取、终审逐项表与历史量测可在提交 `a31b2c3a` 的 `docs/` 中查阅。
 
 ## 结构对比
 
@@ -107,7 +124,7 @@ Inspector 常规无 record 跑两次通过（直接执行与 CTest），Evidence
 - build/sentwin/Testing/InspectorUi/17927258542573494：CTest 13 检查点。
 - build/sentwin/Testing/InspectorUi/17927258702777070：故障注入/差异证据自检。
 - build/sentwin/Testing/InspectorUi/17927263455374654、17927263580973970：最终确认轮常规/故障注入证据。
-- tests/editor/fixtures/inspector-ui：13 份基准 PNG/JSON；实际抽查 initial、cancel、resource、add、failed-input 画面。
+- [Inspector 基准](../tests/editor/fixtures/inspector-ui)：13 张 PNG 与配套 JSON；只提交经审阅的基准，不提交运行生成的 actual/diff 图。见[截图归档规则](hierarchy-ui-regression.md#哪些截图应提交)。
 - build/inspector-final-regression.log、build/inspector-final-confirmation.log；build/sentwin/Testing/Temporary/LastTest.log。
 
 原 Texture/Model 真 GPU 夹具再次通过：各 0 条 Validation 错误，各 2 条 loader/environment 错误，保留环境诊断，不称所有 Vulkan 输出完全干净。这不等于正式 Inspector GPU Preview 人工通过。

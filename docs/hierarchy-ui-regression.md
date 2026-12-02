@@ -68,6 +68,18 @@ input-sequence.json（帧号、事件、坐标/按键/字符）、environment.js
 测试失败额外保存 failure.json 及失败检查点实际图。启动/基线缺失时无法计算有效差异，明确失败或环境跳过，
 不生成伪造的对比结论。初始基线作者模式没有旧参考图时，也不宣称存在有效 diff。
 
+### 哪些截图应提交
+
+| 类型 | 位置 | Git 处理 |
+| --- | --- | --- |
+| Hierarchy 回归基准 | [hierarchy-ui](../tests/editor/fixtures/hierarchy-ui)：23 张 PNG、23 份同名状态/几何 JSON | 提交并成对更新。普通 CTest 读取它们，不重新生成预期值。 |
+| Inspector 回归基准 | [inspector-ui](../tests/editor/fixtures/inspector-ui)：13 张 PNG、13 份同名状态/几何 JSON | 同上；参见 [Inspector 回归](inspector-integration-final.md#实际-imgui-输入回归)。 |
+| 测试运行证据 | `build/sentwin/Testing/HierarchyUi/`、`build/sentwin/Testing/InspectorUi/`；包括 actual/diff、候选基准和比较报告 | 由 `/build/` 忽略。需要审阅时提供相关报告或截图，不把整次输出提交。 |
+| 人工验收临时截图 | 仓库内统一放 `output/screenshots/`，也可保存在仓库外 | 该子目录已忽略；不影响其他项目资源、正式文档插图或测试基准。 |
+
+仅在确认 UI 变化有意时成对更新 PNG/JSON；检查候选与旧基准的像素、布局和状态差异，再跑常规比较和负向证据测试。
+Inspector 的 `--capture-candidates` 只生成候选，不写基准。不要为隐藏失败而重录，或全局忽略 PNG/JSON。
+
 SenTwinHierarchyUiEvidenceTests 是比较器/证据的独立负向自检，不算作另一轮用户操作覆盖：
 在选中行写入两像素高、300 像素宽的合成差异；实测 600 个坏像素，全图容差通过、Hierarchy 保护检查失败。
 只有确认比较器拒绝且实际图/差异图/输入/失败诊断均保存，负向测试才通过；若误接受就失败。

@@ -420,7 +420,7 @@ Debug/独立头检查成功，最终 78/78 相关 CTest（68.91 s）通过，无
 Layer.cpp/h 保持 5753/704，Panel.cpp/h 为 531/80；行数增加为失效保护，不是整体 Inspector 完成或性能收益。
 Script 展示组装、资源 Picker 编排及四类宿主值意图的暂留归属/替换条件已记录，
 正式 Vulkan Editor、跨面板/Gizmo/UI Editor、高 DPI/Preview 和生命周期组合等待人工测试。
-详见 [计划第 14 节](inspector-split-plan.md#14-inspectorpanel-当前迁移与接线补齐2026-10-23)；本批停止，不继续 Play/关闭重构。
+接线及替换条件见 [Inspector 集成记录](inspector-integration-final.md#保留的接线和替换条件)；本批不扩大到 Play/关闭重构。
 
 ## Inspector 正式集成收尾（2026-10-23）
 
@@ -524,7 +524,7 @@ Name/Active/组件操作复用原命令，ModelNode 仍只读，增删值请求�
 当前 Layer.cpp/h 8180/836 行，Panel.cpp/h 308/93 行；未达到整体拆分完成线。
 Debug Editor、独立头检查和相关测试构建成功；33/33 CTest 通过（30.77 s），无失败/跳过。
 新增 headless Inspector 控件测试不等于正式桌面/高 DPI/跨面板人工验收，后者尚未执行。
-范围、日志与手动清单见 [Inspector 提取记录](inspector-panel-extraction.md)。本批停止，等待用户测试。
+后续范围及集中手验见 [Inspector 集成记录](inspector-integration-final.md)。
 
 ## Hierarchy 独立及依赖治理最终复核（2026-10-22）
 
@@ -573,7 +573,7 @@ SenTwinEditor Debug 再构建成功，11/11 相关 CTest 再次通过；真实 P
 独立 Scene/命令测试不链接或间接 include EditorLayer；SenTwinEditor Debug 构建与相关 11/11 CTest 通过。
 本轮 Layer.cpp/.h 为 8388/864 行（共 -89）；生产代码 -51、测试 +92，净 +41 行（含 10 月 22 日补查），不代表性能提升。
 暖缓存无修改构建 5.13 秒，包含 Layer.h 实际改动的 6 TU 构建 71.58 秒，Panel 单 TU 15.65 秒，
-不是同改动 A/B。完整依据及人工清单见 editor-layer-responsibilities.md 第 14 节。
+不是同改动 A/B。完整依据及人工清单见 [Hierarchy 最终复核](hierarchy-split-final-review.md)。
 未做本轮真实桌面/大型模型/Play 切换组合验收，不自动保存测试场景或执行用户拒绝的资产操作。
 
 ## 独立 HierarchyPanel（2026-10-21）
@@ -581,7 +581,7 @@ SenTwinEditor Debug 再构建成功，11/11 相关 CTest 再次通过；真实 P
 已迁移完整窗口/行/搜索/菜单/重命名/拖放展示及全部对应展示状态，Layer 不再保存展开、过滤、
 滚动和源节点观察集合。Panel 借用当前服务，操作仍走 HierarchyController 和原命令；
 Session schema/ImGui ID 不变，模型与源节点权限不变。共享资产请求在同帧由宿主消费，Model commit 点不变。
-Debug 构建及新增完整 headless Panel 回归通过；最终验证记录见 editor-layer-responsibilities.md 第 13 节。
+Debug 构建及新增完整 headless Panel 回归通过；独立窗口验证见 [Hierarchy 自动 UI 回归](hierarchy-ui-regression.md)。
 真实 UI、大模型、DPI 和完整拖放组合未验收；原每帧列表/搜索重建问题未优化。
 
 ## HierarchyController（2026-10-21）
@@ -591,7 +591,7 @@ Debug 构建及新增完整 headless Panel 回归通过；最终验证记录见 
 SenTwinEditor Debug 构建及 9 项相关 CTest 通过，含新增真实 Scene+现有命令的 Controller 测试。
 本节为 Controller 阶段记录，后续 Panel 绘制/观察状态迁移见上；生命周期/Project 资源集成仍在宿主。
 没有真实 UI 验收或性能收益结论。
-详情见 editor-layer-responsibilities.md 第 12 节。请在独立项目手动检查选择、名称编辑、拖动和 Undo；
+职责见 [EditorLayer 职责总览](editor-layer-responsibilities.md)。请在独立项目手动检查选择、名称编辑、拖动和 Undo；
 真实资产删除/Reimport 仍须单独许可，不自动执行。
 
 ## Editor 窗口品牌（2026-10-19）

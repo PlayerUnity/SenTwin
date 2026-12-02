@@ -55,6 +55,9 @@ cmake-build-*/
 # Codex/local tooling temporary files
 /.codex-temp/
 
+# Local acceptance screenshots; reviewed regression baselines stay in tests/editor/fixtures/
+/output/screenshots/
+
 # Logs and temporary files
 *.log
 *.tmp

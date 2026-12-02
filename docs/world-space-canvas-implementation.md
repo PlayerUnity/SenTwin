@@ -1,14 +1,8 @@
 # SenTwin World Space Canvas：数据、布局及显示阶段
 
-2026-10-28 最新性能修复、44/44回归和发布包 GPU 验证见
-[最终收尾记录](world-space-canvas-final-review.md)。本文显示阶段不接 Pointer 的表述为历史；
-当前已接显式 Collider MVP 和 InputField。集中手动 A/B 仍未收到通过确认。
-
-2026-10-26。接续 [实施方案](world-space-canvas-plan.md)。
-本文记录显示阶段当时的范围（当时不接入 World Runtime Pointer）。
-2026-10-28 后续已接入显式 Collider MVP 指针、二维 UI Editor 与 InputField，见
-[指针与输入适配记录](world-space-canvas-pointer.md)。下文未接入描述为历史阶段限制。
-这些工作仍不表示精确视觉输入遮挡或完整 World Space Canvas 已完成。
+本文保留 2026-10-26 显示阶段的数据、布局和渲染细节。后续显式 Collider 指针、InputField、性能与发布验证见
+[最终收尾记录](world-space-canvas-final-review.md)；文中「未接入指针」仅指显示阶段，不是当前功能状态。
+Collider 阻挡不等价于精确视觉遮挡，集中手动验收仍待确认。
 
 ## 数据与坐标契约
 
@@ -186,7 +180,7 @@ World的三维专用拾取/Rect handles、UI Editor中的World二维设计域预
 2. 在Canvas下创建Text：内容 `World UI`、Font Size=48、Rect Size Delta=(600,100)、
    Anchor Min/Max和Pivot均(.5,.5)，Anchored Position=(0,-160)。
    创建Button并确保有UIImage背景；Rect Size=(260,80)、Anchored Position=(0,70)。
-   可再加Text子对象作为按钮文字；本批按钮不响应Runtime点击。
+   可再加Text子对象作为按钮文字；本节只验显示，点击按[集中验收](world-space-canvas-final-review.md#5-仍需集中手动验收)另测。
 3. Scene中只保留一个启用的Game Camera，Transform位置=(0,0,8)、旋转=(0,0,0)，透视FOV约45°。
    Scene View也从+Z一侧看向Canvas。Canvas局部+Z是正面，从背面不显示。
 4. 创建不透明Cube，位置=(0,0,1)、scale约(1.2,3.2,.2)，使其位于相机与Canvas之间。
@@ -194,7 +188,7 @@ World的三维专用拾取/Rect handles、UI Editor中的World二维设计域预
 5. 拉近/拉远Camera；旋转Canvas Y约30°并试非均匀缩放。核对文字、图片、按钮背景一起透视变形，
    Scene与Game视角不同但各自正确；父Rect裁剪不露出轴对齐矩形角落。
 6. 切换Canvas Enabled、父Active和各控件Enabled；新增一个Overlay Canvas作对照，Overlay仍固定屏幕输出并在最后绘制。
-   可加InputField检查背景/占位字外观，但不验鼠标焦点/输入；World Pointer尚未接入。
+   可加InputField检查背景/占位字外观，本步骤不验鼠标焦点/输入。
 7. Undo/Redo、保存重开、Prefab保存/实例化，Play/Stop、resize；检查World尺寸不随窗口变化。
    用新Debug Player包打开同Scene核对显示。100%/150%/200%DPI与真实GPU窗口结果需记录。
 

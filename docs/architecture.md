@@ -434,7 +434,7 @@ ProjectPanelState 持有稳定资源身份、固定选择锚点和缩略图逻�
 Name 仍复用共享改名协调；Panel 在清展示观察值前验证自身观察到的共享会话目标，隐藏/失效不依赖控件继续绘制。
 组件拒绝与 Prefab 准备失败保留原 UI drag 取消意图，Prefab 替换后结束本帧详情，下一帧按 ID 重读。
 本批未接管 Script Manifest/编译、Project 保存或 Preview/GPU 生命周期；Script 展示组装/资源 Picker 编排仍是明确暂留责任，
-不宣称 Inspector 全部拆分完成。临时接口及删除条件见 [当前 Panel 批次](inspector-split-plan.md#14-inspectorpanel-当前迁移与接线补齐2026-10-23)。
+不宣称 Inspector 全部拆分完成。保留的接线及替换条件见 [Inspector 集成记录](inspector-integration-final.md#保留的接线和替换条件)。
 
 2026-10-23 正式集成：删除最后的 InspectorLegacyDrawers/宿主回调桥、Behavior/Prefab 绘制和组件菜单协调实现。
 Panel → 独立 Drawer/InspectorObjectController/InspectorPrefabSection → 原命令与唯一 EditSession；
@@ -499,7 +499,7 @@ Name 复用已有 HierarchyController 名称协调，Active/Layer 复用原命�
 复杂 Drawer/Prefab/预览/资产编辑/事务仍通过明确的临时同步能力连接；Panel 不拥有资源或任务，
 不存回调/Scene/组件地址。该边界只是第一批提取，不是完整 Inspector 独立。
 隐藏时原共享事务 reconcile 和 Panel 失效检查继续；会话输入归属观察避免干扰 Hierarchy 共用的改名。
-剩余能力及删除计划见 [InspectorPanel 提取记录](inspector-panel-extraction.md)。
+后续能力和当时的验收边界见 [Inspector 集成记录](inspector-integration-final.md)。
 
 ## Hierarchy 表现层
 
@@ -526,7 +526,7 @@ EditorLayer.h 改动不再传播到 VulkanApp、VulkanRenderer、VulkanRhiRender
 菜单、Scene Prefab 和 UI Editor 直接复用同一 Controller；宿主只保留帧、事件、Session
 和跨模块资源生命周期协调。Panel 取消与 Scope/源删除清理已补齐，
 独立测试编译/链接记录不含 EditorLayer，Debug 构建及 11 项相关 CTest 通过。
-真实桌面与生命周期组合尚未验收；指标和边界见[职责文档第 14 节](editor-layer-responsibilities.md#14-hierarchy-正式集成收尾2026-10-21)。
+真实桌面与生命周期组合尚未验收；指标和边界见[最终复核报告](hierarchy-split-final-review.md)。
 
 2026-10-21：HierarchyController 已接管稳定 ID 选择、范围锚点、对象剪贴板、共用名称编辑协调、
 创建/删除/复制粘贴及单/批量移动提交，复用现有命令/Scope/TRS 策略。Controller 不拥有 Scene、
@@ -534,7 +534,7 @@ Selection、EditSession 或资源，只逐调用借用权威服务；Prefab 拖�
 行投影/绘制/展开/滚动和 Session 观察值已继续迁入独立 HierarchyPanel；EditorLayer 仅保留绑定、
 调用顺序及跨面板 Project Registry/生命周期集成。Panel 逐调用借用服务，向 Controller 发送操作，
 对外只交付带 Scope 的资产/聚焦等值请求，不拥有 Scene、选择、事务或资源。
-实施与测试边界见[职责文档第 13 节](editor-layer-responsibilities.md#13-独立-hierarchypanel-实施2026-10-21)。
+实施与测试边界见[职责总览](editor-layer-responsibilities.md)和[自动 UI 回归](hierarchy-ui-regression.md)。
 
 最终验收见[Hierarchy 验收记录](hierarchy-final-acceptance.md)。当前保留可见行裁剪但仍每帧构建
 展开行，不能声称已实现事件驱动列表缓存。HierarchyStats 只做低频 Trace 诊断。

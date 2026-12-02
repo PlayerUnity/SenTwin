@@ -1,4 +1,4 @@
-# SenTwin 坐标查询基础收尾
+# SenTwin 坐标转换、屏幕射线与诊断
 
 日期：2026-10-26。范围仅为坐标投影/反投影、屏幕射线与射线平面求交基础。
 **尚未收到用户集中手动验收结果；不声明手动验收通过，也没有据此确认或修复视觉问题。**
@@ -49,6 +49,10 @@ Model Drop 的地面放置上限 10000/前向 10 单位 fallback 属于原业务
 当前 P 已包含 Vulkan Y flip，适配器不再 `1-y`。无隐式 +.5 像素、无按整数像素中心重新量化。
 主相机的原 GLM RH_NO P 与 Vulkan device [0,1] 使用方式保留，**未暗改主投影**；
 device=0 的有效近面不一定是 Camera 配置 near，不做 `.5*z+.5` 重映射。
+
+纯数学支持正交、反向深度与无限远透视样例，不等于新增这些生产相机入口。Ray 从有效近设备面起算，
+方向取同一射线上的内部深度点，因此不依赖 far 端能反投影成有限世界点。前向深度近面为 0，反向为 1，矩阵与元数据不匹配时拒绝。
+平面法线不要求单位长度，交点始终返回世界距离；平行、共面、后向命中及非法数值分别报错。
 
 Scene 使用自己的 EditorCamera V/P、Image 起点与拟合后区域；Game 使用实际发布的 SceneCameraRenderData 和 Game RT。
 两者不共享错误的相机或面板 requested extent。Player 使用自身实际输出 extent 和相机，而非编辑器坐标。
@@ -131,13 +135,20 @@ Native/Managed ABI 仍为上批的 7，没有再次改 ABI 或磁盘格式；旧
 纯数学夹具支持正交、正反 0..1 深度、无限远透视；**不等于增加了这些 Camera 模式的编辑器/运行时入口**。
 所有 API 都保持旧主投影，不在本批修正历史 RH_NO/ZO 差异、CameraObject 兼容旋转规则或渲染采样。
 
-## 6. 验证、限制与完成边界
+## 6. 诊断与人工验收
+
+1. 用 Debug SenTwinEditor 打开测试 Scene，分别显示 Scene 和 Game；开启 **视图 → 坐标查询诊断**（英文 `View → Coordinate Query Diagnostics`）。
+2. 让两侧相机看向 Y=0，在图像区域移动鼠标：紫色十字是鼠标，绿色圆是平面交点回投，正常时应重合。平行或反向无交点时不显示伪标记。
+3. 分别改变 Scene/Game 相机及 Dock 尺寸，验证另一视图不串相机；黑边、工具栏和边距不接受有效交互。用 150%/200% DPI 和窗口 resize 复查；目标未就绪时允许暂时不可用，不应出现错位射线。
+4. 对照关闭诊断时的模型 Picking 和原拖入放置规则；验证 Play/Stop、切 Scene、Camera 删除后旧查询安全失败。用当前版本重新发布 Player 后验证窗口缩放，不能把编辑器逻辑像素直接传进 Player API。
+
+该诊断默认关闭，不保存到 Session、不消耗输入、不写 Scene、不增加 Undo 或 Dirty；关闭后叠加消失。
+正式 Vulkan 窗口、DPI、复杂模型边缘点选和 Player 动态 resize **仍待手验**。
+
+## 7. 自动验证与范围
 
 本次未收到手动验收反馈，没有运行真实用户窗口/DPI 的人工操作。
-仍待按 [集中步骤](coordinate-query-integration.md#可关闭诊断与集中人工验收) 确认：
-Scene/Game 回投标记、150%/200% DPI、复杂模型贴边选择、Player 窗口 resize、Play/Stop/切 Scene 的真实交互。
-临时诊断 `View → Coordinate Query Diagnostics` / `视图 → 坐标查询诊断` **默认 false，不保存到 Session**。
-它只画即时 overlay，不抢输入、不写 Scene、不创建持久对象、不刷日志。
+待验证的真实交互见[诊断与人工验收](#6-诊断与人工验收)。
 
 新增自动回归包括 prepared/one-shot 数值等价、源变化后的捕获语义、原 overlay 裁剪/坐标对照、
 稳定查询的 preparation count、render-only 无 camera-generation bump 失效、lens 改变、缓存后 Stop 拒绝。
@@ -151,15 +162,15 @@ Scene/Game 回投标记、150%/200% DPI、复杂模型贴边选择、Player 窗�
 - 新增专项测试实测稳定源的 20 次 read 仅一次 preparation；随后 C# 查询序列无新增 preparation；
   render-only pose、lens 改变会分别增加一次，Stop 后已有缓存仍被拒绝。
 - 独立 Scene 测试生成目标显式编入 SceneCameraQuery/CameraQueryBridge/Input 实现，不含 EditorLayer.cpp 或 SenTwinEditor 链接依赖。
-- 证据：`build/sentwin/Testing/Temporary/LastTest.log`。
-  完整复测 CTest 命令沿用 [接线记录](coordinate-query-integration.md#自动验证记录) 中的筛选。
+- 当时的本地证据位于 `build/sentwin/Testing/Temporary/LastTest.log`。核心复测：
+  `ctest --test-dir build/sentwin -C Debug --output-on-failure -R 'SenTwin(Coordinate|ViewportCoordinate|RuntimeCameraQuery|ModelAssetDrop|ScenePickingPolicy|NativeManagedBridgeAbi|DotNetHost)'`。
 - 过程中出现的独立测试链接错误已补显式依赖；render-only generation 的错误测试假设也按实际源码修正。
   没有跳过失败、放宽生产 Scope 检查或以旧可执行文件声明完成。
 
 上述结果是自动/构建验收，**不是集中手动验收通过**；不将测试用时差异或 preparation count 当作 FPS 提升。
 
-本轮仅完成 **坐标投影/反投影、屏幕射线及射线平面求交基础**。
-尚未完成：世界锚点跟随 UI、遮挡判断与标签避让、World Space Canvas 渲染/交互、新图表或 UI 动画系统。
+本文仅覆盖 **坐标投影/反投影、屏幕射线及射线平面求交基础**。它不会自行实现世界锚点跟随、几何遮挡或标签避让。
+World Space Canvas 属于后续单独能力，见[交付边界](world-space-canvas-final-review.md)。
 
 实际修改范围（相对于本次开始的脏工作区，不以 Git HEAD 为基线）：
 
@@ -169,6 +180,4 @@ Scene/Game 回投标记、150%/200% DPI、复杂模型贴边选择、Player 窗�
 - `managed/SenTwin.ScriptCore/CoordinateQueries.cs`：准确的 Screen/Viewport/depth 文档，不改 API/ABI。
 - `tests/math/CoordinateQueryTests.cpp`、`ViewportInteractionTests.cpp`、`tests/runtime/RuntimeCameraQueryTests.cpp`、`DotNetHostTests.cpp`：相关回归适配与增补。
 - `CMakeLists.txt`：独立 Scene 测试的显式 Input 实现依赖。
-- 本收尾文档及 core/integration/plan 的接续说明。
-
-保留所有既有工作区修改，不暂存、不提交。
+- 早期方案、纯数学和运行时接线的逐批记录可在提交 `a31b2c3a` 的 `docs/` 中查阅。

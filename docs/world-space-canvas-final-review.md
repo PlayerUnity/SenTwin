@@ -1,7 +1,7 @@
 # SenTwin World Space Canvas：最终回归与性能收尾
 
-日期：2026-10-28。接续 [方案](world-space-canvas-plan.md)、[数据与显示](world-space-canvas-implementation.md)、
-[Pointer](world-space-canvas-pointer.md) 和 [编辑器/InputField](world-space-canvas-editor-input.md)。
+基线：2026-10-28。底层数据、布局和显示见[实现记录](world-space-canvas-implementation.md)。
+逐批方案、World Pointer 和编辑器/InputField 原文可在提交 `a31b2c3a` 的 `docs/` 中查阅。
 
 状态：本轮代码与自动回归收尾完成；**尚未收到集中手动验收 A/B 的反馈，人工验收未完成**。
 本文不把测试后端、模拟平台事件或构建成功当作正式 Editor/独立 Player 窗口的视觉、IME、DPI 验收。
@@ -14,8 +14,8 @@
   不建立新控件树、焦点、Selection、EditSession 或脚本调用生命周期。
 - 视图：Scene 使用 EditorCamera 做编辑预览；Game/Player 使用实际运行相机和成像区域。
   Scene 预览不派发 Runtime Button 事件。生产相机为现有透视相机；数学核心有正交测试不等于已有生产正交 UI 入口。
-- 原生/托管继续用稳定 ID、组件 identity、Scope/Runtime Epoch；ABI 仍为7。
-  本轮未新增托管 Canvas 配置 raw ABI，Button/InputField 沿用原接口。
+- 原生/托管用稳定 ID、组件 identity、Scope/Runtime Epoch。本阶段没有新增托管 Canvas 配置 raw ABI；
+  `RuntimeUI.Button(id)`、`RuntimeUI.InputField(id)` 及原订阅/焦点接口沿用，重新发布时以当前匹配的 ScriptCore 和 Player 为准。
 - Inspector 配置走原属性命令、Revision、Undo/Redo；二维 UI Editor 编辑同一 Canvas 的局部 Rect。
   Canvas 根在 Hierarchy 选中后可用原 Transform/Gizmo 放置。未新增 Scene View 子 UI 专用拾取或三维 Rect handles。
 - Scene/Prefab 使用 Canvas v2；旧数据缺字段默认 Overlay，World Pointer 缺省 Disabled。
@@ -65,6 +65,17 @@ World Pointer 必须显式选 `Collider Blocking (MVP)`，否则仅显示。
 Collider 与可见网格、孔洞、LOD 不一致时显示与输入不一致；不能宣称“所有可见场景均不会隔墙点击”。
 物理未就绪/源代际不一致时 fail closed，未增加同步 GPU 深度读回或全三角形遍历。
 键盘导航不等于对每个目标执行视觉遮挡查询。动态物理步与显示插值仍有原有差异。
+
+### InputField 与 Windows IME
+
+点击世界字段时引擎将射线命中换回 Canvas 逻辑坐标，交原 RuntimeUIInputFieldSystem/TextEditModel，
+使用真实字体排版定位光标、拖选和裁剪。Tab/Shift+Tab、Enter、Escape 沿用原规则；IME 消费确认键时不触发表单提交。
+需要业务坐标查询时使用[相机查询 API](coordinate-query-closeout.md)，脚本不需要复刻 UI 点击映射。
+
+候选位置从真实排版的局部插入点，经 Canvas 世界变换和当前运行相机投影，再通过实际成像区域映射到宿主 client 坐标，
+只做一次窗口/DPI 转换。插入点裁剪、背面或作用域失效时取消组合并释放原平台会话，不提交队列中的旧文本；
+新排版未发布时可在本次处理内复用已验证的局部插入点，用当前相机重新投影，不缓存旧屏幕坐标。
+运行值、选择、焦点、组合文本和密码不进入编辑 Scene/Prefab/Undo；脚本不应主动打印读取到的敏感文本。
 
 ## 2. 本轮实际修复与文件范围
 
@@ -184,11 +195,11 @@ ctest --test-dir build/sentwin -C Debug --output-on-failure -V -j 1 -R '(UIWorld
 ## 5. 仍需集中手动验收
 
 没有收到 A/B 反馈，因此没有虚构“根据反馈修复”的视觉结论。本轮修复来自可重复自动诊断。
-详细创建方式沿用 [显示 A](world-space-canvas-implementation.md#集中手动验收-a只验显示) 和
-[交互 B](world-space-canvas-editor-input.md#集中手动验收-b)，此处合并为一轮：
+使用隔离项目和测试账号。可先按[显示布置](world-space-canvas-implementation.md#集中手动验收-a只验显示)摆好相机与对照物，再集中验证显示和交互：
 
 1. 同 Scene 放 World Canvas（800×600、units=.01、pivot=.5）与 Overlay；加入 Text、Image、Button、InputField。
    Scene/Game 使用不同透视视角，检查拉近、侧看、父级旋转/非均匀/负缩放、裁剪、内部顺序与切背面。
+   在二维 UI Editor 检查子控件的尺寸、锚点和重叠选择；在 Scene 用原 Gizmo 移动 Canvas 根，子布局只随根变换一次。
 2. 不透明 Cube 挡板先检查显示，再加 BoxCollider、启用 Collider Blocking 检查输入。
    对照无 Collider 的已知穿点边界；检查多 Canvas、按下后移出、删除/禁用和切 Scene。
 3. 检查不同窗口比例、100%/125%/150%/200% DPI、Game Dock/偏移及 Player client 映射。
