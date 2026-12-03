@@ -58,6 +58,13 @@ cmake-build-*/
 # Local acceptance screenshots; reviewed regression baselines stay in tests/editor/fixtures/
 /output/screenshots/
 
+# Local SenTwin brand drafts and retired Hub assets
+/output/sentwin-logo/
+/assets/hub/fonts/SourceHanSansSC-Regular.otf
+/assets/hub/fonts/SourceHanSerifCN-Bold.otf
+/assets/hub/fonts/SourceHanSerifCN-Regular.otf
+/assets/hub/icons/hub-brand.jpg
+
 # Logs and temporary files
 *.log
 *.tmp
