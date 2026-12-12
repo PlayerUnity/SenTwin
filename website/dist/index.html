@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141519">
+  <meta name="description" content="SenTwin 三维数字孪生引擎与编辑器。从三维场景编辑、C# 交互到独立应用交付。">
+  <title>SenTwin | 三维数字孪生引擎</title>
+  <link rel="icon" href="assets/mark.webp" type="image/webp">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">跳到正文</a>
+
+  <header class="site-header">
+    <div class="topbar">
+      <a class="wordmark" href="#top" aria-label="SenTwin 首页"><img src="assets/mark.webp" width="38" height="38" alt="">Sen<span>Twin</span></a>
+      <nav aria-label="主导航">
+        <a href="#top">首页</a>
+        <a href="#showcase">行业场景</a>
+        <a href="#products">产品介绍</a>
+        <a href="#learn">教程文档</a>
+        <a href="#templates">模板与素材</a>
+        <a href="#cases">客户案例</a>
+      </nav>
+      <a class="button button-primary header-action" href="#start">下载与安装</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="shell hero-layout">
+        <div class="hero-copy">
+          <h1 id="hero-title">三维数字孪生引擎</h1>
+          <ul class="hero-capabilities" aria-label="主要能力">
+            <li>三维场景编辑</li>
+            <li>Vulkan 渲染</li>
+            <li>C# 脚本</li>
+          </ul>
+          <div class="actions">
+            <a class="button button-primary hero-action" href="#start">快速开始</a>
+            <a class="secondary-action" href="#showcase">查看场景示例</a>
+          </div>
+        </div>
+        <figure class="hero-viewer">
+          <div class="viewer-bar">
+            <span>SenTwin　场景预览</span>
+            <span class="viewer-type">概念图</span>
+          </div>
+          <div class="viewer-image">
+            <img src="assets/river-campus.webp" width="1672" height="941" alt="阳光照亮滨水科技园的玻璃楼宇、行道树和江面" fetchpriority="high">
+            <button class="preview-trigger" type="button" data-preview="panel-campus" hidden>
+              <span class="expand-icon" aria-hidden="true"></span><span>查看场景</span>
+            </button>
+          </div>
+          <figcaption class="viewer-caption">滨水科技园　·　场景概念图</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="overview" id="overview" aria-label="引擎概览">
+      <ul class="shell product-strip">
+        <li>
+          <span class="product-icon scene-icon" aria-hidden="true"></span>
+          <div><h2>场景编辑</h2><p>在 SenTwinEditor 中布置模型、材质与灯光。</p></div>
+        </li>
+        <li>
+          <span class="product-icon script-icon" aria-hidden="true">{ }</span>
+          <div><h2>脚本交互</h2><p>使用 C# 编写输入响应和场景行为。</p></div>
+        </li>
+        <li>
+          <span class="product-icon runtime-icon" aria-hidden="true"></span>
+          <div><h2>独立运行</h2><p>用 SenTwinPlayer 运行打包的场景。</p></div>
+        </li>
+      </ul>
+    </section>
+
+    <section class="showcase section" id="showcase" aria-labelledby="showcase-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="showcase-title">行业场景展示</h2>
+          <p>查看园区、工业、水利、交通与能源场景的概念图</p>
+        </div>
+        <div class="scene-gallery" data-tabs>
+          <div class="scene-tabs" role="tablist" aria-label="选择场景" aria-orientation="vertical" hidden>
+            <button type="button" id="tab-campus" role="tab" aria-controls="panel-campus">滨水科技园</button>
+            <button type="button" id="tab-city" role="tab" aria-controls="panel-city">滨江城市</button>
+            <button type="button" id="tab-factory" role="tab" aria-controls="panel-factory">制造园区</button>
+            <button type="button" id="tab-reservoir" role="tab" aria-controls="panel-reservoir">水库大坝</button>
+            <button type="button" id="tab-station" role="tab" aria-controls="panel-station">铁路枢纽</button>
+            <button type="button" id="tab-wind" role="tab" aria-controls="panel-wind">沿海风电场</button>
+          </div>
+          <article class="scene-panel" id="panel-campus">
+            <div class="scene-text">
+              <span class="scene-type">城市建筑 · 概念图</span>
+              <h3>滨水科技园</h3>
+              <p>办公楼、步行道和滨水绿地的空间布局。</p>
+              <button class="button button-outline" type="button" data-preview="panel-campus" hidden>放大查看</button>
+            </div>
+            <img src="assets/river-campus.webp" width="1672" height="941" loading="lazy" alt="沿江的玻璃办公楼与园区绿地">
+          </article>
+          <article class="scene-panel" id="panel-city">
+            <div class="scene-text">
+              <span class="scene-type">城市建筑 · 概念图</span>
+              <h3>滨江城市</h3>
+              <p>从城市上空俯瞰沿江建筑和主干道。</p>
+              <button class="button button-outline" type="button" data-preview="panel-city" hidden>放大查看</button>
+            </div>
+            <img src="assets/city-panorama.webp" width="1672" height="941" loading="lazy" alt="日落时分的滨江城市天际线">
+          </article>
+          <article class="scene-panel" id="panel-factory">
+            <div class="scene-text">
+              <span class="scene-type">工业生产 · 概念图</span>
+              <h3>制造园区</h3>
+              <p>沿厂区道路查看生产车间、厂房和装卸区。</p>
+              <button class="button button-outline" type="button" data-preview="panel-factory" hidden>放大查看</button>
+            </div>
+            <img src="assets/factory.jpg" width="836" height="470" loading="lazy" alt="蓝白色厂房与装卸区">
+          </article>
+          <article class="scene-panel" id="panel-reservoir">
+            <div class="scene-text">
+              <span class="scene-type">水利水务 · 概念图</span>
+              <h3>水库大坝</h3>
+              <p>从库区到下游河道，查看大坝与周围山体的关系。</p>
+              <button class="button button-outline" type="button" data-preview="panel-reservoir" hidden>放大查看</button>
+            </div>
+            <img src="assets/reservoir.jpg" width="836" height="470" loading="lazy" alt="山谷中的水库和弧形混凝土大坝">
+          </article>
+          <article class="scene-panel" id="panel-station">
+            <div class="scene-text">
+              <span class="scene-type">交通运输 · 概念图</span>
+              <h3>铁路枢纽</h3>
+              <p>查看站房、站台和多条铁路在枢纽内的分布。</p>
+              <button class="button button-outline" type="button" data-preview="panel-station" hidden>放大查看</button>
+            </div>
+            <img src="assets/station.jpg" width="836" height="470" loading="lazy" alt="铁路客站及站台上的列车">
+          </article>
+          <article class="scene-panel" id="panel-wind">
+            <div class="scene-text">
+              <span class="scene-type">能源电力 · 概念图</span>
+              <h3>沿海风电场</h3>
+              <p>沿海岸线查看风机、山脊和场内道路。</p>
+              <button class="button button-outline" type="button" data-preview="panel-wind" hidden>放大查看</button>
+            </div>
+            <img src="assets/wind-farm.jpg" width="836" height="470" loading="lazy" alt="山坡上的白色风机和海岸线">
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section light-section" id="products" aria-labelledby="product-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="product-title">从创建项目到应用交付</h2>
+          <p>在 SenTwinHub 中管理项目，在编辑器里搭建场景，完成后打包运行</p>
+        </div>
+        <div class="product-feature">
+          <figure id="panel-editor">
+            <img src="assets/editor-materials.webp" width="1282" height="752" loading="lazy" alt="SenTwinEditor 中的材质测试场景及项目、层级、检查器面板">
+            <figcaption><h3>SenTwinEditor 材质测试场景</h3><button type="button" class="text-button" data-preview="panel-editor" hidden>查看原图</button></figcaption>
+          </figure>
+          <div class="product-list">
+            <article><h3>SenTwinHub</h3><p>打开已有项目，或选择编辑器版本创建新项目。</p></article>
+            <article><h3>SenTwinEditor</h3><p>导入三维模型，调整材质和灯光，使用 C# 脚本编写交互。</p></article>
+            <article><h3>SenTwinPlayer</h3><p>运行打包后的项目，查看启动场景并体验交互。</p></article>
+            <a class="button button-primary" href="#start">查看安装说明</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="learn" aria-labelledby="learn-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="learn-title">教程与文档</h2>
+          <p>从创建项目开始，了解场景编辑和脚本交互</p>
+        </div>
+        <div class="learning-layout">
+          <div class="video-course">
+            <h3 class="subhead">视频教程</h3>
+            <!-- 补录教程后，以带 controls 和 poster 的 video 替换各课程的封面。 -->
+            <div data-tabs>
+              <div class="course-tabs" role="tablist" aria-label="视频课程" hidden>
+                <button type="button" id="tab-intro" role="tab" aria-controls="course-intro">新手入门</button>
+                <button type="button" id="tab-edit" role="tab" aria-controls="course-edit">场景编辑</button>
+                <button type="button" id="tab-script" role="tab" aria-controls="course-script">脚本开发</button>
+              </div>
+              <div class="course-cover" id="course-intro">
+                <img loading="lazy" src="assets/river-campus.webp" alt="">
+                <div><h4>创建第一个项目</h4><p>教学视频待补充</p></div>
+              </div>
+              <div class="course-cover" id="course-edit">
+                <img loading="lazy" src="assets/editor-materials.webp" alt="">
+                <div><h4>为模型设置材质</h4><p>教学视频待补充</p></div>
+              </div>
+              <div class="course-cover" id="course-script">
+                <img loading="lazy" src="assets/factory.jpg" alt="">
+                <div><h4>让灯光随时间变化</h4><p>教学视频待补充</p></div>
+              </div>
+            </div>
+          </div>
+          <div class="manual">
+            <h3 class="subhead">入门指南</h3>
+            <details open><summary>如何创建一个项目？</summary><p>打开 SenTwinHub，选择创建项目，指定编辑器版本、项目名称和存放位置，再用 SenTwinEditor 打开项目。</p></details>
+            <details><summary>如何给场景添加局部光？</summary><p>创建点光源或聚光灯，调整颜色、强度与位置。仓库中的 LocalLighting 示例演示了如何用 C# 移动点光源、改变聚光灯强度。</p></details>
+            <details><summary>如何编辑运行时界面？</summary><p>打开 MockAccount 示例中的 MockAccount.scene，在层级面板选择画布上的按钮或文本，用检查器调整属性，然后进入播放模式预览。</p></details>
+            <details><summary>如何在应用中切换场景？</summary><p>在构建设置中启用目标场景，并指定启动场景。运行打包后的 SceneSwitch 示例，使用 Switch 按钮在两个场景间切换。</p></details>
+            <details><summary>如何检查 Windows 运行环境？</summary><p>准备 64 位 Windows 10 或 11，以及支持 Vulkan 的显卡和驱动。安装时请将 Hub 和编辑器的发行包解压至同一产品目录。</p></details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section light-section" id="templates" aria-labelledby="template-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="template-title">场景模板</h2>
+          <p>按行业浏览模板概念图，项目文件待补充</p>
+        </div>
+        <div class="filters" role="group" aria-label="按行业筛选模板" hidden>
+          <button type="button" data-filter="全部" aria-pressed="true">全部</button>
+          <button type="button" data-filter="城市建筑" aria-pressed="false">城市建筑</button>
+          <button type="button" data-filter="工业生产" aria-pressed="false">工业生产</button>
+          <button type="button" data-filter="水利水务" aria-pressed="false">水利水务</button>
+          <button type="button" data-filter="交通运输" aria-pressed="false">交通运输</button>
+          <button type="button" data-filter="能源电力" aria-pressed="false">能源电力</button>
+        </div>
+        <div class="template-grid">
+          <article class="template" data-category="城市建筑">
+            <img src="assets/river-campus.webp" width="1672" height="941" loading="lazy" alt="沿江的玻璃办公楼与园区绿地">
+            <div><h3>滨水科技园</h3><button class="text-button" type="button" data-preview="panel-campus" hidden>预览概念图</button></div>
+          </article>
+          <article class="template" data-category="城市建筑">
+            <img src="assets/city-panorama.webp" width="1672" height="941" loading="lazy" alt="日落时分的滨江城市天际线">
+            <div><h3>滨江城市</h3><button class="text-button" type="button" data-preview="panel-city" hidden>预览概念图</button></div>
+          </article>
+          <article class="template" data-category="工业生产">
+            <img src="assets/factory.jpg" width="836" height="470" loading="lazy" alt="蓝白色厂房与装卸区">
+            <div><h3>制造园区</h3><button class="text-button" type="button" data-preview="panel-factory" hidden>预览概念图</button></div>
+          </article>
+          <article class="template" data-category="水利水务">
+            <img src="assets/reservoir.jpg" width="836" height="470" loading="lazy" alt="山谷中的水库和弧形混凝土大坝">
+            <div><h3>水库大坝</h3><button class="text-button" type="button" data-preview="panel-reservoir" hidden>预览概念图</button></div>
+          </article>
+          <article class="template" data-category="交通运输">
+            <img src="assets/station.jpg" width="836" height="470" loading="lazy" alt="铁路客站及站台上的列车">
+            <div><h3>铁路枢纽</h3><button class="text-button" type="button" data-preview="panel-station" hidden>预览概念图</button></div>
+          </article>
+          <article class="template" data-category="能源电力">
+            <img src="assets/wind-farm.jpg" width="836" height="470" loading="lazy" alt="山坡上的白色风机和海岸线">
+            <div><h3>沿海风电场</h3><button class="text-button" type="button" data-preview="panel-wind" hidden>预览概念图</button></div>
+          </article>
+        </div>
+        <p class="sr-only" id="template-count" role="status"></p>
+      </div>
+    </section>
+
+    <section class="section" id="assets" aria-labelledby="assets-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="assets-title">模型与素材</h2>
+          <p>以下为素材示意图，模型文件与材质包待补充</p>
+        </div>
+        <div class="model-grid">
+          <figure><img src="assets/office.jpg" alt="" loading="lazy" width="512" height="512"><figcaption>办公楼</figcaption></figure>
+          <figure><img src="assets/robot-arm.jpg" alt="" loading="lazy" width="512" height="512"><figcaption>工业机械臂</figcaption></figure>
+          <figure><img src="assets/pump.jpg" alt="" loading="lazy" width="512" height="512"><figcaption>离心水泵</figcaption></figure>
+          <figure><img src="assets/transformer.jpg" alt="" loading="lazy" width="512" height="512"><figcaption>变压器</figcaption></figure>
+          <figure><img src="assets/tree.jpg" alt="" loading="lazy" width="512" height="512"><figcaption>景观乔木</figcaption></figure>
+          <figure><img src="assets/train.jpg" alt="" loading="lazy" width="512" height="512"><figcaption>轨道列车</figcaption></figure>
+        </div>
+        <div class="library-slots">
+          <div><h3>材质库</h3><p>金属、玻璃、混凝土材质</p><span>材质包待补充</span></div>
+          <div><h3>环境贴图</h3><p>日照、阴天、傍晚环境</p><span>贴图待补充</span></div>
+          <div><h3>界面组件</h3><p>按钮、面板、场景标注</p><span>组件示例待补充</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section services" id="services" aria-labelledby="services-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="services-title">项目定制与技术支持</h2>
+          <p>服务范围、交付方式与咨询渠道待补充</p>
+        </div>
+        <div class="service-grid">
+          <article><h3>场景设计</h3><p>场景需求、界面设计与展示方案</p></article>
+          <article><h3>模型制作</h3><p>建筑、设备与环境模型</p></article>
+          <article><h3>项目实施</h3><p>交互开发、部署与使用培训</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="cases" aria-labelledby="cases-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="cases-title">客户案例</h2>
+          <p>项目实拍、应用过程与客户反馈待补充</p>
+        </div>
+        <!-- 发布案例时替换占位图，补充获授权的客户名称和实际项目说明。 -->
+        <div class="case-grid">
+          <article>
+            <div class="pending-image"><span>项目图片待补充</span></div>
+            <div class="case-caption"><h3>园区与建筑</h3><p>客户名称与案例介绍待补充</p></div>
+          </article>
+          <article>
+            <div class="pending-image"><span>项目图片待补充</span></div>
+            <div class="case-caption"><h3>工业与制造</h3><p>客户名称与案例介绍待补充</p></div>
+          </article>
+          <article>
+            <div class="pending-image"><span>项目图片待补充</span></div>
+            <div class="case-caption"><h3>能源与水利</h3><p>客户名称与案例介绍待补充</p></div>
+          </article>
+        </div>
+        <div class="partner-row"><h3>合作伙伴</h3><p>合作单位标识待补充</p></div>
+      </div>
+    </section>
+
+    <section class="section light-section credentials" id="certifications" aria-labelledby="cert-title">
+      <div class="shell">
+        <div class="section-heading"><h2 id="cert-title">资质与认证</h2></div>
+        <div class="certificate-grid">
+          <div><h3>软件著作权</h3><p>登记信息待补充</p></div>
+          <div><h3>系统兼容性</h3><p>适配报告待补充</p></div>
+          <div><h3>安全与合规</h3><p>相关资料待补充</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="start-section section" id="start" aria-labelledby="start-title">
+      <div class="shell start-layout">
+        <div class="start-copy">
+          <h2 id="start-title">下载与安装</h2>
+          <p>准备好 SenTwinHub 和 SenTwinEditor 两个发行包后，即可创建项目。</p>
+        </div>
+        <div class="guide" data-tabs>
+          <div class="guide-tabs" role="tablist" aria-label="选择桌面平台" hidden>
+            <button type="button" id="tab-windows" role="tab" aria-controls="windows" aria-selected="true">Windows</button>
+            <button type="button" id="tab-linux" role="tab" aria-controls="linux" aria-selected="false" tabindex="-1">银河麒麟</button>
+          </div>
+          <div class="guide-panel" id="windows">
+            <h3>Windows 10 / 11 · x64</h3>
+            <p>将两个发行包解压到同一目录，打开 Hub 文件夹中的 SenTwinHub.exe。</p>
+            <p class="package-status">Windows 安装包待补充</p>
+            <details class="source-build">
+              <summary>从源码构建</summary>
+            <p>准备好 Windows 构建环境后，在源码根目录运行。</p>
+            <pre class="command"><code id="windows-command">cmake --preset windows-debug
+cmake --build --preset windows-debug</code></pre>
+            <div class="copy-row" hidden>
+              <button class="button button-outline" type="button" data-copy="windows-command">复制命令</button>
+              <span class="copy-status" role="status"></span>
+            </div>
+            </details>
+          </div>
+          <div class="guide-panel" id="linux">
+            <h3>银河麒麟发行包</h3>
+            <p>适用于银河麒麟桌面 V10 SP1 x86_64。准备好系统运行库与显卡驱动后，解压 Hub 发行包并启动 SenTwinHub，再从「安装」页面导入 Editor 发行包。</p>
+            <p class="package-status">银河麒麟安装包待补充</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="shell footer-directory">
+      <div>
+        <a class="wordmark" href="#top" aria-label="SenTwin 首页"><img src="assets/mark.webp" width="38" height="38" alt="">SenTwin</a>
+        <p>三维数字孪生引擎与编辑器</p>
+      </div>
+      <div><h3>产品</h3><a href="#products">产品介绍</a><a href="#showcase">行业场景</a><a href="#start">下载与安装</a></div>
+      <div><h3>学习资源</h3><a href="#learn">教程与文档</a><a href="#templates">场景模板</a><a href="#assets">模型与素材</a></div>
+      <div><h3>服务与合作</h3><a href="#services">项目定制</a><a href="#cases">客户案例</a><a href="#certifications">资质与认证</a></div>
+      <div><h3>联系我们</h3><p>咨询电话待补充</p><p>联系邮箱待补充</p></div>
+    </div>
+    <div class="shell footer-base"><span>SenTwin</span><a href="#top">返回顶部</a></div>
+  </footer>
+
+  <dialog class="preview-dialog" aria-labelledby="preview-title">
+    <header>
+      <h2 id="preview-title"></h2>
+      <form method="dialog"><button class="button button-outline" type="submit">关闭</button></form>
+    </header>
+    <img alt="">
+  </dialog>
+</body>
+</html>
