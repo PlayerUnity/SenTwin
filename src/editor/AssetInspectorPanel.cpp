@@ -1,6 +1,7 @@
 #include "AssetInspectorPanel.h"
 #include "EditorTheme.h"
 #include "EditorI18n.h"
+#include "InspectorResourceSlot.h"
 #include "LinearColorEdit.h"
 #include "ProjectDragPayloads.h"
 #include "../assets/MaterialAssetSerializer.h"
@@ -153,19 +154,20 @@ std::optional<AssetInspectorMaterialEdit> AssetInspectorPanel::material(const As
     for(const auto& [semantic,label]:slots) {
         if((show_packed_ && (semantic==Semantic::Metallic||semantic==Semantic::Roughness))||(!show_packed_ && semantic==Semantic::MetallicRoughness))continue;
         const auto slot=static_cast<unsigned>(semantic);const uint32_t control=100+slot*8;
-        ImGui::PushID(static_cast<int>(slot));ImGui::SeparatorText(i18n::text(label));
-        if(semantic==Semantic::Normal && ImGui::IsItemHovered())ImGui::SetTooltip("%s",i18n::text("Linear tangent normal, green +Y. Uses its own UV transform. Missing uses a flat normal."));
+        ImGui::PushID(static_cast<int>(slot));
         auto binding=find_binding(semantic);const auto uuid=binding==value.textures.end()?std::string{}:binding->texture_ref.uuid;
         const auto choice=choice_for(uuid);const auto state_query=uuid.empty()?std::nullopt:query(choice);
-        auto status=uuid.empty()?MaterialTextureStatus{}:material_texture_status(frame.project_uuid,frame.project_token,semantic,choice,state_query);
-        static constexpr const char* states[]{"None","Loading","Resolved","Texture Missing","Parse Failed"};
+        const auto status=uuid.empty()?MaterialTextureStatus{}:material_texture_status(frame.project_uuid,frame.project_token,semantic,choice,state_query);
+        static constexpr const char* states[]{"Unbound","Loading","Bound","Texture Missing","Load Failed"};
         const auto metadata=state_query?std::dynamic_pointer_cast<const preview::TexturePreviewMetadata>(state_query->metadata_payload):nullptr;
-        const char* display_name=metadata && !metadata->asset_name.empty()?metadata->asset_name.c_str():choice?choice->name.c_str():uuid.c_str();
-        ImGui::Text("%s: %s",i18n::text(states[static_cast<int>(status.state)]),display_name);
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\nUUID: %s\n%s",choice?choice->path.c_str():"",uuid.c_str(),status.diagnostic.c_str());
-        uint64_t image=state_query && state_query->state==preview::AssetPreviewState::Ready && !state_query->showing_stale_preview &&
+        const std::string_view display_name=metadata && !metadata->asset_name.empty()?metadata->asset_name:
+            choice?std::string_view(choice->name):std::string_view{};
+        const uint64_t image=status.state==MaterialTextureState::Ready && state_query &&
             state_query->handle.valid() && frame.texture_resolver?frame.texture_resolver(state_query->handle):0;
-        if(image)ImGui::Image(static_cast<ImTextureID>(image),{48,48});else ImGui::Dummy({48,48});
+        const auto tone = status.state == MaterialTextureState::Missing ? InspectorSlotTone::Missing :
+            status.state == MaterialTextureState::Failed ? InspectorSlotTone::Failed : InspectorSlotTone::Neutral;
+        inspector_slot_summary(label, display_name, states[static_cast<int>(status.state)], tone,
+            status.state == MaterialTextureState::Missing, false, static_cast<ImTextureID>(image));
         if(ImGui::BeginDragDropTarget()) {
             if(const auto* payload=ImGui::AcceptDragDropPayload(project_drag_payload::asset)) {
                 const auto dropped=material_texture_drop(payload->Data,payload->DataSize,payload->SourceId,
@@ -174,36 +176,52 @@ std::optional<AssetInspectorMaterialEdit> AssetInspectorPanel::material(const As
             }
             ImGui::EndDragDropTarget();
         }
-        ImGui::SameLine();
-        if(ImGui::Button(i18n::text("Select Texture..."))) {
+        const bool pending = pending_texture_ && pending_texture_->semantic == semantic;
+        const auto action = inspector_slot_actions(i18n::text("Select Texture..."), i18n::text("Clear Texture"),
+            true, !uuid.empty() || pending || !slot_errors_[slot].empty());
+        if(action == InspectorResourceAction::Kind::Select) {
             std::vector<PickerItem> items;
             for(const auto& c:frame.texture_choices)items.push_back({c.uuid,c.name,c.path,{},c.project_uuid==frame.project_uuid&&c.project_token==frame.project_token&&c.type==assets::AssetType::Texture&&!c.missing&&c.runtime_artifact,
                 c.runtime_artifact?"Missing Texture":"Runtime Texture Artifact required"});
             picker_semantic_=semantic;texture_picker_.open("MaterialTexturePicker",scope(semantic),std::move(items),uuid);
         }
-        ImGui::SameLine();
-        if(ImGui::Button(i18n::text("Clear Texture"))){if(!uuid.empty()){remove(semantic);discrete(control);}slot_errors_[slot].clear();pending_texture_.reset();}
-        auto& buffer=uuid_buffers_[slot];
-        if(ImGui::GetActiveID()!=ImGui::GetID("TextureRef UUID"))std::snprintf(buffer.data(),buffer.size(),"%s",uuid.c_str());
-        const bool enter=ImGui::InputText("TextureRef UUID",buffer.data(),buffer.size(),ImGuiInputTextFlags_EnterReturnsTrue);
-        const bool ended=ImGui::IsItemDeactivatedAfterEdit();
-        capture(control,false);
-        if((enter||ended)&&!escape){if(buffer[0])pending_texture_=PendingTexture{semantic,buffer.data()};else if(!uuid.empty()){remove(semantic);discrete(control);}}
-        if(escape && ImGui::IsItemDeactivated())std::snprintf(buffer.data(),buffer.size(),"%s",uuid.c_str());
-        if(!status.diagnostic.empty())ImGui::TextWrapped("%s",i18n::text(status.diagnostic.c_str()));
-        if(!slot_errors_[slot].empty())ImGui::TextWrapped("%s",i18n::text(slot_errors_[slot].c_str()));
-        if(pending_texture_&&pending_texture_->semantic==semantic)ImGui::TextDisabled("%s",i18n::text("Loading texture metadata..."));
-        binding=find_binding(semantic);
-        if(binding!=value.textures.end()) {
-            int uv=static_cast<int>(binding->texcoord_set);
-            changed=ImGui::Combo(i18n::text("UV Set"),&uv,"UV0\0UV1\0");if(changed){binding->texcoord_set=static_cast<unsigned>(uv);discrete(control+1);}
-            for(int row=0;row<2;++row) {
-                float affine[3]{binding->uv_transform[0][row],binding->uv_transform[1][row],binding->uv_transform[2][row]};
-                changed=ImGui::DragFloat3(i18n::text(row==0?"UV Transform X":"UV Transform Y"),affine,.01f);
-                if(changed)for(int c=0;c<3;++c)binding->uv_transform[c][row]=affine[c];capture(control+2+row,changed);
-            }
-            ImGui::TextDisabled("%s",i18n::text("UV rows preserve rotation/shear; last column is offset. Fixed channels: MR B/G, scalar maps R."));
+        if(action == InspectorResourceAction::Kind::Clear) {
+            if(!uuid.empty()){remove(semantic);discrete(control);}
+            slot_errors_[slot].clear();pending_texture_.reset();
         }
+        if(pending_texture_&&pending_texture_->semantic==semantic)ImGui::TextDisabled("%s",i18n::text("Loading texture metadata..."));
+        if(!slot_errors_[slot].empty())ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Error),
+            "%s",i18n::text("Texture selection failed"));
+        if (inspector_slot_details("InspectorTextureDetails")) {
+            const EditorTheme::InspectorRows rows;
+            inspector_slot_detail("Path", choice ? std::string_view(choice->path) : std::string_view{});
+            inspector_slot_detail("Reason", status.diagnostic);
+            inspector_slot_detail("Selection error", slot_errors_[slot]);
+            if (status.state == MaterialTextureState::Missing || status.state == MaterialTextureState::Failed)
+                inspector_slot_detail("Fallback", i18n::text(semantic == Semantic::Normal ? "Flat normal" : "Default for this texture slot"));
+            if (semantic == Semantic::Normal)
+                ImGui::TextWrapped("%s", i18n::text("Linear tangent normal, green +Y. Uses its own UV transform. Missing uses a flat normal."));
+            auto& buffer=uuid_buffers_[slot];
+            if(ImGui::GetActiveID()!=ImGui::GetID("TextureRef UUID"))std::snprintf(buffer.data(),buffer.size(),"%s",uuid.c_str());
+            const bool enter=ImGui::InputText(rows.field(i18n::text("TextureRef UUID"), "TextureRef UUID").c_str(),
+                buffer.data(),buffer.size(),ImGuiInputTextFlags_EnterReturnsTrue);
+            const bool ended=ImGui::IsItemDeactivatedAfterEdit();
+            capture(control,false);
+            if((enter||ended)&&!escape){if(buffer[0])pending_texture_=PendingTexture{semantic,buffer.data()};else if(!uuid.empty()){remove(semantic);discrete(control);}}
+            if(escape && ImGui::IsItemDeactivated())std::snprintf(buffer.data(),buffer.size(),"%s",uuid.c_str());
+            binding=find_binding(semantic);
+            if(binding!=value.textures.end()) {
+                int uv=static_cast<int>(binding->texcoord_set);
+                changed=ImGui::Combo(rows.field(i18n::text("UV Set")).c_str(),&uv,"UV0\0UV1\0");if(changed){binding->texcoord_set=static_cast<unsigned>(uv);discrete(control+1);}
+                for(int row=0;row<2;++row) {
+                    float affine[3]{binding->uv_transform[0][row],binding->uv_transform[1][row],binding->uv_transform[2][row]};
+                    changed=ImGui::DragFloat3(rows.field(i18n::text(row==0?"UV Transform X":"UV Transform Y")).c_str(),affine,.01f);
+                    if(changed)for(int c=0;c<3;++c)binding->uv_transform[c][row]=affine[c];capture(control+2+row,changed);
+                }
+                ImGui::TextWrapped("%s",i18n::text("UV rows preserve rotation/shear; last column is offset. Fixed channels: MR B/G, scalar maps R."));
+            }
+        }
+        ImGui::Separator();
         ImGui::PopID();
     }
     if(texture_picker_.model.active()) {
@@ -230,7 +248,8 @@ std::optional<AssetInspectorMaterialEdit> AssetInspectorPanel::material(const As
     if(!edit.changed && !edit.commit && !edit.activated_control && !edit.cancel)return {};
     return edit;
 }
-std::optional<AssetInspectorMaterialEdit> AssetInspectorPanel::draw(const AssetInspectorFrame& frame) {
+std::optional<AssetInspectorMaterialEdit> AssetInspectorPanel::draw(const AssetInspectorFrame& frame,
+    std::string* variant_base) {
     const bool switched=last_material_target_ && (last_material_target_->identity.project_uuid!=frame.project_uuid ||
         last_material_target_->project_token!=frame.project_token || last_material_target_->selection_token!=frame.material_selection_token || !frame.material ||
         last_material_target_->value.handle.uuid!=frame.material->handle.uuid);
@@ -290,6 +309,34 @@ std::optional<AssetInspectorMaterialEdit> AssetInspectorPanel::draw(const AssetI
         if(!frame.material_save_error.empty())ImGui::TextWrapped("%s: %s",i18n::text("Save Failed"),frame.material_save_error.c_str());
         if(!frame.material_status.diagnostic.empty())ImGui::TextWrapped("%s: %s",
             i18n::text(assets::material_resource_state_label(frame.material_status.state)),frame.material_status.diagnostic.c_str());
+    }
+    if (frame.model_prefab) {
+        const auto& summary = *frame.model_prefab;
+        ImGui::SeparatorText(i18n::text("Generated Model Prefab"));
+        if (!summary.uuid.empty()) {
+            ImGui::TextDisabled("%s", i18n::text("Read only · Reimport to update"));
+            const char* labels[]{"Nodes", "Meshes", "Materials", "Material Slots"};
+            for (size_t i = 0; i < summary.counts.size(); ++i)
+                ImGui::Text("%s  %zu", i18n::text(labels[i]), summary.counts[i]);
+            if (ImGui::TreeNode("##ModelPrefabIdentity", "%s", i18n::text("Template UUID"))) {
+                ImGui::TextWrapped("%s", summary.uuid.c_str());
+                ImGui::TreePop();
+            }
+            if (variant_base) {
+                ImGui::BeginDisabled(!frame.editable);
+                if (ImGui::Button(i18n::text("Create Prefab Variant…"))) *variant_base = summary.uuid;
+                ImGui::EndDisabled();
+            }
+        } else {
+            ImGui::TextWrapped("%s", i18n::text(summary.diagnostic.empty()
+                ? "No generated template. Reimport a supported static model."
+                : summary.diagnostic.c_str()));
+        }
+        if (!frame.model_import_diagnostic.empty() &&
+            ImGui::TreeNode("##ModelImportDiagnostic", "%s", i18n::text("Model import failed"))) {
+            ImGui::TextWrapped("%s", frame.model_import_diagnostic.c_str());
+            ImGui::TreePop();
+        }
     }
     if(draw_preview(frame))return {};
     if(frame.material && frame.editable && frame.preview_request)return material(frame);

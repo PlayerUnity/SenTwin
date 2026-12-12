@@ -14,6 +14,11 @@ public:
         std::string name = "GameObject",
         GameObjectId id = {},
         size_t insertion_index = static_cast<size_t>(-1));
+    GameObject* restore(std::string name, GameObjectId id,
+        size_t insertion_index = static_cast<size_t>(-1));
+    // Restored transforms are already local. The caller updates world matrices after the batch.
+    bool attach_restored_child(const GameObjectId& child_id, const GameObjectId& parent_id,
+        size_t sibling_index);
     GameObject* find(const GameObjectId& id);
     const GameObject* find(const GameObjectId& id) const;
 
@@ -45,6 +50,10 @@ public:
 
     void update_world_transforms();
     void clear();
+    void swap(GameObjectContainer& other) noexcept {
+        objects_.swap(other.objects_);
+        hierarchy_.swap(other.hierarchy_);
+    }
 
     size_t size() const { return objects_.size(); }
     const std::vector<std::unique_ptr<GameObject>>& objects() const {

@@ -15,6 +15,14 @@ void collect_ids(const GameObjectSubtreeNodeSnapshot& node,
     for (const auto& child : node.children) collect_ids(child, ids);
 }
 
+bool has_skinned_renderer(const GameObjectSubtreeNodeSnapshot& node) {
+    for (const auto& component : node.components)
+        if (const auto* mesh = std::get_if<MeshRendererSnapshot>(&component);
+            mesh && mesh->embedded_model && mesh->embedded_model->skeleton.valid())
+            return true;
+    return std::ranges::any_of(node.children, has_skinned_renderer);
+}
+
 SnapshotResult validate_node(
     const GameObjectSubtreeNodeSnapshot& node,
     const GameObjectId& expected_parent,
@@ -374,6 +382,10 @@ std::optional<ClonedGameObjectSubtreeSnapshot> clone_subtree_snapshot(
     }
     if (duplicate_root_name.empty()) {
         if (error) *error = "Duplicate root name cannot be empty";
+        return std::nullopt;
+    }
+    if (has_skinned_renderer(source.root)) {
+        if (error) *error = "Place another rigged Model Prefab to retain joint links.";
         return std::nullopt;
     }
     ClonedGameObjectSubtreeSnapshot result;

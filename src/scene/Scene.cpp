@@ -1,4 +1,8 @@
 #include "Scene.h"
+#include "EmbeddedModelMeshJson.h"
+#include "ModelAnimationPlaybackJson.h"
+#include "../assets/model/SkeletonAsset.h"
+#include "../assets/model/AnimationAsset.h"
 #include "SceneAuthoringSnapshot.h"
 #include "ModelMaterialOverridesJson.h"
 #include "../core/FrameDiagnostics.h"
@@ -22,6 +26,9 @@ using sentwin::scene::SpotLightComponent;
 
 #include "../editor/ComponentDescriptorRegistry.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
+#include "../assets/prefab/ModelPrefabVariant.h"
+#include "PrefabInstanceSyncService.h"
+#include "PrefabInstantiationService.h"
 
 #include "../PrimitiveMeshFactory.h"
 #include "../core/Log.h"
@@ -244,10 +251,14 @@ void Scene::create_empty_scene() {
     requires_save_migration_ = false;
     clear();
     display_settings_ = {sentwin::scene::ToneMapping::FilmicFit, 0.0f};
+    display_settings_.environment.procedural_sky_lighting = true;
     game_camera_ = create_default_game_camera();
     directional_light_ = LightObject{};
+    directional_light_.color = glm::vec3(1.0f);
+    directional_light_.intensity = 2.0f;
+    // Unity 6 Universal 3D's sun expressed in SenTwin's -Z-forward convention.
     directional_light_.transform.set_euler_radians(
-        glm::vec3(glm::radians(-45.0f), glm::radians(35.0f), 0.0f));
+        glm::vec3(glm::radians(-50.0f), glm::radians(30.0f), 0.0f));
     attach_camera_game_object();
     attach_directional_light_game_object();
     game_objects_.update_world_transforms();
@@ -286,6 +297,7 @@ void Scene::tick_scene_state(float delta_time) {
                 binding.keep_world_transform);
         });
     game_objects_.update_world_transforms();
+    if (runtime_updates_enabled_) tick_model_animations(delta_time);
     bool render_data_changed = render_data_cache_dirty_;
     bool local_lights_changed = false;
     if (!render_data_cache_dirty_) {
@@ -342,6 +354,14 @@ void Scene::tick_scene_state(float delta_time) {
                         transform->world_transform(),
                         cached_transform);
             };
+        if (!render_data_changed)
+            for (const auto& model : render_data_cache_.models) {
+                if (!model.embedded_generation.empty() && !model.nodes.empty() &&
+                    object_state_changed(model.game_object_id, model.active, model.nodes.front().transform)) {
+                    render_data_changed = true;
+                    break;
+                }
+            }
         if (!render_data_changed &&
             render_data_cache_.camera.game_object_id.valid()) {
             render_data_changed = object_state_changed(
@@ -395,6 +415,21 @@ GameObject& Scene::create_game_object_for_snapshot(
         std::move(name), std::move(id), insertion_index);
 }
 
+GameObject* Scene::restore_subtree_object(const std::string& name, const GameObjectId& id,
+    const GameObjectId& parent_id, std::size_t sibling_index) {
+    if (parent_id.valid() && !game_objects_.find(parent_id)) return nullptr;
+    auto* object = game_objects_.restore(name, id, parent_id.valid() ? std::size_t(-1) : sibling_index);
+    if (!object || !parent_id.valid()) return object;
+    try {
+        if (game_objects_.attach_restored_child(id, parent_id, sibling_index)) return object;
+    } catch (...) {
+        game_objects_.remove(id);
+        throw;
+    }
+    game_objects_.remove(id);
+    return nullptr;
+}
+
 bool Scene::set_game_object_parent_at(
     const GameObjectId& child_id, const GameObjectId& parent_id,
     std::size_t sibling_index) {
@@ -425,12 +460,14 @@ Scene::query_hierarchy_location(const GameObjectId& id) const {
 
 std::optional<sentwin::scene::GameObjectReparentPlan> Scene::can_reparent(
     const sentwin::scene::GameObjectReparentRequest& request) {
+    if (!can_edit_model_prefab_hierarchy(request)) return std::nullopt;
     return game_objects_.can_reparent(request);
 }
 
 std::optional<sentwin::scene::GameObjectReparentPlan>
 Scene::reparent_game_object(
     const sentwin::scene::GameObjectReparentRequest& request) {
+    if (!can_edit_model_prefab_hierarchy(request)) return std::nullopt;
     sentwin::scene::GameObjectReparentPlan applied;
     if (!game_objects_.apply_reparent(request, &applied)) return std::nullopt;
     return applied;
@@ -453,29 +490,26 @@ void Scene::resolve_restored_asset_references(const GameObjectId& root_id) {
     GameObject* object = game_objects_.find(root_id);
     if (object == nullptr) return;
     if (auto* renderer = object->component<MeshRendererComponent>()) {
-        // UUID remains the authoritative identity. Resolution always uses the
-        // current registries, so moves, renames, and reimports are naturally
-        // observed and no stale CPU/GPU pointer is restored.
-        renderer->mesh().asset = renderer->mesh().handle.valid()
-            ? asset_manager_.mesh_asset(renderer->mesh().handle.uuid)
-            : nullptr;
-        const AssetHandle material_identity = renderer->material_ref().handle;
-        renderer->material_ref().asset = material_identity.valid()
-            ? asset_manager_.material_asset(material_identity.uuid)
-            : nullptr;
-        if (!renderer->material_ref().asset) {
-            renderer->material_ref().asset =
-                asset_manager_.default_material_asset();
-            // Preserve the missing UUID in handle; the asset pointer is only
-            // the rendering fallback and must not replace reference identity.
-            renderer->material_ref().handle = material_identity;
+        if (renderer->embedded_model()) {
+            resolve_embedded_material_bindings(root_id);
         } else {
-            renderer->material() = renderer->material_ref().asset->material;
+            // Resolve persisted UUIDs against the current registries.
+            renderer->mesh().asset = renderer->mesh().handle.valid()
+                ? asset_manager_.mesh_asset(renderer->mesh().handle.uuid)
+                : nullptr;
+            const AssetHandle material_identity = renderer->material_ref().handle;
+            renderer->material_ref().asset = material_identity.valid()
+                ? asset_manager_.material_asset(material_identity.uuid)
+                : nullptr;
+            if (!renderer->material_ref().asset) {
+                renderer->material_ref().asset = asset_manager_.default_material_asset();
+                renderer->material_ref().handle = material_identity;
+            } else {
+                renderer->material() = renderer->material_ref().asset->material;
+            }
+            refresh_mesh_renderer_runtime_references(root_id);
+            render_data_cache_dirty_ = true;
         }
-        refresh_mesh_renderer_runtime_references(root_id);
-        // The restore transaction may have extracted SceneRenderData before
-        // persistent UUIDs were rebound. Rebuild it with the resolved mesh.
-        render_data_cache_dirty_ = true;
     }
     for (const GameObjectId& child_id : object->children())
         resolve_restored_asset_references(child_id);
@@ -965,6 +999,8 @@ bool Scene::set_runtime_game_object_transform(
         const auto* world = current->component<TransformComponent>();
         if (!world) return;
         const glm::mat4& matrix = world->world_transform();
+        if (embedded_model_renderer(current_id) || is_generated_model_prefab_member(current_id))
+            render_data_cache_dirty_ = true;
         if (!render_data_cache_dirty_) {
             patch_cached_local_lights(current_id, &matrix);
             for (SceneMeshRenderData& mesh :
@@ -1355,6 +1391,7 @@ sentwin::scene::SceneComponentMutationResult Scene::add_component(
     if (!object->add_component(std::move(candidate)))
         return Result::failed(Status::InternalError,
             "Component insertion failed; GameObject was not modified");
+    game_objects_.update_world_transforms();
     notify_component_structure_changed(id, type);
     return Result::ok();
 }
@@ -1393,18 +1430,20 @@ sentwin::scene::SceneComponentMutationResult Scene::remove_component(
         return Result::failed(Status::InternalError,
             "Component removal failed; GameObject was not modified");
     }
+    game_objects_.update_world_transforms();
     notify_component_structure_changed(id, type);
     Result result = Result::ok();
     result.removed_snapshot = std::move(snapshot);
     return result;
 }
 
-sentwin::scene::SceneComponentMutationResult Scene::restore_component(
-    const GameObjectId& id,
+namespace {
+
+sentwin::scene::SceneComponentMutationResult restore_component_on_object(
+    GameObject* object,
     const sentwin::scene::ComponentSnapshot& snapshot) {
     using Result = sentwin::scene::SceneComponentMutationResult;
     using Status = sentwin::scene::SceneComponentMutationStatus;
-    GameObject* object = game_objects_.find(id);
     if (!object)
         return Result::failed(Status::TargetMissing,
             "Target GameObject does not exist");
@@ -1430,8 +1469,20 @@ sentwin::scene::SceneComponentMutationResult Scene::restore_component(
     if (!object->add_component(std::move(candidate)))
         return Result::failed(Status::InternalError,
             "Component insertion failed; GameObject was not modified");
-    notify_component_structure_changed(id, type);
     return Result::ok();
+}
+
+} // namespace
+
+sentwin::scene::SceneComponentMutationResult Scene::restore_component(
+    const GameObjectId& id,
+    const sentwin::scene::ComponentSnapshot& snapshot) {
+    auto result = restore_component_on_object(game_objects_.find(id), snapshot);
+    if (result.success()) {
+        game_objects_.update_world_transforms();
+        notify_component_structure_changed(id, sentwin::scene::component_type(snapshot));
+    }
+    return result;
 }
 
 void Scene::reconcile_camera_selection() {
@@ -1472,7 +1523,6 @@ void Scene::reconcile_directional_light_selection() {
 void Scene::notify_component_structure_changed(
     const GameObjectId& object_id,
     ComponentType component_type) {
-    game_objects_.update_world_transforms();
     if (component_type == ComponentType::Camera) {
         if (!game_camera_.game_object_id.valid() &&
             game_objects_.find(object_id) &&
@@ -1491,7 +1541,9 @@ void Scene::notify_component_structure_changed(
     } else if (component_type == ComponentType::PointLight || component_type == ComponentType::SpotLight) {
         ++local_lighting_generation_;
     } else if (component_type == ComponentType::MeshRenderer) {
-        if (GameObject* object = game_objects_.find(object_id);
+        if (embedded_model_renderer(object_id)) {
+            resolve_embedded_material_bindings(object_id);
+        } else if (GameObject* object = game_objects_.find(object_id);
             object && object->component<MeshRendererComponent>()) {
             const std::uint64_t request_generation =
                 mesh_reference_request_generation(object_id) + 1;
@@ -1655,6 +1707,132 @@ bool Scene::attach_prefab_instance(
             identity.prefab_asset_uuid, mapping.prefab_node_id,
             identity.instance_root_id, missing_prefab,
             source_generation, source_prefab};
+    ++content_generation_;
+    return true;
+}
+
+bool Scene::attach_nested_prefab_source(const sentwin::scene::PrefabInstanceIdentity& identity,
+    std::shared_ptr<const sentwin::scene::PrefabData> baseline, uint64_t generation,
+    const std::unordered_map<GameObjectId, sentwin::scene::PrefabNodeId>& source_ids) {
+    using namespace sentwin::scene;
+    if (!baseline || baseline->nested_models.empty() || !validate_prefab_instance_identity(*baseline, identity).success())
+        return false;
+    std::unordered_map<std::string, GameObjectId> ids;
+    for (const auto& [object, node] : source_ids)
+        if (!game_object(object) || !ids.emplace(node.value, object).second) return false;
+    if (ids.size() != baseline->nodes.size()) return false;
+    for (const auto& node : baseline->nodes) {
+        if (!ids.contains(node.id.value) ||
+            (node.parent_id.valid() && (!ids.contains(node.parent_id.value) ||
+                game_object(ids.at(node.id.value))->parent_id() != ids.at(node.parent_id.value)))) return false;
+    }
+    auto links = prefab_instance_links_;
+    for (const auto& entry : identity.nodes)
+        if (!links.emplace(entry.game_object_id, PrefabInstanceLink{identity.prefab_asset_uuid, entry.prefab_node_id,
+            identity.instance_root_id, false, generation, baseline}).second) return false;
+    for (const auto& occurrence : baseline->nested_models) {
+        const auto root = ids.find(occurrence.occurrence.value);
+        if (root == ids.end()) return false;
+        for (const auto& entry : occurrence.nodes) {
+            const auto object = ids.find(entry.outer_node.value);
+            if (object == ids.end()) return false;
+            const auto link = links.find(object->second);
+            if (link == links.end() || link->second.instance_root_id != root->second ||
+                link->second.source_prefab != occurrence.source || link->second.prefab_node_id != entry.source_node ||
+                link->second.orphan != entry.orphan) return false;
+        }
+        auto& root_link = links.at(root->second);
+        if (root_link.outer_instance_root_id.valid()) return false;
+        root_link.outer_instance_root_id = identity.instance_root_id;
+        root_link.outer_occurrence = occurrence.occurrence;
+    }
+    prefab_instance_links_.swap(links);
+    ++content_generation_;
+    return true;
+}
+
+sentwin::scene::SnapshotResult Scene::restore_nested_prefab_instance(const sentwin::scene::PreparedPrefabInstance& instance) {
+    using namespace sentwin::scene;
+    const auto& source = instance.source_prefab;
+    const auto& identity = instance.identity;
+    const auto& snapshot = instance.snapshot;
+    if (source.nested_models.empty() || snapshot.root_id != identity.instance_root_id)
+        return SnapshotResult::failed("Invalid nested Prefab placement");
+    if (const auto valid = validate_prefab_instance_identity(source, identity); !valid.success())
+        return SnapshotResult::failed(valid.diagnostic);
+    for (const auto* parent = game_object(snapshot.original_parent_id); parent; parent = game_object(parent->parent_id()))
+        if (prefab_instance_link(parent->id()))
+            return SnapshotResult::failed("A Prefab with nested models requires an ordinary Scene parent");
+    std::string error;
+    const auto& project = asset_manager_.project_context();
+    const auto asset_path = sentwin::assets::model_variant_path(asset_manager_.asset_registry(), project.assets_root, source.asset_uuid);
+    PrefabData current;
+    std::string before, after;
+    using sentwin::assets::PrefabAssetSerializer;
+    if (asset_path.empty() || !PrefabAssetSerializer::load(asset_path, current, &error) ||
+        !PrefabAssetSerializer::serialize_to_utf8(source, before, &error) ||
+        !PrefabAssetSerializer::serialize_to_utf8(current, after, &error) || before != after)
+        return SnapshotResult::failed("The outer Prefab changed since this placement was prepared. " + error);
+    if (!PrefabInstanceSyncService::nested_placement_sources_current(snapshot, asset_manager_, error))
+        return SnapshotResult::failed(std::move(error));
+    auto links = prefab_instance_links_;
+    auto baseline = std::make_shared<const PrefabData>(source);
+    for (const auto& entry : identity.nodes)
+        if (!links.emplace(entry.game_object_id, PrefabInstanceLink{source.asset_uuid, entry.prefab_node_id,
+            identity.instance_root_id, false, instance.source_generation, baseline}).second)
+            return SnapshotResult::failed("Nested Prefab placement overlaps an existing instance");
+    for (const auto& [id, link] : snapshot.generated_prefab_links)
+        if (!links.emplace(id, link).second)
+            return SnapshotResult::failed("Nested Prefab placement overlaps an existing model");
+    const auto result = restore_subtree(*this, snapshot, snapshot.original_parent_id, snapshot.original_sibling_index);
+    if (!result.success) return result;
+    prefab_instance_links_.swap(links);
+    ++content_generation_;
+    return result;
+}
+
+bool Scene::set_nested_prefab_unpacked(const sentwin::scene::PrefabInstanceIdentity& identity,
+    const sentwin::scene::PrefabInstanceLinks& previous, bool unpack) {
+    using namespace sentwin::scene;
+    const auto outer = previous.find(identity.instance_root_id);
+    if (outer == previous.end() || !outer->second.source_prefab ||
+        outer->second.source_prefab->nested_models.empty()) return false;
+    auto links = prefab_instance_links_;
+    for (const auto& entry : identity.nodes) {
+        const auto expected = previous.find(entry.game_object_id);
+        const auto live = links.find(entry.game_object_id);
+        if (!game_object(entry.game_object_id) || expected == previous.end() ||
+            expected->second.prefab_node_id != entry.prefab_node_id ||
+            expected->second.instance_root_id != identity.instance_root_id) return false;
+        if (unpack) {
+            if (live == links.end() || live->second.instance_root_id != identity.instance_root_id ||
+                live->second.source_prefab != expected->second.source_prefab ||
+                live->second.source_generation != expected->second.source_generation) return false;
+            links.erase(live);
+        } else if (!links.emplace(entry.game_object_id, expected->second).second) return false;
+    }
+    for (const auto& [id, expected] : previous) {
+        if (expected.outer_instance_root_id != identity.instance_root_id) continue;
+        const auto live = links.find(id);
+        if (live == links.end() || live->second.instance_root_id != id ||
+            live->second.prefab_asset_uuid != expected.prefab_asset_uuid ||
+            live->second.prefab_node_id != expected.prefab_node_id ||
+            (unpack ? live->second.outer_instance_root_id != identity.instance_root_id ||
+                live->second.outer_occurrence != expected.outer_occurrence : live->second.outer_instance_root_id.valid()))
+            return false;
+        if (live->second.source_prefab != expected.source_prefab) {
+            std::string current, original;
+            using sentwin::assets::PrefabAssetSerializer;
+            if (!live->second.source_prefab || !expected.source_prefab ||
+                !PrefabAssetSerializer::serialize_to_utf8(*live->second.source_prefab, current) ||
+                !PrefabAssetSerializer::serialize_to_utf8(*expected.source_prefab, original) || current != original)
+                return false;
+        }
+        live->second.outer_instance_root_id = unpack ? GameObjectId{} : expected.outer_instance_root_id;
+        live->second.outer_occurrence = unpack ? PrefabNodeId{} : expected.outer_occurrence;
+    }
+    prefab_instance_links_.swap(links);
+    ++content_generation_;
     return true;
 }
 
@@ -1668,15 +1846,443 @@ std::vector<GameObjectId> Scene::prefab_instance_roots(
 }
 
 void Scene::detach_prefab_instance(const GameObjectId& instance_root_id) {
-    std::erase_if(prefab_instance_links_, [&](const auto& item) {
+    const auto removed = std::erase_if(prefab_instance_links_, [&](const auto& item) {
         return item.second.instance_root_id == instance_root_id;
     });
+    if (removed) {
+        for (auto& [id, link] : prefab_instance_links_)
+            if (link.outer_instance_root_id == instance_root_id) {
+                link.outer_instance_root_id = {};
+                link.outer_occurrence = {};
+            }
+        ++content_generation_;
+    }
 }
 
 const sentwin::scene::PrefabInstanceLink* Scene::prefab_instance_link(
     const GameObjectId& object_id) const {
     const auto found = prefab_instance_links_.find(object_id);
     return found == prefab_instance_links_.end() ? nullptr : &found->second;
+}
+
+bool Scene::is_generated_model_prefab_member(const GameObjectId& id) const {
+    const auto* link = prefab_instance_link(id);
+    if (!link) return false;
+    if (link->source_prefab) return sentwin::scene::model_prefab_binding(*link->source_prefab) != nullptr;
+    return asset_manager_.persistent_artifact_registry().find_model_prefab(link->prefab_asset_uuid.uuid) != nullptr;
+}
+
+bool Scene::can_edit_model_prefab_hierarchy(const sentwin::scene::GameObjectReparentRequest& request) const {
+    const auto* member = prefab_instance_link(request.object_id);
+    if (member && (member->outer_instance_root_id.valid() ||
+        (member->source_prefab && !member->source_prefab->nested_models.empty() &&
+         member->instance_root_id != request.object_id))) return false;
+    for (const auto* parent = game_object(request.target_parent_id); parent; parent = game_object(parent->parent_id())) {
+        if (!prefab_instance_link(parent->id())) continue;
+        for (const auto& [id, instance] : prefab_instance_links_) {
+            if (id != instance.instance_root_id || !instance.source_prefab) continue;
+            const auto* base = sentwin::scene::model_prefab_binding(*instance.source_prefab);
+            if (instance.source_prefab->nested_models.empty() && (!base || base->prefab == instance.prefab_asset_uuid)) continue;
+            for (const auto* object = game_object(id); object; object = game_object(object->parent_id()))
+                if (object->id() == request.object_id) return false;
+        }
+        break;
+    }
+    const auto* link = prefab_instance_link(request.object_id);
+    if (is_generated_model_prefab_member(request.object_id))
+        return request.object_id == link->instance_root_id && !is_generated_model_prefab_member(request.target_parent_id);
+    return !is_generated_model_prefab_member(request.target_parent_id) ||
+        (!link && !subtree_contains_generated_model_prefab(request.object_id));
+}
+
+bool Scene::subtree_contains_generated_model_prefab(const GameObjectId& root) const {
+    const auto* object = game_object(root);
+    if (!object) return false;
+    if (is_generated_model_prefab_member(root)) return true;
+    for (const auto& child : object->children())
+        if (subtree_contains_generated_model_prefab(child)) return true;
+    return false;
+}
+
+bool Scene::set_generated_model_prefab_unpacked(const sentwin::scene::PrefabInstanceIdentity& identity,
+    std::shared_ptr<const sentwin::scene::PrefabData> baseline, uint64_t generation, bool unpack,
+    const sentwin::scene::PrefabInstanceLinks* saved) {
+    const auto* binding = baseline ? sentwin::scene::model_prefab_binding(*baseline) : nullptr;
+    if (unpack && baseline && sentwin::scene::model_prefab_has_skin(*baseline)) return false;
+    if (const auto* root = prefab_instance_link(identity.instance_root_id);
+        root && root->outer_instance_root_id.valid()) return false;
+    if (!binding || (saved && !saved->empty() ? saved->size() != identity.nodes.size()
+        : !sentwin::scene::validate_prefab_instance_identity(*baseline, identity).success())) return false;
+    for (const auto& entry : identity.nodes) {
+        if (!game_object(entry.game_object_id)) return false;
+        const auto* link = prefab_instance_link(entry.game_object_id);
+        if (unpack) {
+            if (!link || link->instance_root_id != identity.instance_root_id ||
+                link->source_prefab != baseline || link->source_generation != generation ||
+                link->prefab_node_id != entry.prefab_node_id) return false;
+        } else if (link) return false;
+    }
+    if (unpack) {
+        detach_prefab_instance(identity.instance_root_id);
+        return true;
+    }
+    if (saved && !saved->empty()) return restore_generated_prefab_links(*saved);
+    const auto* source = asset_manager_.persistent_artifact_registry().find_model_prefab(binding->prefab.uuid);
+    const bool missing = !source || source->uuid != binding->model.uuid || source->model_generation != binding->generation;
+    return attach_prefab_instance(identity, missing, std::move(baseline), generation);
+}
+
+void Scene::capture_generated_prefab_links(sentwin::scene::GameObjectSubtreeSnapshot& snapshot) const {
+    const auto visit = [&](auto&& self, const auto& node) -> void {
+        if (const auto* link = prefab_instance_link(node.id); link && (is_generated_model_prefab_member(node.id) ||
+                (link->source_prefab && !link->source_prefab->nested_models.empty()))) {
+            snapshot.generated_prefab_links.emplace(node.id, *link);
+            snapshot.generated_prefab_links.emplace(link->instance_root_id, prefab_instance_links_.at(link->instance_root_id));
+        }
+        for (const auto& child : node.children) self(self, child);
+    };
+    visit(visit, snapshot.root);
+}
+
+bool Scene::restore_generated_prefab_links(const sentwin::scene::PrefabInstanceLinks& saved) {
+    if (saved.empty()) return true;
+    if (!generated_prefab_history_is_current(saved)) return false;
+    auto prepared = prefab_instance_links_;
+    for (const auto& [id, link] : saved) {
+        if (!game_object(id) || !game_object(link.instance_root_id) || !link.source_prefab || !saved.contains(link.instance_root_id))
+            return false;
+        const auto existing = prepared.find(id);
+        if (existing != prepared.end() && (id != link.instance_root_id ||
+            existing->second.source_prefab != link.source_prefab ||
+            existing->second.source_generation != link.source_generation)) return false;
+        prepared.insert_or_assign(id, link);
+    }
+    prefab_instance_links_.swap(prepared);
+    ++content_generation_;
+    return true;
+}
+
+bool Scene::generated_prefab_history_is_current(const sentwin::scene::PrefabInstanceLinks& saved) const {
+    for (const auto& [id, link] : saved) {
+        if (id != link.instance_root_id) continue;
+        if (link.source_prefab && !link.source_prefab->nested_models.empty()) continue;
+        const auto* binding = link.source_prefab ? sentwin::scene::model_prefab_binding(*link.source_prefab) : nullptr;
+        const auto* current = binding ?
+            asset_manager_.persistent_artifact_registry().find_model_prefab(binding->prefab.uuid) : nullptr;
+        if (!binding || (current && (current->uuid != binding->model.uuid ||
+            current->model_generation != binding->generation))) return false;
+        if (binding->prefab != link.prefab_asset_uuid) {
+            using namespace sentwin::assets;
+            ModelPrefabVariant variant;
+            sentwin::scene::PrefabData effective;
+            std::string expected, actual;
+            const auto path = model_variant_path(asset_manager_.asset_registry(), project_context_.assets_root,
+                link.prefab_asset_uuid);
+            if (path.empty() || !PrefabAssetSerializer::load_variant(path, variant) ||
+                variant.asset != link.prefab_asset_uuid || variant.base != binding->prefab ||
+                !resolve_model_prefab_variant(variant, asset_manager_.persistent_artifact_registry(),
+                    project_context_.artifact_root(), effective, nullptr) ||
+                !PrefabAssetSerializer::serialize_to_utf8(*link.source_prefab, expected) ||
+                !PrefabAssetSerializer::serialize_to_utf8(effective, actual) || expected != actual) return false;
+        }
+    }
+    return true;
+}
+
+bool Scene::delete_generated_prefab_subtree(const GameObjectId& id) {
+    const auto* object = game_object(id);
+    if (!object) return false;
+    const auto* member = prefab_instance_link(id);
+    if (member && (member->outer_instance_root_id.valid() ||
+        (member->source_prefab && !member->source_prefab->nested_models.empty() && member->instance_root_id != id)))
+        return false;
+    if (!member || member->instance_root_id == id || !is_generated_model_prefab_member(id))
+        return remove_game_object_for_command(id);
+    if (member->source_prefab && sentwin::scene::model_prefab_has_skin(*member->source_prefab))
+        return false;
+    const auto root_id = member->instance_root_id;
+    auto& root = prefab_instance_links_.at(root_id);
+    auto overrides = std::make_shared<sentwin::scene::GeneratedPrefabOverrides>();
+    if (root.generated_overrides) *overrides = *root.generated_overrides;
+    const auto mark = [&](auto&& self, const GameObject& entry) -> void {
+        const auto* link = prefab_instance_link(entry.id());
+        if (link && link->instance_root_id == root_id && !link->orphan)
+            overrides->removed_nodes.insert(link->prefab_node_id.value);
+        for (const auto& child : entry.children()) self(self, *game_object(child));
+    };
+    mark(mark, *object);
+    if (!remove_game_object_for_command(id)) return false;
+    root.generated_overrides = std::move(overrides);
+    ++content_generation_;
+    return true;
+}
+
+bool Scene::generated_prefab_owns_mesh_renderer(const GameObjectId& id) const {
+    const auto* link = prefab_instance_link(id);
+    if (!link || !link->source_prefab || link->orphan || !is_generated_model_prefab_member(id)) return false;
+    const auto& nodes = link->source_prefab->nodes;
+    const auto node = std::ranges::find(nodes, link->prefab_node_id, &sentwin::scene::PrefabNodeData::id);
+    return node != nodes.end() && std::ranges::any_of(node->components, [](const auto& component) {
+        return std::holds_alternative<sentwin::scene::MeshRendererSnapshot>(component);
+    });
+}
+
+void Scene::set_generated_prefab_mesh_removed(const GameObjectId& id, bool removed) {
+    if (!generated_prefab_owns_mesh_renderer(id)) return;
+    const auto& member = prefab_instance_links_.at(id);
+    auto& root = prefab_instance_links_.at(member.instance_root_id);
+    auto overrides = std::make_shared<sentwin::scene::GeneratedPrefabOverrides>();
+    if (root.generated_overrides) *overrides = *root.generated_overrides;
+    if (removed) overrides->removed_mesh_renderers.insert(member.prefab_node_id.value);
+    else overrides->removed_mesh_renderers.erase(member.prefab_node_id.value);
+    root.generated_overrides = std::move(overrides);
+    ++content_generation_;
+}
+
+const MeshRendererComponent* Scene::embedded_model_renderer(const GameObjectId& id) const {
+    const auto* object = game_object(id);
+    const auto* mesh = object ? object->component<MeshRendererComponent>() : nullptr;
+    return mesh && mesh->embedded_model() ? mesh : nullptr;
+}
+
+bool Scene::matches_embedded_material_slot(const GameObjectId& id, const sentwin::scene::EmbeddedModelSlot& slot) const {
+    const auto* link = prefab_instance_link(id);
+    if (!link || !is_generated_model_prefab_member(id)) return true;
+    if (!link->source_prefab) return false;
+    if (link->orphan) return true; // only the held exact Artifact can supply these ranges
+    const auto& nodes = link->source_prefab->nodes;
+    const auto node = std::ranges::find(nodes, link->prefab_node_id, &sentwin::scene::PrefabNodeData::id);
+    if (node == nodes.end()) return false;
+    for (const auto& component : node->components) {
+        if (const auto* renderer = std::get_if<sentwin::scene::MeshRendererSnapshot>(&component);
+            renderer && renderer->embedded_model) {
+            const auto* original = renderer->embedded_model->find_slot(slot.slot_id);
+            return original && original->mesh == slot.mesh;
+        }
+    }
+    // A removed renderer can remain as a conflict, using its old exact binding.
+    const auto* renderer = embedded_model_renderer(id);
+    return renderer && renderer->embedded_model()->generation !=
+        sentwin::scene::model_prefab_binding(*link->source_prefab)->generation;
+}
+
+std::shared_ptr<const std::vector<glm::mat4>> Scene::skin_palette_for(const GameObjectId& id,
+    const sentwin::scene::EmbeddedModelMesh& binding, const sentwin::assets::SkeletonAsset& skeleton,
+    const AssetHandle& mesh) const {
+    using sentwin::assets::valid_skin_matrix;
+    const auto* link = prefab_instance_link(id);
+    if (!link || link->orphan || link->prefab_asset_uuid != skeleton.prefab || link->prefab_node_id.value != binding.skin_owner ||
+        binding.skeleton != skeleton.handle || binding.model != skeleton.model) return {};
+    const auto skin = std::ranges::find(skeleton.meshes, mesh, &sentwin::assets::SkinMeshBinding::mesh);
+    if (skin == skeleton.meshes.end() || skin->owner_node != binding.skin_owner) return {};
+    const auto* root = game_object(link->instance_root_id);
+    const auto* placement = root ? root->component<TransformComponent>() : nullptr;
+    if (!placement || !valid_skin_matrix(placement->world_transform())) return {};
+    std::map<std::string_view, std::pair<const GameObject*, const TransformComponent*>> transforms;
+    for (const auto& [object_id, member] : prefab_instance_links_) {
+        if (member.instance_root_id != link->instance_root_id || member.orphan) continue;
+        const auto* object = game_object(object_id);
+        if (object) transforms.emplace(member.prefab_node_id.value, std::pair{object, object->component<TransformComponent>()});
+    }
+    const auto in_mesh_bind = glm::inverse(skin->bind_model) * glm::inverse(placement->world_transform());
+    auto palette = std::make_shared<std::vector<glm::mat4>>();
+    palette->reserve(skin->joints.size());
+    for (const auto& joint : skin->joints) {
+        const auto found = transforms.find(joint.bone);
+        if (found == transforms.end() || !found->second.second) return {};
+        const auto matrix = in_mesh_bind * model_animation_world(*found->second.first, *found->second.second) * joint.inverse_bind;
+        if (!valid_skin_matrix(matrix)) return {};
+        palette->push_back(matrix);
+    }
+    return palette;
+}
+
+std::span<const std::shared_ptr<const sentwin::assets::AnimationAsset>> Scene::model_animation_clips(const GameObjectId& id) const {
+    const auto* link = prefab_instance_link(id);
+    if (!link || id != link->instance_root_id || !link->source_prefab) return {};
+    const auto* binding = sentwin::scene::model_prefab_binding(*link->source_prefab);
+    if (!binding) return {};
+    const auto* published = asset_manager_.persistent_artifact_registry().find_model_prefab(binding->prefab.uuid);
+    if (!published || published->uuid != binding->model.uuid || published->model_generation != binding->generation)
+        return {};
+    const auto loaded = embedded_models_.find({binding->model.uuid, binding->generation});
+    return loaded == embedded_models_.end() ? std::span<const std::shared_ptr<const sentwin::assets::AnimationAsset>>{} :
+        std::span(loaded->second.animations);
+}
+
+bool Scene::set_model_animation(const GameObjectId& id, std::optional<sentwin::scene::ModelAnimationPlayback> playback) {
+    auto link = prefab_instance_links_.find(id);
+    if (runtime_updates_enabled_ || runtime_stop_requested_ || asset_manager_.project_context().runtime_read_only ||
+        link == prefab_instance_links_.end() || link->second.instance_root_id != id || !link->second.source_prefab ||
+        !sentwin::scene::model_prefab_has_skin(*link->second.source_prefab) || (playback && !playback->valid()))
+        return false;
+    link->second.animation = std::move(playback);
+    model_animation_state_.erase(id);
+    ++content_generation_;
+    return true;
+}
+
+bool Scene::set_model_animation_running(const GameObjectId& id, bool running) {
+    const auto* link = prefab_instance_link(id);
+    if (!runtime_updates_enabled_ || runtime_stop_requested_ || !link || id != link->instance_root_id || !link->animation)
+        return false;
+    model_animation_state_[id] = {link->animation->offset_seconds, running};
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
+    return true;
+}
+
+bool Scene::model_animation_running(const GameObjectId& id) const {
+    const auto state = model_animation_state_.find(id);
+    return state != model_animation_state_.end() && state->second.running && state->second.diagnostic.empty();
+}
+
+std::string Scene::model_animation_diagnostic(const GameObjectId& id) const {
+    const auto* link = prefab_instance_link(id);
+    if (!link || !link->animation) return {};
+    const auto state = model_animation_state_.find(id);
+    if (state != model_animation_state_.end() && !state->second.diagnostic.empty()) return state->second.diagnostic;
+    const auto clips = model_animation_clips(id);
+    if (std::ranges::none_of(clips, [&](const auto& clip) { return clip->handle == link->animation->clip; }))
+        return "Selected Clip is unavailable. Check the rig publication or select an available Clip.";
+    return {};
+}
+
+void Scene::tick_model_animations(float delta_time) {
+    using sentwin::assets::sample_animation_keys;
+    bool changed = false;
+    std::erase_if(model_animation_state_, [&](const auto& item) {
+        const auto* link = prefab_instance_link(item.first);
+        if (link && link->animation) return false;
+        changed |= !item.second.local_pose.empty();
+        return true;
+    });
+    for (const auto& [id, link] : prefab_instance_links_) {
+        if (id != link.instance_root_id || !link.animation) continue;
+        const auto& settings = *link.animation;
+        auto& state = model_animation_state_.try_emplace(id,
+            ModelAnimationState{settings.offset_seconds, settings.autoplay}).first->second;
+        if (!state.running) continue;
+        const auto clips = model_animation_clips(id);
+        const auto clip = std::ranges::find_if(clips, [&](const auto& item) { return item->handle == settings.clip; });
+        const auto clear_pose = [&](const char* diagnostic) {
+            changed |= !state.local_pose.empty();
+            state.local_pose.clear();
+            state.diagnostic = diagnostic;
+        };
+        if (clip == clips.end()) {
+            clear_pose("Selected Clip is unavailable. The instance uses its authored pose.");
+            continue;
+        }
+        std::map<std::string_view, const GameObject*> by_bone;
+        for (const auto& [object, member] : prefab_instance_links_)
+            if (member.instance_root_id == id && !member.orphan)
+                by_bone.emplace(member.prefab_node_id.value, game_object(object));
+        std::unordered_map<GameObjectId, glm::mat4> pose;
+        const double delta = std::isfinite(delta_time) && delta_time > 0 ? double(delta_time) * settings.speed : 0.0;
+        const double seconds = (*clip)->sample_time(state.seconds + delta, settings.loop);
+        for (const auto& track : (*clip)->tracks) {
+            const auto found = by_bone.find(track.bone);
+            const auto* object = found == by_bone.end() ? nullptr : found->second;
+            const auto* transform = object ? object->component<TransformComponent>() : nullptr;
+            if (!transform) break;
+            auto local = transform->local_transform();
+            const auto mix = [](const glm::vec3& a, const glm::vec3& b, float fraction) { return glm::mix(a, b, fraction); };
+            local.position = sample_animation_keys(track.translations, seconds, local.position, mix);
+            local.scale = sample_animation_keys(track.scales, seconds, local.scale, mix);
+            local.rotation = sample_animation_keys(track.rotations, seconds, local.rotation,
+                [](const glm::quat& a, const glm::quat& b, float fraction) {
+                    return glm::normalize(glm::slerp(a, b, fraction));
+                });
+            const auto matrix = local.matrix();
+            if (!sentwin::assets::valid_skin_matrix(matrix)) break;
+            pose.emplace(object->id(), matrix);
+        }
+        if (pose.size() != (*clip)->tracks.size()) {
+            clear_pose("Clip tracks have missing joints or invalid poses. The instance uses its authored pose.");
+            continue;
+        }
+        state.diagnostic.clear();
+        changed |= state.local_pose != pose;
+        state.local_pose = std::move(pose);
+        state.seconds = seconds;
+    }
+    if (changed) {
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
+    }
+}
+
+glm::mat4 Scene::model_animation_world(const GameObject& object, const TransformComponent& authored) const {
+    if (model_animation_state_.empty()) return authored.world_transform();
+    const auto* link = prefab_instance_link(object.id());
+    if (!link) return authored.world_transform();
+    const auto state = model_animation_state_.find(link->instance_root_id);
+    if (state == model_animation_state_.end() || state->second.local_pose.empty()) return authored.world_transform();
+    glm::mat4 world(1.f);
+    const auto* current = &object;
+    while (current && current->id() != link->instance_root_id) {
+        const auto* transform = current->component<TransformComponent>();
+        if (!transform) return authored.world_transform();
+        const auto sampled = state->second.local_pose.find(current->id());
+        world = (sampled == state->second.local_pose.end() ? transform->local_transform().matrix() : sampled->second) * world;
+        current = game_object(current->parent_id());
+    }
+    const auto* placement = current ? current->component<TransformComponent>() : nullptr;
+    return placement ? placement->world_transform() * world : authored.world_transform();
+}
+
+ModelInstance* Scene::publish_embedded_model(ModelInstanceCreateInfo info,
+    std::string generation, std::map<std::string, std::vector<std::string>> slots,
+    std::string* error) {
+    if (!runtime_requests_allowed_ || !info.model || generation.empty() || slots.empty()) return nullptr;
+    const auto uuid = info.model->handle.uuid;
+    const auto* published_source = asset_manager_.persistent_artifact_registry().find(uuid);
+    if (!published_source || published_source->state != sentwin::assets::ArtifactLifecycleState::Valid ||
+        published_source->model_generation != generation || published_source->model_prefab.uuid.empty()) {
+        if (error) *error = "Embedded Model publication belongs to an expired Artifact generation";
+        return nullptr;
+    }
+    auto metadata = info.meshes;
+    auto skeleton = info.skeleton;
+    auto animations = std::move(info.animations);
+    info.game_object_id = {};
+    info.parent_id = {};
+    auto resources = ModelInstance::create(std::move(info), error);
+    if (!resources) return nullptr;
+    auto& published = embedded_models_[{uuid, std::move(generation)}];
+    published = {std::move(resources), std::move(metadata), std::move(slots), std::move(skeleton), std::move(animations)};
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
+    return published.resources.get();
+}
+
+void Scene::remove_embedded_model(const std::string& model_uuid) {
+    const auto removed = model_uuid.empty() ? embedded_models_.size() :
+        std::erase_if(embedded_models_, [&](const auto& entry) { return entry.first.first == model_uuid; });
+    if (model_uuid.empty()) embedded_models_.clear();
+    if (removed) {
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
+    }
+}
+
+bool Scene::has_embedded_model_resources(const sentwin::scene::EmbeddedModelMesh& binding) const {
+    return embedded_models_.contains({binding.model.uuid, binding.generation});
+}
+
+void Scene::release_unused_embedded_models() {
+    if (embedded_models_.empty()) return;
+    const auto& models = extract_render_data().models;
+    const auto removed = std::erase_if(embedded_models_, [&](const auto& entry) {
+        return std::ranges::none_of(models, [&](const auto& model) {
+            return model.model_ref.uuid == entry.first.first && model.embedded_generation == entry.first.second;
+        });
+    });
+    if (removed) {
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
+    }
 }
 
 void Scene::notify_game_object_changed(const GameObjectId& id) {
@@ -1858,8 +2464,112 @@ const SceneRenderData& Scene::extract_render_data() const {
             glm::mat4 world_transform(1.0f);
             if (const TransformComponent* transform =
                     object->component<TransformComponent>())
-                world_transform = transform->world_transform();
-            result.mesh_renderers.push_back({
+                world_transform = model_animation_world(*object, *transform);
+            if (const auto& embedded = renderer->embedded_model()) {
+                ModelRenderProxy proxy;
+                proxy.game_object_id = object->id();
+                proxy.selection_id = {object->id(), kInvalidRenderProxyNodeIndex};
+                proxy.active = game_objects_.active_in_hierarchy(object->id());
+                proxy.model_ref = embedded->model;
+                proxy.embedded_generation = embedded->generation;
+                proxy.embedded_material_generation = material_binding_generation_;
+                proxy.source_update_generation = content_generation_;
+                const auto loaded = embedded_models_.find({embedded->model.uuid, embedded->generation});
+                if (loaded != embedded_models_.end()) {
+                    const auto& resources = loaded->second;
+                    RenderProxyNode node;
+                    node.node_index = 0;
+                    node.name = object->name();
+                    node.transform = world_transform;
+                    node.world_transform_generation = content_generation_;
+                    node.bounds_generation = content_generation_;
+                    Aabb local_bounds = Aabb::invalid();
+                    node.selection_id = proxy.selection_id;
+                    uint32_t binding_index = 0;
+                    std::shared_ptr<ModelRenderMaterialOverrides> overrides;
+                    std::shared_ptr<const std::vector<glm::mat4>> palette;
+                    for (const auto& slot : embedded->slots) {
+                        const auto mesh = resources.meshes.find(slot.mesh.uuid);
+                        const auto slots = resources.slots.find(slot.mesh.uuid);
+                        if (mesh == resources.meshes.end() || slots == resources.slots.end() ||
+                            !mesh->second.metadata || slot.submesh_index >= slots->second.size() ||
+                            slot.submesh_index >= mesh->second.metadata->submeshes.size() ||
+                            slots->second[slot.submesh_index] != slot.slot_id) {
+                            proxy.mesh_ranges.clear();
+                            break;
+                        }
+                        const auto& binding = mesh->second;
+                        if (slot.submesh_index == 0) {
+                            palette.reset();
+                            if (binding.skin_source) {
+                                if (!resources.skeleton || !sentwin::assets::valid_skin_matrix(world_transform)) {
+                                    proxy.mesh_ranges.clear(); break;
+                                }
+                                palette = skin_palette_for(object->id(), *embedded, *resources.skeleton, slot.mesh);
+                                if (!palette) { proxy.mesh_ranges.clear(); break; }
+                                const auto& vertices = binding.skin_source->geometry.vertices;
+                                Aabb posed = Aabb::invalid();
+                                for (std::size_t i = 0; i < vertices.positions.size(); ++i) {
+                                    const auto p = sentwin::assets::skin_position(vertices, i, *palette);
+                                    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+                                        posed = Aabb::invalid(); break;
+                                    }
+                                    posed.expand(p);
+                                }
+                                if (!posed.valid()) { proxy.mesh_ranges.clear(); break; }
+                                local_bounds.expand(posed);
+                            }
+                        }
+                        const auto& submesh = binding.metadata->submeshes[slot.submesh_index];
+                        RenderProxyMeshRange range;
+                        range.mesh_ref = slot.mesh;
+                        range.material_key = submesh.material_ref;
+                        range.node_index = 0;
+                        range.submesh_index = slot.submesh_index;
+                        if (slot.submesh_index == 0) ++binding_index;
+                        range.mesh_binding_index = binding_index;
+                        range.first_index = submesh.first_index;
+                        range.index_count = submesh.index_count;
+                        range.content_version = binding.content_version;
+                        range.metadata = binding.metadata;
+                        range.geometry_ready = true;
+                        range.skin_palette = palette;
+                        if (!palette) local_bounds.expand(submesh.bounds);
+                        if (slot.submesh_index == 0)
+                            for (const auto& chunk : binding.metadata->chunks)
+                                range.chunk_world_bounds.push_back(chunk.bounds.transformed(world_transform));
+                        proxy.mesh_ranges.push_back(std::move(range));
+                        const auto authored = embedded->material_overrides.find(slot.slot_id);
+                        const auto& inherited = resources.resources->material_source_uuid(submesh.material_ref);
+                        const bool has_override = authored != embedded->material_overrides.end() &&
+                            matches_embedded_material_slot(object->id(), slot);
+                        const auto& effective = has_override ? authored->second : slot.material.uuid;
+                        if (!effective.empty() && (has_override || effective != inherited)) {
+                            const auto material = asset_manager_.loaded_material_asset(effective);
+                            static const auto missing = resolve_model_material(material_surface_data(make_missing_material_asset(), true));
+                            if (!overrides) overrides = std::make_shared<ModelRenderMaterialOverrides>();
+                            (*overrides)[slot.mesh.uuid].emplace(slot.submesh_index,
+                                ModelRenderMaterialOverride{{effective},
+                                    std::make_shared<ModelInstanceMaterial>(
+                                        material ? resolve_model_material(material_surface_data(*material, true)) : missing)});
+                        }
+                    }
+                    if (!proxy.mesh_ranges.empty()) {
+                        // Match the legacy node's world AABB, including rotated
+                        // multi-range meshes. Chunk bounds remain per chunk.
+                        node.world_bounds = local_bounds.transformed(world_transform);
+                        node.mesh_range_count = static_cast<uint32_t>(proxy.mesh_ranges.size());
+                        node.hierarchy_world_bounds = node.world_bounds;
+                        proxy.nodes.push_back(std::move(node));
+                        proxy.embedded_resources = resources.resources;
+                        proxy.embedded_materials = std::move(overrides);
+                        proxy.runtime_instance = resources.resources.get();
+                        proxy.render_ready = proxy.runtime_instance->render_ready();
+                        proxy.source_resource_binding_version = proxy.runtime_instance->resource_binding_version();
+                    }
+                }
+                result.models.push_back(std::move(proxy));
+            } else result.mesh_renderers.push_back({
                 object->id(),
                 game_objects_.active_in_hierarchy(object->id()),
                 renderer,
@@ -1875,8 +2585,8 @@ const SceneRenderData& Scene::extract_render_data() const {
                 renderer->mesh().handle
             });
         }
-        if (const ModelComponent* model =
-                object->component<ModelComponent>()) {
+        if (const ModelComponent* model = object->component<ModelComponent>();
+            model && !embedded_model_renderer(object->id())) {
             if (model->runtime_instance() &&
                 model->runtime_instance()->runtime_detached())
                 continue;
@@ -2070,6 +2780,27 @@ size_t Scene::remove_model_instances(
     last_model_cleanup_queued_ = 0;
     last_model_cleanup_queued_bytes_ = 0;
     size_t removed = 0;
+    std::set<std::string> embedded_meshes;
+    for (const auto& object : game_objects_.objects()) {
+        const auto* renderer = embedded_model_renderer(object->id());
+        if (!renderer || renderer->embedded_model()->model.uuid != model_uuid) continue;
+        for (const auto& slot : renderer->embedded_model()->slots)
+            embedded_meshes.insert(slot.mesh.uuid);
+    }
+    if (!embedded_meshes.empty()) {
+        ModelInstanceDeletionContext deletion;
+        deletion.model_uuid = model_uuid;
+        deletion.instance_name = "Generated Model Prefab";
+        deletion.detach_all_model_instances = true;
+        deletion.mesh_uuids.assign(embedded_meshes.begin(), embedded_meshes.end());
+        if (model_instance_deletion_observer_)
+            model_instance_deletion_observer_(true, deletion, 0.0);
+        remove_embedded_model(model_uuid);
+        last_model_cleanup_queued_ += deletion.cleanup_queued;
+        last_model_cleanup_queued_bytes_ += deletion.cleanup_queued_bytes;
+        if (model_instance_deletion_observer_)
+            model_instance_deletion_observer_(false, deletion, 0.0);
+    }
     for (auto iterator = model_instances_.begin();
          iterator != model_instances_.end();) {
         if (!*iterator || (*iterator)->model_ref().uuid != model_uuid) {
@@ -2381,6 +3112,7 @@ bool Scene::assign_material_asset(
     MeshRendererComponent* renderer = object
         ? object->component<MeshRendererComponent>() : nullptr;
     if (renderer == nullptr ||
+        renderer->embedded_model() ||
         material_asset_data.handle.uuid.empty())
         return false;
     std::shared_ptr<MaterialAsset> material_asset =
@@ -2402,7 +3134,7 @@ bool Scene::resolve_material_reference_binding(
     GameObject* object = game_objects_.find(object_id);
     MeshRendererComponent* renderer = object
         ? object->component<MeshRendererComponent>() : nullptr;
-    if (renderer == nullptr || slot_index != 0) return false;
+    if (renderer == nullptr || renderer->embedded_model() || slot_index != 0) return false;
     ++material_reference_generations_[object_id];
 
     const std::string uuid = renderer->material_ref().handle.uuid;
@@ -2444,14 +3176,34 @@ bool Scene::resolve_model_material_bindings(const GameObjectId& object_id,bool* 
     bool changed=instance->set_material_overrides(component->material_overrides());
     for(const auto& [slot,uuid]:component->material_overrides()) {
         if(!instance->material_slot(slot))continue; // orphan: never guess another slot
-        // Project/Player setup and asset events own loading. A missing binding
-        // must not trigger AssetManager's legacy whole-project reload fallback.
-        auto asset=asset_manager_.loaded_material_asset(uuid);
+        // Model-only materials may be cold on Scene reopen. Resolve the indexed
+        // UUID through the same demand-load path used by MeshRenderer.
+        auto asset=asset_manager_.material_asset(uuid);
         if(!asset&&missing)*missing=true;
         changed|=instance->publish_material(uuid,material_surface_data(
             asset?*asset:*asset_manager_.missing_material_asset(),true));
     }
     if(changed)++material_binding_generation_;
+    return true;
+}
+
+bool Scene::resolve_embedded_material_bindings(const GameObjectId& object_id, bool* missing) {
+    if (missing) *missing = false;
+    const auto* renderer = embedded_model_renderer(object_id);
+    if (!renderer) return false;
+    const auto& binding = *renderer->embedded_model();
+    for (const auto& slot : binding.slots)
+        if (const auto* asset = asset_manager_.asset_registry().find_by_uuid(slot.material.uuid);
+            asset && asset->type == sentwin::assets::AssetType::Material)
+            (void)asset_manager_.material_asset(slot.material.uuid);
+    for (const auto& [slot, uuid] : binding.material_overrides) {
+        if (!binding.find_slot(slot)) continue;
+        const bool available = asset_manager_.material_asset(uuid) != nullptr;
+        if (!available && missing) *missing = true;
+    }
+    ++material_binding_generation_;
+    render_data_cache_dirty_ = true;
+    ++content_generation_;
     return true;
 }
 
@@ -2470,7 +3222,7 @@ bool Scene::resolve_mesh_reference_binding(
     GameObject* object = game_objects_.find(object_id);
     MeshRendererComponent* renderer = object
         ? object->component<MeshRendererComponent>() : nullptr;
-    if (!renderer || slot_index != 0) return false;
+    if (!renderer || renderer->embedded_model() || slot_index != 0) return false;
     std::uint64_t& current_generation =
         mesh_reference_generations_[object_id];
     if (request_generation <= current_generation) return false;
@@ -2606,6 +3358,18 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                     {"asset_uuid", link->prefab_asset_uuid.uuid},
                     {"node_id", link->prefab_node_id.value},
                     {"instance_root_id", link->instance_root_id.value()}};
+                if (link->orphan) object_json["prefab_instance"]["orphan"] = true;
+                if (link->outer_instance_root_id.valid()) {
+                    object_json["prefab_instance"]["outer_instance_root_id"] = link->outer_instance_root_id.value();
+                    object_json["prefab_instance"]["outer_occurrence_id"] = link->outer_occurrence.value;
+                }
+                if (link->generated_overrides) {
+                    object_json["generated_prefab_overrides"] = {
+                        {"removed_nodes", link->generated_overrides->removed_nodes},
+                        {"removed_mesh_renderers", link->generated_overrides->removed_mesh_renderers}};
+                }
+                if (link->animation && object->id() == link->instance_root_id)
+                    object_json["model_animation"] = sentwin::scene::write_model_animation_playback(*link->animation);
                 if (object->id() == link->instance_root_id && link->source_prefab) {
                     std::string source;
                     if (sentwin::assets::PrefabAssetSerializer::serialize_to_utf8(
@@ -2637,6 +3401,9 @@ bool Scene::save_to_file(const std::filesystem::path& path) const {
                         {"metallic", renderer->material().metallic},
                         {"texture_slot", renderer->material().texture_slot}}}
                 });
+                if (renderer->embedded_model())
+                    object_json["components"].back()["embedded_model"] =
+                        sentwin::scene::embedded_model_mesh_json(*renderer->embedded_model());
             }
             if (const ModelComponent* model =
                     object->component<ModelComponent>()) {
@@ -2863,6 +3630,8 @@ std::optional<sentwin::scene::ComponentSnapshot> read_persistent_component(
     std::optional<sentwin::scene::ComponentSnapshot> snapshot;
     if (type == "MeshRenderer") {
         sentwin::scene::MeshRendererSnapshot value;
+        if (component.contains("embedded_model"))
+            value.embedded_model = sentwin::scene::read_embedded_model_mesh(component.at("embedded_model"));
         if (component.contains("mesh_ref") &&
             component["mesh_ref"].is_object())
             value.mesh_ref.uuid =
@@ -3114,6 +3883,89 @@ std::optional<sentwin::scene::ComponentSnapshot> read_persistent_component(
     return snapshot;
 }
 }
+namespace {
+bool scene_has_nested_prefabs(const nlohmann::json& objects) {
+    return std::ranges::any_of(objects, [](const auto& object) {
+        return (object.contains("prefab_instance") &&
+                (object.at("prefab_instance").contains("outer_occurrence_id") ||
+                 object.at("prefab_instance").contains("outer_instance_root_id"))) ||
+            (object.contains("prefab_source") &&
+             (object.at("prefab_source").contains("nested_models") ||
+              object.at("prefab_source").value("format_version", 1u) == sentwin::scene::kNestedPrefabDataVersion));
+    });
+}
+
+sentwin::scene::PrefabInstanceLinks read_scene_prefab_links(const nlohmann::json& objects) {
+    using namespace sentwin::scene;
+    PrefabInstanceLinks links;
+    std::unordered_set<GameObjectId> ids;
+    for (const auto& object : objects) ids.insert(GameObjectId::from_string(object.at("id").get<std::string>()));
+    for (const auto& object : objects) {
+        if (!object.contains("prefab_instance")) {
+            if (object.contains("prefab_source") || object.contains("model_animation"))
+                throw std::runtime_error("Prefab baseline or animation has no instance association");
+            continue;
+        }
+        const auto id = GameObjectId::from_string(object.at("id").get<std::string>());
+        const auto& row = object.at("prefab_instance");
+        PrefabInstanceLink link{{row.at("asset_uuid")}, {row.at("node_id")},
+            GameObjectId::from_string(row.at("instance_root_id").get<std::string>())};
+        if (!id.valid() || !link.prefab_asset_uuid.valid() || !link.prefab_node_id.valid() ||
+            !link.instance_root_id.valid() || !ids.contains(link.instance_root_id))
+            throw std::runtime_error("Invalid Prefab instance association");
+        link.orphan = row.value("orphan", false);
+        if (row.contains("outer_instance_root_id") || row.contains("outer_occurrence_id")) {
+            link.outer_instance_root_id = GameObjectId::from_string(row.at("outer_instance_root_id").get<std::string>());
+            link.outer_occurrence.value = row.at("outer_occurrence_id");
+            if (!link.outer_instance_root_id.valid() || !link.outer_occurrence.valid() || id != link.instance_root_id)
+                throw std::runtime_error("Invalid nested Prefab occurrence association");
+        }
+        if (object.contains("prefab_source")) {
+            auto baseline = std::make_shared<PrefabData>();
+            std::string error;
+            if (id != link.instance_root_id || !sentwin::assets::PrefabAssetSerializer::deserialize_from_utf8(
+                    object.at("prefab_source").dump(), *baseline, &error) || baseline->asset_uuid != link.prefab_asset_uuid)
+                throw std::runtime_error("Invalid Prefab instance baseline: " + error);
+            link.source_prefab = std::move(baseline);
+            link.source_generation = object.value("prefab_generation", std::uint64_t{1});
+            if (link.source_generation == 0) throw std::runtime_error("Invalid Prefab baseline generation");
+        }
+        if (object.contains("generated_prefab_overrides")) {
+            if (id != link.instance_root_id) throw std::runtime_error("Model Prefab overrides must belong to the root");
+            auto overrides = std::make_shared<GeneratedPrefabOverrides>();
+            const auto& custom = object.at("generated_prefab_overrides");
+            const auto read_ids = [&](const char* key, auto& values) {
+                const auto& array = custom.at(key);
+                if (!array.is_array() || array.size() > 65536) throw std::runtime_error("Invalid Model Prefab removal list");
+                for (const auto& value : array) {
+                    const auto stable = value.get<std::string>();
+                    if (!EmbeddedModelMesh::valid_identity(stable) || !values.insert(stable).second)
+                        throw std::runtime_error("Invalid or repeated Model Prefab removal ID");
+                }
+            };
+            read_ids("removed_nodes", overrides->removed_nodes);
+            read_ids("removed_mesh_renderers", overrides->removed_mesh_renderers);
+            link.generated_overrides = std::move(overrides);
+        }
+        if (object.contains("model_animation")) {
+            if (id != link.instance_root_id || !link.source_prefab || !model_prefab_has_skin(*link.source_prefab))
+                throw std::runtime_error("Model animation must belong to a rigged instance root");
+            link.animation = read_model_animation_playback(object.at("model_animation"));
+        }
+        if (!links.emplace(id, std::move(link)).second) throw std::runtime_error("Duplicate Prefab Scene object");
+    }
+    for (auto& [id, member] : links) {
+        const auto root = links.find(member.instance_root_id);
+        if (root == links.end() || root->second.instance_root_id != root->first ||
+            root->second.prefab_asset_uuid != member.prefab_asset_uuid || root->second.orphan)
+            throw std::runtime_error("Invalid Prefab instance root");
+        member.source_prefab = root->second.source_prefab;
+        member.source_generation = root->second.source_generation;
+    }
+    return links;
+}
+} // namespace
+
 sentwin::scene::SceneAuthoringSnapshotResult sentwin::scene::parse_component_scene_snapshot(
     const nlohmann::json& root, SceneAuthoringSnapshot& output) {
     try {
@@ -3155,20 +4007,7 @@ sentwin::scene::SceneAuthoringSnapshotResult sentwin::scene::parse_component_sce
             }
             candidate.game_objects.push_back(std::move(row));
         }
-        std::unordered_map<std::string, const nlohmann::json*> objects;
-        for (const auto& object : root.at("game_objects")) objects.emplace(object.at("id").get<std::string>(), &object);
-        for (const auto& object : root.at("game_objects")) {
-            if (!object.contains("prefab_instance")) continue;
-            const auto& link = object.at("prefab_instance");
-            const auto root_id = link.at("root_id").get<std::string>();
-            if (!objects.contains(root_id) || link.at("asset_uuid").get<std::string>().empty() || link.at("node_id").get<std::string>().empty())
-                throw std::runtime_error("Invalid Prefab instance association");
-            if (object.contains("prefab_source")) {
-                PrefabData baseline; std::string error;
-                if (!sentwin::assets::PrefabAssetSerializer::deserialize_from_utf8(object.at("prefab_source").dump(), baseline, &error))
-                    throw std::runtime_error("Invalid saved Prefab source baseline: " + error);
-            }
-        }
+        candidate.prefab_links = read_scene_prefab_links(root.at("game_objects"));
         auto valid = validate_authoring_snapshot(candidate);
         if (!valid.success()) return valid;
         output = std::move(candidate);
@@ -3191,6 +4030,36 @@ bool Scene::load_from_file(const std::filesystem::path& path) {
 }
 bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path& path) {
     try {
+        if (project_context_.runtime_read_only || root.value("version", 0) < 4 ||
+            !root.contains("game_objects") || !root["game_objects"].is_array() ||
+            !scene_has_nested_prefabs(root["game_objects"]))
+            return load_unpublished_document(std::move(root), path);
+        if (runtime_updates_enabled_ || play_session_generation_)
+            throw std::runtime_error("Stop the running Scene before opening a nested Prefab Scene");
+
+        // Reuse the current index in a stopped candidate. The candidate can
+        // reconcile saved baselines, but cannot import or publish asset data.
+        Scene staged;
+        staged.set_project_context(project_context_);
+        sentwin::assets::RuntimeAssetRegistrySnapshot indexed{
+            asset_manager_.project_context().project_uuid, asset_manager_.asset_registry(),
+            asset_manager_.artifact_registry(), asset_manager_.persistent_artifact_registry()};
+        std::string error;
+        if (!staged.asset_manager_.install_runtime_registry_snapshot(asset_manager_.project_context(),
+                std::move(indexed), &error))
+            throw std::runtime_error(error);
+        if (!staged.load_unpublished_document(std::move(root), path)) return false;
+        replace_runtime_publication(staged);
+        return true;
+    } catch (const std::exception& error) {
+        SENTWIN_ERROR("Failed to load scene '{}': {}", path.string(), error.what());
+        return false;
+    }
+}
+
+bool Scene::load_unpublished_document(nlohmann::json root, const std::filesystem::path& path) {
+    try {
+        bool rebased_model_prefabs = false;
         const auto loaded_display_settings = sentwin::scene::read_display_settings(root);
 
         const bool component_scene =
@@ -3200,6 +4069,14 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
         const nlohmann::json serialized_component_objects = component_scene
             ? root["game_objects"] : nlohmann::json::array();
         const int source_version = root.value("version", 1);
+        sentwin::scene::PrefabInstanceLinks validated_nested_links;
+        const bool nested_scene = component_scene && scene_has_nested_prefabs(serialized_component_objects);
+        if (nested_scene) {
+            sentwin::scene::SceneAuthoringSnapshot checked;
+            const auto valid = sentwin::scene::parse_component_scene_snapshot(root, checked);
+            if (!valid.success()) throw std::runtime_error(valid.diagnostic);
+            validated_nested_links = std::move(checked.prefab_links);
+        }
         if (component_scene) {
             // Validate new component payloads before the compatibility loader
             // replaces any Scene state. Share the exact validator with Prefab/preflight.
@@ -3209,6 +4086,8 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
                     const auto type = component.value("type", "");
                     if (type == "PointLight") (void)sentwin::scene::local_light_from_json<sentwin::scene::PointLightData>(component);
                     if (type == "SpotLight") (void)sentwin::scene::local_light_from_json<sentwin::scene::SpotLightData>(component);
+                    if (type == "MeshRenderer" && component.contains("embedded_model"))
+                        (void)sentwin::scene::read_embedded_model_mesh(component.at("embedded_model"));
                 }
             }
             nlohmann::json legacy_root{
@@ -3637,8 +4516,10 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
         }
         for (const LoadedGenericGameObject& loaded :
              loaded_generic_game_objects) {
-            GameObject& object = game_objects_.create(
-                loaded.name, loaded.id);
+            auto* restored = component_scene ? game_objects_.restore(loaded.name, loaded.id)
+                : &game_objects_.create(loaded.name, loaded.id);
+            if (!restored) throw std::runtime_error("Could not restore Scene GameObject identity");
+            auto& object = *restored;
             object.set_active(loaded.active);
             object.set_layer(loaded.layer);
             object.add_component<TransformComponent>(
@@ -3660,12 +4541,21 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
                     const std::string type = component.value("type", "");
                     auto snapshot = read_persistent_component(component, id);
                     if (!snapshot) continue;
-                    const auto restored = restore_component(id, *snapshot);
+                    const auto* mesh = std::get_if<sentwin::scene::MeshRendererSnapshot>(&*snapshot);
+                    const bool embedded_mesh = mesh && mesh->embedded_model;
+                    const auto restored = embedded_mesh
+                        ? restore_component_on_object(game_objects_.find(id), *snapshot)
+                        : restore_component(id, *snapshot);
                     if (!restored.success()) {
                         SENTWIN_ERROR(
                             "Failed to restore Scene component '{}' on '{}': {}",
                             type, id.value(), restored.diagnostic);
                         return false;
+                    }
+                    if (embedded_mesh) {
+                        // Binding an embedded mesh only needs its resource identity.
+                        // The authored hierarchy below updates the world matrices once.
+                        notify_component_structure_changed(id, ComponentType::MeshRenderer);
                     }
                 }
             }
@@ -3686,6 +4576,8 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
         if (!loaded_hierarchy_locations.empty()) {
             for (const LoadedHierarchyLocation& loaded :
                  loaded_hierarchy_locations) {
+                if (loaded.location.parent_id.valid() && game_objects_.attach_restored_child(
+                        loaded.id, loaded.location.parent_id, loaded.location.sibling_index)) continue;
                 if (!game_objects_.set_parent_at(
                         loaded.id, loaded.location.parent_id,
                         loaded.location.sibling_index)) {
@@ -3711,6 +4603,7 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
                  loaded_model_instances)
                 restore_parent(pending.game_object_id, pending.parent_id);
         }
+        game_objects_.update_world_transforms();
         std::erase_if(
             loaded_model_instances,
             [](const PendingModelInstance& pending) {
@@ -3719,11 +4612,39 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
         if (!component_scene)
             pending_model_instances_ = std::move(loaded_model_instances);
 
-        if (component_scene) {
-            struct PendingPrefab { AssetHandle asset; GameObjectId root; std::vector<sentwin::scene::PrefabInstanceNodeLink> nodes; std::shared_ptr<sentwin::scene::PrefabData> source; std::uint64_t generation = 1; };
+        if (nested_scene) {
+            using namespace sentwin::scene;
+            const auto& assets = asset_manager_;
+            for (auto& [id, link] : validated_nested_links) {
+                const auto* binding = link.source_prefab ? model_prefab_binding(*link.source_prefab) : nullptr;
+                const auto* asset = assets.asset_registry().find_by_uuid(link.prefab_asset_uuid.uuid);
+                const bool registered = asset && !asset->missing && asset->type == sentwin::assets::AssetType::Prefab;
+                const auto* model = binding
+                    ? assets.persistent_artifact_registry().find_model_prefab(binding->prefab.uuid) : nullptr;
+                link.missing_prefab = binding
+                    ? !model || model->uuid != binding->model.uuid || model->model_generation != binding->generation ||
+                        (link.prefab_asset_uuid != binding->prefab && !registered)
+                    : !registered;
+            }
+            prefab_instance_links_.swap(validated_nested_links);
+        }
+        if (component_scene && !nested_scene) {
+            struct PendingPrefab {
+                AssetHandle asset;
+                GameObjectId root;
+                std::vector<sentwin::scene::PrefabInstanceNodeLink> nodes;
+                std::shared_ptr<sentwin::scene::PrefabData> source;
+                std::shared_ptr<sentwin::scene::GeneratedPrefabOverrides> overrides;
+                std::optional<sentwin::scene::ModelAnimationPlayback> animation;
+                std::vector<GameObjectId> orphans;
+                std::uint64_t generation = 1;
+            };
             std::unordered_map<GameObjectId, PendingPrefab> prefabs;
             for (const auto& saved : serialized_component_objects) {
-                if (!saved.contains("prefab_instance") || !saved["prefab_instance"].is_object()) continue;
+                if (!saved.contains("prefab_instance") || !saved["prefab_instance"].is_object()) {
+                    if (saved.contains("model_animation")) throw std::runtime_error("Model animation has no instance association");
+                    continue;
+                }
                 const auto& link = saved["prefab_instance"];
                 const GameObjectId object_id = GameObjectId::from_string(saved.value("id", ""));
                 const GameObjectId root_id = GameObjectId::from_string(link.value("instance_root_id", ""));
@@ -3731,8 +4652,30 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
                 const std::string node_id = link.value("node_id", "");
                 if (!object_id.valid() || !root_id.valid() || asset_uuid.empty() || node_id.empty())
                     throw std::runtime_error("Invalid Prefab instance association");
-                auto& value = prefabs[root_id]; value.asset.uuid = asset_uuid; value.root = root_id;
+                auto& value = prefabs[root_id];
+                if (value.asset.valid() && value.asset.uuid != asset_uuid)
+                    throw std::runtime_error("Mixed source assets in saved Prefab instance mapping");
+                value.asset.uuid = asset_uuid;
+                value.root = root_id;
                 value.nodes.push_back({{node_id}, object_id});
+                if (link.value("orphan", false)) value.orphans.push_back(object_id);
+                if (saved.contains("generated_prefab_overrides")) {
+                    if (object_id != root_id) throw std::runtime_error("Model Prefab overrides must belong to the instance root");
+                    value.overrides = std::make_shared<sentwin::scene::GeneratedPrefabOverrides>();
+                    const auto& custom = saved["generated_prefab_overrides"];
+                    const auto load_ids = [&](const char* key, auto& ids) {
+                        const auto& array = custom.at(key);
+                        if (!array.is_array() || array.size() > 65536)
+                            throw std::runtime_error("Invalid Model Prefab removal list");
+                        for (const auto& item : array) {
+                            const auto id = item.get<std::string>();
+                            if (!sentwin::scene::EmbeddedModelMesh::valid_identity(id) || !ids.insert(id).second)
+                                throw std::runtime_error("Invalid or repeated Model Prefab removal ID");
+                        }
+                    };
+                    load_ids("removed_nodes", value.overrides->removed_nodes);
+                    load_ids("removed_mesh_renderers", value.overrides->removed_mesh_renderers);
+                }
                 if (object_id == root_id && saved.contains("prefab_source")) {
                     value.source = std::make_shared<sentwin::scene::PrefabData>();
                     std::string source_error;
@@ -3741,12 +4684,39 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
                         throw std::runtime_error("Invalid saved Prefab source baseline: " + source_error);
                     value.generation = saved.value("prefab_generation", std::uint64_t{1});
                 }
+                if (saved.contains("model_animation")) {
+                    if (object_id != root_id || !value.source || !sentwin::scene::model_prefab_has_skin(*value.source))
+                        throw std::runtime_error("Model animation must belong to a rigged instance root");
+                    value.animation = sentwin::scene::read_model_animation_playback(saved.at("model_animation"));
+                }
             }
             for (auto& [root_id, value] : prefabs) {
-                const bool missing = asset_manager_.asset_registry().find_by_uuid(value.asset.uuid) == nullptr;
+                const auto* binding = value.source ? sentwin::scene::model_prefab_binding(*value.source) : nullptr;
+                const auto* model = binding
+                    ? asset_manager_.persistent_artifact_registry().find_model_prefab(binding->prefab.uuid) : nullptr;
+                const auto* asset = asset_manager_.asset_registry().find_by_uuid(value.asset.uuid);
+                const bool missing = binding
+                    ? !model || model->uuid != binding->model.uuid || model->model_generation != binding->generation ||
+                        (value.asset != binding->prefab && (!asset || asset->missing || asset->type != sentwin::assets::AssetType::Prefab))
+                    : !asset;
                 if (!attach_prefab_instance({value.asset, root_id, std::move(value.nodes)}, missing,
                         std::move(value.source), value.generation))
                     throw std::runtime_error("Cannot restore Prefab instance association");
+                prefab_instance_links_.at(root_id).generated_overrides = std::move(value.overrides);
+                prefab_instance_links_.at(root_id).animation = std::move(value.animation);
+                for (const auto& orphan : value.orphans) {
+                    if (orphan == root_id) throw std::runtime_error("A Prefab instance root cannot be orphaned");
+                    prefab_instance_links_.at(orphan).orphan = true;
+                }
+            }
+        }
+        if (component_scene) {
+            if (!asset_manager_.project_context().runtime_read_only) {
+                sentwin::scene::PrefabInstanceSyncService::refresh_saved_camera_baselines(*this);
+                const auto merged = sentwin::scene::PrefabInstanceSyncService::synchronize_generated_models(*this);
+                rebased_model_prefabs = merged.instances_updated != 0;
+                for (const auto& conflict : merged.conflicts)
+                    SENTWIN_WARN("Model Prefab on Scene open ({}): {}", conflict.instance_root_id.value(), conflict.diagnostic);
             }
         }
 
@@ -3757,7 +4727,7 @@ bool Scene::load_from_document(nlohmann::json root, const std::filesystem::path&
             source_version,
             game_objects_.size());
         display_settings_ = loaded_display_settings;
-        requires_save_migration_ = source_version < 6;
+        requires_save_migration_ = source_version < 6 || rebased_model_prefabs;
         return true;
     } catch (const std::exception& error) {
         SENTWIN_ERROR("Failed to load scene '{}': {}", path.string(), error.what());
@@ -3784,6 +4754,14 @@ bool Scene::validate_scene_file(
         if (!component_scene && !legacy_scene) {
             if (error) *error = "Scene root contains no valid object collection";
             return false;
+        }
+        if (component_scene && scene_has_nested_prefabs(root.at("game_objects"))) {
+            sentwin::scene::SceneAuthoringSnapshot checked;
+            const auto valid = sentwin::scene::parse_component_scene_snapshot(root, checked);
+            if (!valid.success()) {
+                if (error) *error = valid.diagnostic;
+                return false;
+            }
         }
         if (error) error->clear();
         return true;
@@ -3863,19 +4841,32 @@ Scene::missing_model_instances() const {
 
 void Scene::publish_material_updates() {
     bool model_material_changed=false;
+    bool embedded_material_changed = false;
     for(const auto& uuid:asset_manager_.take_material_updates()) {
         auto shared=asset_manager_.loaded_material_asset(uuid);
         const auto surface=material_surface_data(shared?*shared:*asset_manager_.missing_material_asset(),true);
         for(const auto& instance:model_instances_)if(instance)model_material_changed|=instance->publish_material(uuid,surface);
+        for (const auto& [model, binding] : embedded_models_)
+            if (binding.resources) model_material_changed |= binding.resources->publish_material(uuid, surface);
         // Reference objects normally already share this cache allocation. Only
         // missing/restored references require a pointer replacement.
         for(const auto& object:game_objects_.objects()) {
             auto* renderer=object?object->component<MeshRendererComponent>():nullptr;
-            if(renderer && renderer->material_ref().handle.uuid==uuid)
+            if (!renderer) continue;
+            if (const auto& binding = renderer->embedded_model()) {
+                embedded_material_changed |= std::ranges::any_of(binding->material_overrides,
+                    [&](const auto& entry) { return entry.second == uuid && binding->find_slot(entry.first); });
+                embedded_material_changed |= std::ranges::any_of(binding->slots,
+                    [&](const auto& slot) { return slot.material.uuid == uuid; });
+            } else if (renderer->material_ref().handle.uuid == uuid)
                 renderer->material_ref().asset=shared?shared:asset_manager_.missing_material_asset();
         }
     }
-    if(model_material_changed)++material_binding_generation_;
+    if (embedded_material_changed) {
+        render_data_cache_dirty_ = true;
+        ++content_generation_;
+    }
+    if (model_material_changed || embedded_material_changed) ++material_binding_generation_;
 }
 
 void Scene::refresh_material_references() {
@@ -3887,7 +4878,7 @@ void Scene::refresh_material_references() {
         if (!object) continue;
         MeshRendererComponent* renderer =
             object->component<MeshRendererComponent>();
-        if (renderer == nullptr) continue;
+        if (renderer == nullptr || renderer->embedded_model()) continue;
 
         const std::string mesh_uuid = renderer->mesh().handle.uuid;
         const bool builtin_mesh =
@@ -3958,6 +4949,7 @@ void Scene::replace_runtime_publication(Scene& prepared) {
     swap(mesh_runtime_reference_counts_, prepared.mesh_runtime_reference_counts_);
     swap(material_runtime_reference_counts_, prepared.material_runtime_reference_counts_);
     swap(prefab_instance_links_, prepared.prefab_instance_links_);
+    swap(generated_prefab_sync_error_, prepared.generated_prefab_sync_error_);
     swap(pending_parent_bindings_, prepared.pending_parent_bindings_);
     swap(game_camera_, prepared.game_camera_);
     swap(directional_light_, prepared.directional_light_);
@@ -3993,6 +4985,7 @@ void Scene::clear() {
     ++local_lighting_generation_;
     ++lifetime_generation_;
     model_instances_.clear();
+    embedded_models_.clear();
     game_objects_.clear();
     pending_model_instances_.clear();
     missing_model_instances_.clear();
@@ -4004,6 +4997,8 @@ void Scene::clear() {
     mesh_runtime_reference_counts_.clear();
     material_runtime_reference_counts_.clear();
     prefab_instance_links_.clear();
+    model_animation_state_.clear();
+    generated_prefab_sync_error_.clear();
     pending_parent_bindings_.clear();
     runtime_epoch_ = 0;
     play_session_generation_ = 0;
@@ -4019,6 +5014,10 @@ void Scene::clear() {
 void Scene::begin_play_runtime(
     std::uint64_t runtime_epoch,
     std::uint64_t play_session_generation) noexcept {
+    runtime_outline_ = {};
+    if (!model_animation_state_.empty()) ++content_generation_;
+    model_animation_state_.clear();
+    render_data_cache_dirty_ = true;
     runtime_epoch_ = runtime_epoch;
     play_session_generation_ = play_session_generation;
     runtime_updates_enabled_ = runtime_epoch != 0 &&
@@ -4031,6 +5030,9 @@ void Scene::begin_play_runtime(
 }
 
 void Scene::cancel_play_runtime_enter() noexcept {
+    runtime_outline_ = {};
+    if (!model_animation_state_.empty()) ++content_generation_;
+    model_animation_state_.clear();
     render_data_cache_dirty_ = true;
     runtime_updates_enabled_ = false;
     play_session_generation_ = 0;
@@ -4041,6 +5043,10 @@ void Scene::cancel_play_runtime_enter() noexcept {
 
 void Scene::begin_stop_runtime(
     std::uint64_t invalidated_runtime_epoch) noexcept {
+    runtime_outline_ = {};
+    // Publish removal of the transient palette to renderer-side caches.
+    if (!model_animation_state_.empty()) ++content_generation_;
+    model_animation_state_.clear();
     render_data_cache_dirty_ = true;
     runtime_epoch_ = invalidated_runtime_epoch;
     runtime_updates_enabled_ = false;
@@ -4058,6 +5064,24 @@ void Scene::begin_stop_runtime(
         ++generation;
     for (auto& [object_id, generation] : material_reference_generations_)
         ++generation;
+}
+
+bool Scene::set_runtime_outline(const GameObjectId& id, glm::vec4 color, glm::vec3 center, glm::vec3 half_size) {
+    if (!runtime_updates_enabled_ || !runtime_requests_allowed_) return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(center[i]) || !std::isfinite(half_size[i]) ||
+            (half_size != glm::vec3(0) && half_size[i] <= 0)) return false;
+    for (int i = 0; i < 4; ++i)
+        if (!std::isfinite(color[i]) || color[i] < 0.0f || color[i] > 1.0f) return false;
+    if (color.a == 0.0f) {
+        if (id == runtime_outline_.object) runtime_outline_ = {};
+        return true;
+    }
+    const auto* object = game_object(id);
+    if (!object || (!object->has_component(ComponentType::MeshRenderer) &&
+                    !object->has_component(ComponentType::Model))) return false;
+    runtime_outline_ = {id, color, center, half_size};
+    return true;
 }
 
 bool Scene::pause_runtime() noexcept {

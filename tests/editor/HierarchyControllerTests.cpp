@@ -13,6 +13,7 @@
 #include "assets/AssetUuid.h"
 #include "scene/Scene.h"
 #include "scene/TransformComponent.h"
+#include "scene/ModelComponent.h"
 #include "core/Log.h"
 #include <iostream>
 #include <stdexcept>
@@ -263,6 +264,10 @@ int run_hierarchy_controller_tests() {
         check(controller.place_model(scene,selection,stack,context,"missing-model-artifact","Missing Model",{{},0},{}).success,
             "model drop creates instance even when runtime is not loaded");
         check(scene.game_objects().size()==before_model+1&&stack.undo_count()==1,"model creates not replaces or reparents");
+        const auto* placed_model = scene.game_object(selection.primary_id());
+        check(placed_model && placed_model->component<ModelComponent>() &&
+            !scene.prefab_instance_link(placed_model->id()),
+            "Default model placement still creates a ModelComponent with no Prefab instance link");
         check(stack.undo(context).success,"model Undo");
         check(!controller.place_model(scene,selection,stack,context,"artifact","Model",{missing,0},{}).success,"missing model parent rejected");
         auto built=PrefabDataBuilder::build(scene,order[2],AssetHandle{generate_asset_uuid()});

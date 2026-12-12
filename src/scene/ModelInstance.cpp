@@ -137,6 +137,7 @@ std::unique_ptr<ModelInstance> ModelInstance::create(
 
     auto instance = std::unique_ptr<ModelInstance>(new ModelInstance());
     instance->model_ref_ = create_info.model->handle;
+    instance->artifact_content_hash_ = std::move(create_info.artifact_content_hash);
     instance->material_remaps_ = create_info.model->material_remaps;
     instance->source_materials_ = std::move(create_info.source_materials);
     instance->name_ = create_info.model->name;
@@ -284,6 +285,23 @@ std::unique_ptr<ModelInstance> ModelInstance::clone(std::string name) const {
     instance->requested_parent_id_ = {};
     instance->requested_transform_is_local_ = false;
     instance->update_world_transforms();
+    return instance;
+}
+
+void ModelInstance::adopt_prepared_pose(ModelInstance& prepared) noexcept {
+    transform_ = prepared.transform_;
+    cached_instance_transform_ = prepared.cached_instance_transform_;
+    instance_transform_initialized_ = prepared.instance_transform_initialized_;
+    nodes_.swap(prepared.nodes_);
+    last_updated_nodes_.swap(prepared.last_updated_nodes_);
+    update_generation_ = prepared.update_generation_;
+}
+
+std::unique_ptr<ModelInstance> ModelInstance::clone_for_owner(std::string name,
+    const GameObjectId& owner, const GameObjectId& parent) const {
+    auto instance = clone(std::move(name));
+    instance->game_object_id_ = owner;
+    instance->requested_parent_id_ = parent;
     return instance;
 }
 
@@ -497,13 +515,17 @@ const ModelInstanceMaterial& ModelInstance::material(uint32_t node,const std::st
     return material(fallback);
 }
 
+void append_model_material_texture_references(const ModelInstanceMaterial& m,
+    std::vector<ModelRuntimeResourceKey>& resources) {
+    const AssetHandle* textures[]{&m.base_color_texture_ref,&m.normal_texture_ref,&m.metallic_texture_ref,
+        &m.roughness_texture_ref,&m.occlusion_texture_ref,&m.emissive_texture_ref};
+    for (const auto* texture : textures)
+        if (texture->valid()) resources.push_back({ModelRuntimeResourceType::Texture, texture->uuid});
+}
+
 void ModelInstance::append_material_texture_references(std::vector<ModelRuntimeResourceKey>& resources) const {
-    for(const auto& [id,m]:materials_) {
-        const AssetHandle* textures[]{&m.base_color_texture_ref,&m.normal_texture_ref,&m.metallic_texture_ref,
-            &m.roughness_texture_ref,&m.occlusion_texture_ref,&m.emissive_texture_ref};
-        for(const auto* texture:textures)if(texture->valid())
-            resources.push_back({ModelRuntimeResourceType::Texture,texture->uuid});
-    }
+    for (const auto& [id, material] : materials_)
+        append_model_material_texture_references(material, resources);
 }
 
 const std::string& ModelInstance::material_source_uuid(uint32_t node,const std::string& mesh,uint32_t submesh,

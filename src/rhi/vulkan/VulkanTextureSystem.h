@@ -18,6 +18,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -112,7 +113,8 @@ public:
         VkDevice device,
         GpuUploadQueue& upload_queue,
         ::AssetManager& asset_manager,
-        std::string* error = nullptr);
+        std::string* error = nullptr,
+        float sampler_anisotropy_limit = 1.0f);
     void shutdown();
     void begin_shutdown();
 
@@ -201,6 +203,7 @@ private:
         const VulkanMaterialTextureDemand& demand,
         bool permanent = false,
         bool native_base_color_sampling = false);
+    VkSampler material_sampler(const GpuTexture& texture);
     void request_if_needed(
         const AssetHandle& texture_ref,
         const char* semantic);
@@ -214,6 +217,9 @@ private:
     ::AssetManager* asset_manager_ = nullptr;
     uint64_t frame_ = 0;
     uint64_t scene_generation_ = 0;
+    float sampler_anisotropy_limit_ = 1.0f;
+    std::map<std::tuple<VkSamplerAddressMode, VkSamplerAddressMode, VkSamplerAddressMode, float>,
+        VkSampler> material_samplers_;
 
     TextureResidencyManager residency_;
     std::unordered_map<std::string, std::shared_ptr<GpuTexture>>

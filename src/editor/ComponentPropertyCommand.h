@@ -20,6 +20,12 @@ public:
         ComponentType component_type,
         sentwin::scene::ComponentPropertyId property_id,
         const sentwin::scene::ComponentPropertyValue& value) = 0;
+    virtual EditorCommandResult write_component_property_exact(
+        const GameObjectId&, ComponentType, sentwin::scene::ComponentPropertyId,
+        const sentwin::scene::ComponentPropertyValue&) {
+        return EditorCommandResult::failed("Exact component property writes are unsupported by this resolver",
+            EditorCommandError::InvalidProperty);
+    }
     virtual EditorCommandResult validate_script_component_snapshot(
         const GameObjectId&,
         const sentwin::scene::ScriptSnapshot&) const {
@@ -38,6 +44,7 @@ public:
 
 class ComponentPropertyCommand final : public IEditorCommand {
 public:
+    enum class Comparison { Default, Exact };
     ComponentPropertyCommand(
         std::string project_uuid,
         std::string scene_id,
@@ -48,7 +55,8 @@ public:
         sentwin::scene::ComponentPropertyValue before,
         sentwin::scene::ComponentPropertyValue after,
         std::string merge_key = {},
-        EditorCommandClock::time_point timestamp = EditorCommandClock::now());
+        EditorCommandClock::time_point timestamp = EditorCommandClock::now(),
+        Comparison comparison = Comparison::Default);
     ComponentPropertyCommand(
         std::string project_uuid,
         std::string scene_id,
@@ -91,6 +99,8 @@ private:
     EditorCommandResult validate_and_apply(
         EditorCommandContext& context,
         const sentwin::scene::ComponentPropertyValue& value) const;
+    EditorCommandResult write_value(IComponentPropertyCommandTargetResolver& target,
+        const sentwin::scene::ComponentPropertyValue& value) const;
     IComponentPropertyCommandTargetResolver* resolver(
         EditorCommandContext& context) const;
 
@@ -102,6 +112,7 @@ private:
     sentwin::scene::ComponentPropertyId property_id_;
     sentwin::scene::ComponentPropertyValue before_;
     sentwin::scene::ComponentPropertyValue after_;
+    Comparison comparison_ = Comparison::Default;
     bool script_mode_ = false;
     std::string script_property_id_;
     sentwin::scene::ScriptSnapshot script_before_;

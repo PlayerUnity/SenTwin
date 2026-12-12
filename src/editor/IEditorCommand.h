@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../assets/AsyncRequestIdentity.h"
+#include "SceneRevisionState.h"
 
 #include <chrono>
 #include <cstdint>
@@ -36,6 +37,8 @@ public:
     virtual uint64_t current_scene_revision_state_id() const { return 0; }
     virtual uint64_t record_scene_command_mutation() { return 0; }
     virtual bool supports_scene_revision() const { return false; }
+    virtual std::optional<SceneRevisionState::Snapshot> capture_scene_revision_checkpoint() const { return std::nullopt; }
+    virtual void restore_scene_revision_checkpoint(const SceneRevisionState::Snapshot&) noexcept {}
     virtual bool restore_scene_command_state(uint64_t state_id) {
         (void)state_id;
         return true;
@@ -263,6 +266,13 @@ public:
     virtual EditorCommandResult execute(EditorCommandContext& context) = 0;
     virtual EditorCommandResult undo(EditorCommandContext& context) = 0;
     virtual EditorCommandResult redo(EditorCommandContext& context) = 0;
+    // Already-previewed commands may need to revalidate targets before recording.
+    virtual EditorCommandResult validate_preview_commit(EditorCommandContext&) const {
+        return EditorCommandResult::ok();
+    }
+    virtual EditorCommandResult rollback_unrecorded(EditorCommandContext& context) {
+        return undo(context);
+    }
     virtual std::size_t estimated_memory_bytes() const noexcept {
         return sizeof(*this);
     }
@@ -275,6 +285,9 @@ public:
     // Used by direct execution and transaction commit to keep validation-only
     // or no-change commands out of history.
     virtual bool has_effect() const noexcept { return true; }
+    // Commands publishing an external asset reserve history and revision before
+    // performing the effect. A failed effect must leave both domains intact.
+    virtual bool requires_reserved_history() const noexcept { return false; }
 
     // Structural commands and distinct mouse gestures stay isolated by
     // default. Only commands returning a complete identity may be considered.

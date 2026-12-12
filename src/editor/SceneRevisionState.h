@@ -19,6 +19,9 @@ public:
     void restore_state(StateId state_id) noexcept;
     void mark_saved() noexcept;
     bool restore_snapshot(const Snapshot& snapshot) noexcept;
+    Snapshot snapshot() const noexcept {
+        return {current_state_id_, saved_state_id_, next_state_id_, mutation_generation_};
+    }
     bool is_modified() const noexcept { return current_state_id_ != saved_state_id_; }
     StateId current_state_id() const noexcept { return current_state_id_; }
     StateId saved_state_id() const noexcept { return saved_state_id_; }

@@ -4,6 +4,7 @@
 #include "editor/SetMeshReferenceCommand.h"
 #include "editor/SetMaterialReferenceCommand.h"
 #include "editor/ModelAssetDrop.h"
+#include "editor/ProjectDragPayloads.h"
 #include "editor/EditorTheme.h"
 #include "editor/EditorI18n.h"
 #include "HierarchyTestTarget.h"
@@ -15,6 +16,7 @@
 #include "scene/GameObjectSubtreeSnapshot.h"
 #include "assets/artifact/ModelArtifact.h"
 #include "assets/texture/DefaultTextureAssets.h"
+#include "core/Utf8Path.h"
 #include <fstream>
 #include <imgui_internal.h>
 #include <cstring>
@@ -143,7 +145,7 @@ void picker_and_drop_tests() {
     check(InspectorResourceController::read_mesh(f.target.scene,t,t.scope)->material_uuid==material.handle.uuid,"move keeps UUID");
     check(f.bind(t.kind,{}).success,"clear before moved picker choice");
     check(InspectorResourceController::choose(f.target.scene,f.stack,f.edit,f.context,t,material.handle.uuid,true).command.success,"old Picker identity resolves new path");
-    const std::string payload_path=moved.string();std::vector<char> bytes(payload_path.begin(),payload_path.end());bytes.push_back(0);
+    const std::string payload_path=sentwin::core::path_to_utf8(moved);std::vector<char> bytes(payload_path.begin(),payload_path.end());bytes.push_back(0);
     check(f.bind(t.kind,{}).success&&InspectorResourceController::drop(f.target.scene,f.stack,f.edit,f.context,t,bytes,{},true).command.success,"Project Material drop replaces reference");
     bytes.pop_back();check(!InspectorResourceController::drop(f.target.scene,f.stack,f.edit,f.context,t,bytes,{},true).command.success,"nonterminated payload rejected");
     const auto count=f.stack.undo_count();check(assets.apply_project_asset_deleted(moved),"fixture missing resource");
@@ -200,20 +202,44 @@ void model_slot_binding_tests() {
         assets.material_content_generation(authored.handle.uuid)==preview_generation,"Binding must not clone shared asset or overwrite unsaved preview from disk");
     check(InspectorResourceController::bind(scene,f.stack,f.edit,f.context,mesh_a,{},true).command.success&&
         renderer_b->material_ref().handle==authored.handle&&f.stack.undo(f.context).success,"Clearing one Mesh must not change other shared references");
-    const auto display=InspectorResourceController::read_model(scene,f.identity(InspectorResourceKind::Model),f.context.command_scope());
-    check(display&&display->material_slots.size()==2&&display->material_slots[0].node_path==node.source_node_path&&display->material_slots[0].bindable,"Inspector reports real multi-slot context");
-    check(std::any_of(display->missing_textures.begin(),display->missing_textures.end(),[](const auto& warning){return warning.uuid=="texture:missing-override";})&&
+    const auto model_target = f.identity(InspectorResourceKind::Model);
+    ModelInspectorMaterials inspector_materials;
+    inspector_materials.refresh(scene, model_target, *component);
+    const auto rows = inspector_materials.slots(scene, *component);
+    check(rows.size()==2&&rows[0].node_path==node.source_node_path&&rows[0].bindable,"Inspector reports real multi-slot context");
+    const auto missing = inspector_materials.missing_textures();
+    check(std::any_of(missing.begin(),missing.end(),[](const auto& warning){return warning.uuid=="texture:missing-override";})&&
         instance->material(0,"mesh:slots",0,source->handle).base_color_texture_ref==missing_texture.texture_ref,
         "Missing override texture must retain UUID and report fallback, not corrupt the slot binding");
+    const auto refresh_rows = [&] {
+        inspector_materials.refresh(scene, model_target, *component);
+        return inspector_materials.slots(scene, *component);
+    };
+    check(refresh_rows().data() == rows.data(), "steady Inspector reuses the material rows");
     check(InspectorResourceController::bind(scene,f.stack,f.edit,f.context,target,{},true).command.success&&component->material_overrides().empty(),"Clear inherits source");
+    check(refresh_rows()[0].effective_uuid == source->handle.uuid, "cache invalidates after clearing the override");
     check(f.stack.undo(f.context).success,"Clear Undo");
+    check(refresh_rows()[0].uuid == authored.handle.uuid, "cache invalidates on Undo");
     check(InspectorResourceController::bind(scene,f.stack,f.edit,f.context,target,"missing:mat",true).command.success,"Missing Material UUID retained");
+    check(refresh_rows()[0].missing && refresh_rows()[0].uuid == "missing:mat", "cached rows retain the Missing UUID");
     check(instance->material(0,"mesh:slots",0,source->handle).base_color==glm::vec4(1,0,1,1),"Missing binding must use recognizable magenta fallback");
     check(f.stack.undo(f.context).success,"Missing binding Undo");
+    check(InspectorResourceController::bind(scene,f.stack,f.edit,f.context,mesh_a,{},true).command.success &&
+        InspectorResourceController::bind(scene,f.stack,f.edit,f.context,mesh_b,{},true).command.success,
+        "cold-reopen fixture leaves the saved material referenced only by Model slots");
     const auto saved_overrides=component->material_overrides();
     const auto scene_path=f.root/"slots.scene";check(scene.save_to_file(scene_path),"Scene save with slots");
     Scene reopened;reopened.set_project_context(assets.project_context());reopened.initialize_asset_manager();
+    reopened.initialize_asset_registry();
     check(reopened.load_from_file(scene_path)&&reopened.game_object(f.id)->component<ModelComponent>()->material_overrides()==saved_overrides,"Scene slot save/reopen");
+    check(reopened.asset_manager().asset_registry().find_by_uuid(authored.handle.uuid),
+        "reopened Scene indexes the on-disk override");
+    check(!reopened.asset_manager().loaded_material_asset(authored.handle.uuid),
+        "Model-only override starts cold");
+    const auto* reopened_model = reopened.create_model_instance(info, &error);
+    check(reopened_model && reopened_model->material(0, "mesh:slots", 0, source->handle).base_color ==
+        glm::vec4(1, 0, 0, 1),
+        "reopened Model resolves the on-disk override instead of the missing material fallback");
     // Snapshot, clone and Prefab store no runtime addresses.
     const auto snapshot=capture_subtree(scene,f.id,&error);check(snapshot.has_value(),"capture Model bindings");
     const auto cloned=clone_subtree_snapshot(*snapshot,"Cloned",&error);check(cloned.has_value(),"clone Model bindings");
@@ -234,6 +260,9 @@ void model_slot_binding_tests() {
     info.meshes.at("mesh:slots").content_version="changed-content";
     replacement=scene.create_model_instance(info,&error);
     check(replacement&&!replacement->material_slot(slot)&&component->material_overrides().contains(slot),"unmatched reimport must retain orphan");
+    const auto reimported_rows = refresh_rows();
+    check(reimported_rows.size() == 3 && reimported_rows.back().orphan && reimported_rows.back().id == slot,
+        "new runtime invalidates the old cached rows and preserves the orphan");
     check(!InspectorResourceController::choose(scene,f.stack,f.edit,f.context,target,authored.handle.uuid,true).command.success,"cannot bind a new resource to stale slot");
     check(InspectorResourceController::bind(scene,f.stack,f.edit,f.context,target,{},true).command.success&&f.stack.undo(f.context).success&&component->material_overrides().at(slot)=="missing:newer","orphan clear and Undo safely preserve unapplied identity");
     auto stale=target;stale.scope.project_uuid="other";const auto history=f.stack.undo_count();
@@ -273,11 +302,14 @@ void material_failure_safety_tests() {
     check(assets.apply_project_asset_moved(path,moved,&error)&&renderer->material_ref().handle==source.handle,"move must preserve material identity");
     {std::ofstream corrupt(moved,std::ios::binary|std::ios::trunc);corrupt<<"{ broken material";}
     const auto generation=assets.material_content_generation(source.handle.uuid);
+    const auto status_generation=assets.material_status_generation();
     Log::clear_editor_messages();
     for(int n=0;n<5;++n)check(!assets.apply_project_asset_created_or_modified(moved,&error),"corrupt material accepted");
     auto status=assets.material_status(source.handle.uuid);
     check(status.state==S::ParseFailed&&status.last_good_available&&renderer->material_ref().asset->material.base_color==source.material.base_color&&
         assets.material_content_generation(source.handle.uuid)==generation,"parse failure replaced last good data or advanced generation");
+    check(assets.material_status_generation() > status_generation,
+        "parse failure invalidates Inspector status even when last good material content is unchanged");
     assets.reload_material_assets();
     const auto messages=Log::consume_editor_messages(1024);
     check(std::count_if(messages.begin(),messages.end(),[](const auto& message){return message.text.starts_with("Material parse failed: uuid='material:safety'");})==1,
@@ -285,8 +317,10 @@ void material_failure_safety_tests() {
     check(assets.asset_registry().contains_uuid(source.handle.uuid)&&assets.material_status(source.handle.uuid).state==S::ParseFailed,
         "explicit Refresh must not reclassify known corrupt material as deleted identity");
     {std::ifstream raw(moved);std::string content{std::istreambuf_iterator<char>(raw),{}};check(content=="{ broken material","failed parse overwrote source file");}
+    const auto failed_generation=assets.material_status_generation();
     check(MaterialAssetSerializer::save(source,moved,&error)&&assets.apply_project_asset_created_or_modified(moved,&error),"repair same identity");scene.publish_material_updates();
-    check(assets.material_status(source.handle.uuid).state==S::Resolved,"parse error not cleared by verified repair");
+    check(assets.material_status(source.handle.uuid).state==S::Resolved && assets.material_status_generation()>failed_generation,
+        "repair of identical content invalidates cached parse error");
     auto with_texture=source;sentwin::assets::MaterialTextureBinding binding;binding.semantic=sentwin::assets::MaterialTextureSemantic::Normal;binding.texture_ref.uuid="texture:safety-normal";with_texture.textures={binding};
     check(MaterialAssetSerializer::save(with_texture,moved,&error)&&assets.apply_project_asset_created_or_modified(moved,&error),"material with absent texture");scene.publish_material_updates();
     check(assets.material_status(source.handle.uuid).state==S::TextureMissing&&renderer->material_ref().asset->textures[0].texture_ref==binding.texture_ref,"texture Missing must retain semantic UUID");
@@ -307,56 +341,209 @@ void material_failure_safety_tests() {
     assets.cleanup();check(assets.material_status(source.handle.uuid).state==S::MaterialMissing,"project close retained old parse/cache status");
     AssetManager cold;sentwin::assets::RuntimeAssetRegistrySnapshot registry;
     const auto project=sentwin::core::ProjectContext::legacy_development(f.root,"Cold fixture",f.context.project_id);registry.project_uuid=project.project_uuid;
-    sentwin::assets::AssetRegistryEntry stale;stale.handle.uuid="cold-missing-material";stale.type=sentwin::assets::AssetType::Material;stale.relative_path="not-present.mat";
+    sentwin::assets::AssetRegistryEntry stale;stale.handle.uuid="cold-missing-material";stale.type=sentwin::assets::AssetType::Material;
+    stale.relative_path=sentwin::core::path_from_utf8("缺失的长名称材质.mat");
     check(registry.assets.register_asset(stale)==sentwin::assets::AssetRegistrationResult::Added&&cold.install_runtime_registry_snapshot(project,std::move(registry),&error),"cold stale Registry fixture");
     check(cold.material_status(stale.handle.uuid).state==S::MaterialMissing&&!cold.material_asset(stale.handle.uuid),"missing file in a published index must not be labelled corrupt/ParseFailed");
+    check(cold.material_status(stale.handle.uuid).diagnostic.find("缺失的长名称材质.mat")!=std::string::npos,
+        "missing source diagnostic must retain the UTF-8 filename");
 }
 void drawer_tests() {
     ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={900,720};io.DeltaTime=1.f/60;
     io.BackendFlags|=ImGuiBackendFlags_RendererHasTextures;ImGui::GetPlatformIO().Renderer_TextureMaxWidth=4096;
     ImGui::GetPlatformIO().Renderer_TextureMaxHeight=4096;io.Fonts->AddFontDefault();EditorTheme::apply(1);i18n::set_locale(i18n::Locale::English);
-    ModelComponentDisplay model;MeshRendererComponentDisplay mesh;mesh.default_material=true;
-    InspectorResourceAction action;std::string text;ImVec2 select{},clear{};bool use_model=true;
+    ModelComponentDisplay model;MeshRendererComponentDisplay mesh;
+    std::vector<ModelMaterialSlotDisplay> model_slots;
+    InspectorResourceAction action;std::string text;bool use_model=true, drag_material=false;
+    bool use_slots=false, editable=true, capture_text=true;
+    float width=140;
+    std::optional<ModelMaterialAction> slot_action;
+    constexpr ImTextureID material_thumbnail=111;
+    constexpr ImTextureID material_detail=112;
+    std::vector<std::pair<std::string,std::uint32_t>> requests;
+    const InspectorMaterialPreview record_preview=[&](std::string_view uuid, std::uint32_t extent) {
+        requests.emplace_back(uuid,extent);
+        return extent==64 ? material_thumbnail : material_detail;
+    };
+    InspectorMaterialPreview preview;
+    const char drag_path[]="E:/Assets/深蓝磨砂金属外壳.mat";
     const auto draw=[&] {
-        ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({650,650});ImGui::Begin("Resource fixture");ImGui::LogToBuffer();
-        // Measure the original ID/layout without adding an ID scope to the migrated controls.
-        const float top=ImGui::GetCursorScreenPos().y;
-        action=use_model?draw_model_reference_fields(model):draw_mesh_renderer_reference_fields(mesh);
-        const auto lo=ImGui::GetItemRectMin(),hi=ImGui::GetItemRectMax();clear={(lo.x+hi.x)/2,(lo.y+hi.y)/2};
-        if(!use_model)check(hi.x<=ImGui::GetWindowPos().x+ImGui::GetWindowContentRegionMax().x,"long material identity/path must not clip binding actions");
-        check(ImGui::GetItemID()==ImGui::GetID(i18n::text(use_model?"Clear Model":"Clear Material")),"original Clear ID");
-        if(use_model) {select={35,top+ImGui::GetTextLineHeightWithSpacing()+ImGui::GetFrameHeight()/2};draw_model_runtime_fields(model);}
-        else {select={260,clear.y};check(!draw_mesh_renderer_material_fields(mesh),"default material controls do not edit fallback");}
-        text=GImGui->LogBuffer.c_str();ImGui::LogFinish();ImGui::End();ImGui::Render();
+        requests.clear();
+        ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({width,650});ImGui::Begin("Resource fixture");
+        if (capture_text) ImGui::LogToBuffer();
+        if(drag_material && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceExtern|ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
+            ImGui::SetDragDropPayload(project_drag_payload::material,drag_path,sizeof(drag_path));
+            ImGui::EndDragDropSource();
+        }
+        if (use_slots) {
+            slot_action.reset();
+            if (model_material_slots_header(model_slots.size()))
+                slot_action=draw_model_material_slots(model_slots,editable,preview);
+        }
+        else {
+            action=use_model?draw_model_reference_fields(model):draw_mesh_renderer_reference_fields(mesh,editable,preview);
+            if(use_model) draw_model_runtime_fields(model);
+        }
+        if (capture_text) { text=GImGui->LogBuffer.c_str(); ImGui::LogFinish(); }
+        ImGui::End();ImGui::Render();
+    };
+    const auto rendered=[&](ImTextureID texture) {
+        for (auto* list : ImGui::GetDrawData()->CmdLists)
+            for (const auto& command : list->CmdBuffer)
+                if (!command.TexRef._TexData && command.TexRef._TexID==texture && command.ElemCount)
+                    return true;
+        return false;
     };
     const auto click=[&](ImVec2 p) {io.AddMousePosEvent(p.x,p.y);io.AddMouseButtonEvent(0,false);draw();io.AddMouseButtonEvent(0,true);draw();
         const auto pressed=action;io.AddMouseButtonEvent(0,false);draw();return action.kind==InspectorResourceAction::Kind::None?pressed:action;};
-    draw();draw();check(text.find("Unassigned")!=std::string::npos,"Unassigned truthful UI");
-    check(click(select).kind==InspectorResourceAction::Kind::Select,"Select Model actual control");
-    check(click(clear).kind==InspectorResourceAction::Kind::Clear,"Clear Model actual control");
-    model.uuid="model:missing";model.state=ModelComponentDisplay::State::Missing;draw();check(text.find("Missing")!=std::string::npos,"Missing UI");
+    const auto locate=[&](const char* label, const char* slot=nullptr, bool popup=false) {
+        draw();
+        auto* window=ImGui::FindWindowByName("Resource fixture");
+        if (popup) {
+            check(!GImGui->OpenPopupStack.empty(), "material actions popup is open");
+            window=GImGui->OpenPopupStack.back().Window;
+            check(window!=nullptr, "material actions popup has a window");
+        }
+        const auto id=ImHashStr(label,0,slot ? ImHashStr(slot,0,window->ID) : window->ID);
+        const auto min=window->Pos;
+        const auto size=window->Size;
+        for(float y=min.y+4;y<min.y+size.y-3;y+=4)
+            for(float x=min.x+9;x<min.x+size.x-3;x+=8) {
+                io.AddMousePosEvent(x,y);draw();
+                if(GImGui->HoveredId==id) return ImVec2{x,y};
+            }
+        throw std::runtime_error(std::string("resource control missing or clipped: ")+label);
+    };
+    draw();draw();check(text.find("Unbound")!=std::string::npos,"Unassigned model uses the common unbound label");
+    check(click(locate("Select Model...")).kind==InspectorResourceAction::Kind::Select,"narrow Model Select uses its original ID");
+    check(click(locate("Clear Model")).kind==InspectorResourceAction::Kind::Clear,"narrow Model Clear uses its original ID");
+    model.uuid="model:missing";model.state=ModelComponentDisplay::State::Missing;
+    model.filename="用来验证窄面板长中文名称的测试模型.obj";
+    model.path="E:/Assets/"+model.filename;
+    draw();check(text.find("Model Missing · Reselect")!=std::string::npos &&
+        text.find(model.uuid)==std::string::npos && text.find(model.path)==std::string::npos,
+        "Missing model summarizes state without inline diagnostics");
+    click(locate("###InspectorModelDetails"));draw();
+    check(text.find(model.uuid)!=std::string::npos && text.find(model.path)!=std::string::npos &&
+        text.find("GameObject placeholder")!=std::string::npos, "Model details retain identity, path and fallback");
     model.has_runtime=true;model.nodes=2;model.state=ModelComponentDisplay::State::Failed;draw();check(text.find("Failed")!=std::string::npos,"Failed UI");
     model.state=ModelComponentDisplay::State::Loading;draw();check(text.find("Loading")!=std::string::npos,"Loading UI");
-    use_model=false;draw();check(text.find("Default Material is read-only")!=std::string::npos,"fallback UI");
-    check(click(clear).kind==InspectorResourceAction::Kind::Clear,"Clear Material actual control");
+    use_model=false;draw();draw();check(text.find("Unbound")!=std::string::npos,"empty resource slots are Unbound");
+    mesh.mesh_uuid="mesh:fixture";mesh.mesh_name="Fixture Mesh";draw();
+    check(text.find("Bound · Read Only")!=std::string::npos,"bound Mesh marks its existing read-only permission");
     mesh.material_uuid="material:long-binding-identity";
-    mesh.material_path="E:/Long project name/Assets/Materials/Industrial Models/Shared Materials/Reviewed Material.mat";
-    draw();check(click(clear).kind==InspectorResourceAction::Kind::Clear,"Clear Material remains visible and clickable after a long path");
+    mesh.material_name="深蓝磨砂金属外壳专用材质及表面涂层颜色测试样本";
+    mesh.material_path="E:/Long project name/Assets/Materials/Shared Materials/深蓝磨砂金属外壳.mat";
+    mesh.status={sentwin::assets::MaterialResourceState::MaterialMissing,"fixture source file disappeared",false};
+    mesh.missing_material=true;
+    mesh.material_fallback="material:missing (magenta)";
+    preview=record_preview;
+    EditorTheme::apply(1.5f);
+    draw();
+    check(text.find("Material Missing")!=std::string::npos &&
+        text.find(mesh.material_uuid)==std::string::npos && text.find("fixture source file disappeared")==std::string::npos,
+        "closed material details show one missing hint and hide technical diagnostics");
+    const auto narrow_select=locate("Select Material...");
+    const auto narrow_menu=locate("###MaterialSlotActions");
+    const auto narrow_reference=locate("##MaterialReference");
+    check(narrow_select.y==narrow_menu.y && narrow_menu.y==narrow_reference.y &&
+        click(narrow_select).kind==InspectorResourceAction::Kind::Select,
+        "140px column at 150% keeps the long Chinese reference, Select and menu in one row");
+    click(narrow_menu);
+    check(click(locate("Clear Material",nullptr,true)).kind==InspectorResourceAction::Kind::Clear,
+        "Clear stays reachable from the narrow row menu");
+    drag_material=true;
+    io.AddMousePosEvent(narrow_reference.x,narrow_reference.y);io.AddMouseButtonEvent(0,true);draw();draw();
+    check(action.kind==InspectorResourceAction::Kind::None,"material drop preview emits no write");
+    io.AddMouseButtonEvent(0,false);draw();drag_material=false;
+    check(action.kind==InspectorResourceAction::Kind::Drop && action.payload==std::vector<char>(std::begin(drag_path),std::end(drag_path)),
+        "compact status row delivers the original Project drag payload");
+    click(narrow_menu);click(locate("###InspectorMaterialDetails",nullptr,true));draw();
+    check(text.find(mesh.material_uuid)!=std::string::npos && text.find(mesh.material_path)!=std::string::npos &&
+        text.find(mesh.material_fallback)!=std::string::npos && text.find(mesh.status.diagnostic)!=std::string::npos,
+        "details restore UUID, full path, failure and fallback");
+    click({650,620});
+    check(GImGui->OpenPopupStack.empty(), "clicking outside closes material details");
+    mesh.missing_material=false;
+    mesh.status={sentwin::assets::MaterialResourceState::Loading,{},false};draw();
+    check(text.find("Loading")!=std::string::npos && text.find("Material Missing")==std::string::npos,"loading is distinct from missing");
+    mesh.status={sentwin::assets::MaterialResourceState::ParseFailed,"fixture parse failure",false};draw();
+    check(text.find("Parse Failed")!=std::string::npos && text.find("fixture parse failure")==std::string::npos,
+        ("failed load shows its state and keeps the reason in details: "+text).c_str());
+    editable=false;
+    check(click(narrow_select).kind==InspectorResourceAction::Kind::None, "read-only material picker emits no action");
+    check(click(narrow_reference).kind==InspectorResourceAction::Kind::None, "read-only material reference emits no action");
+
+    mesh.status={sentwin::assets::MaterialResourceState::Resolved,{},true};
+    draw();
+    check(requests.empty(),"narrow layout prioritizes the material name and controls over thumbnails");
+    width=440;
+    draw();
+    check(requests.size()==1 && requests.front()==std::pair{mesh.material_uuid, 64u} &&
+        rendered(material_thumbnail), "read-only bound MeshRenderer draws its actual material thumbnail");
+    mesh.status={sentwin::assets::MaterialResourceState::MaterialMissing,{},false};
+    draw();
+    check(requests.empty() && !rendered(material_thumbnail), "a missing binding never shows a previous sphere");
+
     ModelMaterialSlotDisplay left;left.id="model-slot-v1 left";left.node_path="/Left";left.source_name="Same Name";left.bindable=true;
+    left.label="Source Material";left.effective_uuid="material:imported";
+    left.status.state=sentwin::assets::MaterialResourceState::Resolved;
     auto right=left;right.id="model-slot-v1 right";right.node_path="/Right";
-    model.material_slots={left,right};std::optional<ModelMaterialAction> slot_action;ImVec2 copy_button;
-    const auto slot_draw=[&] {
-        ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({800,650});ImGui::Begin("Slot fixture");
-        ImGui::LogToBuffer();slot_action=draw_model_material_slots(model,true);
-        const auto lo=ImGui::GetItemRectMin(),hi=ImGui::GetItemRectMax();copy_button={(lo.x+hi.x)/2,(lo.y+hi.y)/2};
-        text=GImGui->LogBuffer.c_str();ImGui::LogFinish();ImGui::End();ImGui::Render();
-    };
-    slot_draw();slot_draw();check(text.find("/Left")!=std::string::npos&&text.find("/Right")!=std::string::npos,"same-name slots need node context");
-    io.AddMousePosEvent(copy_button.x,copy_button.y);io.AddMouseButtonEvent(0,false);slot_draw();
-    io.AddMouseButtonEvent(0,true);slot_draw();io.AddMouseButtonEvent(0,false);slot_draw();
+    right.uuid="material:override";right.effective_uuid=right.uuid;right.label="Replacement Material";
+    left.duplicate_source_name=right.duplicate_source_name=true;
+    model_slots={left,right};use_slots=true;editable=true;width=520;
+    EditorTheme::apply(1);
+    draw();draw();
+    check(text.find("Left / Same Name")!=std::string::npos && text.find("Right / Same Name")!=std::string::npos,
+        "same-name slots keep short node context");
+    check(text.find("Source Material · Inherited")!=std::string::npos && text.find(right.label)!=std::string::npos,
+        "resolved inheritance displays the real material name and an inheritance marker");
+    check(requests.size()==2 && requests[0]==std::pair{left.effective_uuid,64u} &&
+        requests[1]==std::pair{right.uuid,64u} && rendered(material_thumbnail),
+        "visible inherited and overridden slots draw previews for their individual effective UUIDs");
+    const auto source_reference=locate("##MaterialReference",left.id.c_str());
+    io.AddMousePosEvent(source_reference.x+12,source_reference.y+12);
+    for (int i=0;i<60;++i) draw();
+    check(std::find(requests.begin(),requests.end(),std::pair{left.effective_uuid,256u})!=requests.end() &&
+        rendered(material_detail) && !slot_action, "hovering the sphere previews the material without editing the slot");
+    const auto right_menu=locate("###MaterialSlotActions",right.id.c_str());
+    click(right_menu);
+    click(locate("Create editable material copy",nullptr,true));
     check(slot_action&&slot_action->copy_source&&slot_action->slot_id==right.id,"source copy control must emit stable slot, not label/index");
-    model.material_slots[1].orphan=true;model.material_slots[1].bindable=false;model.material_slots[1].uuid="missing:retained";
-    slot_draw();check(text.find("override retained, not applied")!=std::string::npos,"orphan state must be explicit in Drawer");
+    click(right_menu);
+    click(locate("Restore Source Material",nullptr,true));
+    check(slot_action && slot_action->slot_id==right.id && slot_action->action.kind==InspectorResourceAction::Kind::Clear,
+        "restoring the source material emits Clear for the exact overridden slot");
+    click(locate("###ModelMaterialSlots"));
+    check(text.find("Source Material · Inherited")==std::string::npos && requests.empty(),
+        "collapsed material section submits no preview work");
+    click(locate("###ModelMaterialSlots"));
+    model_slots[1].orphan=true;model_slots[1].bindable=false;model_slots[1].uuid="missing:retained";
+    draw();
+    check(text.find("Unmatched Slot")!=std::string::npos && text.find("Not Applied")!=std::string::npos,
+        "an orphaned override remains visible with an explicit state");
+    capture_text=false;
+    io.AddMousePosEvent(-FLT_MAX,-FLT_MAX);
+    model_slots.clear();
+    for (int index = 0; index < 300; ++index) {
+        auto row = left;
+        row.id = "slot:" + std::to_string(index);
+        row.effective_uuid = "material:" + std::to_string(index);
+        model_slots.push_back(std::move(row));
+    }
+    draw(); draw();
+    check(!requests.empty() && requests.size() < 25 && requests.front().first == "material:0",
+        "the long material list requests previews for its visible top rows");
+    auto* window = ImGui::FindWindowByName("Resource fixture");
+    check(window && window->ScrollMax.y > 0, "the clipped rows preserve a scrollbar for the whole list");
+    ImGui::SetScrollY(window, window->ScrollMax.y);
+    draw(); draw();
+    check(!requests.empty() && requests.size() < 25 && requests.back().first == "material:299",
+        "scrolling the clipped list reaches the last material");
+    click(locate("###MaterialSlotActions", model_slots.back().id.c_str()));
+    click(locate("Create editable material copy",nullptr,true));
+    check(slot_action && slot_action->copy_source && slot_action->slot_id == model_slots.back().id,
+        "the clipped list preserves stable slot actions after scrolling");
     ImGui::DestroyContext();
 }
 void model_drop_and_runtime_tests() {

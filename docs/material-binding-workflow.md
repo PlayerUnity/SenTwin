@@ -1,5 +1,9 @@
 # SenTwin Material 绑定工作流
 
+2026-12-10 模型的单面与双面由材质设置决定。FBX 导入采用 Assimp 可读取的源材质标记，缺省单面，`.mat` 的 Double Sided 可显式选择双面。当前 Assimp FBX 读取器对 DCC 双面属性的支持有限，可在共享材质中明确设置。导入器版本 10 通过现有 Reimport 刷新旧的强制双面导入默认值，保留资源 UUID 和用户材质映射。静态模型与普通 MeshRenderer 的镜像变换保持单面面向，方向光的 Opaque/Mask 投影遵循单面、镜像与显式双面设置。
+
+2026-12-08 模型 Prefab 方案将新实例的材质编辑定位到子 GameObject 的 MeshRenderer 稳定槽。Project 的模型材质映射决定默认值，场景绑定记录该实例的槽位覆盖，Project 的 `.mat` Inspector 编辑共享材质内容。槽位可以恢复为模板值。传统实例继续读取 ModelComponent 的材质覆盖，显式转换时按已验证的身份迁移。见[模型技术方案](model-import-architecture.md)及[实施路线](model-prefab-implementation.md)。
+
 日期：2026-10-31。本批是对象材质绑定，不升级 BRDF、IBL、Shader Graph 或模型导入算法。
 
 后续 Missing 状态/紫红回退、解析失败与草稿关闭策略见 [失败安全收敛](material-failure-safety.md)；下文保留绑定批次记录。

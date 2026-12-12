@@ -13,8 +13,9 @@ SetMaterialReferenceCommand::SetMaterialReferenceCommand(
     : project_uuid_(std::move(project_uuid)),
       scene_generation_(scene_generation),
       game_object_id_(std::move(game_object_id)),
-      material_slot_(material_slot),
+      material_slot_(std::move(material_slot)),
       before_(std::move(before)), after_(std::move(after)) {
+    material_slot_.restore_orphan = false;
     metadata_.name = "Set Material Reference";
     metadata_.target_scene_id = std::move(scene_id);
 }
@@ -27,7 +28,7 @@ EditorCommandResult SetMaterialReferenceCommand::execute(
 
 EditorCommandResult SetMaterialReferenceCommand::undo(
     EditorCommandContext& context) {
-    return apply(context, before_);
+    return apply(context, before_, true);
 }
 
 EditorCommandResult SetMaterialReferenceCommand::redo(
@@ -39,7 +40,8 @@ std::size_t SetMaterialReferenceCommand::estimated_memory_bytes() const noexcept
     return sizeof(*this) + project_uuid_.capacity() +
         metadata_.name.capacity() + metadata_.target_scene_id.capacity() +
         game_object_id_.value().capacity() + before_.uuid.capacity() +
-        after_.uuid.capacity() + material_slot_.stable_slot_id.capacity();
+        after_.uuid.capacity() + material_slot_.stable_slot_id.capacity() +
+        material_slot_.embedded_generation.capacity();
 }
 
 EditorCommandResult SetMaterialReferenceCommand::validate_scope(
@@ -60,18 +62,22 @@ EditorCommandResult SetMaterialReferenceCommand::validate_scope(
 
 EditorCommandResult SetMaterialReferenceCommand::apply(
     EditorCommandContext& context,
-    const sentwin::scene::AssetReferenceValue& value) const {
+    const sentwin::scene::AssetReferenceValue& value, bool restore_previous) const {
     if (auto scope = validate_scope(context); !scope.success) return scope;
     auto* target = dynamic_cast<ISetMaterialReferenceCommandTargetResolver*>(
         context.target_resolver);
     if (target == nullptr)
         return EditorCommandResult::failed(
             "Material reference command resolver is unavailable");
+    auto slot = material_slot_;
+    // An inverse may restore a retained Missing/orphan UUID after a clear.
+    if (!slot.embedded_generation.empty() && restore_previous)
+        slot.restore_orphan = true;
     if (auto validation = target->validate_material_reference(
-            game_object_id_, material_slot_, value);
+            game_object_id_, slot, value);
         !validation.success) return validation;
     return target->write_material_reference(
-        game_object_id_, material_slot_, value);
+        game_object_id_, slot, value);
 }
 
 } // namespace sentwin::editor

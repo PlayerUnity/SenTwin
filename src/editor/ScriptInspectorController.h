@@ -30,6 +30,9 @@ public:
     static EditorCommandResult reconcile(const Scene*,EditorCommandStack&,EditorEditSession&,EditorCommandContext&,
         const GameObjectId& selected,bool editable,bool escape,bool focus_lost,bool modal);
     InspectorEditResult apply(Scene&, EditorCommandStack&, EditorEditSession&, EditorCommandContext&, const ScriptInspectorEdit&, bool editable) const;
+    std::optional<sentwin::scene::ScriptSnapshot> binding_snapshot(std::string_view project_uuid,
+        const sentwin::assets::AssetRegistry&, std::string_view choice,
+        const sentwin::scene::ScriptSnapshot& before = {}) const;
     InspectorEditResult choose(Scene&, EditorCommandStack&, EditorEditSession&, EditorCommandContext&,
         const ScriptInspectorTarget&, const sentwin::assets::AssetRegistry*, std::string_view choice, bool replace, bool editable) const;
     InspectorEditResult drop(Scene&, EditorCommandStack&, EditorEditSession&, EditorCommandContext&,

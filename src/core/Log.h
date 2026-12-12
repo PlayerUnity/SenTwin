@@ -35,6 +35,7 @@ public:
     static bool enqueue_editor_message(EditorLogMessage message);
     static const std::filesystem::path& trace_log_path();
     static bool is_high_frequency_editor_message(std::string_view text);
+    static bool render_statistics_enabled();
 
 private:
     static std::shared_ptr<spdlog::logger> core_logger_;

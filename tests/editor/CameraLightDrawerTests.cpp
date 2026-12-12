@@ -164,10 +164,11 @@ void drawer_input_tests() {
         (linear_color_edit_flags & ImGuiColorEditFlags_DisplayRGB) && (linear_color_edit_flags & ImGuiColorEditFlags_NoOptions),
         "Material/light controls do not share explicit linear-float semantics");
     ImGui::End();ImGui::Render();
-    bool light=false; ImVec2 first{},last{}; ImGuiID first_id=0,last_id=0;
+    bool light=false, advanced=false; ImVec2 first{},last{}; ImGuiID first_id=0,last_id=0;
     const auto draw=[&] {
         ImGui::NewFrame(); ImGui::SetNextWindowPos({0,0}); ImGui::SetNextWindowSize({420,650});
-        ImGui::Begin("Drawer fixture"); first=ImGui::GetCursorScreenPos(); first.x+=100;first.y+=8;
+        ImGui::Begin("Drawer fixture"); first=ImGui::GetCursorScreenPos();
+        first.x+=EditorTheme::InspectorRows::field_offset(ImGui::GetContentRegionAvail().x)+16.0f; first.y+=8.0f;
         const InspectorPropertyTarget target{f.context.command_scope(),light?f.light:f.camera,
             light?ComponentType::DirectionalLight:ComponentType::Camera};
         first_id=ImGui::GetID(i18n::text("FOV"));
@@ -175,11 +176,16 @@ void drawer_input_tests() {
             check(operation.target.object==target.object && operation.target.component==target.component,"Drawer stable target");
             check(f.apply(operation).success,"Drawer operation through independent coordinator");
         }};
-        if(light) apply(draw_directional_light_component_fields(target,*InspectorPropertyEditCoordinator::read_light(f.target.scene,target,target.scope)));
-        else apply(draw_camera_component_fields(target,*InspectorPropertyEditCoordinator::read_camera(f.target.scene,target,target.scope)));
+        if(light) {
+            const auto edits=draw_directional_light_component_fields(target,*InspectorPropertyEditCoordinator::read_light(f.target.scene,target,target.scope));
+            check(edits.size()==5 || edits.size()==8,"common shadow fields render independently of Advanced");
+            advanced=edits.size()==8;
+            apply(edits);
+        } else apply(draw_camera_component_fields(target,*InspectorPropertyEditCoordinator::read_camera(f.target.scene,target,target.scope)));
         const auto lo=ImGui::GetItemRectMin(),hi=ImGui::GetItemRectMax(); last={(lo.x+hi.x)/2,(lo.y+hi.y)/2};
         last_id=ImGui::GetItemID();
-        check(last_id==ImGui::GetID(i18n::text(light?"Shadow Resolution":"Far")),"last control ID unchanged, no added ID scope");
+        if (!light || advanced)
+            check(last_id==ImGui::GetID(i18n::text(light?"Shadow Resolution":"Far")),"last control ID unchanged, no added ID scope");
         ImGui::End(); ImGui::Render();
     };
     const auto mouse=[&](ImVec2 pos,bool down) {io.AddMousePosEvent(pos.x,pos.y);io.AddMouseButtonEvent(0,down);draw();};
@@ -199,7 +205,12 @@ void drawer_input_tests() {
     check(f.stack.undo_count()==1 && !f.session.active() &&
         std::get<float>(f.value(ComponentType::Camera,ComponentPropertyId::CameraFieldOfViewDegrees))==85.f,
         "native numeric input Enter commits one command");
-    light=true;draw();draw();const auto combo=last;mouse(combo,false);mouse(combo,true);mouse(combo,false);draw();
+    light=true;draw();draw();
+    check(!advanced,"Advanced is collapsed by default");
+    const auto header=last;
+    mouse(header,false);mouse(header,true);mouse(header,false);draw();
+    check(advanced,"native Advanced header reveals shadow controls");
+    const auto combo=last;mouse(combo,false);mouse(combo,true);mouse(combo,false);draw();
     check(!GImGui->OpenPopupStack.empty(),"shadow resolution popup opens");
     auto* popup=GImGui->OpenPopupStack.back().Window;check(popup!=nullptr,"shadow resolution popup window");
     const auto option=ImVec2{popup->Pos.x+35,popup->DC.CursorStartPos.y+2*ImGui::GetTextLineHeightWithSpacing()+6};
@@ -209,10 +220,31 @@ void drawer_input_tests() {
     check(f.stack.undo(f.context).success && f.target.scene.extract_render_data().directional_light.shadow_resolution==2048,"shadow command Undo updates render data");
     draw();const auto color_before=f.value(ComponentType::DirectionalLight,ComponentPropertyId::DirectionalLightColor);
     const auto color_position=first;mouse(color_position,false);mouse(color_position,true);
-    mouse({color_position.x+30,color_position.y},true);mouse({color_position.x+50,color_position.y},true);
-    mouse({color_position.x+50,color_position.y},false);
+    const auto* window=ImGui::FindWindowByName("Drawer fixture");
+    const auto color_scope=ImHashStr(i18n::text("Color"),0,window->ID);
+    check(GImGui->ActiveId==ImHashStr("##X",0,color_scope),"aligned red channel retains its original ID");
+    mouse({color_position.x-30,color_position.y},true);mouse({color_position.x-50,color_position.y},true);
+    check(f.session.active() && f.stack.undo_count()==1,"native ColorEdit3 previews without adding history");
+    mouse({color_position.x-50,color_position.y},false);
     check(f.stack.undo_count()==2 && !f.session.active() && !component_property_values_equal(color_before,
         f.value(ComponentType::DirectionalLight,ComponentPropertyId::DirectionalLightColor)),"native ColorEdit3 gesture commits one command");
+
+    // Leaving a typed bias preview by closing Advanced must deliver deactivation.
+    const auto bias_id=ImHashStr(i18n::text("Shadow Bias"),0,window->ID);
+    ImVec2 bias{};
+    for (float y=header.y+8.0f; y<last.y; y+=4.0f) {
+        mouse({first.x,y},false);
+        if (GImGui->HoveredId==bias_id) { bias={first.x,y}; break; }
+    }
+    check(bias.y>0.0f,"Advanced bias retains its original ID");
+    io.AddKeyEvent(ImGuiMod_Ctrl,true);mouse(bias,true);mouse(bias,false);
+    io.AddKeyEvent(ImGuiMod_Ctrl,false);io.AddInputCharactersUTF8("0.025");draw();
+    check(f.session.active() && f.stack.undo_count()==2,"typed bias previews before deactivation");
+    const ImVec2 arrow{window->DC.CursorStartPos.x+8.0f,header.y};
+    mouse(arrow,false);mouse(arrow,true);mouse(arrow,false);draw();
+    check(!advanced && !f.session.active() && f.stack.undo_count()==3 &&
+        std::get<float>(f.value(ComponentType::DirectionalLight,ComponentPropertyId::DirectionalLightShadowBias))==0.025f,
+        "closing Advanced commits the typed bias once");
     ImGui::DestroyContext();
 }
 }

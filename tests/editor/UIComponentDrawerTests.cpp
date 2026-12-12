@@ -2,6 +2,7 @@
 #include "editor/InspectorPanel.h"
 #include "editor/InspectorPropertyEditCoordinator.h"
 #include "editor/InspectorResourceController.h"
+#include "core/Utf8Path.h"
 #include "editor/ComponentPropertyCommand.h"
 #include "editor/TransformCommand.h"
 #include "editor/EditorTheme.h"
@@ -253,7 +254,7 @@ void resource_tests(){
         check(f.stack.undo(f.context).success&&InspectorResourceController::read_ui_resource(f.target.scene,t,t.scope)->uuid.empty(),"UI reference Undo");check(f.stack.redo(f.context).success,"UI reference Redo");
         check(InspectorResourceController::choose(f.target.scene,f.stack,f.session,f.context,t,"action:none",true).command.success&&InspectorResourceController::read_ui_resource(f.target.scene,t,t.scope)->uuid.empty(),"clear/default through Picker");
         const auto path=f.root/"assets"/(kind==InspectorResourceKind::UITexture?std::filesystem::path(L"中文 texture.png"):std::filesystem::path(L"中文 font.ttf"));
-        const auto text=path.string();std::vector<char> payload(text.begin(),text.end());payload.push_back(0);
+        const auto text=sentwin::core::path_to_utf8(path);std::vector<char> payload(text.begin(),text.end());payload.push_back(0);
         check(InspectorResourceController::drop(f.target.scene,f.stack,f.session,f.context,t,payload,{},true).command.success,"registered Project UI resource drop");
         payload.pop_back();check(!InspectorResourceController::drop(f.target.scene,f.stack,f.session,f.context,t,payload,{},true).command.success,"unterminated payload rejected");
         check(!InspectorResourceController::choose(f.target.scene,f.stack,f.session,f.context,t,kind==InspectorResourceKind::UITexture?"font-ui-test":"texture-ui-test",true).command.success,"wrong resource type rejected");

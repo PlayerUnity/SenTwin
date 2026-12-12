@@ -5,6 +5,8 @@
 #include "../core/ProjectDescriptor.h"
 #include "../core/EngineVersionCompatibility.h"
 #include "../assets/artifact/ArtifactHeader.h"
+#include "../assets/AssetDocumentReferences.h"
+#include "../assets/prefab/ModelPrefabVariantJson.h"
 #include "../assets/input/InputActionAssetSerializer.h"
 #include "../assets/MaterialAssetSerializer.h"
 #include "../scene/UIInputFieldSerialization.h"
@@ -243,6 +245,7 @@ struct Runner {
     PlayerBuildPreflightReport report;
     std::set<std::pair<AssetType, std::string>> visited;
     std::map<std::string, assets::PersistentArtifactEntry> dependencies;
+    std::map<std::string, const assets::PersistentArtifactEntry*> generated_prefabs;
     std::vector<std::pair<std::string, std::string>> scripts;
 
     void diagnostic(Severity severity, Code code, std::string message,
@@ -297,9 +300,9 @@ struct Runner {
                 compatibility.compatibility == core::EngineVersionCompatibility::Incompatible ? Code::VersionMismatch : Code::VersionWarning,
                 compatibility.reason, request.project.project_file);
     }
-    void references(const Json& value, const std::string& scene, const std::string& object) {
+    void references(const Json& value, const std::string& scene, const std::string& object, bool nested_fallback = false) {
         if (cancelled) return;
-        if (value.is_array()) { for (const auto& child : value) references(child, scene, object); return; }
+        if (value.is_array()) { for (const auto& child : value) references(child, scene, object, nested_fallback); return; }
         if (!value.is_object()) return;
         static const std::map<std::string, AssetType> keys{
             {"model_ref", AssetType::Model}, {"model_uuid", AssetType::Model},
@@ -310,7 +313,19 @@ struct Runner {
             {"environment_uuid", AssetType::Environment}};
         for (auto it = value.begin(); it != value.end(); ++it) {
             const auto found = keys.find(it.key());
-            if (found != keys.end()) {
+            if (it.key() == "embedded_model" || it.key() == "prefab_source") {
+                assets::visit_asset_document_references(Json{{it.key(), *it}},
+                    [&](const auto& uuid, AssetType type) { asset(uuid, type, scene, object); },
+                    [&](const sentwin::scene::EmbeddedModelMesh& binding) {
+                        const auto row = generated_prefabs.find(binding.prefab.uuid);
+                        if (row == generated_prefabs.end() || row->second->uuid != binding.model.uuid ||
+                            row->second->model_generation != binding.generation ||
+                            row->second->state != assets::ArtifactLifecycleState::Valid)
+                            diagnostic(Severity::Error, Code::InvalidAsset,
+                                "Generated Model Prefab owner or generation is stale; sync and save the Scene before building.",
+                                {}, scene, binding.model.uuid, object);
+                    }, 0, nested_fallback);
+            } else if (found != keys.end()) {
                 const auto uuid = it->is_object() ? it->at("uuid").get<std::string>() : it->get<std::string>();
                 asset(uuid, found->second, scene, object);
             } else if (it.key() == "prefab_instance") {
@@ -322,10 +337,16 @@ struct Runner {
             } else if (it.key() == "value" &&
                     (value.value("value_type", std::string{}) == "asset_uuid" || value.value("type", std::string{}) == "asset_uuid")) {
                 asset(it->get<std::string>(), AssetType::Unknown, scene, object);
-            } else if (it->is_structured()) references(*it, scene, object);
+            } else if (it.key() != "prefab_overrides" && it->is_structured()) references(*it, scene, object, nested_fallback);
         }
     }
     void asset(const std::string& uuid, AssetType expected, const std::string& scene, const std::string& object) {
+        if (expected == AssetType::Prefab) {
+            if (const auto row = generated_prefabs.find(uuid); row != generated_prefabs.end()) {
+                asset(row->second->uuid, AssetType::Model, scene, object);
+                return;
+            }
+        }
         if (uuid.empty() || cancelled || !visited.emplace(expected, uuid).second) return;
         if (visited.size() > 20000) {
             diagnostic(Severity::Error, Code::DependencyMetadataMissing,
@@ -334,6 +355,10 @@ struct Runner {
         }
         // Only real built-ins bypass Registry. Unknown primitive spellings do not.
         if (uuid == "material:default" && (expected == AssetType::Material || expected == AssetType::Unknown)) return;
+        if ((expected == AssetType::Texture || expected == AssetType::Unknown) &&
+            (uuid == "texture:white" || uuid == "texture:default-normal" || uuid == "texture:default-metallic" ||
+             uuid == "texture:default-roughness" || uuid == "texture:default-occlusion" ||
+             uuid == "texture:default-emissive")) return;
         static const std::set<std::string> primitives{"triangle", "cube", "quad", "plane", "sphere", "capsule", "cylinder"};
         if ((expected == AssetType::Mesh || expected == AssetType::Unknown) && uuid.starts_with("mesh:primitive:") &&
             primitives.contains(uuid.substr(15))) return;
@@ -391,16 +416,36 @@ struct Runner {
                     diagnostic(Severity::Warning, Code::InvalidAsset, "Material fallback required: " + error, path, scene, uuid, object);
             } else if (entry->type == AssetType::Prefab) {
                 const auto prefab = read_json(path);
+                if (assets::is_model_prefab_variant_document(prefab)) {
+                    const auto variant = assets::read_model_prefab_variant(prefab);
+                    if (variant.asset.uuid != uuid || !generated_prefabs.contains(variant.base.uuid))
+                        diagnostic(Severity::Error, Code::InvalidAsset,
+                            "Prefab Variant has a missing or unsupported base", path, scene, uuid, object);
+                    else {
+                        asset(variant.base.uuid, AssetType::Prefab, scene, object);
+                        for (const auto& patch : variant.materials) asset(patch.material.uuid, AssetType::Material, scene, object);
+                    }
+                    return;
+                }
+                const bool nested = prefab.at("format_version") == 3;
                 if ((prefab.at("asset_type") != "Prefab" && prefab.at("asset_type") != "SenTwin.Prefab" &&
                      prefab.at("asset_type") != "\x4e\x65\x78\x75\x73.Prefab") ||
-                    prefab.at("format_version") != 1 || prefab.at("asset_uuid") != uuid)
+                    (!nested && prefab.at("format_version") != 1) || prefab.at("asset_uuid") != uuid)
                     throw std::runtime_error("Invalid Prefab identity/version.");
+                if (nested) {
+                    for (const auto& occurrence : prefab.at("nested_models")) {
+                        if (occurrence.at("source_baseline").at("format_version") != 1 ||
+                            occurrence.at("source_prefab_uuid") == uuid)
+                            throw std::runtime_error("Invalid nested Prefab depth or cycle.");
+                        asset(occurrence.at("source_prefab_uuid").get<std::string>(), AssetType::Prefab, scene, object);
+                    }
+                }
                 hierarchy_valid(prefab.at("nodes"));
                 bool root_seen = false;
                 for (const auto& node : prefab.at("nodes")) {
                     components_valid(node, true);
                     root_seen |= node.at("id") == prefab.at("root_node_id");
-                    references(node, scene, object);
+                    references(node, scene, object, nested);
                 }
                 if (!root_seen) throw std::runtime_error("Missing Prefab root node.");
             } else if (entry->type == AssetType::Model || entry->type == AssetType::Mesh || entry->type == AssetType::Texture) {
@@ -476,7 +521,15 @@ struct Runner {
             diagnostic(Severity::Error, Code::InvalidProject, "Preflight Request Generation must be nonzero.");
         output_path();
         project_version();
-        for (const auto& entry : request.artifact_dependencies) dependencies.emplace(entry.uuid, entry);
+        for (const auto& entry : request.artifact_dependencies) {
+            const auto [row, added] = dependencies.emplace(entry.uuid, entry);
+            if (!added || entry.type != AssetType::Model || entry.model_prefab.uuid.empty()) continue;
+            if (!generated_prefabs.emplace(entry.model_prefab.uuid, &row->second).second ||
+                request.asset_registry.contains_uuid(entry.model_prefab.uuid) ||
+                request.artifact_registry.contains_uuid(entry.model_prefab.uuid))
+                diagnostic(Severity::Error, Code::InvalidAsset, "Generated Model Prefab UUID is not unique.",
+                    {}, {}, entry.model_prefab.uuid);
+        }
         if (request.settings.startup_scene_uuid.empty())
             diagnostic(Severity::Error, Code::StartupSceneMissing, "An enabled Startup Scene is required.");
         if (valid.success()) for (const auto& scene : request.settings.scenes) {

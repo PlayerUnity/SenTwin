@@ -265,6 +265,9 @@ int main(int argc, char** argv) {
     const sentwin::assets::ModelImportResult centimeter_result =
         importer.import(centimeter_fbx, settings);
     bool passed = true;
+    passed &= require(meter_result.success && !meter_result.materials.empty() &&
+        !meter_result.materials.front()->double_sided,
+        "A single-sided FBX material was forced to render both sides");
     const auto mirrored_tangents=directory/"mirrored-tangents.obj";
     {std::ofstream file(mirrored_tangents);
         file<<"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 2 0 0\nv 3 0 0\nv 2 1 0\n"
@@ -576,6 +579,21 @@ int main(int argc, char** argv) {
     passed &= require(
         gltf_result.success && !gltf_result.materials.empty(),
         "glTF PBR material import failed");
+    passed &= require(gltf_result.success && !gltf_result.materials.empty() &&
+        !gltf_result.materials.front()->double_sided, "Default glTF material must remain single-sided");
+    {
+        std::ifstream input(gltf_path);
+        std::string text((std::istreambuf_iterator<char>(input)), {});
+        const auto position = text.find("\"pbrMetallicRoughness\"");
+        if (require(position != std::string::npos, "Two-sided glTF fixture material missing")) {
+            text.insert(position, "\"doubleSided\":true,\n");
+            const auto path = directory / "two-sided.gltf";
+            std::ofstream(path) << text;
+            const auto imported = importer.import(path, settings);
+            passed &= require(imported.success && !imported.materials.empty() &&
+                imported.materials.front()->double_sided, "Authored two-sided source material was discarded");
+        } else passed = false;
+    }
     if (gltf_result.success && !gltf_result.materials.empty()) {
         const auto& material = *gltf_result.materials.front();
         const auto* base = material.texture(

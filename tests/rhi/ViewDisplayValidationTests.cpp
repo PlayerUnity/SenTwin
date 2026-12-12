@@ -59,6 +59,48 @@ std::vector<uint32_t> shader_words(const char* name) {
     check(bool(input));
     return words;
 }
+
+VkPipeline depth_probe_pipeline(VkDevice device, VkRenderPass pass, VkPipelineLayout layout,
+    VkSampleCountFlagBits samples, bool write_depth,
+    const std::vector<uint32_t>& vertex, const std::vector<uint32_t>& fragment) {
+    std::array<VkPipelineShaderStageCreateInfo,2> stages{};
+    for (size_t i = 0; i < stages.size(); ++i) {
+        const auto& code = i == 0 ? vertex : fragment;
+        VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        info.codeSize=code.size()*sizeof(uint32_t);info.pCode=code.data();
+        stages[i].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[i].stage=i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[i].pName="main";require(vkCreateShaderModule(device,&info,nullptr,&stages[i].module));
+    }
+    VkPipelineVertexInputStateCreateInfo inputs{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount=1;viewport.scissorCount=1;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.lineWidth=1;
+    VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    msaa.rasterizationSamples=samples;
+    VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depth.depthTestEnable=VK_TRUE;depth.depthWriteEnable=write_depth;depth.depthCompareOp=VK_COMPARE_OP_LESS;
+    VkPipelineColorBlendAttachmentState color{};
+    color.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blend.attachmentCount=1;blend.pAttachments=&color;
+    const VkDynamicState states[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount=2;dynamic.pDynamicStates=states;
+    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    info.stageCount=2;info.pStages=stages.data();info.pVertexInputState=&inputs;info.pInputAssemblyState=&assembly;
+    info.pViewportState=&viewport;info.pRasterizationState=&raster;info.pMultisampleState=&msaa;
+    info.pDepthStencilState=&depth;info.pColorBlendState=&blend;info.pDynamicState=&dynamic;
+    info.layout=layout;info.renderPass=pass;
+    VkPipeline pipeline{};
+    const auto result=vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&info,nullptr,&pipeline);
+    for (const auto& stage : stages) vkDestroyShaderModule(device,stage.module,nullptr);
+    require(result);
+    return pipeline;
+}
 }
 int main() try {
     uint32_t count=0;require(vkEnumerateInstanceLayerProperties(&count,nullptr));std::vector<VkLayerProperties> layers(count);require(vkEnumerateInstanceLayerProperties(&count,layers.data()));
@@ -201,6 +243,91 @@ int main() try {
         vkUnmapMemory(device,memory);
     }
     std::cout<<"Queued dual-view frames and GPU NaN/Infinity/negative/extreme EV checks passed\n";
+    if (application.apiVersion>=VK_API_VERSION_1_2) {
+        VulkanViewTargets scene{RenderView::Scene};
+        VulkanViewTargets::Prepared previous;
+        auto first=scene.prepare(&context,{32,32},format,PREVIEW_SHADER_DIR,true,true);
+        check(scene.publish(first,previous,device,{}));
+        const auto samples=scene.current().hdr.sample_count();
+        check(scene.current().display.sample_count()==VK_SAMPLE_COUNT_1_BIT && game.sample_count()==VK_SAMPLE_COUNT_1_BIT);
+        const auto layout_source=present.source_layout();
+        VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pipeline_layout_info.setLayoutCount=1;pipeline_layout_info.pSetLayouts=&layout_source;
+        VkPipelineLayout layout{};require(vkCreatePipelineLayout(device,&pipeline_layout_info,nullptr,&layout));
+        const auto edge=depth_probe_pipeline(device,scene.current().hdr.render_pass(),layout,samples,true,vertex,fragment);
+        const auto probe=depth_probe_pipeline(device,scene.current().display.render_pass(),layout,
+            VK_SAMPLE_COUNT_1_BIT,false,vertex,fragment);
+        const auto source=make_binding({RenderView::Game,1,game.extent(),
+            {game.sampler(),game.color_image_view(),VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
+        const auto begin_pass=[&](const VulkanOffscreenRenderTarget& target,bool load) {
+            std::array<VkClearValue,2> values{};
+            values[1].depthStencil={1.f,0};
+            VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            pass.renderPass=load?target.load_render_pass():target.render_pass();
+            pass.framebuffer=target.framebuffer();pass.renderArea.extent=target.extent();
+            if (!load) {pass.clearValueCount=2;pass.pClearValues=values.data();}
+            vkCmdBeginRenderPass(command,&pass,VK_SUBPASS_CONTENTS_INLINE);
+        };
+        const auto draw=[&](VkExtent2D size,VkPipeline pipeline,float left,float depth,VkRect2D scissor) {
+            const VkViewport viewport{left,0,float(size.width)-left,float(size.height),depth,depth};
+            vkCmdSetViewport(command,0,1,&viewport);vkCmdSetScissor(command,0,1,&scissor);
+            vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
+            vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&source.set,0,nullptr);
+            vkCmdDraw(command,3,1,0,0);
+        };
+        for (const auto extent : {VkExtent2D{32,32}, VkExtent2D{48,24}}) {
+            if (extent.width != scene.extent().width) {
+                auto next=scene.prepare(&context,extent,format,PREVIEW_SHADER_DIR,true,true);
+                check(scene.publish(next,previous,device,{}));previous.reset();
+            }
+            const auto& targets=scene.current();
+            check(targets.hdr.sample_count()==samples);
+            require(vkResetCommandPool(device,pool,0));
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};require(vkBeginCommandBuffer(command,&begin));
+            clear(command,game,{1,0,0,1});
+            begin_pass(targets.hdr,false);
+            draw(extent,edge,16.5f,.25f,{{0,0},extent});
+            vkCmdEndRenderPass(command);
+            begin_pass(targets.hdr,true);
+            draw(extent,edge,0,.25f,{{0,0},{12,extent.height}});
+            vkCmdEndRenderPass(command);
+            copy(command,targets.hdr,readback,0);
+            targets.display_pass.record(command,targets.display,{ToneMapping::FilmicFit,0});
+            clear(command,game,{0,1,0,1});
+            begin_pass(targets.display,true);
+            draw(extent,probe,0,.5f,{{0,0},extent});
+            vkCmdEndRenderPass(command);
+            copy(command,targets.display,readback,32768);
+            VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            host.buffer=readback;host.size=VK_WHOLE_SIZE;
+            host.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;host.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            host.srcQueueFamilyIndex=host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
+            require(vkEndCommandBuffer(command));
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command;
+            require(vkQueueSubmit(queue,1,&submit,fence));
+            require(vkWaitForFences(device,1,&fence,VK_TRUE,10000000000ull));require(vkResetFences(device,1,&fence));
+            void* mapped{};require(vkMapMemory(device,memory,0,VK_WHOLE_SIZE,0,&mapped));
+            const auto* bytes=static_cast<const unsigned char*>(mapped);
+            const auto red=[&](unsigned x) {
+                if(format==VK_FORMAT_R16G16B16A16_SFLOAT) {
+                    uint16_t value;std::memcpy(&value,bytes+8*x,sizeof(value));return glm::unpackHalf1x16(value);
+                }
+                float value;std::memcpy(&value,bytes+16*x,sizeof(value));return value;
+            };
+            const auto green=[&](unsigned x) {return bytes[32768+4*x+1];};
+            check(red(2)==1 && red(14)==0 && red(24)==1);
+            check(green(2)==0 && green(14)==255 && green(24)==0);
+            if (samples==VK_SAMPLE_COUNT_4_BIT && props.limits.standardSampleLocations) {
+                check(red(16)==.5f);
+                check(green(16)==255); // MAX resolve leaves the partially covered pixel visible to farther draws.
+            }
+            vkUnmapMemory(device,memory);
+        }
+        vkDestroyPipeline(device,probe,nullptr);vkDestroyPipeline(device,edge,nullptr);
+        vkDestroyPipelineLayout(device,layout,nullptr);
+        std::cout<<"Scene samples="<<int(samples)<<" Game samples=1: clear/load, resolved color/depth and resize passed\n";
+    }
     {
         VulkanViewTargets scene{RenderView::Scene}, game_view{RenderView::Game};
         VulkanViewTargets::Prepared previous;

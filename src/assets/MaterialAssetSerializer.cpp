@@ -494,7 +494,7 @@ static bool load_stream(std::istream& input, MaterialAsset& asset, std::string* 
 
 bool load(const std::filesystem::path& path, MaterialAsset& asset, std::string* error) {
     std::ifstream input(path);
-    if(!input){set_error(error,"Failed to open material file for reading: "+path.string());return false;}
+    if(!input){set_error(error,"Failed to open material file for reading: "+sentwin::core::path_to_utf8(path));return false;}
     return load_stream(input,asset,error);
 }
 bool load_edit_source(const std::filesystem::path& path,MaterialAsset& asset,std::string& version,std::string* error) {

@@ -38,7 +38,7 @@ void icon(ImDrawList& draw,ImVec2 p,float s,HierarchyRowKind kind) {
         kind==K::Light?"components/component_light":kind==K::UI?"components/component_uicanvas":"";
     if (icons::draw(draw,p,s,name)) return;
     using C=EditorTheme::ColorToken;
-    const auto color=ink(kind==K::ModelInstance?C::Model:kind==K::SourceNode?C::TextMuted:
+    const auto color=ink(kind==K::ModelInstance?C::Model:
         kind==K::Light?C::Warning:kind==K::Camera||kind==K::UI||kind==K::Scene?C::Info:C::Text);
     auto pt=[&](float x,float y) {return ImVec2(p.x+x*s,p.y+y*s);};
     const float line=std::max(1.0f,s/14.0f);
@@ -63,16 +63,12 @@ void icon(ImDrawList& draw,ImVec2 p,float s,HierarchyRowKind kind) {
         draw.AddLine(pt(.07f,.28f),pt(.5f,.5f),color,line);
         draw.AddLine(pt(.93f,.28f),pt(.5f,.5f),color,line);
         draw.AddLine(pt(.5f,.5f),pt(.5f,.98f),color,line);
-        if(kind==K::SourceNode) {
-            draw.AddRectFilled(pt(.63f,.53f),pt(1,.99f),ink(C::Surface));
-            draw.AddRect(pt(.66f,.7f),pt(.98f,.98f),color,0,ImDrawFlags_None,line);
-            draw.AddCircle(pt(.82f,.7f),s*.12f,color,10,line);
-        }
     }
 }
 }
 HierarchyRowResult draw_hierarchy_row(const HierarchyRowView& view) {
     const auto g=hierarchy_row_geometry(view.depth);
+    const bool source_node = view.kind == HierarchyRowKind::SourceNode;
     HierarchyRowResult result; result.open=view.open;
     const auto min=ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##HierarchyRow",ImVec2(std::max(1.0f,ImGui::GetContentRegionAvail().x),g.height));
@@ -92,17 +88,16 @@ HierarchyRowResult draw_hierarchy_row(const HierarchyRowView& view) {
     const float icon_size=std::min(EditorTheme::px(EditorTheme::metrics().hierarchy_icon_size),g.height-2);
     const float mid=min.y+g.height*.5f;
     draw->PushClipRect(result.min,result.max,true);
-    if(view.has_children && !(view.kind==HierarchyRowKind::ModelInstance &&
-        icons::draw(*draw,{min.x+g.arrow_x,mid-icon_size*.5f},icon_size,
-            view.open?"model_expand_open":"model_expand_closed"))) {
+    if(view.has_children) {
         const float x=min.x+g.arrow_x+icon_size*.4f;
         const float r=icon_size*.25f;
         if(result.open) draw->AddTriangleFilled({x-r,mid-r*.5f},{x+r,mid-r*.5f},{x,mid+r},ink(C::TextMuted));
         else draw->AddTriangleFilled({x-r*.5f,mid-r},{x+r,mid},{x-r*.5f,mid+r},ink(C::TextMuted));
     }
-    if(view.icon_image.empty() || !icons::draw(*draw,{min.x+g.icon_x,mid-icon_size*.5f},icon_size,view.icon_image))
+    if(!source_node && (view.icon_image.empty() ||
+        !icons::draw(*draw,{min.x+g.icon_x,mid-icon_size*.5f},icon_size,view.icon_image)))
         icon(*draw,{min.x+g.icon_x,mid-icon_size*.5f},icon_size,view.kind);
-    const char* badge=view.kind==HierarchyRowKind::SourceNode?i18n::text("Source Node (Read Only)"):hierarchy_state_label(view.state);
+    const char* badge=hierarchy_state_label(view.state);
     float text_right=result.max.x-EditorTheme::px(EditorTheme::metrics().hierarchy_padding);
     if(*badge) {
         const auto size=ImGui::CalcTextSize(badge);
@@ -114,7 +109,7 @@ HierarchyRowResult draw_hierarchy_row(const HierarchyRowView& view) {
     if(text_right>min.x+g.label_x) {
         draw->PushClipRect({min.x+g.label_x,result.min.y},{text_right,result.max.y},true);
         draw->AddText({min.x+g.label_x,mid-ImGui::GetTextLineHeight()*.5f},
-            ink(!view.active||view.kind==HierarchyRowKind::SourceNode?C::TextMuted:C::Text),view.label);
+            ink(view.active?C::Text:C::TextMuted),view.label);
         draw->PopClipRect();
     }
     draw->PopClipRect();

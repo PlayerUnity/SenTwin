@@ -18,7 +18,7 @@ inline void draw_view_display_settings(const sentwin::scene::ViewDisplaySettings
     EnvironmentImportCoordinator* imports=nullptr,const char* runtime_state="",const char* runtime_error="",bool* retry_runtime=nullptr,bool previous_environment=false) {
     using namespace sentwin::scene;
     const auto text=i18n::text;
-    ImGui::TextUnformatted(text("Environment lighting (Game / Player)"));
+    ImGui::TextUnformatted(text("Environment lighting"));
     ImGui::BeginDisabled(!editable);
     // Registry values only. Preparation/publication run in the Project pump.
     static EditorPickerState picker;static bool import_picker=false;
@@ -54,12 +54,15 @@ inline void draw_view_display_settings(const sentwin::scene::ViewDisplaySettings
         if(imports->state()==EnvironmentImportCoordinator::State::Ready && ImGui::Button(text("Use Imported Environment")))set_environment(imports->environment_uuid());
         ImGui::TextWrapped("%s",text("Import uses registered Radiance RGBE HDR sources in this Project. It does not assign automatically."));
     }
-    if(runtime_state&&*runtime_state)ImGui::Text("%s: %s",text("Environment GPU"),text(runtime_state));
+    if (!current.environment.environment_uuid.empty() && runtime_state && *runtime_state)
+        ImGui::Text("%s: %s", text("Environment GPU"), text(runtime_state));
     if(runtime_error&&*runtime_error)ImGui::TextWrapped("%s",runtime_error);
     const std::string_view state=runtime_state?runtime_state:"";
     if(previous_environment)ImGui::TextWrapped("%s",text("Using the previous complete IBL while the selected environment loads."));
     else if(!current.environment.environment_uuid.empty() && state!="Ready")
-        ImGui::TextWrapped("%s",text("No complete IBL is bound; using simple diffuse fallback."));
+        ImGui::TextWrapped("%s",text(current.environment.procedural_sky_lighting ?
+            "Using procedural sky lighting until the HDR environment is ready." :
+            "No complete IBL is bound; using simple diffuse fallback."));
     if(retry_runtime && (state=="Missing"||state=="Failed") && ImGui::Button(text("Retry Environment Binding")))*retry_runtime=true;
     static char draft[129]{};static bool editing=false;static EditorCommandScope draft_scope;
     if(ImGui::IsWindowAppearing())editing=false;
@@ -73,6 +76,14 @@ inline void draw_view_display_settings(const sentwin::scene::ViewDisplaySettings
             stack.execute(std::make_unique<SetViewDisplayCommand>(context.command_scope(),current,next),context);}
         editing=false;
     }
+    bool daylight = current.environment.procedural_sky_lighting;
+    if (ImGui::Checkbox(text("Sky lighting without HDR"), &daylight)) {
+        if (session.active()) session.commit_edit(stack, context);
+        auto next = current;
+        next.environment.procedural_sky_lighting = daylight;
+        stack.execute(std::make_unique<SetViewDisplayCommand>(context.command_scope(), current, next), context);
+    }
+    ImGui::SetItemTooltip("%s", text("The sky lights shaded surfaces and provides approximate metal reflections."));
     auto env_drag=[&](const char* label,bool rotation) {
         float parameter=rotation?current.environment.rotation_degrees:current.environment.intensity;
         const char* key=rotation?"environment-rotation":"environment-intensity";
@@ -90,11 +101,8 @@ inline void draw_view_display_settings(const sentwin::scene::ViewDisplaySettings
     if(ImGui::Combo(text("Background"),&background,names,3)){if(session.active())session.commit_edit(stack,context);auto next=current;next.environment.background=static_cast<EnvironmentBackground>(background);
         stack.execute(std::make_unique<SetViewDisplayCommand>(context.command_scope(),current,next),context);}
     ImGui::EndDisabled();
-    ImGui::TextWrapped("%s",text("Background is independent of IBL. Procedural sky is not an environment light."));
     if(current.environment.background==EnvironmentBackground::Environment && state!="Ready" && !previous_environment)
         ImGui::TextWrapped("%s",text("The environment background falls back to the procedural sky until IBL is ready."));
-    if(current.environment.environment_uuid.empty())ImGui::TextWrapped("%s",text("Empty UUID uses simple diffuse fallback, not IBL. Rotation needs a resolved environment."));
-    ImGui::TextWrapped("%s",text("Static global IBL. AO affects diffuse indirect only; walls do not occlude the environment."));
     ImGui::Separator();
     ImGui::TextUnformatted(text("Scene display (Game / Player)"));
     ImGui::BeginDisabled(!editable);

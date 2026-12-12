@@ -95,7 +95,8 @@ void panel_tests(){
     ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1000,2000};io.DeltaTime=1.f/60;
     io.BackendFlags|=ImGuiBackendFlags_RendererHasTextures;ImGui::GetPlatformIO().Renderer_TextureMaxWidth=4096;ImGui::GetPlatformIO().Renderer_TextureMaxHeight=4096;io.Fonts->AddFontDefault();EditorTheme::apply(1);i18n::set_locale(i18n::Locale::English);
     std::optional<AssetInspectorMaterialEdit> edit;std::string text;bool open_color_popup=false;
-    const auto draw=[&]{ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({700,1700});ImGui::Begin(i18n::window("Inspector"));
+    float panel_width=700;
+    const auto draw=[&]{ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({panel_width,1700});ImGui::Begin(i18n::window("Inspector"));
         if(open_color_popup){ImGui::PushID("Base Color");ImGui::OpenPopup("asset-color-fixture");ImGui::PopID();open_color_popup=false;}
         ImGui::LogToBuffer();
         edit=panel.draw(frame);text=GImGui->LogBuffer.c_str();ImGui::LogFinish();ImGui::End();ImGui::Render();};
@@ -130,19 +131,35 @@ void panel_tests(){
     const auto redo=locate("Redo Material",145);mouse(redo,true);mouse(redo,false);
     check(edit&&edit->history_action==MaterialHistoryAction::Redo&&!edit->changed,"Redo emits only its own history action");
     frame.material_redo=false;draw();
-    check(text.find("Base Color Texture")!=std::string::npos&&text.find("None")!=std::string::npos,"texture slots and empty state visible");
+    check(text.find("Base Color Texture")!=std::string::npos&&text.find("Unbound")!=std::string::npos,"texture slots and empty state visible");
     sentwin::assets::MaterialTextureBinding missing_texture;missing_texture.texture_ref.uuid="missing-texture";
     frame.material->textures.push_back(missing_texture);draw();
-    check(text.find("Missing")!=std::string::npos,"missing TextureRef retains visible identity");
+    check(text.find("Texture Missing · Reselect")!=std::string::npos && text.find("missing-texture")==std::string::npos,
+        "missing TextureRef has a compact hint");
+    const std::string diagnostic_path="Assets/纹理/设备高精度金属磨砂外壳用超长名称纹理.texture";
+    frame.texture_choices.push_back({"missing-texture","设备高精度金属磨砂外壳用超长名称纹理",diagnostic_path,
+        frame.project_uuid,frame.project_token,sentwin::assets::AssetType::Texture,false,true});
+    draw();
+    check(!edit && text.find("Loading")!=std::string::npos && text.find("Texture Missing · Reselect")==std::string::npos,
+        "registered texture awaiting metadata has a neutral loading state");
+    frame.texture_choices.front().runtime_artifact=false;draw();
+    check(!edit && text.find("Load Failed")!=std::string::npos && text.find(diagnostic_path)==std::string::npos,
+        "failed texture has a distinct status without inline diagnostics");
     const auto locate_slot=[&](const char* label,float x){const auto* window=ImGui::FindWindowByName(i18n::window("Inspector"));
         int slot=0;const auto scope=ImHashData(&slot,sizeof(slot),window->ID);const auto id=ImHashStr(label,0,scope);
         for(float y=40;y<1500;y+=4){mouse({x,y},false);if(GImGui->HoveredId==id)return ImVec2{x,y};}throw std::runtime_error(std::string("texture control missing: ")+label);};
-    const auto clear=locate_slot("Clear Texture",270);mouse(clear,true);mouse(clear,false);
+    const auto details=locate_slot("###InspectorTextureDetails",15);mouse(details,true);mouse(details,false);draw();
+    check(text.find("missing-texture")!=std::string::npos && text.find("Source image has no runtime Texture Artifact")!=std::string::npos &&
+        text.find(diagnostic_path)!=std::string::npos,"texture details retain identity, full path and reason");
+    frame.texture_choices.clear();
+    panel_width=135;draw();draw();
+    const auto clear=locate_slot("Clear Texture",30);mouse(clear,true);mouse(clear,false);
     check(edit&&edit->changed&&edit->commit&&edit->value.textures.empty(),"clearing missing texture must emit one discrete asset edit");
     frame.material->textures.clear();draw();
-    const auto picker=locate_slot("Select Texture...",95);mouse(picker,true);mouse(picker,false);
+    const auto picker=locate_slot("Select Texture...",30);mouse(picker,true);mouse(picker,false);
     check(!GImGui->OpenPopupStack.empty()&&(!edit||!edit->changed),"opening existing picker must not modify Material");
     io.AddKeyEvent(ImGuiKey_Escape,true);draw();io.AddKeyEvent(ImGuiKey_Escape,false);draw();
+    panel_width=700;
     frame.material_pending=true;frame.material_save_error="fixture save failure";draw();draw();
     check(!edit&&text.find("fixture save failure")!=std::string::npos,"failed save stays pending without automatic frame retries");
     const auto save=locate("Save Material");mouse(save,true);mouse(save,false);
@@ -172,15 +189,28 @@ void panel_tests(){
     draw();check(GImGui->OpenPopupStack.empty(),"asset switch closes only old material color scope popup");
     frame.editable=false;draw();check(text.find("Roughness")==std::string::npos&&!edit,"asset editing locked in Play");frame.editable=true;
     frame.material.reset();frame.path="Assets/model.fbx";frame.preview_request->key.asset_uuid="model";frame.preview_request->key.preview_type=AssetPreviewType::Model;frame.preview_request->asset_type=sentwin::assets::AssetType::Model;
+    frame.model_prefab=sentwin::assets::ModelPrefabSummary{"generated-prefab",{3,2,2,4},{}};
     draw();auto model=gpu_batch();check(!model.empty(),"model preview scheduled");
     for(const auto& r:model)check(publish(r),"model publication");draw();check(text.find("Model Statistics")!=std::string::npos&&text.find("Nodes: 3")!=std::string::npos,"asynchronous model metadata shown");
+    check(!edit && text.find("Generated Model Prefab")!=std::string::npos &&
+        text.find("Read only")!=std::string::npos && text.find("Material Slots")!=std::string::npos,
+        "Project source shows a read-only template and resource summary");
     service.invalidate_asset(frame.project_uuid,"model",AssetPreviewInvalidationReason::Modified);draw();
     auto pending=gpu_batch();check(!pending.empty(),"controlled model work in flight before hide");panel.hide(&service);
     for(const auto& r:pending)check(service.gpu_request_current(r.key,r.request_generation),"hide preserves a short demand grace, not an immediate global visibility veto");
     demand_now+=config.demand_grace;service.begin_frame();
     for(const auto& r:pending)check(!service.gpu_request_current(r.key,r.request_generation),"last consumer expiry cancels identity, renderer still owns in-flight disposal");
     const auto hits=service.stats().preview_cache_hit;service.begin_frame();check(service.stats().preview_cache_hit==hits,"hidden panel schedules no requests while application pump continues");
-    frame.path="Assets/missing.texture";frame.preview_request.reset();draw();check(text.find("Preview missing")!=std::string::npos&&!edit,"missing placeholder never exposes scene properties");
+    frame.preview_request.reset();
+    frame.model_import_diagnostic="fixture ambiguous node identity";
+    draw();
+    const auto model_error=locate("##ModelImportDiagnostic",15);
+    mouse(model_error,true);mouse(model_error,false);draw();
+    check(!edit && text.find("fixture ambiguous node identity")!=std::string::npos &&
+        text.find("Generated Model Prefab")!=std::string::npos,
+        "The previous read-only template and import diagnostic are accessible without a preview");
+    frame.model_prefab.reset();frame.model_import_diagnostic.clear();
+    frame.path="Assets/missing.texture";draw();check(text.find("Preview missing")!=std::string::npos&&!edit,"missing placeholder never exposes scene properties");
     frame.path="Assets/missing.mat";frame.material=material;frame.material_pending=true;frame.material_save_error="pending source unavailable";
     frame.material_status={sentwin::assets::MaterialResourceState::MaterialMissing,"source file is missing",true};draw();
     check(!edit&&text.find("pending source unavailable")!=std::string::npos&&text.find(material.handle.uuid)!=std::string::npos,

@@ -2,6 +2,7 @@
 #include "HierarchyController.h"
 #include "HierarchyPrefabSavePolicy.h"
 #include "EditorSceneSession.h"
+#include "SceneViewPresentation.h"
 #include <imgui.h>
 #include <array>
 #include <unordered_map>
@@ -25,7 +26,8 @@ struct HierarchyModelPlacement {
     ModelDropLocation location;
 };
 struct HierarchyPanelResult {
-    bool show_object_inspector = false, focus_scene = false, cancel_ui_drag = false;
+    bool show_object_inspector = false, cancel_ui_drag = false;
+    std::optional<scene_view::FocusDistance> focus_scene;
     std::vector<HierarchyAssetIntent> assets;
     std::vector<HierarchyPrefabSaveRequest> save_prefabs;
     std::optional<HierarchyModelPlacement> model;
@@ -60,16 +62,17 @@ public:
     void begin_rename(const GameObject& object);
     void cancel_interaction();
     void validate_observation(const Scene* scene);
-    bool close_focus(const GameObjectId& id) const;
     HierarchyPanelStatistics statistics() const { return statistics_; }
 
 private:
     enum class HierarchyComponentFilter : uint8_t { All, Transform, MeshRenderer, Model, Camera, DirectionalLight };
     struct HierarchyFlatRow { GameObjectId object_id; uint32_t model_node_index=0; int depth=0; bool model_node=false; };
     void append_hierarchy_object_rows(HierarchyPanelFrame& frame, const GameObjectId& id, int depth, std::vector<HierarchyFlatRow>& rows);
-    void append_hierarchy_model_rows(HierarchyPanelFrame& frame, const GameObjectId& id, const ModelInstance& instance, uint32_t index, int depth, std::vector<HierarchyFlatRow>& rows);
+    void append_hierarchy_model_rows(const GameObjectId& id, const ModelInstance& instance, uint32_t index, int depth, std::vector<HierarchyFlatRow>& rows);
     void draw_flat_model_node(HierarchyPanelFrame& frame, const HierarchyFlatRow& row);
     void draw_game_object_node(HierarchyPanelFrame& frame, GameObject& object);
+    bool matches_framed_selection(const EditorSelection& selection) const;
+    void request_scene_framing(HierarchyPanelFrame& frame);
     void rebuild_hierarchy_filter(HierarchyPanelFrame& frame);
     bool hierarchy_object_visible(const GameObjectId& id) const;
     void draw_hierarchy_create_menu(HierarchyPanelFrame& frame, const HierarchyCreateTarget& target, bool child_menu);
@@ -98,7 +101,6 @@ private:
         HierarchyComponentFilter::All;
     bool hierarchy_filter_active_ = false;
     std::unordered_set<GameObjectId> hierarchy_visible_objects_;
-    std::unordered_set<GameObjectId> hierarchy_direct_matches_;
     std::unordered_map<GameObjectId, std::unordered_set<uint32_t>>
         hierarchy_visible_model_nodes_;
     GameObjectId hierarchy_duplicate_request_;
@@ -110,9 +112,13 @@ private:
     std::optional<GameObjectId> hierarchy_paste_parent_;
     GameObjectId hierarchy_reveal_id_;
     std::optional<uint32_t> hierarchy_reveal_node_;
-    GameObjectId hierarchy_last_focus_id_;
-    bool hierarchy_close_focus_ = false;
     GameObjectId hierarchy_pending_selection_id_;
+    struct FramedSelection {
+        GameObjectId object;
+        std::optional<uint32_t> model_node;
+        sentwin::editor::scene_view::FocusDistance distance;
+    };
+    std::optional<FramedSelection> framed_selection_;
     bool hierarchy_pending_ctrl_ = false;
     bool hierarchy_pending_shift_ = false;
     std::vector<GameObjectId> hierarchy_drawn_ids_;

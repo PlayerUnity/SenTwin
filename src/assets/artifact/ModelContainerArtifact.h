@@ -5,6 +5,7 @@
 #include "../model/ModelMeshAsset.h"
 
 #include <cstdint>
+#include <glm/gtc/quaternion.hpp>
 #include <filesystem>
 #include <span>
 #include <string>
@@ -13,7 +14,7 @@
 namespace sentwin::assets {
 
 inline constexpr uint32_t kModelContainerArtifactFormatVersion = 2;
-inline constexpr uint32_t kModelContainerIndexVersion = 2;
+inline constexpr uint32_t kModelContainerIndexVersion = 4;
 inline constexpr uint32_t kModelContainerPayloadAlignment = 16;
 
 struct ModelContainerRange {
@@ -27,7 +28,7 @@ struct ModelContainerRange {
 };
 
 struct ModelContainerHeader {
-    uint32_t index_version = kModelContainerIndexVersion;
+    uint32_t index_version = 3;
     uint32_t node_count = 0;
     uint32_t mesh_count = 0;
     uint32_t chunk_count = 0;
@@ -60,6 +61,7 @@ struct ModelContainerMeshEntry {
     ModelContainerRange index_payload;
     ModelContainerRange lod_payload;
     ModelContainerRange meshlet_payload;
+    bool skinned = false;
 };
 
 struct ModelContainerChunkEntry {
@@ -72,6 +74,16 @@ struct ModelContainerChunkEntry {
     AssetHandle material_ref;
     Aabb bounds;
     MeshChunkPayloadRanges payload_ranges;
+};
+
+// Read-only PrefabData projection of the container's ordered node table.
+// Each MeshRenderer uses its node's mesh_indices and every SubMesh of those
+// meshes. Slots are owned by the Mesh, so instances share geometry and slots.
+struct ModelPrefabTemplate {
+    std::string uuid;
+    std::vector<std::string> node_ids;
+    std::vector<std::vector<std::string>> mesh_slots;
+    std::string diagnostic;
 };
 
 struct ModelContainerIndex {
@@ -89,9 +101,14 @@ struct ModelContainerIndex {
     std::vector<ModelContainerNodeEntry> nodes;
     std::vector<ModelContainerMeshEntry> meshes;
     std::vector<ModelContainerChunkEntry> chunks;
+    ModelPrefabTemplate prefab;
 
     bool validate(uint64_t file_size, std::string* error = nullptr) const;
 };
+
+// Returns false for shear, a degenerate basis or a non-affine matrix.
+bool model_prefab_local_transform(
+    const glm::mat4&, glm::vec3& position, glm::quat& rotation, glm::vec3& scale);
 
 struct ModelContainerPackage {
     ModelContainerIndex index;
@@ -136,7 +153,8 @@ bool pack_model_container(
     const ModelAsset& model,
     std::span<const std::shared_ptr<MeshAsset>> meshes,
     ModelContainerPackage& package,
-    std::string* error = nullptr);
+    std::string* error = nullptr,
+    ModelPrefabTemplate prefab = {});
 
 bool unpack_model_container_meshes(
     const ModelContainerPackage& package,

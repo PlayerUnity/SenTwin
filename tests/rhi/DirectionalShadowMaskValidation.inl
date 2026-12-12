@@ -323,6 +323,35 @@ void Fixture::directional_mask_tests() {
     check(sun.retired_count()==1&&sun.collect_retired(serial-1)==0);
     view=DirectionalShadowViewBuilder::build({data.directional_light,data.camera,{},Aabb::invalid(),64,64,6,2048});check(view.valid);
     render(sun);d=pair_depth();check(d.x<.99f&&d.y<.99f&&sun.collect_retired(serial-1)==1);
+    // The imported plane has a real front and back. Its back must pass sunlight
+    // unless the material explicitly requests both sides, including mirrors.
+    for (const auto alpha_mode : {AlphaMode::Opaque, AlphaMode::Mask}) {
+        material.alpha_mode = alpha_mode;
+        material.base_color.a = 1;
+        material.textures.clear();
+        for (const bool mirrored : {false, true}) {
+            for (const bool reversed : {false, true}) {
+                const auto reflection = glm::scale(glm::mat4(1), glm::vec3(mirrored ? -1.f : 1.f, 1, 1));
+                const auto rotation = glm::rotate(glm::mat4(1), reversed ? glm::pi<float>() : 0.f, glm::vec3(0,1,0));
+                const auto transform = reflection * rotation;
+                data.models = {proxy};
+                for (auto& node : data.models[0].nodes) {
+                    node.transform = transform * node.transform;
+                    node.world_bounds = node.world_bounds.transformed(transform);
+                }
+                for (auto& range : data.models[0].mesh_ranges)
+                    for (auto& bounds : range.chunk_world_bounds) bounds = bounds.transformed(transform);
+                for (const bool double_sided : {false, true}) {
+                    material.double_sided = double_sided;
+                    publish();
+                    render(sun);
+                    const auto sampled = depth({0,0,0}, sun);
+                    check(reversed && !double_sided ? sampled > .99f : sampled < .99f);
+                }
+            }
+        }
+    }
+    std::cout << "Directional sidedness pixels: imported front/back, explicit two-sided, mirrored Opaque and Mask passed\n";
     // Empty/invalid coverage clears old depth; both original frame slots were used.
     data.models.clear();render(sun);check(depth({0,0,.5f},sun)>.99f);
     paged->destroy();check(pages.shutdown());nonpaged->destroy();sun.shutdown(true);cube->destroy_gpu_resources();

@@ -1,5 +1,7 @@
 #include "EditorCommandStack.h"
 
+#include <exception>
+#include <iterator>
 #include <utility>
 
 namespace sentwin::editor {
@@ -49,6 +51,30 @@ EditorCommandResult EditorCommandStack::execute(
             EditorCommandError::ProjectMismatch));
     if (auto result = validate(*command, context); !result.success)
         return finish(std::move(result));
+    if (command->requires_reserved_history()) {
+        if (history_capacity_ == 0 || command->estimated_snapshot_bytes() > history_memory_budget_)
+            return finish(EditorCommandResult::failed("The operation requires space for one Undo record",
+                EditorCommandStatus::InvalidProperty));
+        History reservation;
+        try {
+            reservation.emplace_back();
+        } catch (const std::exception&) {
+            return finish(EditorCommandResult::failed("Cannot reserve an Undo history slot", EditorCommandStatus::InvalidProperty));
+        }
+        auto result = run_reserved_action(*command, context, ReservedAction::Execute);
+        if (!result.changed()) return finish(std::move(result));
+        // The destination slot and Scene revision already exist. Publication
+        // has succeeded, so the command can enter history without allocation.
+        auto* recorded = command.get();
+        reservation.back() = std::move(command);
+        undo_history_.splice(undo_history_.end(), reservation);
+        dropped_count_ += redo_history_.size();
+        redo_history_.clear();
+        ++state_generation_;
+        automatic_merge_barrier_ = false;
+        trim_to_capacity();
+        return apply_result_policy(contextualize(std::move(result), *recorded, context), context, "Execute");
+    }
     if (auto result = command->execute(context);
         !result.success || result.no_change_result() ||
         result.category == EditorCommandStatus::Cancelled)
@@ -84,6 +110,13 @@ EditorCommandResult EditorCommandStack::undo(EditorCommandContext& context) {
             EditorCommandError::ProjectMismatch));
     if (auto result = validate(command, context); !result.success)
         return finish(std::move(result));
+    if (command.requires_reserved_history()) {
+        auto result = run_reserved_action(command, context, ReservedAction::Undo);
+        if (!result.changed()) return finish(std::move(result));
+        redo_history_.splice(redo_history_.end(), undo_history_, std::prev(undo_history_.end()));
+        ++state_generation_;
+        return finish(std::move(result));
+    }
     auto result = undo_history_.back()->undo(context);
     if (!result.success || result.no_change_result() ||
         result.category == EditorCommandStatus::Cancelled)
@@ -125,6 +158,15 @@ EditorCommandResult EditorCommandStack::redo(EditorCommandContext& context) {
             EditorCommandError::ProjectMismatch));
     if (auto result = validate(command, context); !result.success)
         return finish(std::move(result));
+    if (command.requires_reserved_history()) {
+        auto result = run_reserved_action(command, context, ReservedAction::Redo);
+        if (!result.changed()) return finish(std::move(result));
+        undo_history_.splice(undo_history_.end(), redo_history_, std::prev(redo_history_.end()));
+        ++state_generation_;
+        auto completed = contextualize(std::move(result), command, context);
+        trim_to_capacity();
+        return apply_result_policy(std::move(completed), context, "Redo");
+    }
     auto result = redo_history_.back()->redo(context);
     if (!result.success || result.no_change_result() ||
         result.category == EditorCommandStatus::Cancelled)
@@ -143,6 +185,43 @@ EditorCommandResult EditorCommandStack::redo(EditorCommandContext& context) {
     ++state_generation_;
     trim_to_capacity();
     return apply_result_policy(std::move(completed), context, "Redo");
+}
+
+EditorCommandResult EditorCommandStack::run_reserved_action(IEditorCommand& command, EditorCommandContext& context,
+    ReservedAction action) {
+    auto* resolver = context.target_resolver;
+    const auto checkpoint = resolver ? resolver->capture_scene_revision_checkpoint() : std::nullopt;
+    if (!checkpoint || !checkpoint->current_state_id)
+        return EditorCommandResult::failed("Scene Revision checkpoint is unavailable", EditorCommandStatus::InvalidProperty);
+    bool reserved = true;
+    const auto release = [&] {
+        if (!reserved) return;
+        reserved = false;
+        resolver->restore_scene_revision_checkpoint(*checkpoint);
+    };
+    try {
+        if (action == ReservedAction::Execute) {
+            const auto next = resolver->record_scene_command_mutation();
+            if (!next || next == checkpoint->current_state_id) {
+                release();
+                return EditorCommandResult::failed("Cannot reserve Scene Revision for the command", EditorCommandStatus::InvalidProperty);
+            }
+            command.set_revision_transition(checkpoint->current_state_id, next);
+        } else {
+            const auto next = action == ReservedAction::Undo ? command.before_state_id() : command.after_state_id();
+            if (!next || !resolver->restore_scene_command_state(next)) {
+                release();
+                return EditorCommandResult::failed("Cannot stage Scene Revision for history replay", EditorCommandStatus::InvalidProperty);
+            }
+        }
+        auto result = action == ReservedAction::Execute ? command.execute(context)
+            : action == ReservedAction::Undo ? command.undo(context) : command.redo(context);
+        if (!result.changed()) release();
+        return result;
+    } catch (const std::exception& error) {
+        release();
+        return EditorCommandResult::failed(error.what(), EditorCommandStatus::InvalidProperty);
+    }
 }
 
 EditorCommandResult EditorCommandStack::skip_next_undo(
@@ -285,7 +364,7 @@ EditorCommandResult EditorCommandStack::record_executed(
     if (!command) return EditorCommandResult::failed("Editor command is null");
     command->bind_command_scope(context.command_scope());
     if (auto result = validate(*command, context); !result.success) {
-        const auto rollback = command->undo(context);
+        const auto rollback = command->rollback_unrecorded(context);
         if (!rollback.success)
             return EditorCommandResult::failed(
                 result.error + "; command rollback also failed");
@@ -301,7 +380,7 @@ EditorCommandResult EditorCommandStack::record_executed(
     const uint64_t after_state = revision_enabled
         ? context.target_resolver->record_scene_command_mutation() : 0;
     if (revision_enabled && (before_state == 0 || after_state == 0)) {
-        const auto rollback = command->undo(context);
+        const auto rollback = command->rollback_unrecorded(context);
         return EditorCommandResult::failed(rollback.success
             ? "Command Revision allocation failed; command was rolled back"
             : "Command Revision allocation and rollback both failed");
@@ -410,8 +489,7 @@ void EditorCommandStack::trim_to_capacity() {
     }
 }
 
-std::size_t EditorCommandStack::memory_bytes(
-    const std::deque<std::unique_ptr<IEditorCommand>>& history) const noexcept {
+std::size_t EditorCommandStack::memory_bytes(const History& history) const noexcept {
     std::size_t bytes = 0;
     for (const auto& command : history)
         if (command) bytes += command->estimated_snapshot_bytes();

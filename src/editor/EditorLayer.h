@@ -12,6 +12,9 @@
 #include "ScriptInspectorController.h"
 #include "EditorSelection.h"
 #include "EditorCommandStack.h"
+#include "PrefabApplyCommand.h"
+#include "ModelAnimationCommand.h"
+#include "ConvertLegacyModelCommand.h"
 #include "EditorTransaction.h"
 #include "SceneRevisionState.h"
 #include "EditorPlayModeController.h"
@@ -34,6 +37,7 @@
 #include "HierarchyPrefabSavePolicy.h"
 #include "HierarchyController.h"
 #include "HierarchyPanel.h"
+#include "SceneViewPresentation.h"
 #include "ProfilerPanel.h"
 #include "InspectorPanel.h"
 #include "EditorBackgroundTasksPanel.h"
@@ -94,6 +98,7 @@ struct RenderProxySelectionId;
 
 namespace sentwin::editor { class EditorProjectLifecycle; }
 namespace sentwin::editor { struct PlayEnterPreflightInput; }
+namespace sentwin::editor { enum class PlaybackToolbarAction; }
 namespace sentwin::input { class IPlatformInputBackend; }
 namespace sentwin::assets { class InputActionAssetLoadService; }
 namespace sentwin::runtime { class RuntimeBehaviorWorld; }
@@ -107,6 +112,10 @@ class EditorLayer :
     private sentwin::editor::IComponentPropertyCommandTargetResolver,
     private sentwin::editor::IAddComponentCommandTargetResolver,
     private sentwin::editor::IRemoveComponentCommandTargetResolver,
+    private sentwin::editor::IInspectorComponentBatchResolver,
+    private sentwin::editor::IPrefabApplyCommandResolver,
+    private sentwin::editor::IModelAnimationCommandResolver,
+    private sentwin::editor::ILegacyModelConversionResolver,
     private sentwin::editor::ISetMaterialReferenceCommandTargetResolver,
     private sentwin::editor::ISetMeshReferenceCommandTargetResolver,
     private sentwin::editor::ISetModelReferenceCommandTargetResolver,
@@ -163,10 +172,9 @@ public:
     bool is_scene_hand_tool_active() const { return scene_hand_tool_active_; }
     bool hi_z_occlusion_enabled() const { return hi_z_occlusion_enabled_; }
     float scene_viewport_mouse_wheel_delta() const { return scene_viewport_mouse_wheel_delta_; }
-    bool scene_focus_requested() const { return scene_focus_requested_; }
-    std::optional<glm::vec3> scene_focus_position() const;
-    float scene_focus_radius() const { return scene_focus_radius_; }
+    std::optional<sentwin::editor::scene_view::FocusTarget> scene_focus_target() const;
     bool editor_grid_visible() const { return editor_grid_visible_; }
+    bool scene_lighting_enabled() const { return scene_lighting_enabled_; }
     float editor_grid_base_size() const { return editor_grid_base_size_; }
     std::optional<float> scene_exposure_override() const {
         return scene_exposure_override_enabled_ ? std::optional<float>{scene_exposure_override_ev_} : std::nullopt;
@@ -181,8 +189,6 @@ public:
     }
     std::optional<sentwin::scene::SceneRestoreNotification>
         take_scene_restore_notification();
-    void set_asset_load_progress(
-        bool active, float progress, std::string label);
     void set_runtime_background_tasks(
         std::vector<sentwin::editor::EditorTaskViewModel> tasks);
     void set_status_metrics(sentwin::editor::EditorStatusMetrics metrics);
@@ -224,11 +230,11 @@ private:
     void select_project_runtime_input_asset();
     void pump_runtime_input_asset_loads();
     void use_empty_runtime_input_asset(std::string_view reason);
-    void draw_main_menu_bar();
+    sentwin::editor::PlaybackToolbarAction draw_main_menu_bar();
     void process_scene_shortcuts();
     void draw_dockspace();
     void setup_default_dock_layout(unsigned int dockspace_id);
-    void draw_toolbar();
+    void handle_playback_toolbar_action(sentwin::editor::PlaybackToolbarAction action);
     bool enter_play_mode();
     bool begin_stop_play_mode();
     void process_deferred_play_restore();
@@ -281,6 +287,8 @@ private:
     uint64_t current_scene_revision_state_id() const override;
     uint64_t record_scene_command_mutation() override;
     bool supports_scene_revision() const override { return true; }
+    std::optional<sentwin::editor::SceneRevisionState::Snapshot> capture_scene_revision_checkpoint() const override;
+    void restore_scene_revision_checkpoint(const sentwin::editor::SceneRevisionState::Snapshot&) noexcept override;
     bool restore_scene_command_state(uint64_t state_id) override;
     void begin_editor_edit_preview() override;
     void commit_editor_edit_preview() override;
@@ -313,6 +321,14 @@ private:
         ComponentType component_type,
         sentwin::scene::ComponentPropertyId property_id,
         const sentwin::scene::ComponentPropertyValue& value) override;
+    sentwin::editor::EditorCommandResult write_component_property_exact(
+        const GameObjectId& object_id, ComponentType component_type,
+        sentwin::scene::ComponentPropertyId property_id,
+        const sentwin::scene::ComponentPropertyValue& value) override;
+    sentwin::editor::EditorCommandResult write_component_property(
+        const GameObjectId& object_id, ComponentType component_type,
+        sentwin::scene::ComponentPropertyId property_id,
+        const sentwin::scene::ComponentPropertyValue& value, float equality_tolerance);
     sentwin::editor::EditorCommandResult validate_script_component_snapshot(
         const GameObjectId& object_id,
         const sentwin::scene::ScriptSnapshot& snapshot) const override;
@@ -333,6 +349,13 @@ private:
     sentwin::editor::EditorCommandResult restore_component_for_command(
         const GameObjectId& object_id,
         const sentwin::scene::ComponentSnapshot& snapshot) override;
+    Scene* scene_for_component_batch() override;
+    Scene* prefab_apply_scene() override;
+    Scene* model_animation_scene() override;
+    Scene* legacy_model_conversion_scene() override;
+    bool legacy_model_conversion_selected(const GameObjectId&) const override;
+    EditorSelection prepare_legacy_model_owner_selection(const GameObjectId&) const override;
+    void publish_legacy_model_owner_selection(EditorSelection&&) noexcept override;
     sentwin::editor::EditorCommandResult validate_material_reference(
         const GameObjectId& object_id,
         const sentwin::scene::AssetReferenceSlot& slot,
@@ -456,6 +479,10 @@ private:
     RenderProxySelectionId scene_object_at(const ImVec2& mouse_position) const;
     void draw_view_gizmo();
     void draw_project();
+    void sync_published_model_prefabs(bool force);
+    uint64_t model_prefab_sync_scene_ = 0;
+    uint64_t model_prefab_sync_registry_ = 0;
+    bool model_prefab_sync_requested_ = false;
     void draw_console();
     void draw_project_diagnostics();
     void draw_input_actions_editor();
@@ -612,10 +639,10 @@ private:
     bool scene_hand_tool_active_ = false;
     bool hi_z_occlusion_enabled_ = true;
     float scene_viewport_mouse_wheel_delta_ = 0.0f;
-    bool scene_focus_requested_ = false;
+    std::optional<sentwin::editor::scene_view::FocusDistance> scene_focus_distance_;
     bool scene_frame_all_requested_ = false;
-    mutable float scene_focus_radius_ = 1.0f;
     bool editor_grid_visible_ = true;
+    bool scene_lighting_enabled_ = true;
     bool editor_snap_enabled_ = false;
     float editor_move_snap_ = 1.0f;
     float editor_rotate_snap_degrees_ = 15.0f;
@@ -740,7 +767,4 @@ private:
     PendingSceneAction pending_scene_action_ = PendingSceneAction::None;
     std::filesystem::path pending_scene_path_;
     bool close_confirmed_ = false;
-    bool asset_load_active_ = false;
-    float asset_load_progress_ = 0.0f;
-    std::string asset_load_label_;
 };

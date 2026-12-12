@@ -107,7 +107,11 @@ void GLFWPlatformInputBackend::detach_callbacks() noexcept {
     window_ = nullptr;
 }
 
-void GLFWPlatformInputBackend::begin_frame() { state_.begin_frame(); text_state_.begin_frame(); }
+void GLFWPlatformInputBackend::begin_frame() {
+    state_.begin_frame();
+    text_state_.begin_frame();
+    editor_mouse_delta_ = {};
+}
 void GLFWPlatformInputBackend::poll_platform_input() {
     const auto begin = std::chrono::steady_clock::now();
     glfwPollEvents();
@@ -122,6 +126,8 @@ void GLFWPlatformInputBackend::reset() {
         state_.set_window_focused(
             glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE);
     have_cursor_position_ = false;
+    editor_cursor_position_.reset();
+    editor_mouse_delta_ = {};
 }
 
 bool GLFWPlatformInputBackend::set_cursor_capture(CursorCaptureMode mode) {
@@ -151,14 +157,33 @@ bool GLFWPlatformInputBackend::set_editor_mouse_capture(bool captured) {
     return window_ != nullptr;
 }
 
+std::optional<InputVector2> GLFWPlatformInputBackend::editor_captured_mouse_delta() const noexcept {
+    if (!editor_capture_active_) return std::nullopt;
+    return editor_mouse_delta_;
+}
+
 void GLFWPlatformInputBackend::apply_cursor_mode() noexcept {
     if (!window_) return;
     const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE;
     const bool captured = focused && (cursor_locked_ || editor_mouse_capture_);
+    const bool editor_capture = captured && editor_mouse_capture_ && !cursor_locked_;
     glfwSetInputMode(window_, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-    if (glfwRawMouseMotionSupported())
-        glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, captured ? GLFW_TRUE : GLFW_FALSE);
+    if (glfwRawMouseMotionSupported()) {
+        bool raw_motion = captured;
+#ifdef _WIN32
+        // GLFW's absolute WM_INPUT deltas can include the cursor recentering
+        // at capture on some devices. Scene drags use the regular disabled
+        // cursor stream. Game cursor locks still use raw motion.
+        raw_motion = captured && !editor_capture;
+#endif
+        glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, raw_motion ? GLFW_TRUE : GLFW_FALSE);
+    }
     have_cursor_position_ = false;
+    if (editor_capture_active_ != editor_capture) {
+        editor_capture_active_ = editor_capture;
+        editor_cursor_position_.reset();
+        editor_mouse_delta_ = {};
+    }
 }
 
 void GLFWPlatformInputBackend::handle_key(int key, int action) noexcept {
@@ -189,6 +214,16 @@ void GLFWPlatformInputBackend::handle_cursor_position(double x, double y) noexce
         state_.add_mouse_delta({position.x - last_cursor_position_.x, position.y - last_cursor_position_.y});
     last_cursor_position_ = position;
     have_cursor_position_ = true;
+
+    if (editor_capture_active_) {
+        // Wait for a cursor event, even when capture starts with empty frames.
+        // The first event establishes a baseline for this capture.
+        if (editor_cursor_position_) {
+            editor_mouse_delta_.x += position.x - editor_cursor_position_->x;
+            editor_mouse_delta_.y += position.y - editor_cursor_position_->y;
+        }
+        editor_cursor_position_ = position;
+    }
 }
 
 void GLFWPlatformInputBackend::handle_scroll(double x, double y) noexcept {

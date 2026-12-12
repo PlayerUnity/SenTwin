@@ -103,7 +103,7 @@ std::optional<ComponentSnapshot> capture_component_snapshot(
         if (const auto* value = dynamic_cast<const MeshRendererComponent*>(&component))
             return MeshRendererSnapshot{
                 value->mesh().handle, value->material_ref().handle,
-                value->material()};
+                value->material(), kComponentSnapshotVersion, value->embedded_model()};
         break;
     case ComponentType::Model:
         if (const auto* value = dynamic_cast<const ModelComponent*>(&component))
@@ -246,6 +246,9 @@ ComponentSnapshotResult validate_component_snapshot(
             if (!valid_local_light(value.data))
                 return ComponentSnapshotResult::failed("Local light snapshot contains invalid values");
         } else if constexpr (std::is_same_v<T, MeshRendererSnapshot>) {
+            if (value.embedded_model && (!value.embedded_model->valid() ||
+                    value.mesh_ref.valid() || value.material_ref.valid()))
+                return ComponentSnapshotResult::failed("Invalid embedded Model Mesh renderer");
             if (!finite_vector(value.material.base_color) ||
                 !std::isfinite(value.material.roughness) ||
                 !std::isfinite(value.material.metallic))
@@ -371,6 +374,7 @@ ComponentSnapshotResult restore_component_snapshot(
             target->mesh() = std::move(mesh);
             target->material_ref() = std::move(material);
             target->material() = value.material;
+            target->set_embedded_model(value.embedded_model);
         } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
             auto* target = dynamic_cast<ModelComponent*>(&component);
             if (!target) return ComponentSnapshotResult::failed(
@@ -489,6 +493,15 @@ std::size_t estimate_memory_bytes(
             bytes += value.mesh_ref.uuid.capacity();
             bytes += value.material_ref.uuid.capacity();
             bytes += value.material.texture_slot.capacity();
+            if (value.embedded_model) {
+                const auto& binding = *value.embedded_model;
+                bytes += binding.model.uuid.capacity() + binding.prefab.uuid.capacity() +
+                    binding.generation.capacity() + binding.slots.capacity() * sizeof(EmbeddedModelSlot);
+                for (const auto& slot : binding.slots)
+                    bytes += slot.mesh.uuid.capacity() + slot.slot_id.capacity() + slot.material.uuid.capacity();
+                for (const auto& [slot, uuid] : binding.material_overrides)
+                    bytes += sizeof(slot) + sizeof(uuid) + slot.capacity() + uuid.capacity();
+            }
         } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
             bytes += value.model_ref.uuid.capacity();
             for(const auto& [slot,uuid]:value.material_overrides)bytes+=slot.capacity()+uuid.capacity()+sizeof(slot)+sizeof(uuid);

@@ -178,7 +178,9 @@ struct Builder {
                 (node.type == AssetType::Mesh && version == assets::kMeshArtifactFormatVersion) ||
                 (node.type == AssetType::Texture && version == assets::kTextureArtifactFormatVersion) ||
                 (node.type == AssetType::Material && version == 1) ||
-                (node.type == AssetType::Environment && version == 1);
+                (node.type == AssetType::Environment && version == 1) ||
+                ((node.type == AssetType::Skeleton || node.type == AssetType::Animation) &&
+                    version == assets::kBinaryArtifactFormatVersion);
             if (!supported || identity.uuid != node.asset_uuid || identity.header.asset_type != node.type)
                 fail(Status::UnsupportedFormat, "Player cannot read this Artifact identity/type/version; no conversion was performed.", file);
         } else if (node.type == AssetType::Scene) {
@@ -212,7 +214,9 @@ struct Builder {
             for (std::size_t i = 0; i < entries.size(); ++i) {
                 const auto& old = found->second[i]; const auto& now = entries[i];
                 if (old.asset_uuid != now.asset_uuid || old.storage != now.storage || old.relative_path != now.relative_path ||
-                    old.dependencies != now.dependencies || old.format_version != now.format_version || old.file_bytes != now.file_bytes)
+                    old.dependencies != now.dependencies || old.format_version != now.format_version ||
+                    old.file_bytes != now.file_bytes || old.model_prefab_uuid != now.model_prefab_uuid ||
+                    old.model_generation != now.model_generation)
                     fail(Status::InvalidDependencies, "Dependency identity/path/content changed; recollect.");
             }
         }
@@ -242,6 +246,8 @@ struct Builder {
             const auto& node = entries[i];
             PlayerResourceRecord resource; resource.asset_uuid = node.asset_uuid; resource.type = node.type;
             resource.format_version = node.format_version; resource.dependencies = node.dependencies;
+            resource.model_prefab_uuid = node.model_prefab_uuid;
+            resource.model_generation = node.model_generation;
             if (node.storage == DependencyStorage::Builtin) resource.storage = PlayerResourceStorage::Builtin;
             else {
                 const auto root = node.storage == DependencyStorage::PublishedScriptAssembly ? r.project.library_root / "ScriptAssemblies" :

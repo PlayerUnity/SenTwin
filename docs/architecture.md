@@ -1,5 +1,11 @@
 # SenTwin 架构说明
 
+## 模型 Prefab 与可编辑零件（2026-12-08 目标）
+
+新导入的模型采用 Unity 6 的模型 Prefab 工作流。导入生成只读模板，放入场景时复用 Prefab 命令创建真正可编辑的 GameObject 子树。场景独立保存子对象身份、摆放和覆盖。重新导入按稳定节点身份合并模板变化。生成模板和场景子对象共同引用原有网格、材质与分块渲染资源。
+
+现有 ModelComponent 模型实例由兼容路径读取。显式转换可将已放置模型迁移到新的实例结构。下文日期段落记录已交付的实现。后续开发以[模型技术方案](model-import-architecture.md)和[分阶段实施路线](model-prefab-implementation.md)为准。
+
 ## Player 单场景替换与最终验收（2026-12-01）
 
 正式包复用 Build Settings/Manifest 的唯一启用 Scene 列表及依赖闭包；StartupSceneUuid 只用于首次启动。
@@ -1178,7 +1184,7 @@ User Project
 
 ### 4.2 ModelInstance 适配
 
-**部分实现**
+**现有实现及兼容边界**
 
 - `ModelComponent` 通过 GameObject 包装运行时 `ModelInstance`。
 - 模型保留导入节点名称、父子层级、局部 Transform、Mesh/Material 引用以及 Chunk/LOD/Meshlet GPU 路径。
@@ -1186,6 +1192,8 @@ User Project
 - 模型节点可以作为编辑器内部子选择。
 
 `ModelInstance` 当前仍是模型运行时资源和节点数据的适配对象，不等同于第二套编辑器对象身份。后续可以继续收敛其所有权，但不应在未验证前直接移除。
+
+新模型 Prefab 入口采用同一套 GameObject 身份创建可编辑零件，基于生成模板及 MeshRenderer 子资源绑定恢复。ModelComponent 与 ModelInstance 保留在既有数据的兼容链路，待显式转换经实测后逐步收敛。见[实例化与兼容转换](model-prefab-implementation.md)。
 
 ### 4.3 Camera 与 Light
 
@@ -1277,6 +1285,8 @@ SceneRenderData
 磁盘 Artifact 生命周期和内存 Residency 是两个独立概念，不能混用。
 
 ## 7. 模型导入与 Artifact
+
+导入产生的模型 Prefab 模板、持久节点映射和可编辑实例是后续交付目标。以下小节记录现有导入与 Artifact 能力，新增模型模板按[技术方案](model-import-architecture.md)的版本化发布方式接入。
 
 ### 7.1 导入边界
 
@@ -1776,6 +1786,8 @@ Runtime 数据。
 
 ## 24. Prefab MVP、实例同步与覆盖
 
+本节记录普通用户 `.prefab` 的既有实现。生成模型 Prefab 将复用纯数据模板、实例化命令和场景关联，模板来源由导入流程维护。可写用户 Prefab、模型 Variant 和覆盖边界见 [Prefab 数据模型](prefab-data-model.md)及[模型 Prefab 实施路线](model-prefab-implementation.md)。
+
 Prefab Asset 使用稳定 `AssetUuid`，Prefab 文档内部节点使用稳定
 `PrefabNodeId`；Scene 实例继续使用 `GameObjectId`，二者通过实例节点映射关联，
 不按名称或兄弟顺序猜测身份。`.prefab` 保存 Name、Active、Local Transform、
@@ -1814,7 +1826,7 @@ ComponentProperty 和资源引用命令；资源 UUID 切换沿用 Request/Artif
 RuntimeDetach、Warm/Retired 与 Fence/Timeline 生命周期。Project 文件创建、删除、移动、
 改名和 Reimport 不伪装成 Scene Undo。
 
-明确不支持：嵌套 Prefab、Variant、Apply To Prefab、组件增删覆盖和节点结构覆盖。
+当前逐项 Apply 支持将 Camera Field of View 覆盖写入可写的用户 `.prefab`，详见 [单字段 Apply](prefab-data-model.md#single-field-apply)。嵌套 Prefab、Variant、组件增删覆盖和节点结构覆盖列入后续阶段。
 Play Mode 的 Runtime 修改由 Authoring Snapshot 在 Stop 时恢复，不写回 Prefab 或 Edit Scene。
 原生系统文件选择窗口、真实鼠标拖放和完整 Editor Shutdown 仍必须做人工验收；自动测试只
 验证服务、命令、数据和生命周期契约，不能替代这些操作。

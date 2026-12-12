@@ -55,8 +55,12 @@ struct RuntimeBehaviorResult {
     }
 };
 
+struct RuntimeOutlineValue {
+    glm::vec4 color{};
+    glm::vec3 center{}, half_size{};
+};
 using RuntimeMutationValue = std::variant<
-    Transform, bool, std::string, sentwin::scene::ComponentPropertyValue>;
+    Transform, bool, std::string, sentwin::scene::ComponentPropertyValue, RuntimeOutlineValue>;
 
 struct RuntimeMutationRequest {
     enum class Kind : std::uint8_t {
@@ -68,6 +72,7 @@ struct RuntimeMutationRequest {
         SetTransform,
         SetBehaviorEnabled,
         EditInputField,
+        SetOutline,
     };
 
     Kind kind = Kind::SetValue;

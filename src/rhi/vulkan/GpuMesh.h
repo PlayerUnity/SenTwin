@@ -14,6 +14,12 @@
 
 namespace sentwin::rhi::vulkan {
 
+struct SkinnedVertex {
+    Vertex vertex;
+    uint32_t joints[4];
+    float weights[4];
+};
+
 struct GpuSubMesh {
     uint32_t first_index = 0;
     uint32_t index_count = 0;
@@ -129,6 +135,7 @@ public:
     static uint64_t topology_epoch();
     const std::string& name() const { return name_; }
     uint32_t vertex_count() const { return vertex_count_; }
+    bool skinned() const { return skinned_; }
     uint32_t index_count() const { return index_count_; }
     VkBuffer vertex_buffer() const { return vertex_buffer_.handle(); }
     VkBuffer index_buffer() const { return index_buffer_.handle(); }
@@ -182,6 +189,7 @@ public:
         std::string* error = nullptr);
 
 private:
+    bool skinned_ = false;
     struct ChunkResource;
     bool allocate_and_upload_chunk(
         size_t chunk_index,

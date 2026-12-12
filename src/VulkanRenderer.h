@@ -10,10 +10,10 @@
 #include "VulkanOffscreenRenderTarget.h"
 #include "VulkanSwapchain.h"
 #include "editor/EditorCamera.h"
+#include "rhi/vulkan/VulkanSelectionOutline.h"
 #ifndef SENTWIN_STANDALONE_RENDERER
 #include "editor/ImGuiLayer.h"
 #include "../tests/editor/ResourceMaintenanceAcceptance.h"
-#include "rhi/vulkan/VulkanSelectionOutline.h"
 #endif
 #include "editor/EditorTaskViewModel.h"
 #include "runtime/RuntimeResourcePaths.h"
@@ -190,10 +190,10 @@ private:
         glm::vec3 color{0.0f};
         sentwin::scene::DirectionalShadowView shadow_view;
     };
-    DirectionalLighting prepare_directional_lighting(const SceneRenderData&);
+    DirectionalLighting prepare_directional_lighting(const SceneRenderData&, bool scene_lit, bool game_required);
     void publish_scene_lighting_view(const sentwin::rhi::vulkan::SceneLightingViewBinding&,
         const SceneRenderData&, const DirectionalLighting&, const sentwin::scene::DirectionalShadowUniform&,
-        const sentwin::rhi::vulkan::ShadowMapResources& directional_map);
+        const sentwin::rhi::vulkan::ShadowMapResources& directional_map, bool neutral_scene_preview);
     void create_camera_uniform_buffers(
         std::vector<VkBuffer>& buffers,
         std::vector<VkDeviceMemory>& memories,
@@ -212,7 +212,8 @@ private:
     };
     PlayerCameraPresentation record_command_buffer(VkCommandBuffer command_buffer, uint32_t image_index);
     void record_scene_lighting(VkCommandBuffer, const SceneRenderData&,
-        const std::array<sentwin::rhi::vulkan::SceneLightingViewBinding, 2>&, bool views_required);
+        const std::array<sentwin::rhi::vulkan::SceneLightingViewBinding, 2>&,
+        bool scene_required, bool game_required);
     bool record_directional_shadow_pass(VkCommandBuffer, const SceneRenderData&,
         const sentwin::scene::DirectionalShadowView&, sentwin::rhi::vulkan::ShadowGeometrySnapshot&);
     sentwin::rhi::vulkan::RecordedViewDisplay record_scene_view_pass(VkCommandBuffer, const SceneRenderData&,
@@ -247,7 +248,8 @@ private:
         GameObjectId game_object_id = {},
         GameObjectId parent_id = {},
         bool transform_is_local = false,
-        uint64_t runtime_generation = 0);
+        uint64_t runtime_generation = 0,
+        bool embedded = false);
     bool commit_artifact_model(
         const AssetHandle& model_ref,
         const Transform& transform,
@@ -258,7 +260,9 @@ private:
         bool transform_is_local,
         uint64_t runtime_generation,
         std::shared_ptr<const sentwin::assets::ModelAssetLoadResult> loaded_result,
-        std::chrono::steady_clock::time_point asset_load_queued_at = {});
+        std::chrono::steady_clock::time_point asset_load_queued_at = {},
+        bool embedded = false);
+    void queue_embedded_model_loads();
     bool prepare_model_mesh(PendingModelUpload& pending);
     void process_asset_load_jobs();
     void process_model_uploads();
@@ -323,6 +327,9 @@ private:
         bool restore = false;
         bool cancelled = false;
         std::string error;
+        bool embedded = false;
+        std::string model_generation;
+        std::map<std::string, std::vector<std::string>> embedded_slots;
         uint64_t runtime_generation = 0;
         std::string project_uuid;
         uint64_t scene_generation = 0;
@@ -340,6 +347,7 @@ private:
         GameObjectId game_object_id;
         GameObjectId parent_id;
         bool transform_is_local = false;
+        bool embedded = false;
         uint64_t registry_generation = 0;
         uint64_t runtime_generation = 0;
         std::string project_uuid;
@@ -347,9 +355,13 @@ private:
         sentwin::assets::AsyncRequestIdentity request_identity;
         std::chrono::steady_clock::time_point queued_at;
     };
+    std::set<std::uint64_t> failed_embedded_model_requests_;
+    std::map<std::string, std::string> detached_embedded_model_generations_;
 
     struct PendingFirstFrame {
         ModelInstance* instance = nullptr;
+        GameObjectId owner;
+        std::uint64_t binding_version = 0;
         std::string source_label;
         std::string model_uuid;
         std::string artifact_path;
@@ -460,6 +472,7 @@ private:
     std::vector<sentwin::editor::EditorTaskViewModel>
         terminal_editor_task_events_;
     uint32_t frame_draw_calls_ = 0;
+    uint32_t frame_skinned_draw_calls_ = 0;
     uint32_t previous_frame_draw_calls_ = 0;
     uint32_t scene_frame_draw_calls_ = 0;
     uint32_t scene_visible_chunks_ = 0;
@@ -482,12 +495,23 @@ private:
     std::optional<HiZBenchmarkResult> hi_z_on_result_;
 
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
-    VkPipeline graphics_pipeline_ = VK_NULL_HANDLE;
-    VkPipeline procedural_sky_pipeline_ = VK_NULL_HANDLE;
+    struct MainViewPipelines {
+        VkPipeline opaque = VK_NULL_HANDLE;
+        VkPipeline double_sided = VK_NULL_HANDLE;
+        VkPipeline mirrored = VK_NULL_HANDLE;
+        VkPipeline blend = VK_NULL_HANDLE;
+        VkPipeline blend_double_sided = VK_NULL_HANDLE;
+        VkPipeline blend_mirrored = VK_NULL_HANDLE;
+        VkPipeline skinned = VK_NULL_HANDLE;
+        VkPipeline skinned_blend = VK_NULL_HANDLE;
+        VkPipeline sky = VK_NULL_HANDLE;
+    };
+    const MainViewPipelines& main_view_pipelines(bool scene_view) const {
+        return scene_view && scene_pipelines_.sky ? scene_pipelines_ : single_sample_pipelines_;
+    }
+    MainViewPipelines single_sample_pipelines_;
+    MainViewPipelines scene_pipelines_;
     VkPipeline procedural_grid_pipeline_ = VK_NULL_HANDLE;
-    VkPipeline double_sided_pipeline_ = VK_NULL_HANDLE;
-    VkPipeline blend_pipeline_ = VK_NULL_HANDLE;
-    VkPipeline blend_double_sided_pipeline_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptor_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
     sentwin::rhi::vulkan::VulkanTextureSystem texture_system_;
@@ -577,6 +601,12 @@ private:
     float performance_camera_yaw_ = 0, performance_camera_pitch_ = -0.15f;
     bool performance_camera_motion_ = false;
     double performance_ready_seconds_ = 0, performance_exit_seconds_ = 0;
+#ifndef SENTWIN_STANDALONE_RENDERER
+    std::chrono::steady_clock::time_point performance_scene_load_started_;
+    bool performance_first_model_presented_ = false, performance_steady_model_recorded_ = false;
+    bool performance_warm_reopen_ = false;
+    unsigned performance_pass_ = 0;
+#endif
     std::filesystem::path performance_baseline_scene_;
 #ifdef SENTWIN_STANDALONE_RENDERER
     sentwin::runtime::RuntimeResourcePaths editor_runtime_context_;
@@ -589,6 +619,8 @@ private:
     Scene& scene_;
     sentwin::rhi::vulkan::VulkanViewTargets scene_targets_{sentwin::rhi::vulkan::RenderView::Scene};
     sentwin::rhi::vulkan::VulkanViewTargets game_targets_{sentwin::rhi::vulkan::RenderView::Game};
+    sentwin::rhi::vulkan::VulkanSelectionOutline game_outline_;
+    bool game_outline_unavailable_ = false;
 #ifndef SENTWIN_STANDALONE_RENDERER
     sentwin::rhi::vulkan::VulkanSelectionOutline selection_outline_;
 #endif
@@ -630,6 +662,10 @@ private:
     void create_player_present_resources(const sentwin::rhi::vulkan::ViewDisplaySource&);
     void cleanup_player_present_resources();
     bool record_player_present_pass(VkCommandBuffer, uint32_t, const sentwin::rhi::vulkan::RecordedViewDisplay&);
+    void capture_skin_validation_frame();
+    std::filesystem::path skin_validation_capture_;
+    std::filesystem::path animation_validation_capture_;
+    std::optional<double> animation_validation_start_;
     VkDescriptorSetLayout player_present_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool player_present_pool_ = VK_NULL_HANDLE;
     sentwin::rhi::vulkan::ViewDisplayBinding player_present_binding_;
@@ -637,6 +673,7 @@ private:
     VkPipeline player_present_pipeline_ = VK_NULL_HANDLE;
     std::uint64_t player_presented_frames_ = 0;
     std::uint64_t player_model_draw_calls_ = 0;
+    std::uint64_t player_skinned_draw_calls_ = 0;
     std::uint64_t player_ui_draw_calls_ = 0;
 #endif
     std::array<uint64_t, kMaxFramesInFlight> preview_fence_frames_{};
@@ -652,6 +689,7 @@ private:
     uint64_t warm_texture_reference_generation_ = 0;
     struct ReferenceCollectionEntry {
         uint64_t material_generation = 0;
+        uint64_t embedded_material_generation = 0;
         uint64_t version = 0;
         ModelRuntimeResourceCollection resources;
     };

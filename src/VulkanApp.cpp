@@ -37,6 +37,11 @@ void VulkanApp::init_window() {
     desc.height = kWindowHeight;
     desc.resizable = true;
     desc.start_maximized = true;
+    if (const auto* mode = std::getenv("SENTWIN_RESOURCE_ACCEPTANCE_MODE");
+        mode && std::string_view(mode) == "model-prefab") {
+        desc.initially_visible = false;
+        desc.start_maximized = false;
+    }
     desc.require_vulkan = !use_null_rhi;
     desc.use_opengl = false;
 

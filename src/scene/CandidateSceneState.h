@@ -44,6 +44,7 @@ struct CandidateSceneState {
     GameObjectContainer game_objects;
     SceneAuthoringConfiguration configuration;
     std::vector<CandidateAssetBinding> asset_bindings;
+    PrefabInstanceLinks prefab_links;
 };
 
 enum class CandidateSceneStateStatus : std::uint8_t {

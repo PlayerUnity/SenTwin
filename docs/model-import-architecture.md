@@ -1,11 +1,12 @@
 # SenTwin 统一模型导入与资源 Artifact 技术方案
 
-状态：已确定  
-更新时间：2026-07-22
+2026-12-08 确定目标架构，按 [模型 Prefab 实施路线](model-prefab-implementation.md) 分阶段开发与验收。现有项目仍可使用传统模型实例。
 
 ## 1. 技术结论
 
-SenTwin 采用 Assimp 作为统一模型导入方案，主要覆盖 FBX，并兼容 OBJ、glTF 和 GLB。
+SenTwin 采用 Unity 6 的模型 Prefab 工作流。Project 中的源模型由 Assimp 导入，生成一个可预览、可重新导入的只读模型 Prefab。拖入 Scene 或 Hierarchy 后，实例展开为真正可编辑的 GameObject 子树。源资产决定模板默认值，场景保存模板关联、独立的对象身份和实例修改。Unity 6 将源模型导入为一种不可写的 Prefab 资产，并允许在场景实例上保留覆盖。[Unity 6 模型导入](https://docs.unity.com/en-us/engine/6000.0/manual/assets-and-media/asset-types/models/importing/importing-model-files) · [Unity 6 不可写 Prefab](https://docs.unity.com/en-us/engine/6000.0/script-reference/unityeditor/prefabutility/ispartofimmutableprefab)
+
+Assimp 继续作为统一导入前端，主要覆盖 FBX，并兼容 OBJ、glTF 和 GLB。
 
 - 不接入 tinygltf，不建设 glTF 专用导入链路。
 - Assimp 只存在于编辑器和离线资源导入阶段。
@@ -36,19 +37,46 @@ SenTwin CPU Asset
 资源校验与预处理
         |
         v
-SenTwin Artifact
+SenTwin Artifact 与源身份
   .model / .mesh / .material / .texture
   .skeleton / .animation
         |
-        v
-Runtime Asset Loader
-        |
-        v
-GpuMesh / GpuBuffer / GpuTexture / GpuMaterial
-        |
-        v
-Renderer / Vulkan RHI
+        +--> 模型 Prefab 模板 --> 实例化 --> 场景 GameObject 子树
+        |                                     |
+        |                               MeshRenderer 引用
+        |                                     |
+        +----------------------------> Runtime Asset Loader
+                                              |
+                                       Renderer / Vulkan RHI
 ```
+
+### 2.1 模型 Prefab 与可编辑实例
+
+- **Project 入口** 选中源模型可预览，查看导入状态、子资源和依赖，以及修改比例、坐标转换、法线和材质映射。显式应用设置或重新导入更新模板默认值。模型 Prefab 作为源模型的主可实例化资产，`.model` Artifact 承载版本化模板数据，Project 只展示一个模型主入口。
+- **实例根和子零件** 每次放置创建一个实例根。源层级中的有效节点按原父子关系和顺序实例化为 GameObject，包含局部 Transform，有几何的节点使用 MeshRenderer。保留有意义的空枢轴。导入辅助节点可在矩阵等价时折叠。存在无法无损表示的局部变换时，保留可诊断的源路径，在导入或构建实例前报告问题。模型根、子零件和同级位置使用同一套 Hierarchy 交互。
+- **普通编辑** 子零件以自己的 GameObjectId 参与选中、取景、Gizmo、Inspector、脚本与物理组件编辑。实例根的位置、旋转、Scene 父级和同级顺序属于场景摆放。根缩放与子节点 Transform 可记录为覆盖。可编辑属性和结构覆盖均通过 Scene 命令。继承节点的换父使用显式解除关联后的普通层级编辑，源文件的层级更新走重新导入同步。
+- **持久化** `.scene` 沿用 Prefab 实例关联的分层语义，保存模板来源、节点映射、摆放、当前实例值和同步基线。可恢复的场景快照用于源缺失和同步冲突。模型几何、纹理和生成模板由资产系统提供。
+- **二次复用** 可写 `.prefab` 承载项目装配。保留模型继承的 Prefab Variant 与嵌套模型 Prefab 按实施路线接入。生成模板的属性和结构由导入更新。场景提供 Revert 和 Unpack。需要保存可复用的场景改动时，写入用户创建的 `.prefab` 或 Variant。
+
+### 2.2 资产、节点和材质的持久身份
+
+| 标识 | 用途 |
+|---|---|
+| 源模型 UUID | 关联源文件及 `.meta` 的导入设置和依赖 |
+| 模型 Prefab 资产 UUID | 在首次生成时持久登记，由节点模板、实例关联及包依赖使用。移动、改名与重新导入保留该身份 |
+| PrefabNodeId | 模型 Prefab 内的节点身份，来源于持久的导入节点映射。同一模型的多个实例共享模板节点身份 |
+| GameObjectId | 场景实例内的独立对象身份。Undo/Redo、保存重开和源同步保留已匹配对象的 ID |
+| Mesh 子资源和材质槽身份 | 定位节点引用的几何和材质槽。槽位顺序和当前绑定值可随模板改变 |
+
+稳定源标识优先使用可跨导出保留的标识。源格式无法提供时，使用导入端持久映射及可唯一证明的匹配建立对应关系。名称、路径、导入数组下标和内容哈希可用于诊断或辅助比对。重名、结构歧义或缺少匹配证据时，保留现有实例和修改并报告冲突。
+
+模型导入材质和 Project 材质映射共同决定模板默认值。场景子对象的 MeshRenderer 按稳定槽记录材质覆盖，恢复槽位时回到模板默认值。共享 `.mat` 的内容修改由现有资源发布机制传播给所有引用者。
+
+### 2.3 重新导入与旧场景
+
+重新导入先生成并校验新版本的 Artifact、身份映射和模板，再更新完整资源发布。打开的场景以旧模板基线、当前实例值和新模板执行三方同步。未修改字段继承新值，独立修改留在当前实例。源新增节点生成新对象并登记映射。源删除节点时，只有未修改且无用户组件、子对象或引用的派生节点可自动移除。有本地数据或引用的节点保留并标记冲突，由用户处置。保存过的场景在下次加载时解析新模板。
+
+现有 `.scene` 和 `.prefab` 内的 ModelComponent 继续按兼容路径读取。显式转换以同一实例根身份迁移整套对象与材质覆盖，对变换、资源和覆盖完成校验后一次提交。转换前后的对象树可由一次 Undo/Redo 恢复。新项目的新放置入口在相应验收完成后采用模型 Prefab。
 
 ## 3. 模块边界
 
@@ -230,7 +258,7 @@ struct ModelAsset {
 };
 ```
 
-节点使用稳定数组索引，避免 Artifact 中保存裸指针。`source_node_path` 用于数字孪生业务对象绑定、重新导入匹配和诊断。
+节点数组索引用于当前版本内的拓扑查找。`source_node_path` 用于业务定位和诊断。跨版本关联通过持久的模型节点与 PrefabNodeId 映射表示，详见第 2.2 节。
 
 ### 5.2 MeshAsset 与 SubMesh
 
@@ -393,10 +421,10 @@ struct TextureAsset {
 
 ### 5.5 SkeletonAsset 与 AnimationAsset
 
-- Skeleton 保存骨骼名称、父索引、逆绑定矩阵和与 ModelNode 的映射。
-- Animation 保存时长、ticks-per-second、节点/骨骼通道及平移、旋转、缩放关键帧。
-- 骨骼名称匹配需要记录完整节点路径，避免工业模型中重复名称造成歧义。
-- 动画与静态模型导入可以分阶段实现，但接口和 Artifact 引用必须先预留。
+- Skeleton 保存关节的稳定 PrefabNodeId、父关节、绑定矩阵及每个 Mesh 的逆绑定表。
+- Animation 保存以秒表示的时长和关键帧，以及通过 PrefabNodeId 绑定的平移、旋转和缩放通道。导入时校验并使用源 ticks-per-second。
+- 源节点名用于解析 Assimp 通道。重名歧义拒绝导入，运行时使用对应的稳定关节 ID。
+- 模型容器、Skeleton 和 Clip 由同一导入事务发布。静态模型沿用自己的产物版本。
 
 ## 6. 坐标系、单位与后处理
 
@@ -478,7 +506,7 @@ dependencies[]
 
 | 扩展名 | 内容 |
 |---|---|
-| `.model` | 节点层级、局部变换、资源引用、整体 Bounds |
+| `.model` | 节点层级、局部变换、资源引用、整体 Bounds，以及新版本中的模型 Prefab 模板和子资源身份映射 |
 | `.mesh` | 顶点流、索引、SubMesh、材质引用、Bounds |
 | `.material` | PBR 参数和 TextureAsset 引用 |
 | `.texture` | 处理后纹理、Mip、格式、色彩空间 |
@@ -492,14 +520,14 @@ dependencies[]
 
 工业与数字孪生模型不得在导入时默认扁平化。建议在保持逻辑节点树的同时，建立独立空间分块数据：
 
-- ModelNode 保留业务层级和稳定路径。
+- ModelNode 保留源业务层级、诊断路径及持久节点身份。
 - Render Chunk 保存可流式加载的 Mesh/SubMesh 集合。
 - 节点到 Render Chunk 使用多对多映射，不用物理合并替代逻辑层级。
 - 每个 Node、Mesh、SubMesh、Chunk 都保存 Bounds。
 - Artifact 允许按 Chunk 分文件，支持异步 IO 和分阶段 GPU 上传。
 - GPU 上传使用预算队列，避免一次导入导致显存峰值。
 - LOD、实例化、纹理压缩和卸载策略由预处理阶段生成元数据。
-- 业务绑定使用 ModelNode UUID/稳定 Source Path，不直接绑定数组下标。
+- 业务绑定通过持久的源节点标识、PrefabNodeId 或实例 GameObjectId 表达。
 - 后续视锥裁剪先以 Node/Chunk Bounds 做粗粒度，再以 SubMesh Bounds 做细粒度。
 
 ## 10. 构建与部署边界
@@ -520,16 +548,7 @@ Windows 与麒麟 Linux 均通过 vcpkg/CMake `find_package(assimp CONFIG REQUIR
 
 ## 11. 实施顺序
 
-1. 新建 ImportTypes 和 `IMeshImporter`，不依赖 Assimp。
-2. 新建纯 CPU ModelAsset、ModelNode、MeshAsset、SubMesh 和 Aabb。
-3. 安装 Assimp 并新建独立 `SenTwinAssimpImporter` 目标。
-4. 实现静态几何与节点树导入：FBX 优先，随后验证 OBJ、glTF、GLB。
-5. 实现材质与 TextureAsset 映射。
-6. 实现 `.model / .mesh` Artifact Writer/Reader。
-7. 建立 Runtime Asset Loader，并让 Scene 只引用 Model/Mesh/Material UUID。
-8. 将 VulkanMesh 迁移为 GpuMesh，建立统一上传路径。
-9. 实现骨骼、蒙皮和动画 Artifact。
-10. 加入大模型分块、异步加载、LOD 和资源卸载。
+以现有 Assimp、Artifact、Prefab 和编辑命令为基础，依次完成模型模板与稳定身份、静态模型实例化、覆盖与重新导入同步、兼容转换与默认入口、Prefab Variant 与嵌套。骨骼和动画单独验收。每阶段的接入点、测试和默认切换条件见 [模型 Prefab 实施路线](model-prefab-implementation.md)。
 
 ## 12. 验收标准
 
@@ -540,7 +559,8 @@ Windows 与麒麟 Linux 均通过 vcpkg/CMake `find_package(assimp CONFIG REQUIR
 - FBX 节点名称、父子关系和局部变换得到保留。
 - 缺失法线/切线可按设置生成，所有面被三角化。
 - Material 和 Texture 依赖使用 AssetHandle。
-- Scene 保存资源 UUID，不保存源模型内部数据。
+- 新实例展开为正常可编辑的 GameObject 子树。Scene 保存实例身份、源关联、场景摆放与覆盖，资源按 UUID 恢复。
+- 两个实例共用模型资产，子零件各自有独立 GameObjectId。改绑、保存重开、重新导入和撤销按同一套关联恢复。
 - 第二次启动可仅通过 SenTwin Artifact 恢复资源，不读取源 FBX。
 - Missing Asset 有明确日志和默认资源回退策略。
 - 大模型导入不会默认启用破坏节点层级的合并选项。
@@ -557,7 +577,18 @@ Windows 与麒麟 Linux 均通过 vcpkg/CMake `find_package(assimp CONFIG REQUIR
 
 重点风险：FBX 单位元数据差异、坐标变换重复应用、材质语义不一致、嵌入纹理命名、重复节点名、超大索引范围和导入峰值内存。所有转换都必须进入 Import Report，禁止静默修正。
 
-## 14. 参考
+## 14. 生成骨骼数据
 
-- Assimp 官方仓库与能力说明：https://github.com/assimp/assimp
-- Assimp 官方文档：https://assimp-docs.readthedocs.io/
+启用骨骼预览时，导入事务将含蒙皮范围的模型发布为版本 4 的 `.model` 容器索引。同一 `Library/Artifacts/model-generations/<generation>/` 目录下的 `<skeleton-uuid>.skeleton` 记录 Model UUID、生成 Prefab UUID、拓扑顺序的稳定 Bone ID、父关节、模型空间绑定矩阵和每个内嵌 Mesh 的逆绑定表。源 `.meta` 持久记录骨骼 UUID，运行时 Registry 和 Player 包沿用同一个身份。旧权重流和引用字段仍按原格式处理。
+
+顶点索引只作为当前网格关节表的偏移。关节身份来自经源节点匹配验证的 PrefabNodeId。导入和读取时检查关节映射、有限且可逆的仿射矩阵、逆绑定一致性和归一化权重。当前姿势由 Scene 的关节 GameObject 提供。计算关节矩阵时先去掉实例摆放，再转换回网格的绑定空间，最终应用该零件的当前世界变换。Renderer 共享 CPU/GPU 几何，每实例提交自身的姿势矩阵。
+
+## 15. 模型动画 Clip
+
+模型动画 Clip 使用同一代际目录下的 `<clip-uuid>.animation`。二进制 Artifact 描述段版本 1 保存模板、模型、骨骼 UUID 和秒制关键帧。绑定使用稳定的关节 PrefabNodeId。源 Clip 可通过 glTF `animation.extras.persistent_id` 提供持久身份，缺省时按稳定关节与通道组合和关键帧证据做一对一匹配。名字用于展示，歧义会拒绝发布。Player 从包内注册表验证 Clip 的所有者和绑定。每实例的时间与姿势只存在于当前 Runtime。
+
+## 16. 参考
+
+- [Assimp 官方仓库与能力说明](https://github.com/assimp/assimp)
+- [Assimp 官方文档](https://assimp-docs.readthedocs.io/)
+- [Unity 6 Rig 导入设置](https://docs.unity3d.com/6000.0/Documentation/Manual/FBXImporter-Rig.html)

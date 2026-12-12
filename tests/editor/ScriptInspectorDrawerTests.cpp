@@ -15,7 +15,9 @@ namespace {
 using namespace sentwin::editor;
 using namespace sentwin::scene;
 void check(bool value,const char* why){if(!value)throw std::runtime_error(why);}
-struct Target:sentwin::tests::HierarchyTestTarget,IComponentPropertyCommandTargetResolver,IAddComponentCommandTargetResolver {
+struct Target:sentwin::tests::HierarchyTestTarget,IComponentPropertyCommandTargetResolver,
+    IAddComponentCommandTargetResolver,IInspectorComponentBatchResolver {
+    Scene* scene_for_component_batch() override { return &scene; }
     EditorCommandResult validate_component_property(const GameObjectId&,ComponentType,ComponentPropertyId,const ComponentPropertyValue&)const override{return EditorCommandResult::failed("not used");}
     EditorCommandResult write_component_property(const GameObjectId&,ComponentType,ComponentPropertyId,const ComponentPropertyValue&)override{return EditorCommandResult::failed("not used");}
     EditorCommandResult validate_script_component_snapshot(const GameObjectId& id,const ScriptSnapshot& value)const override {
@@ -118,6 +120,35 @@ void controller_tests(){
     check(!f.session.active()&&!f.edit("field-2",after,{true}).success,"deleted target cannot submit");
     check(f.controller.refresh(f.published,"another-project")&&f.controller.manifest().types().empty(),"project switch clears old Manifest");
 }
+void batch_script_binding_test() {
+    Fixture f;
+    auto& scene = f.target.scene;
+    auto& second = scene.create_game_object("Second Script target");
+    second.add_component<TransformComponent>();
+    f.target.selection.select(second.id(), true);
+    InspectorComponentBatchRequest request{f.context.command_scope(), f.target.selection.selected_ids(),
+        f.target.selection.change_serial(), InspectorComponentRequest::Kind::Add, "script:stable-type"};
+    const auto apply = [&] {
+        return InspectorObjectController::batch_component(scene, f.target.selection, f.stack, f.session,
+            f.context, request, nullptr, &f.controller, true).command;
+    };
+    check(apply().changed() && f.stack.undo_count() == 1 && f.stack.undo(f.context).changed() &&
+        !scene.game_object(f.id)->has_component(ComponentType::Script) && !second.has_component(ComponentType::Script),
+        "configured Script Add and Undo apply to the batch");
+    check(f.stack.redo(f.context).changed(), "configured Script Redo applies to the batch");
+    for (const auto& id : request.objects) {
+        const auto script = ScriptInspectorController::read(scene,
+            {request.scope, id, f.controller.epoch()}, request.scope);
+        check(script && script->script_asset_uuid == "script-uuid" && script->script_type_id == "stable-type" &&
+            script->serialized_properties.size() == 10, "batch uses the current published binding and its declared defaults");
+    }
+    check(f.stack.undo(f.context).changed(), "remove Scripts before switching Project Scope");
+    f.context.project_id = "different-project";
+    request.scope = f.context.command_scope();
+    f.stack.set_scope(request.scope);
+    check(!apply().success && f.stack.undo_count() == 0 && !second.has_component(ComponentType::Script),
+        "a Manifest from another Project cannot initialize a batch");
+}
 void panel_tests(){
     Fixture f;check(f.choose("stable-type|script-uuid").success,"panel attach");
     ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={900,1800};io.DeltaTime=1.f/60;
@@ -164,5 +195,5 @@ void panel_tests(){
 }
 int run_script_inspector_drawer_tests(){try{
     Log::init(std::filesystem::temp_directory_path()/"sentwin-script-drawer-logs","SenTwinScriptInspectorDrawerTests");
-    controller_tests();panel_tests();std::cout<<"Script Drawer and coordination tests passed\n";return 0;
+    controller_tests();batch_script_binding_test();panel_tests();std::cout<<"Script Drawer and coordination tests passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

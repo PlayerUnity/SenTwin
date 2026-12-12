@@ -39,7 +39,7 @@ public:
 private:
     EditorCommandResult apply(
         EditorCommandContext& context,
-        const sentwin::scene::AssetReferenceValue& value) const;
+        const sentwin::scene::AssetReferenceValue& value, bool restore_previous = false) const;
     EditorCommandResult validate_scope(
         const EditorCommandContext& context) const;
 

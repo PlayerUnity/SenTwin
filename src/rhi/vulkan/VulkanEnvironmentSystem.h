@@ -19,7 +19,8 @@ public:
     void cleanup(); // original host fence/drain boundary only
     void cancel_pending(){if(cancelled_)cancelled_->store(true);++generation_;prepared_.reset();active_={};active_asset_={};requested_=true;}
     void update(AssetManager&,VulkanTextureSystem&,uint64_t scene_scope,uint64_t scene_lifetime,const scene::EnvironmentLightingSettings&);
-    void write_slot(size_t view,size_t image,VkDescriptorSet,const scene::EnvironmentLightingSettings&,VulkanTextureSystem&);
+    void write_slot(size_t view,size_t image,VkDescriptorSet,const scene::EnvironmentLightingSettings&,VulkanTextureSystem&,
+        bool neutral_scene_preview = false);
     const std::string& diagnostic() const {return diagnostic_;}
     State state() const;
     const char* state_label() const;

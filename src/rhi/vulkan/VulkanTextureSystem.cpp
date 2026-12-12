@@ -77,7 +77,8 @@ bool VulkanTextureSystem::init(
     VkDevice device,
     GpuUploadQueue& upload_queue,
     ::AssetManager& asset_manager,
-    std::string* error) {
+    std::string* error,
+    float sampler_anisotropy_limit) {
     core::CommitBudgetSuspension lifecycle_budget; // default bootstrap must drain even if called from a host frame
     shutdown();
     artifact_root_ = asset_manager.project_context().artifact_root();
@@ -89,6 +90,7 @@ bool VulkanTextureSystem::init(
     }
     physical_device_ = physical_device;
     device_ = device;
+    sampler_anisotropy_limit_ = sampler_anisotropy_limit;
     upload_queue_ = &upload_queue;
     asset_manager_ = &asset_manager;
     residency_.set_diagnostic_project(sentwin::core::diagnostics::diagnostic_identity(asset_manager.project_context().project_uuid.c_str()));
@@ -169,8 +171,8 @@ bool VulkanTextureSystem::init(
     }
     SENTWIN_INFO(
         "VulkanTextureSystem initialized: defaults={}, "
-        "descriptorProvider=ready",
-        gpu_cache_.size());
+        "descriptorProvider=ready, materialAnisotropy={}x",
+        gpu_cache_.size(), std::min(kDefaultMaterialTextureAnisotropy, sampler_anisotropy_limit_));
     return true;
 }
 
@@ -204,6 +206,11 @@ void VulkanTextureSystem::shutdown() {
         vkDestroyDescriptorPool(device_, descriptor_pool_, nullptr);
     }
     descriptor_pool_ = VK_NULL_HANDLE;
+    for (const auto& [key, sampler] : material_samplers_) {
+        (void)key;
+        if (sampler != VK_NULL_HANDLE) vkDestroySampler(device_, sampler, nullptr);
+    }
+    material_samplers_.clear();
     if (device_ != VK_NULL_HANDLE &&
         descriptor_set_layout_ != VK_NULL_HANDLE) {
         vkDestroyDescriptorSetLayout(
@@ -216,6 +223,7 @@ void VulkanTextureSystem::shutdown() {
     asset_manager_ = nullptr;
     frame_ = 0;
     scene_generation_ = 0;
+    sampler_anisotropy_limit_ = 1.0f;
     binding_generation_ = 1;
     residency_generation_ = 1;
     sampling_mismatches_ = 0;
@@ -782,6 +790,23 @@ void VulkanTextureSystem::touch_descriptor(
     } else fd::count(fd::Counter::DescriptorMiss);
 }
 
+VkSampler VulkanTextureSystem::material_sampler(const GpuTexture& texture) {
+    const auto info = texture.material_sampler_info(sampler_anisotropy_limit_);
+    if (!info) return texture.sampler();
+
+    // Eligible samplers have the same filters and first mip. Share
+    // the override by addressing mode and the last mip of the resident image.
+    const auto key = std::tuple{info->addressModeU, info->addressModeV, info->addressModeW, info->maxLod};
+    const auto [entry, inserted] = material_samplers_.try_emplace(key, VK_NULL_HANDLE);
+    if (inserted) {
+        VkSampler created = VK_NULL_HANDLE;
+        const auto result = vkCreateSampler(device_, &*info, nullptr, &created);
+        if (result == VK_SUCCESS) entry->second = created;
+        else SENTWIN_WARN("Material texture anisotropic sampler unavailable: VkResult={}", static_cast<int>(result));
+    }
+    return entry->second == VK_NULL_HANDLE ? texture.sampler() : entry->second;
+}
+
 VulkanTextureHandle VulkanTextureSystem::create_material_handle(
     const VulkanMaterialTextureDemand& demand,
     bool permanent,
@@ -845,6 +870,7 @@ VulkanTextureHandle VulkanTextureSystem::create_material_handle(
     const VulkanMaterialGpuUvData uv_data =
         material_uv_data(demand);
     key += "|uv=" + std::to_string(material_uv_hash(uv_data));
+    if (native_base_color_sampling) key += "|native-sampler";
     fd::Scope lookup_profile(fd::Stage::DescriptorLookup);
     if (const auto found = descriptors_.find(key);
         found != descriptors_.end()) {
@@ -893,7 +919,7 @@ VulkanTextureHandle VulkanTextureSystem::create_material_handle(
          binding < textures.size();
          ++binding) {
         image_infos[binding] = {
-            textures[binding]->sampler(),
+            native_base_color_sampling ? textures[binding]->sampler() : material_sampler(*textures[binding]),
             textures[binding]->image_view(),
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         writes[binding].sType =

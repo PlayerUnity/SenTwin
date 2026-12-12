@@ -3,6 +3,7 @@
 #include "IMeshImporter.h"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -47,7 +48,8 @@ public:
 
     void register_importer(std::unique_ptr<IMeshImporter> importer);
     IMeshImporter* importer_for_extension(std::string_view extension) const;
-    ModelImportServiceResult import_model(const ModelImportRequest& request);
+    ModelImportServiceResult import_model(const ModelImportRequest& request,
+        const std::function<ModelImportInput(const std::filesystem::path&)>& capture_input = {});
 
 private:
     std::vector<std::unique_ptr<IMeshImporter>> importers_;

@@ -114,6 +114,21 @@ InspectorEditResult ScriptInspectorController::apply(Scene& scene,EditorCommandS
     }
     return result;
 }
+std::optional<sentwin::scene::ScriptSnapshot> ScriptInspectorController::binding_snapshot(
+    std::string_view project_uuid, const sentwin::assets::AssetRegistry& registry, std::string_view choice,
+    const sentwin::scene::ScriptSnapshot& before) const {
+    if (project_uuid != project_uuid_) return std::nullopt;
+    for (const auto* type : manifest_.available_types(registry)) {
+        for (const auto& source : type->source_asset_uuids) {
+            const auto* asset = registry.find_by_uuid(source);
+            if (choice == type->type_id + "|" + source && asset && !asset->missing &&
+                asset->type == sentwin::assets::AssetType::CSharpScript)
+                return bind_script_type(before, *type, source);
+        }
+    }
+    return std::nullopt;
+}
+
 InspectorEditResult ScriptInspectorController::choose(Scene& scene,EditorCommandStack& stack,EditorEditSession& session,
     EditorCommandContext& c,const ScriptInspectorTarget& t,const sentwin::assets::AssetRegistry* registry,
     std::string_view choice,bool replace,bool editable) const {
@@ -122,13 +137,10 @@ InspectorEditResult ScriptInspectorController::choose(Scene& scene,EditorCommand
     sentwin::scene::ScriptSnapshot after;
     if(choice=="action:none") { if(!before)return {};after=clear_script_binding(*before); }
     else {
-        const ScriptInspectorType* selected=nullptr; std::string uuid;
-        if(registry) for(const auto* type:manifest_.available_types(*registry))for(const auto& source:type->source_asset_uuids) {
-            const auto* asset=registry->find_by_uuid(source);
-            if(choice==type->type_id+"|"+source && asset&&!asset->missing&&asset->type==sentwin::assets::AssetType::CSharpScript){selected=type;uuid=source;break;}
-        }
-        if(!selected)return {unavailable()};
-        after=bind_script_type(before.value_or(sentwin::scene::ScriptSnapshot{}),*selected,uuid);
+        auto binding = registry ? binding_snapshot(c.project_id, *registry, choice, before.value_or(sentwin::scene::ScriptSnapshot{}))
+            : std::nullopt;
+        if (!binding) return {unavailable()};
+        after = std::move(*binding);
     }
     auto result=InspectorEditController::finish_active(&scene,stack,session,c); if(!result.command.success)return result;
     const auto current=read(scene,t,c.command_scope());

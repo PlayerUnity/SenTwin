@@ -16,6 +16,7 @@
 #include <vector>
 
 namespace sentwin::assets {
+struct AnimationAsset;
 
 enum class AssetLoadState : uint8_t {
     Queued,
@@ -38,9 +39,13 @@ struct ModelAssetLoadRequest {
     uint64_t registry_generation = 0;
     AsyncRequestIdentity request_identity;
     std::chrono::steady_clock::time_point queued_at{};
+    std::string generated_prefab_uuid;
 };
 
 struct ModelAssetLoadResult {
+    std::shared_ptr<const SkeletonAsset> skeleton;
+    std::vector<std::shared_ptr<const AnimationAsset>> animations;
+    std::map<std::string, std::vector<std::string>> embedded_slots;
     // Built once on the worker; the consumer keeps this result const and never
     // performs a per-Mesh linear search or re-walks topology during publication.
     std::map<std::string, size_t> mesh_lookup;

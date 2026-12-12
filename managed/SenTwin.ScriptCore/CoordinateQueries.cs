@@ -79,10 +79,14 @@ public readonly record struct CameraRef
 public static class RuntimeCamera
 {
     public static bool TryGetGameCamera(out CameraRef camera, out CoordinateQueryStatus status)
+        => TryGetGameCamera(out camera, out _, out status);
+
+    /// <summary>Gets the presented camera and its current image size in pixels.</summary>
+    public static bool TryGetGameCamera(out CameraRef camera, out Vector2 imageSize, out CoordinateQueryStatus status)
     {
-        camera = default;
+        camera = default; imageSize = default;
         if (!CoordinateQueries.Invoke(new(0), out var r, out status)) return false;
-        camera = r.Camera; return true;
+        camera = r.Camera; imageSize = r.Extent; return true;
     }
 }
 public static class CoordinateQueries

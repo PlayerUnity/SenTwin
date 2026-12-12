@@ -48,8 +48,9 @@ std::vector<UiTextGlyphDraw> build_ui_text_glyphs(
             entry.screen_rect.size.x=std::max(0.0f,entry.screen_rect.size.x-toggle.size.x);
         }
         if (visual.padding > 0 || visual.password_control) {
-            const float inset = std::min(visual.padding, entry.screen_rect.size.x * 0.5f);
-            const float inset_y = std::min(visual.padding, entry.screen_rect.size.y * 0.5f);
+            const float padding = visual.padding * entry.canvas_scale;
+            const float inset = std::min(padding, entry.screen_rect.size.x * 0.5f);
+            const float inset_y = std::min(padding, entry.screen_rect.size.y * 0.5f);
             entry.screen_rect.min.x += inset;
             entry.screen_rect.size.x = std::max(0.0f, entry.screen_rect.size.x - 2 * inset);
             entry.screen_rect.min.y += inset_y;
@@ -65,7 +66,7 @@ std::vector<UiTextGlyphDraw> build_ui_text_glyphs(
             entry.screen_rect.size.y <= 0 || entry.clip_rect.size.x <= 0 ||
             entry.clip_rect.size.y <= 0 || (text.empty() && !visual.caret_codepoints && !visual.input_component_identity)) continue;
         const auto font_px = static_cast<std::uint32_t>(std::clamp(
-            std::lround(data.font_size), 1l, 256l));
+            std::lround(std::clamp(data.font_size * entry.canvas_scale, 1.0f, 256.0f)), 1l, 256l));
         const auto font = font_index ? font_index(data.font_ref.uuid) : 0u;
         const float line_height = static_cast<float>(font_px) * 1.2f;
         std::vector<Line> lines(1);

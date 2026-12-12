@@ -639,6 +639,20 @@ void Fixture::environment_tests() {
     material.material_factors.y=.04;set(0,1,3,90);near(draw(0,1,false,false,&material),glm::vec3(0,4,0)*factor*3.f);
     // Each Scene/Game image has its OWN uniform and descriptor binding.
     near(draw(0,0,false,false,&material),glm::vec3(4,2,1)*factor);near(draw(1,0,false,false,&material),{});
+    {
+        set(1,0);
+        const auto game_before = draw(1,0,false,false,&material);
+        const auto preview = environment_uniform(settings, true, environment.specular_mips, true);
+        std::memcpy(environment_buffers_[0].mapped, &preview, sizeof(preview));
+        const auto scene_preview = draw(0,0,false,false,&material);
+        check(scene_preview.r > .28f && scene_preview.r < .61f);
+        near(scene_preview, B * (scene_preview.r / B.r));
+        near(draw(1,0,false,false,&material), glm::vec3(game_before));
+        set(0,0);
+        near(draw(0,0,false,false,&material), glm::vec3(game_before));
+        set(1,0,1,0,false);
+        std::cout << "Scene Lighting: neutral preview and restored scene lighting, Game view unchanged\n";
+    }
     material.material_factors={0,.5f,.5f,2048};
     constexpr float dielectric_specular_weight=.04f*.75f+.03125f;
     const auto spec=glm::vec3(2)*dielectric_specular_weight;
@@ -733,6 +747,45 @@ void Fixture::environment_tests() {
         near(draw(0,0,false,false,&material,true),{0,12,0});
         settings.background=sentwin::scene::EnvironmentBackground::Black;u=environment_uniform(settings,true,3);std::memcpy(environment_buffers_[0].mapped,&u,sizeof(u));
         near(draw(0,0,false,false,&material,true),{});
+        const auto saved_camera = cam;
+        const auto saved_material = material;
+        settings.intensity = 1.f;
+        settings.rotation_degrees = 0.f;
+        settings.background = sentwin::scene::EnvironmentBackground::Procedural;
+        const auto sun_direction = glm::normalize(glm::vec3(.5f,.6f,-1.f));
+        cam.view = glm::lookAtRH(glm::vec3(0), sun_direction, glm::vec3(0,1,0));
+        cam.projection = glm::perspectiveRH_ZO(glm::radians(55.f), 1.f, .1f, 100.f);
+        cam.direction = glm::vec4(-sun_direction, 0.f);
+        for (const bool editor_sky : {false, true}) {
+            material.base_color.x = editor_sky ? 1.f : 0.f;
+            for (const bool daylight : {false, true}) {
+                settings.procedural_sky_lighting = daylight;
+                u = environment_uniform(settings, !daylight, 3);
+                std::memcpy(environment_buffers_[0].mapped, &u, sizeof(u));
+                cam.color = {};
+                camera(cam);
+                const auto disabled = draw(0,0,false,false,&material,true);
+                const sentwin::scene::ViewDisplaySettings sky_display{ToneMapping::FilmicFit, .6f};
+                const float sky_red = sentwin::math::linear_to_srgb(display_transform(disabled.r, sky_display));
+                const float sky_blue = sentwin::math::linear_to_srgb(display_transform(disabled.b, sky_display));
+                check(sky_blue - sky_red > .18f && sky_red < .75f);
+                cam.color = glm::vec4(1,1,1,1);
+                camera(cam);
+                const auto on_axis = draw(0,0,false,false,&material,true);
+                check(on_axis.r - disabled.r > 3.6f);
+                const auto moved_sun = glm::normalize(glm::vec3(-1.f, .35f, .4f));
+                cam.direction = glm::vec4(-moved_sun, 0.f);
+                camera(cam);
+                near(draw(0,0,false,false,&material,true), disabled);
+                cam.direction = glm::vec4(-sun_direction, 0.f);
+            }
+        }
+        std::cout << "Procedural sun: visible disk in Scene and Game sky, tracks Directional Light and its active state\n";
+        std::cout << "Procedural sky: blue remains separated from red after Filmic display at +0.6 EV in both views\n";
+        settings.procedural_sky_lighting = false;
+        cam = saved_camera;
+        material = saved_material;
+        camera(cam);
         pipeline_=formal;vkDestroyPipeline(device_,sky_pipeline,nullptr);settings.background=sentwin::scene::EnvironmentBackground::Procedural;
     }
     // Real offline prefilter + real GPU sampling: a compact bright environment

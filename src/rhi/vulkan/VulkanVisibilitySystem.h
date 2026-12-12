@@ -74,6 +74,7 @@ struct VisibleChunkDraw {
     size_t lod = 0;
     Aabb world_bounds;
     bool selected = false;
+    std::shared_ptr<const ModelRenderMaterialOverrides> embedded_materials;
 };
 
 struct VisibleLegacyModelDraw {
@@ -84,6 +85,8 @@ struct VisibleLegacyModelDraw {
     glm::mat4 transform{1.0f};
     std::shared_ptr<GpuMesh> gpu_mesh;
     bool selected = false;
+    std::shared_ptr<const ModelRenderMaterialOverrides> embedded_materials;
+    std::shared_ptr<const std::vector<glm::mat4>> skin_palette;
 };
 
 struct VisibleDrawList {

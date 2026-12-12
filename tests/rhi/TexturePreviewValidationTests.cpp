@@ -71,6 +71,10 @@ int main() try {
     float priority=1;VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     queue_info.queueFamilyIndex=family;queue_info.queueCount=1;queue_info.pQueuePriorities=&priority;
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};device_info.queueCreateInfoCount=1;device_info.pQueueCreateInfos=&queue_info;
+    VkPhysicalDeviceFeatures supported{}, enabled{};
+    vkGetPhysicalDeviceFeatures(physical, &supported);
+    enabled.samplerAnisotropy = supported.samplerAnisotropy;
+    device_info.pEnabledFeatures = &enabled;
     VkDevice device;require(vkCreateDevice(physical,&device_info,nullptr,&device));
     VkQueue queue;vkGetDeviceQueue(device,family,0,&queue);
     VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -86,6 +90,12 @@ int main() try {
             asset.name="Validation texture preview";asset.width=asset.height=8;
             asset.format=sentwin::assets::PixelFormat::Rgba8Srgb;asset.color_space=sentwin::assets::ColorSpace::Srgb;
             asset.data.resize(8*8*4,std::byte{128});asset.mip_levels={{8,8,1,0,0,0,asset.data.size()}};
+            if (i == 0) {
+                const auto offset = asset.data.size();
+                asset.mip_count = 2;
+                asset.data.resize(offset + 4*4*4, std::byte{128});
+                asset.mip_levels.push_back({4,4,1,0,1,offset,4*4*4});
+            }
             auto texture=std::make_shared<GpuTexture>();
             auto ticket=texture->enqueue_upload(physical,device,uploads,asset,&error);
             if(!ticket)throw std::runtime_error(error);
@@ -108,6 +118,13 @@ int main() try {
         descriptor_pool_info.flags=VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
         descriptor_pool_info.maxSets=3;descriptor_pool_info.poolSizeCount=1;descriptor_pool_info.pPoolSizes=&size;
         VkDescriptorPool descriptors;require(vkCreateDescriptorPool(device,&descriptor_pool_info,nullptr,&descriptors));
+        VkPhysicalDeviceProperties physical_properties{};
+        vkGetPhysicalDeviceProperties(physical, &physical_properties);
+        const auto sampler_limit = enabled.samplerAnisotropy ? physical_properties.limits.maxSamplerAnisotropy : 1.0f;
+        const auto material_info = textures.front()->material_sampler_info(sampler_limit);
+        check(material_info.has_value() == (sampler_limit > 1.0f));
+        VkSampler material_sampler = VK_NULL_HANDLE;
+        if (material_info) require(vkCreateSampler(device, &*material_info, nullptr, &material_sampler));
         for(const auto& texture:textures) {
             VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
             allocation.descriptorPool=descriptors;allocation.descriptorSetCount=1;allocation.pSetLayouts=&layout;
@@ -115,9 +132,18 @@ int main() try {
             VkDescriptorImageInfo image{texture->sampler(),texture->image_view(),VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};write.dstSet=set;write.descriptorCount=1;
             write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&image;
-            vkUpdateDescriptorSets(device,1,&write,0,nullptr);require(vkFreeDescriptorSets(device,descriptors,1,&set));
+            vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+            if (texture == textures.front() && material_sampler != VK_NULL_HANDLE) {
+                image.sampler = material_sampler;
+                vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+            }
+            require(vkFreeDescriptorSets(device,descriptors,1,&set));
         }
         vkDestroyDescriptorPool(device,descriptors,nullptr);vkDestroyDescriptorSetLayout(device,layout,nullptr);
+        if (material_sampler != VK_NULL_HANDLE) {
+            vkDestroySampler(device, material_sampler, nullptr);
+            std::cout << "Material sampler " << material_info->maxAnisotropy << "x validated on a resident mip chain\n";
+        }
         // Exercise the production bridge with REAL upload tickets, not simulated completion.
         // Invalidated uploads must retain their Images/Memory until the shared queue completes.
         {

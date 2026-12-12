@@ -44,6 +44,7 @@ struct UiLayoutEntry {
     // Existing screen_rect/clip_rect are Canvas logical units for WorldSpace,
     // output pixels for Overlay. Consumers must check this tag.
     UiCanvasRenderMode render_mode = UiCanvasRenderMode::ScreenSpaceOverlay;
+    float canvas_scale = 1.0f; // Logical font sizes and insets use the same scale as Rects.
 };
 
 // Production Overlay consumers deliberately exclude World until its backend is ready.

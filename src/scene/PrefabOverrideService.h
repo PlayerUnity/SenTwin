@@ -1,11 +1,23 @@
 #pragma once
+#include "ComponentPropertyId.h"
 #include "GameObjectSubtreeSnapshot.h"
 #include "PrefabData.h"
 #include <optional>
 
 class Scene;
 namespace sentwin::scene {
-struct PrefabOverrideEntry { PrefabNodeId node_id; std::string property_id; std::string display_name; };
+std::string prefab_component_override_id(ComponentPropertyId id);
+struct PrefabOverrideEntry {
+    PrefabNodeId node_id;
+    std::string property_id;
+    std::string display_name;
+    std::string stable_slot_id;
+    bool orphan = false;
+    bool structural = false;
+};
+inline constexpr auto kPrefabPositionProperty = "transform.position";
+inline constexpr auto kPrefabRotationProperty = "transform.rotation";
+inline constexpr auto kPrefabScaleProperty = "transform.scale";
 struct PrefabOverrideState {
     PrefabInstanceIdentity identity;
     std::shared_ptr<const PrefabData> baseline;

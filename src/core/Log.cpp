@@ -1,4 +1,6 @@
 #include "Log.h"
+
+#include <cstdlib>
 #include "Utf8Path.h"
 
 #include <atomic>
@@ -142,6 +144,14 @@ void Log::init(
 
 void Log::shutdown() { core_logger_.reset(); spdlog::shutdown(); }
 std::shared_ptr<spdlog::logger>& Log::core() { return core_logger_; }
+
+bool Log::render_statistics_enabled() {
+    static const bool enabled = [] {
+        const auto* value = std::getenv("SENTWIN_RENDER_STATISTICS");
+        return value && std::string_view(value) == "1";
+    }();
+    return enabled;
+}
 
 bool Log::enqueue_editor_message(EditorLogMessage message) {
     if (!editor_queue_mutex.try_lock()) return false;

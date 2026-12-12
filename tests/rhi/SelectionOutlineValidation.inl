@@ -45,13 +45,13 @@ void Fixture::selection_outline_tests() {
     quad(selected,36,8,56,56,.6f);
     quad(selected,28,8,36,24,.6f);
     quad(selected,28,36,36,56,.6f);
-    // A farther selected range overlaps the left bar; it must not hide
-    // front coverage just because it also fails the scene depth comparison.
+    // A farther selected range overlaps the left bar without creating a seam.
     quad(selected,8,14,15,20,.9f);
     quad(unrelated,57,3,62,8,.3f);
     camera(CameraUniform{});
     const auto read=make_buffer(size*size*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    const auto render=[&](VkRect2D blocker,float blocker_depth) {
+    const auto render=[&](VkRect2D blocker,float blocker_depth,
+                          const sentwin::editor::OutlineSelection& selection, uint32_t expected_draws) {
         VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         allocate.commandPool=command_pool_;allocate.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;allocate.commandBufferCount=1;
         VkCommandBuffer command{};
@@ -69,7 +69,7 @@ void Fixture::selection_outline_tests() {
         const VkClearRect rect{blocker,0,1};
         vkCmdClearAttachments(command,1,&depth,1,&rect);
         vkCmdEndRenderPass(command);
-        check(outline.record(command,display,draws,{selected},glm::mat4(1),camera_sets_[0],textures)==6);
+        check(outline.record(command,display,draws,selection,glm::mat4(1),camera_sets_[0],textures)==expected_draws);
         VkImageMemoryBarrier image{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         image.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;image.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
         image.oldLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;image.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -99,16 +99,22 @@ void Fixture::selection_outline_tests() {
         const auto* p=static_cast<const uint8_t*>(read.mapped)+4*(y*size+x);
         return p[0]==255 && p[1]>=96 && p[1]<=98 && p[2]==10 && p[3]==255;
     };
-    render({{16,24},{8,12}},.2f);
-    if(orange(16,29)||orange(23,29))
-        throw std::runtime_error("Unselected foreground draws a false internal outline on selected ground");
-    check(orange(7,29)&&orange(28,29)&&orange(7,17)); // exterior, true aperture, nearest selected range
-    check(!orange(9,29)&&!orange(13,17)&&!orange(56,5)); // fill, selected overlap and other ID
-    render({{16,24},{8,12}},.65f); // behind the selected surface
-    check(!orange(16,29)&&!orange(23,29)&&orange(7,29)&&orange(28,29));
-    render({{0,0},{size,size}},.2f); // fully blocked, including the outer silhouette
+    const sentwin::editor::OutlineSelection selected_object{selected};
     const auto* rgba=static_cast<const uint8_t*>(read.mapped);
+    render({{6,22},{18,15}},.65f,selected_object,6); // blocker behind the selected surface
+    const std::vector<uint8_t> unobstructed(rgba,rgba+size*size*4);
+    check(orange(7,29)&&orange(28,29)&&orange(7,17)); // exterior, true aperture, overlapping range
+    check(!orange(9,29)&&!orange(13,17)&&!orange(56,5)); // fill, selected overlap and other ID
+    render({{6,22},{18,15}},.2f,selected_object,6); // blocker crosses the outer silhouette
+    if (!std::equal(unobstructed.begin(),unobstructed.end(),rgba))
+        throw std::runtime_error("Partial occlusion changed the silhouette or added an internal edge");
+    render({{0,0},{size,size}},.2f,selected_object,6);
+    if (!std::equal(unobstructed.begin(),unobstructed.end(),rgba))
+        throw std::runtime_error("Full occlusion changed the selected silhouette");
+    render({{0,0},{size,size}},.2f,{selected,4},0);
     for(size_t i=0;i<size*size;++i)check(rgba[i*4]==0);
-    std::cout<<"Selection mask GPU: unselected blocker, true hole, silhouette, overlapping selected ranges and fully hidden passed\n";
+    render({{0,0},{size,size}},.2f,{},0);
+    for(size_t i=0;i<size*size;++i)check(rgba[i*4]==0);
+    std::cout<<"Selection mask GPU: partial and full occlusion, true aperture, selected overlap and selection scope passed\n";
 }
 }

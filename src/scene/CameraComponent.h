@@ -15,7 +15,7 @@ public:
     float near_plane() const { return near_plane_; }
     float far_plane() const { return far_plane_; }
 
-    void set_field_of_view_degrees(float value);
+    void set_field_of_view_degrees(float value) noexcept;
     void set_near_plane(float value);
     void set_far_plane(float value);
 

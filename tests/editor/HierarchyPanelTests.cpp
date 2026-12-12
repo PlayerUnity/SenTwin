@@ -3,6 +3,9 @@
 #include "editor/EditorI18n.h"
 #include "editor/EditorTransaction.h"
 #include "editor/GameObjectPropertyCommands.h"
+#include "assets/model/ModelAsset.h"
+#include "scene/ModelComponent.h"
+#include "scene/ModelInstance.h"
 #include "scene/Scene.h"
 #include "core/Log.h"
 #include <imgui_internal.h>
@@ -152,6 +155,121 @@ int run_hierarchy_panel_tests() {
         draw(&target.scene);
         check(panel.statistics().logical_rows==999,"selection event expands ancestors after deletion");
         check(target.scene.content_generation()==reveal_generation&&stack.undo_count()==0,"reveal is observation only");
+        auto asset = std::make_shared<sentwin::assets::ModelAsset>();
+        asset->handle.uuid = "test-model";
+        asset->name = "Test Model";
+        asset->root_node = 0;
+        asset->bounds = Aabb(glm::vec3(0), glm::vec3(1));
+        asset->nodes.resize(7);
+        asset->nodes[0].name = "Imported root";
+        asset->nodes[0].source_node_path = "Imported root";
+        auto link_node = [&](uint32_t index, uint32_t parent, const char* name) {
+            auto& node = asset->nodes[index];
+            node.name = name;
+            node.parent_index = parent;
+            node.source_node_path = asset->nodes[parent].source_node_path + "/" + name;
+            asset->nodes[parent].children.push_back(index);
+        };
+        link_node(1, 0, "Imported valve_$AssimpFbx$_Translation");
+        link_node(2, 1, "Imported valve_$AssimpFbx$_RotationPivot");
+        link_node(3, 2, "Imported valve");
+        link_node(4, 3, "Imported valve_$AssimpFbx$_GeometricTranslationInverse");
+        link_node(5, 4, "Valve handle");
+        link_node(6, 4, "Empty group");
+        asset->nodes[1].local_transform[3].x = 4.0f;
+        auto instance = ModelInstance::create({.model = asset});
+        check(instance != nullptr, "valid model instance for Hierarchy fixture");
+        auto* owner = target.scene.game_object(ids[0]);
+        auto* model = owner->add_component<ModelComponent>(asset->handle, instance.get());
+        check(model != nullptr, "fixture model component");
+        auto legacy_view = panel.capture_session();
+        legacy_view.expanded_nodes.push_back({owner->id().value(), asset->nodes[0].source_node_path});
+        panel.reset_scene();
+        panel.restore_session(legacy_view, &target.scene);
+        selection.select(owner->id());
+        draw(&target.scene);
+        draw(&target.scene);
+        const auto expanded_rows = panel.statistics().logical_rows;
+        const auto model_generation = target.scene.content_generation();
+        check(expanded_rows == 1000,
+            "a restored model foldout shows the real child and the first imported child without a root wrapper");
+        auto row_point = [&](int row, int depth, bool foldout = false) {
+            const auto row_geometry = hierarchy_row_geometry(depth);
+            return ImVec2{row_start.x + (foldout ? row_geometry.arrow_x : row_geometry.label_x) + 4,
+                row_start.y + row * row_geometry.stride + row_geometry.height * .5f};
+        };
+        auto click = [&](ImVec2 item) {
+            mouse(item, false); mouse(item, true); mouse(item, false);
+            draw(&target.scene);
+        };
+        click(row_point(0, 0, true));
+        check(panel.statistics().logical_rows == expanded_rows - 2 && selection.primary_id() == owner->id(),
+            "the same model arrow collapses scene and imported children without changing selection");
+        click(row_point(0, 0, true));
+        check(panel.statistics().logical_rows == expanded_rows, "the model arrow opens its immediate children");
+        click(row_point(2, 1, true));
+        check(panel.statistics().logical_rows == expanded_rows + 2 && selection.primary_id() == owner->id(),
+            "the imported child's arrow skips inverse transforms and shows its part and empty group");
+        mouse(row_point(3, 2), false);
+        draw(&target.scene);
+        check(std::none_of(GImGui->Windows.begin(), GImGui->Windows.end(), [](const ImGuiWindow* window) {
+            return window->Active && (window->Flags & ImGuiWindowFlags_Tooltip);
+        }), "hovering an imported part opens no tooltip");
+        const auto part = row_point(3, 2);
+        mouse(part, true);
+        check(result.show_object_inspector && !result.focus_scene, "single click only selects the imported part");
+        check(selection.model_node() && selection.model_node()->game_object_id == owner->id() &&
+            selection.model_node()->node_index == 5, "imported part keeps its original node ID and read-only selection");
+        mouse(part, false);
+        mouse(part, true);
+        using scene_view::FocusDistance;
+        check(result.focus_scene == FocusDistance::Close &&
+            selection.model_node() && selection.model_node()->node_index == 5,
+            "first double click requests close framing for the imported part");
+        mouse(part, false);
+        const auto double_click = [&](ImVec2 item) {
+            for (float elapsed = 0; elapsed <= io.MouseDoubleClickTime; elapsed += io.DeltaTime)
+                draw(&target.scene);
+            mouse(item, true);
+            check(!result.focus_scene, "first press does not request framing");
+            mouse(item, false);
+            mouse(item, true);
+            const auto framing = result.focus_scene;
+            mouse(item, false);
+            return framing;
+        };
+        check(double_click(part) == FocusDistance::Wide, "second double click widens the same part");
+        check(double_click(part) == FocusDistance::Close, "third double click returns to close framing");
+        const auto empty_group = row_point(4, 2);
+        check(double_click(empty_group) == FocusDistance::Close &&
+            selection.model_node() && selection.model_node()->node_index == 6,
+            "another imported child of the same model starts its own close framing");
+        check(double_click(part) == FocusDistance::Close &&
+            selection.model_node() && selection.model_node()->node_index == 5,
+            "returning to the original part after a selection change starts close again");
+        io.AddKeyEvent(ImGuiKey_Delete, true); draw(&target.scene);
+        io.AddKeyEvent(ImGuiKey_Delete, false); draw(&target.scene);
+        check(target.scene.game_object(ids[0]) == owner && owner->component<ModelComponent>() == model,
+            "Delete on the source row cannot mutate its owner");
+        click(row_point(0, 0, true));
+        check(panel.statistics().logical_rows == expanded_rows - 2 && selection.model_node(),
+            "collapsing the model keeps a read-only part selected without promoting owner editing");
+        window = ImGui::FindWindowByName(i18n::window("Hierarchy"));
+        search = {window->Pos.x+25,window->Pos.y+window->TitleBarHeight+ImGui::GetStyle().WindowPadding.y+8};
+        mouse(search, false); mouse(search, true); mouse(search, false);
+        io.AddInputCharactersUTF8("Valve handle");
+        draw(&target.scene); draw(&target.scene);
+        check(panel.statistics().logical_rows == 3, "search shows the model, imported parent and matching part");
+        check(!controller.select_source(target.scene, selection, owner->id(), 1),
+            "hidden helper cannot be selected as an imported part");
+        selection.select_model_node(owner->id(), 4);
+        draw(&target.scene);
+        check(selection.empty(), "a restored helper selection clears without selecting the owner");
+        check(instance->nodes()[5].parent_index == 4 && instance->nodes()[1].local_transform[3].x == 4.0f,
+            "Hierarchy projection preserves the runtime parenting and transform chain");
+        check(target.scene.content_generation() == model_generation && stack.undo_count() == 0,
+            "source disclosure and selection do not dirty Scene or enter history");
+        model->set_runtime_instance(nullptr);
         ImGui::DestroyContext();std::cout<<"Hierarchy Panel tests passed\n";return 0;
     } catch(const std::exception& error) {
         std::cerr<<error.what()<<'\n';if(ImGui::GetCurrentContext())ImGui::DestroyContext();return 1;

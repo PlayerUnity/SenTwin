@@ -12,6 +12,7 @@ public:
     bool register_object(GameObject& object);
     bool unregister_object(const GameObjectId& id);
     void clear() { objects_.clear(); }
+    void swap(GameObjectHierarchy& other) noexcept { objects_.swap(other.objects_); }
 
     GameObject* find(const GameObjectId& id);
     const GameObject* find(const GameObjectId& id) const;

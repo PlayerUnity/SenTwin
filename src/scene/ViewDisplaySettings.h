@@ -13,6 +13,7 @@ struct EnvironmentLightingSettings {
     float intensity = 1.0f;
     float rotation_degrees = 0.0f; // right-handed world +Y, inverse rotation at lookup
     EnvironmentBackground background = EnvironmentBackground::Procedural;
+    bool procedural_sky_lighting = false;
     bool operator==(const EnvironmentLightingSettings&) const = default;
 };
 inline bool valid_environment_settings(const EnvironmentLightingSettings& s) noexcept {
@@ -45,9 +46,12 @@ inline float display_transform(float radiance, const ViewDisplaySettings& s) noe
 }
 inline nlohmann::json display_settings_json(const ViewDisplaySettings& s) {
     if (!valid_display_settings(s)) throw std::runtime_error("Invalid Scene display settings");
+    nlohmann::json environment{{"version",1},{"environment_uuid",s.environment.environment_uuid},
+        {"intensity",s.environment.intensity},{"rotation_degrees",s.environment.rotation_degrees},
+        {"background",static_cast<uint32_t>(s.environment.background)}};
+    if (s.environment.procedural_sky_lighting) environment["procedural_sky_lighting"] = true;
     return {{"version",2},{"tone_mapping", s.tone_mapping == ToneMapping::FilmicFit ? "FilmicFit" : "LegacyClamp"},{"exposure_ev",s.exposure_ev},
-        {"environment",{{"version",1},{"environment_uuid",s.environment.environment_uuid},{"intensity",s.environment.intensity},
-            {"rotation_degrees",s.environment.rotation_degrees},{"background",static_cast<uint32_t>(s.environment.background)}}}};
+        {"environment",std::move(environment)}};
 }
 inline ViewDisplaySettings read_display_settings(const nlohmann::json& root) {
     if (!root.contains("display_settings")) return {}; // old Scene: preserve display
@@ -59,6 +63,7 @@ inline ViewDisplaySettings read_display_settings(const nlohmann::json& root) {
     if(j.at("version")==2) {
         const auto& env=j.at("environment");if(env.at("version")!=1)throw std::runtime_error("Unsupported Scene environment settings version");
         s.environment={env.at("environment_uuid"),env.at("intensity"),env.at("rotation_degrees"),static_cast<EnvironmentBackground>(env.at("background").get<uint32_t>())};
+        s.environment.procedural_sky_lighting = env.value("procedural_sky_lighting", false);
     }
     if (!valid_display_settings(s)) throw std::runtime_error("Invalid Scene exposure EV (expected finite -16..16)");
     return s;

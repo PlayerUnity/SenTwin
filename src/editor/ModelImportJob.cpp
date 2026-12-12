@@ -75,11 +75,14 @@ bool ModelImportJob::start(
 
 void ModelImportJob::request_cancel() {
     control_->diagnostics.cancel_requested();
-    const ModelImportJobState current = state();
-    if (current == ModelImportJobState::Queued ||
-        current == ModelImportJobState::Importing) {
-        control_->cancel_requested.store(true);
-        control_->state.store(ModelImportJobState::CancelRequested);
+    auto current = state();
+    while (current == ModelImportJobState::Queued ||
+           current == ModelImportJobState::Importing ||
+           current == ModelImportJobState::Committing) {
+        if (control_->state.compare_exchange_weak(current, ModelImportJobState::CancelRequested)) {
+            control_->cancel_requested.store(true);
+            return;
+        }
     }
 }
 
@@ -135,14 +138,17 @@ ModelImportJobResult ModelImportJob::run(
             return result;
         }
 
-        sentwin::assets::ModelReimportCheck reimport_check;
-        if (request.use_saved_settings && sentwin::assets::model_source_is_in_assets(
-                request.asset_root, request.source_path)) {
+        using namespace sentwin::assets;
+        ModelReimportCheck reimport_check;
+        const bool source_in_assets = model_source_is_in_assets(request.asset_root, request.source_path);
+        const auto expected_meta_hash = source_in_assets
+            ? calculate_model_file_hash(model_meta_path(request.source_path)) : std::string{};
+        if (request.use_saved_settings && source_in_assets) {
             sentwin::assets::ModelSourceMeta saved;
             if (sentwin::assets::load_model_source_meta(sentwin::assets::model_meta_path(request.source_path), saved, nullptr)
                 && saved.import_settings) request.settings = *saved.import_settings;
         }
-        if (sentwin::assets::model_source_is_in_assets(request.asset_root,request.source_path) &&
+        if (source_in_assets &&
             std::filesystem::exists(
                 sentwin::assets::model_meta_path(request.source_path)) &&
             !sentwin::assets::evaluate_model_reimport(
@@ -164,32 +170,37 @@ ModelImportJobResult ModelImportJob::run(
                 sentwin::assets::model_meta_path(request.source_path), meta, nullptr) &&
                 registry.load(registry_path, nullptr);
             const auto entry_valid = [&](const std::string& uuid, sentwin::assets::AssetType type,
-                    uint32_t version, const std::filesystem::path& path) {
+                    uint32_t version, const char* directory, const char* extension) {
                 const auto* entry = registry.find(uuid);
                 return entry && entry->source_uuid == meta.source_uuid &&
                     entry->type == type && entry->format_version == version &&
-                    entry->relative_path.lexically_normal() == path &&
+                    entry->relative_path.lexically_normal() ==
+                        model_owned_artifact_path(meta, uuid, directory, extension) &&
                     entry->state == sentwin::assets::ArtifactLifecycleState::Valid;
             };
             valid = valid && entry_valid(meta.model_artifact_uuid, sentwin::assets::AssetType::Model,
-                meta.model_artifact_version, std::filesystem::path("models") / (meta.model_artifact_uuid + ".model"));
+                meta.model_artifact_version, "models", ".model");
+            if (valid && !meta.model_prefab_uuid.empty() && meta.model_prefab_diagnostic.empty()) {
+                const auto* prefab = registry.find_model_prefab(meta.model_prefab_uuid);
+                valid = prefab && prefab->uuid == meta.model_artifact_uuid && prefab->model_generation == meta.generation;
+            }
             for (const auto& uuid : meta.material_artifact_uuids)
                 valid &= entry_valid(uuid, sentwin::assets::AssetType::Material, meta.material_artifact_version,
-                    std::filesystem::path("materials") / (uuid + ".material"));
+                    "materials", ".material");
             for (const auto& uuid : meta.texture_artifact_uuids)
                 valid &= entry_valid(uuid, sentwin::assets::AssetType::Texture, meta.texture_artifact_version,
-                    std::filesystem::path("textures") / (uuid + ".texture"));
+                    "textures", ".texture");
             if (meta.model_artifact_version != sentwin::assets::kModelContainerArtifactFormatVersion)
                 for (const auto& uuid : meta.mesh_artifact_uuids)
                     valid &= entry_valid(uuid, sentwin::assets::AssetType::Mesh, meta.mesh_artifact_version,
-                        std::filesystem::path("meshes") / (uuid + ".mesh"));
+                        "meshes", ".mesh");
             if (!valid) {
                 reimport_check.decision = sentwin::assets::ModelReimportDecision::FullImport;
                 reimport_check.reason = "Artifact Registry entries are missing or invalid";
             }
         }
         // Cancellation during hashing/verification must not report a cache hit.
-        if (control->cancel_requested.load()) {
+        if (control->state.load() == ModelImportJobState::CancelRequested) {
             result.canceled = true;
             control->state.store(ModelImportJobState::Canceled);
             return result;
@@ -210,17 +221,28 @@ ModelImportJobResult ModelImportJob::run(
 
         const auto import_begin = Clock::now();
         sentwin::assets::ModelImportService service;
-        result.import = service.import_model(request);
+        std::vector<std::filesystem::path> material_override_sources;
+        for (const auto& [source, target] : request.settings.material_remaps)
+            if (const auto path = request.material_override_paths.find(target); path != request.material_override_paths.end())
+                material_override_sources.push_back(path->second);
+        result.import = service.import_model(request, [&](const std::filesystem::path& destination) {
+            auto input = snapshot_model_import_input(destination, request.settings, material_override_sources);
+            if (source_in_assets) input.meta_hash = expected_meta_hash;
+            return input;
+        });
         result.import_service_milliseconds =
             milliseconds(import_begin, Clock::now());
         if (!result.import.success()) {
             result.error = "Model import service failed";
+            for (const auto& message : result.import.import_result.messages)
+                if (message.severity == ImportSeverity::Error) {
+                    result.error = message.message;
+                    break;
+                }
             control->state.store(ModelImportJobState::Failed);
             return result;
         }
-        for (const auto& [source, target] : request.settings.material_remaps)
-            if (const auto path = request.material_override_paths.find(target); path != request.material_override_paths.end())
-                result.import.import_result.material_override_sources.push_back(path->second);
+        result.import.import_result.material_override_sources = std::move(material_override_sources);
         expected = ModelImportJobState::Importing;
         if (!control->state.compare_exchange_strong(
                 expected, ModelImportJobState::Committing) ||
@@ -236,6 +258,10 @@ ModelImportJobResult ModelImportJob::run(
         }
 
         sentwin::assets::ModelImportCommitOptions commit_options;
+        commit_options.asset_root = request.asset_root;
+        commit_options.scope_current = [control] {
+            return control->state.load() == ModelImportJobState::Committing;
+        };
         if (result.dependencies_only) {
             commit_options.write_model = false;
             commit_options.write_meshes = false;
@@ -250,19 +276,8 @@ ModelImportJobResult ModelImportJob::run(
                 artifact_root,
                 registry_path,
                 commit_options)) {
-            sentwin::assets::ModelSourceMeta failed_meta;
-            sentwin::assets::PersistentArtifactRegistry failed_registry;
-            if (sentwin::assets::load_model_source_meta(
-                    sentwin::assets::model_meta_path(
-                        result.import.project_source_path),
-                    failed_meta, nullptr) &&
-                failed_registry.load(registry_path, nullptr)) {
-                failed_registry.set_source_state(
-                    failed_meta.source_uuid,
-                    sentwin::assets::ArtifactLifecycleState::ImportFailed);
-                failed_registry.save(registry_path, nullptr);
-            }
-            control->state.store(ModelImportJobState::Failed);
+            result.canceled = control->state.load() == ModelImportJobState::CancelRequested;
+            control->state.store(result.canceled ? ModelImportJobState::Canceled : ModelImportJobState::Failed);
             return result;
         }
 

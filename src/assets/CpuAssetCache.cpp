@@ -9,6 +9,13 @@
 #include <chrono>
 #include <type_traits>
 
+#ifdef SENTWIN_CPU_CACHE_TEST_HOOKS
+#include <functional>
+namespace sentwin::assets {
+extern thread_local std::function<void()> cpu_cache_before_decode_for_test;
+}
+#endif
+
 namespace {
 
 void set_error(std::string* error, const std::string& message) {
@@ -261,6 +268,9 @@ template<class Asset> std::shared_ptr<Asset> CpuAssetCache::load_cached(
         ++statistics_.cache_misses;
     }
     // No global cache lock during file IO, hashing, decoding or validation.
+#ifdef SENTWIN_CPU_CACHE_TEST_HOOKS
+    if (cpu_cache_before_decode_for_test) cpu_cache_before_decode_for_test();
+#endif
     auto asset = std::make_shared<Asset>();
     if (!ModelArtifactReader::read(path, *asset, error, statistics)) return nullptr;
     const uint64_t bytes = [&] {

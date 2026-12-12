@@ -57,7 +57,8 @@ ComponentPropertyAccessResult write_property(
     const GameObjectId& object_id,
     ComponentType component_type,
     ComponentPropertyId property_id,
-    const ComponentPropertyValue& value);
+    const ComponentPropertyValue& value,
+    float equality_tolerance = component_property_default_tolerance);
 bool notify_component_changed(
     Scene& scene,
     const GameObjectId& object_id,

@@ -4,6 +4,7 @@
 #include "ModelSourceMeta.h"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 
 namespace sentwin::assets {
@@ -24,6 +25,11 @@ struct ModelImportCommitOptions {
     bool write_meshes = true;
     bool write_materials = true;
     bool write_textures = true;
+    std::filesystem::path asset_root;
+    std::function<bool()> scope_current;
+    enum class Stage { Artifacts, Registry, SourceMeta };
+    // Called at the real publication boundaries. False rejects the candidate.
+    std::function<bool(Stage)> allow_publication;
 };
 
 class ModelImportTransaction {

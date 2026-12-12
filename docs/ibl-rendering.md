@@ -1,5 +1,7 @@
 # SenTwin 静态环境 IBL 正式接入
 
+新建空场景默认使用白色方向光、强度 2 和程序天空照明。方向光角度参考 Unity 6 Universal 3D 的示例场景，转换为 SenTwin 的 -Z 前向。程序天空为背光面提供漫反射补光，并近似粗糙度对天空反射的影响。Scene 和 Player 使用同一配置和 FilmicFit 显示变换。天空照明可在 Scene 的「显示」面板关闭，已绑定的 HDR 环境拥有优先权。场景保存该选项，既有场景缺少该选项时沿用原来的回退光照。
+
 2026-11-30：[基础 PBR 工作流](pbr-foundation-workflow.md)补充真实绑定状态、上一套环境过渡和天空/IBL 区分；AO 强度现在只调间接漫反射，仍不是局部遮蔽模型。
 
 2026-11-08新增[最终自动收尾](pbr-final-acceptance.md)：重复真实GPU验证、包内Shader/环境闭包、Release受控IBL增量、

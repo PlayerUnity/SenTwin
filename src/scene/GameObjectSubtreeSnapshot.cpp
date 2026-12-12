@@ -40,7 +40,7 @@ std::optional<GameObjectSubtreeNodeSnapshot> capture_node(
     if (const auto* value = object.component<MeshRendererComponent>())
         node.components.emplace_back(MeshRendererSnapshot{
             value->mesh().handle, value->material_ref().handle,
-            value->material()});
+            value->material(), kComponentSnapshotVersion, value->embedded_model()});
     if (const auto* value = object.component<ModelComponent>())
         node.components.emplace_back(ModelSnapshot{value->model_ref(),kComponentSnapshotVersion,value->material_overrides()});
     if (const auto* value = object.component<CameraComponent>())
@@ -112,12 +112,10 @@ SnapshotResult restore_node(
     const GameObjectSubtreeNodeSnapshot& node,
     const GameObjectId& parent_id,
     std::size_t sibling_index) {
-    GameObject& object = scene.create_game_object_for_snapshot(
-        node.name, node.id,
-        parent_id.valid() ? static_cast<std::size_t>(-1) : sibling_index);
-    if (object.id() != node.id)
+    auto* restored = scene.restore_subtree_object(node.name, node.id, parent_id, sibling_index);
+    if (!restored)
         return SnapshotResult::failed("Cannot restore stable GameObjectId");
-    object.set_name(node.name);
+    auto& object = *restored;
     object.set_active(node.active);
     if (!object.set_layer(node.layer))
         return SnapshotResult::failed("Snapshot GameObject layer is invalid");
@@ -130,7 +128,7 @@ SnapshotResult restore_node(
                 MeshRef mesh; mesh.handle = value.mesh_ref;
                 MaterialRef material; material.handle = value.material_ref;
                 object.add_component<MeshRendererComponent>(
-                    std::move(mesh), std::move(material), value.material);
+                    std::move(mesh), std::move(material), value.material)->set_embedded_model(value.embedded_model);
             } else if constexpr (std::is_same_v<T, ModelSnapshot>) {
                 object.add_component<ModelComponent>(value.model_ref, nullptr);
                 object.component<ModelComponent>()->set_material_overrides(value.material_overrides);
@@ -203,9 +201,6 @@ SnapshotResult restore_node(
             }
         }, component);
     }
-    if (parent_id.valid() &&
-        !scene.set_game_object_parent_at(object.id(), parent_id, sibling_index))
-        return SnapshotResult::failed("Cannot restore GameObject at sibling position");
     for (std::size_t index = 0; index < node.children.size(); ++index) {
         auto result = restore_node(scene, node.children[index], object.id(), index);
         if (!result.success) return result;
@@ -276,9 +271,13 @@ SnapshotResult restore_subtree(
     for (const auto& id : ids)
         if (scene.game_object(id) != nullptr)
             return SnapshotResult::failed("Snapshot GameObjectId already exists in Scene");
-    GameObjectSubtreeNodeSnapshot root = snapshot.root;
-    root.parent_id = parent_id;
-    auto result = restore_node(scene, root, parent_id, sibling_index);
+    SnapshotResult result;
+    try {
+        result = restore_node(scene, snapshot.root, parent_id, sibling_index);
+    } catch (const std::exception& error) {
+        scene.remove_game_object_for_command(snapshot.root_id);
+        return SnapshotResult::failed(error.what());
+    }
     if (!result.success) {
         scene.remove_game_object_for_command(snapshot.root_id);
         return result;
@@ -291,8 +290,14 @@ SnapshotResult restore_subtree(
 
 std::size_t estimate_memory_bytes(
     const GameObjectSubtreeSnapshot& snapshot) noexcept {
-    return sizeof(snapshot) + snapshot.root_id.value().capacity() +
+    auto bytes = sizeof(snapshot) + snapshot.root_id.value().capacity() +
         snapshot.original_parent_id.value().capacity() + node_bytes(snapshot.root);
+    for (const auto& [id, link] : snapshot.generated_prefab_links) {
+        bytes += sizeof(id) + sizeof(link) + id.value().capacity() + link.prefab_node_id.value.capacity();
+        if (id == link.instance_root_id && link.source_prefab)
+            bytes += estimate_prefab_data_bytes(*link.source_prefab);
+    }
+    return bytes;
 }
 
 } // namespace sentwin::scene

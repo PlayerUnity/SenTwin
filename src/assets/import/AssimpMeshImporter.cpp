@@ -1,4 +1,7 @@
 #include "AssimpMeshImporter.h"
+#include "../model/SkeletonAsset.h"
+#include "../model/AnimationAsset.h"
+#include "ModelFileFingerprint.h"
 #include "ImportTimingScope.h"
 #include <cstdlib>
 #include "ModelTextureDependency.h"
@@ -7,6 +10,7 @@
 #include "../../core/Utf8Path.h"
 
 #include <assimp/GltfMaterial.h>
+#include <assimp/DefaultIOSystem.h>
 #include <assimp/Importer.hpp>
 #include <assimp/config.h>
 #include <assimp/material.h>
@@ -41,6 +45,46 @@ using namespace sentwin::assets;
 
 constexpr uint32_t kMaxSupportedBoneInfluences = 4;
 
+class ModelInputIO final : public Assimp::IOSystem {
+public:
+    ModelInputIO(std::filesystem::path source, ModelImportInput& input)
+        : source_(std::move(source)), input_(input) {}
+
+    bool Exists(const char* file) const override { return io_.Exists(file); }
+    char getOsSeparator() const override { return io_.getOsSeparator(); }
+    bool ComparePaths(const char* first, const char* second) const override {
+        return io_.ComparePaths(first, second);
+    }
+
+    Assimp::IOStream* Open(const char* file, const char* mode) override {
+        std::error_code ec;
+        const auto path = std::filesystem::absolute(sentwin::core::path_from_utf8(file), ec).lexically_normal();
+        const bool capture = !ec && mode[0] == 'r' && path != source_ && seen_.insert(path).second;
+        const auto fingerprint = capture ? read_model_file_fingerprint(path) : std::string{};
+        auto* stream = io_.Open(file, mode);
+        if (capture && stream) {
+            auto extension = path.extension().string();
+            std::ranges::transform(extension, extension.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            constexpr std::string_view textures[]{".png", ".jpg", ".jpeg", ".webp", ".bmp",
+                ".tga", ".dds", ".ktx", ".ktx2", ".ppm", ".hdr", ".exr"};
+            const auto kind = extension == ".mtl" ? ModelDependencyKind::Material
+                : std::ranges::find(textures, extension) != std::end(textures)
+                ? ModelDependencyKind::Texture : ModelDependencyKind::Geometry;
+            input_.dependencies.push_back({path, fingerprint, kind});
+        }
+        return stream;
+    }
+
+    void Close(Assimp::IOStream* stream) override { io_.Close(stream); }
+
+private:
+    Assimp::DefaultIOSystem io_;
+    std::filesystem::path source_;
+    ModelImportInput& input_;
+    std::set<std::filesystem::path> seen_;
+};
+
 double elapsed_milliseconds(
     const std::chrono::steady_clock::time_point& begin,
     const std::chrono::steady_clock::time_point& end) {
@@ -56,30 +100,32 @@ std::string asset_name(const aiString& value, const std::string& fallback) {
     return name.empty() ? fallback : name;
 }
 
-nlohmann::json gltf_material_metadata(
+nlohmann::json gltf_document(
     const std::filesystem::path& path,
     ModelSourceFormat format) {
     try {
         nlohmann::json root;
         if (format == ModelSourceFormat::Gltf) {
             std::ifstream input(path);
-            if (!input) return nlohmann::json::array();
+            if (!input) return nlohmann::json::object();
             input >> root;
         } else if (format == ModelSourceFormat::Glb) {
             std::ifstream input(path, std::ios::binary);
-            if (!input) return nlohmann::json::array();
+            if (!input) return nlohmann::json::object();
             uint32_t header[3]{};
             input.read(reinterpret_cast<char*>(header), sizeof(header));
             if (!input || header[0] != 0x46546c67u)
-                return nlohmann::json::array();
+                return nlohmann::json::object();
             while (input) {
                 uint32_t chunk[2]{};
                 input.read(reinterpret_cast<char*>(chunk), sizeof(chunk));
                 if (!input) break;
+                if (chunk[1] != 0x4e4f534au) break;
+                if (chunk[0] > header[2])
+                    return nlohmann::json::object();
                 std::string bytes(chunk[0], '\0');
                 input.read(bytes.data(), bytes.size());
-                if (!input) return nlohmann::json::array();
-                if (chunk[1] != 0x4e4f534au) continue;
+                if (!input) return nlohmann::json::object();
                 while (!bytes.empty() &&
                        (bytes.back() == '\0' || bytes.back() == ' '))
                     bytes.pop_back();
@@ -87,9 +133,9 @@ nlohmann::json gltf_material_metadata(
                 break;
             }
         }
-        return root.value("materials", nlohmann::json::array());
+        return root.is_object() ? root : nlohmann::json::object();
     } catch (...) {
-        return nlohmann::json::array();
+        return nlohmann::json::object();
     }
 }
 
@@ -263,7 +309,7 @@ unsigned int postprocess_flags(
         flags |= aiProcess_SplitLargeMeshes;
     }
     if (settings.max_bone_influences <= kMaxSupportedBoneInfluences) {
-        flags |= aiProcess_LimitBoneWeights;
+        if (!settings.enable_skinning) flags |= aiProcess_LimitBoneWeights;
     }
     return flags;
 }
@@ -445,9 +491,11 @@ public:
         ModelImportResult& result,
         float unit_scale)
         : scene_(scene), source_path_(source_path), settings_(settings),
-          result_(result), unit_scale_(unit_scale),
-          gltf_materials_(gltf_material_metadata(
-              source_path, result.source_format)) {}
+          result_(result), unit_scale_(unit_scale) {
+        auto document = gltf_document(source_path, result.source_format);
+        gltf_materials_ = document.value("materials", nlohmann::json::array());
+        if (settings.enable_model_animation) gltf_ = std::move(document);
+    }
 
     bool convert() {
         collect_texture_sources();
@@ -490,27 +538,125 @@ public:
         }
         convert_node(*scene_.mRootNode, kInvalidModelNodeIndex, "");
         result_.model->root_node = 0;
+        if (settings_.enable_skinning && !collect_skin_bindings()) return false;
+        if (settings_.enable_model_animation && !collect_animation_clips()) return false;
         {
             ImportTimingScope bounds_timing{result_.statistics.bounds_milliseconds};
             result_.model->recalculate_hierarchy_bounds();
         }
 
-        if (scene_.mNumAnimations > 0 && settings_.import_animations) {
+        if (scene_.mNumAnimations > 0 && settings_.import_animations && !settings_.enable_model_animation) {
             result_.add_message(
                 ImportSeverity::Warning,
                 "Assimp.AnimationDeferred",
-                "Animation data was detected but AnimationAsset is not implemented yet");
+                "Animation was detected. Enable Model Prefab animation in Rig import settings to import supported Clips.");
         }
-        if (has_bones_ && settings_.import_skeleton) {
+        if (has_bones_ && settings_.import_skeleton && !settings_.enable_skinning) {
             result_.add_message(
                 ImportSeverity::Warning,
                 "Assimp.SkeletonDeferred",
-                "Bone weights were imported, but SkeletonAsset hierarchy output is not implemented yet");
+                "Skinning is disabled. The legacy import retains weight streams and displays the bind shape.");
         }
         return true;
     }
 
 private:
+    bool collect_animation_clips() {
+        if (!settings_.enable_skinning || !settings_.import_animations)
+            return skin_error("Animation Clips require the Model Prefab Rig importer");
+        if (!scene_.HasAnimations()) return true;
+        if (result_.skins.empty() || scene_.mNumAnimations > kModelClipLimit)
+            return skin_error("Animation requires a verified glTF/GLB rig with at most 32 Clips");
+        try {
+            const auto& animations = gltf_.at("animations");
+            const auto& gltf_nodes = gltf_.at("nodes");
+            if (animations.size() != scene_.mNumAnimations)
+                throw std::runtime_error("Source and Assimp Clip lists disagree");
+            std::set<uint32_t> bones;
+            std::size_t total_keys = 0;
+            for (const auto& skin : result_.skins)
+                bones.insert(skin.joint_nodes.begin(), skin.joint_nodes.end());
+            for (unsigned i = 0; i < scene_.mNumAnimations; ++i) {
+                const auto& raw = animations.at(i);
+                const auto& src = *scene_.mAnimations[i];
+                if (src.mNumMeshChannels || src.mNumMorphMeshChannels || !std::isfinite(src.mDuration) ||
+                    !std::isfinite(src.mTicksPerSecond) || src.mTicksPerSecond <= 0 || src.mDuration <= 0)
+                    throw std::runtime_error("Clip has unsupported channels, invalid duration or ticks-per-second");
+                const auto name = raw.value("name", std::string{});
+                if (!name.empty() && name != ai_string(src.mName))
+                    throw std::runtime_error("Source and Assimp Clip names disagree");
+                enum Channel { Translation, Rotation, Scale };
+                std::map<std::string, std::map<Channel, std::size_t>> channels;
+                for (const auto& channel : raw.at("channels")) {
+                    const auto& sampler = raw.at("samplers").at(channel.at("sampler").get<std::size_t>());
+                    if (sampler.value("interpolation", std::string("LINEAR")) != "LINEAR")
+                        throw std::runtime_error("Only LINEAR glTF animation samplers are supported");
+                    const auto& target = channel.at("target");
+                    const auto node = gltf_nodes.at(target.at("node").get<std::size_t>()).at("name").get<std::string>();
+                    const auto path = target.at("path").get<std::string>();
+                    if (path != "translation" && path != "rotation" && path != "scale")
+                        throw std::runtime_error("Only joint translation, rotation and scale tracks are supported");
+                    const auto count = gltf_.at("accessors").at(sampler.at("input").get<std::size_t>()).at("count").get<std::size_t>();
+                    const auto kind = path == "translation" ? Translation : path == "rotation" ? Rotation : Scale;
+                    if (!count || count > kModelClipKeyLimit || !channels[node].emplace(kind, count).second)
+                        throw std::runtime_error("Clip has an empty, oversized or repeated channel");
+                    total_keys += count;
+                    if (total_keys > kModelAnimationKeyLimit)
+                        throw std::runtime_error("Model exceeds the animation key budget");
+                }
+                if (channels.size() != src.mNumChannels)
+                    throw std::runtime_error("Source and Assimp animation channels disagree");
+                auto& imported = result_.animations.emplace_back();
+                imported.clip = std::make_shared<AnimationAsset>();
+                if (const auto extras = raw.find("extras"); extras != raw.end() && extras->is_object()) {
+                    imported.persistent_id = extras->value("persistent_id", std::string{});
+                    if (imported.persistent_id.size() > 256)
+                        throw std::runtime_error("Clip persistent identity exceeds the supported size");
+                }
+                auto& clip = *imported.clip;
+                clip.name = name.empty() ? "Animation Clip" : name;
+                clip.duration = src.mDuration / src.mTicksPerSecond;
+                for (unsigned j = 0; j < src.mNumChannels; ++j) {
+                    const auto& input = *src.mChannels[j];
+                    const auto joint = ai_string(input.mNodeName);
+                    const auto node = skin_nodes_.find(joint);
+                    if (node == skin_nodes_.end() || node->second.size() != 1 || !bones.contains(node->second.front()))
+                        throw std::runtime_error("Missing, ambiguous or non-joint animation target " + joint);
+                    const uint32_t id = node->second.front();
+                    for (const auto& skin : result_.skins)
+                        for (auto p = skin.owner; p != kInvalidModelNodeIndex; p = result_.model->nodes.at(p).parent_index)
+                            if (p == id) throw std::runtime_error("An animated joint contains a skinned renderer");
+                    const auto definitions = channels.extract(joint);
+                    if (definitions.empty()) throw std::runtime_error("Animation channel has no unique source binding");
+                    imported.source_nodes.push_back(id);
+                    auto& track = clip.tracks.emplace_back();
+                    const auto add = [&](Channel kind, auto& dest, const auto* keys, unsigned count, const auto& convert) {
+                        const auto expected = definitions.mapped().find(kind);
+                        if (expected == definitions.mapped().end()) return;
+                        if (!keys || count != expected->second)
+                            throw std::runtime_error("Assimp animation keys differ from the source channel");
+                        for (unsigned k = 0; k < count; ++k)
+                            dest.push_back({keys[k].mTime / src.mTicksPerSecond, convert(keys[k].mValue)});
+                    };
+                    add(Translation, track.translations, input.mPositionKeys, input.mNumPositionKeys,
+                        [&](const auto& v) { return to_glm(v, unit_scale_); });
+                    add(Rotation, track.rotations, input.mRotationKeys, input.mNumRotationKeys, [](const auto& v) {
+                        const glm::quat q{v.w, v.x, v.y, v.z};
+                        if (std::abs(glm::dot(q, q) - 1.f) > 1e-3f)
+                            throw std::runtime_error("Animation rotation is not normalized");
+                        return glm::normalize(q);
+                    });
+                    add(Scale, track.scales, input.mScalingKeys, input.mNumScalingKeys,
+                        [](const auto& v) { return to_glm(v); });
+                }
+            }
+            return true;
+        } catch (const std::exception& error) {
+            result_.add_message(ImportSeverity::Error, "Assimp.InvalidAnimation", error.what());
+            return false;
+        }
+    }
+
     bool texture_enabled(const aiString& path) const {
         return settings_.import_textures && (scene_.GetEmbeddedTexture(path.C_Str())
             ? settings_.import_embedded_textures : settings_.import_external_textures);
@@ -543,6 +689,8 @@ private:
                         if (!candidates.empty()) info.resolved_path = candidates.front();
                         for (const auto& file : candidates) {
                             std::error_code error;
+                            result_.input.dependencies.push_back({file.lexically_normal(),
+                                read_model_file_fingerprint(file), ModelDependencyKind::Texture});
                             if (std::filesystem::is_regular_file(file, error)) {
                                 info.resolved_path = file; info.missing = false; break;
                             }
@@ -606,14 +754,6 @@ private:
                 settings_.import_vertex_colors && settings_.use_vertex_colors;
             if (source.Get(AI_MATKEY_TWOSIDED, integer) == AI_SUCCESS) {
                 material->double_sided = integer != 0;
-            }
-            // DCC FBX exports frequently contain mixed triangle winding or
-            // omit AI_MATKEY_TWOSIDED even though the source viewport renders
-            // the surface two-sided.  Vulkan back-face culling would expose
-            // those triangles as holes.  Keep strict material semantics for
-            // glTF, but use the conservative industrial-FBX safety path.
-            if (result_.source_format == ModelSourceFormat::Fbx) {
-                material->double_sided = true;
             }
             aiString alpha_mode;
             if (source.Get(AI_MATKEY_GLTF_ALPHAMODE, alpha_mode) == AI_SUCCESS) {
@@ -836,6 +976,7 @@ private:
         combined->handle.uuid = deterministic_uuid(
             source_path_, "texture",
             material.handle.uuid + "|opacity|" + ai_string(path));
+        result_.texture_source_keys[combined->handle.uuid] = "opacity:" + ai_string(path);
         combined->name = material.name + " BaseColor+Opacity";
         combined->usage = TextureUsage::Color;
         combined->color_space = ColorSpace::Srgb;
@@ -1048,6 +1189,7 @@ private:
             }
             auto texture = std::make_shared<TextureAsset>();
             texture->handle.uuid = deterministic_uuid(source_path_, "texture", cache_key);
+            result_.texture_source_keys[texture->handle.uuid] = cache_key;
             texture->name =
                 sentwin::core::path_to_utf8(resolved_path.filename());
             if (texture->name.empty()) texture->name = ai_string(path);
@@ -1401,7 +1543,9 @@ private:
 
             if (source.HasBones()) {
                 has_bones_ = true;
-                import_bone_weights(source, *mesh);
+                if (settings_.enable_skinning) {
+                    if (!import_skin_weights(source, *mesh)) return false;
+                } else import_bone_weights(source, *mesh);
             }
             {
                 ImportTimingScope bounds_timing{result_.statistics.bounds_milliseconds};
@@ -1418,8 +1562,13 @@ private:
             MeshOptimizationStatistics optimization;
             std::string optimization_error;
             const auto optimization_started = std::chrono::steady_clock::now();
+            auto mesh_settings = settings_;
+            if (source.HasBones() && settings_.enable_skinning) {
+                mesh_settings.generate_mesh_chunks = false;
+                mesh_settings.generate_lods = false;
+            }
             if (!optimize_mesh_and_build_chunks(
-                    *mesh, settings_, &optimization, &optimization_error)) {
+                    *mesh, mesh_settings, &optimization, &optimization_error)) {
                 result_.add_message(
                     ImportSeverity::Error,
                     "MeshOptimizer.Failed",
@@ -1462,6 +1611,87 @@ private:
         return true;
     }
 
+    bool skin_error(std::string reason, std::string object = {}) {
+        result_.add_message(ImportSeverity::Error, "Assimp.InvalidSkin", std::move(reason), std::move(object));
+        return false;
+    }
+
+    bool import_skin_weights(const aiMesh& source, MeshAsset& mesh) {
+        const auto limit = std::min<unsigned>(settings_.max_bone_influences, 4u);
+        if (!settings_.import_skeleton)
+            return skin_error("Rig import requires skeleton import to be enabled", mesh.name);
+        if (source.mNumBones > kSkinBoneLimit)
+            return skin_error("Skinned mesh exceeds the 64-joint budget", mesh.name);
+        if (source.mNumVertices > kSkinVertexLimit)
+            return skin_error("Skinned mesh exceeds the 65,536-vertex budget", mesh.name);
+        auto& vertices = mesh.geometry.vertices;
+        vertices.bone_indices.assign(source.mNumVertices, glm::uvec4(0));
+        vertices.bone_weights.assign(source.mNumVertices, glm::vec4(0.f));
+        std::vector<unsigned> counts(source.mNumVertices);
+        for (unsigned i = 0; i < source.mNumBones; ++i) {
+            if (!source.mBones[i]) return skin_error("Null source bone", mesh.name);
+            const auto& bone = *source.mBones[i];
+            for (unsigned j = 0; j < bone.mNumWeights; ++j) {
+                const auto& weight = bone.mWeights[j];
+                if (weight.mVertexId >= source.mNumVertices || !std::isfinite(weight.mWeight) || weight.mWeight < 0.f)
+                    return skin_error("Invalid bone weight or vertex index", mesh.name);
+                if (weight.mWeight == 0.f) continue;
+                const auto vertex = weight.mVertexId;
+                const auto channel = counts[vertex]++;
+                if (channel >= limit) return skin_error("Vertex exceeds the supported influence budget", mesh.name);
+                for (unsigned existing = 0; existing < channel; ++existing)
+                    if (vertices.bone_indices[vertex][existing] == i) return skin_error("Repeated bone influence", mesh.name);
+                vertices.bone_indices[vertex][channel] = i;
+                vertices.bone_weights[vertex][channel] = weight.mWeight;
+            }
+        }
+        if (!valid_skin_weights(vertices, source.mNumBones))
+            return skin_error("Vertex skin weights must be finite, present and sum to one", mesh.name);
+        return true;
+    }
+
+    bool collect_skin_bindings() {
+        std::set<uint32_t> distinct;
+        for (unsigned i = 0; i < scene_.mNumMeshes; ++i) {
+            const auto* mesh = scene_.mMeshes[i];
+            if (mesh && has_bones_ && mesh->mNumAnimMeshes != 0)
+                return skin_error("Rig import does not support morph targets", ai_string(mesh->mName));
+            if (!mesh || !mesh->HasBones()) continue;
+            if (result_.source_format != ModelSourceFormat::Gltf && result_.source_format != ModelSourceFormat::Glb)
+                return skin_error("The controlled Rig import supports glTF and GLB");
+            if (mesh_result_indices_[i] == kInvalidModelNodeIndex)
+                return skin_error("Skinned Mesh geometry is unavailable");
+            ModelImportResult::ImportedSkin skin{mesh_result_indices_[i], kInvalidModelNodeIndex};
+            const auto& nodes = result_.model->nodes;
+            for (uint32_t j = 0; j < nodes.size(); ++j) {
+                if (std::ranges::find(nodes[j].mesh_refs, mesh_handles_[i]) == nodes[j].mesh_refs.end()) continue;
+                if (skin.owner != kInvalidModelNodeIndex) return skin_error("A skinned Mesh must have one source owner");
+                skin.owner = j;
+            }
+            if (skin.owner == kInvalidModelNodeIndex) return skin_error("Skinned Mesh owner is missing");
+            std::set<uint32_t> mesh_joints;
+            for (unsigned j = 0; j < mesh->mNumBones; ++j) {
+                const auto& bone = *mesh->mBones[j];
+                const auto found = skin_nodes_.find(ai_string(bone.mName));
+                if (found == skin_nodes_.end() || found->second.size() != 1)
+                    return skin_error("Missing or ambiguous source bone", ai_string(bone.mName));
+                const auto node = found->second.front();
+                if (!mesh_joints.insert(node).second) return skin_error("Repeated source bone", ai_string(bone.mName));
+                for (auto p = node; p != kInvalidModelNodeIndex; p = nodes[p].parent_index)
+                    if (p == skin.owner) return skin_error("A skinned renderer cannot own an ancestor of its joint");
+                const auto inverse = to_glm(bone.mOffsetMatrix, unit_scale_);
+                if (!valid_skin_matrix(inverse)) return skin_error("Non-finite or singular inverse bind", ai_string(bone.mName));
+                skin.joint_nodes.push_back(node);
+                skin.inverse_binds.push_back(inverse);
+                distinct.insert(node);
+            }
+            result_.skins.push_back(std::move(skin));
+        }
+        if (distinct.size() > kSkinBoneLimit) return skin_error("Skeleton exceeds the total bone budget");
+        result_.statistics.bone_count = static_cast<uint32_t>(distinct.size());
+        return true;
+    }
+
     void import_bone_weights(const aiMesh& source, MeshAsset& mesh) {
         auto& vertices = mesh.geometry.vertices;
         vertices.bone_indices.assign(source.mNumVertices, glm::uvec4(0));
@@ -1499,6 +1729,7 @@ private:
 
     uint32_t convert_node(const aiNode& source, uint32_t parent, const std::string& parent_path) {
         const uint32_t index = static_cast<uint32_t>(result_.model->nodes.size());
+        if (settings_.enable_skinning) skin_nodes_[ai_string(source.mName)].push_back(index);
         const std::string name = asset_name(source.mName, "Node " + std::to_string(index));
         const std::string path = parent_path.empty() ? name : parent_path + "/" + name;
         result_.model->nodes.emplace_back();
@@ -1508,6 +1739,16 @@ private:
         node.local_transform = to_glm(
             source.mTransformation, unit_scale_);
         node.source_node_path = path;
+        // DCC-exported persistent IDs may arrive as custom Assimp metadata.
+        // Assimp names, array indices and FBX helper paths are not such IDs.
+        aiString persistent_id;
+        uint64_t persistent_number = 0;
+        if (source.mMetaData && source.mMetaData->Get("persistent_id", persistent_id))
+            result_.persistent_node_keys.emplace_back(persistent_id.C_Str());
+        else if (source.mMetaData && source.mMetaData->Get("persistent_id", persistent_number))
+            result_.persistent_node_keys.push_back(std::to_string(persistent_number));
+        else
+            result_.persistent_node_keys.emplace_back();
         node.mesh_refs.reserve(source.mNumMeshes);
         for (unsigned int local_mesh = 0; local_mesh < source.mNumMeshes; ++local_mesh) {
             const unsigned int mesh_index = source.mMeshes[local_mesh];
@@ -1531,9 +1772,11 @@ private:
     ModelImportResult& result_;
     float unit_scale_ = 1.0f;
     bool has_bones_ = false;
+    nlohmann::json gltf_;
     nlohmann::json gltf_materials_ = nlohmann::json::array();
     std::vector<AssetHandle> mesh_handles_;
     std::vector<uint32_t> mesh_result_indices_;
+    std::unordered_map<std::string, std::vector<uint32_t>> skin_nodes_;
     size_t skipped_nontriangle_faces_ = 0;
     bool generate_mips_profiled(TextureAsset& texture, std::string* error) {
         ImportTimingScope timing{result_.statistics.texture_mip_milliseconds};
@@ -1600,8 +1843,14 @@ ModelImportResult AssimpMeshImporter::import(
         return result;
     }
     result.statistics.source_file_bytes = std::filesystem::file_size(source_path, filesystem_error);
+    result.input.source_hash = read_model_file_fingerprint(source_path);
+    auto meta = source_path;
+    meta += ".meta";
+    result.input.meta_hash = read_model_file_fingerprint(meta);
 
     Assimp::Importer importer;
+    const auto full_source = std::filesystem::absolute(source_path, filesystem_error).lexically_normal();
+    importer.SetIOHandler(new ModelInputIO(full_source, result.input));
     if (settings.split_large_meshes) {
         if (settings.max_vertices_per_mesh > 0) {
             importer.SetPropertyInteger(
@@ -1638,6 +1887,12 @@ ModelImportResult AssimpMeshImporter::import(
             "Assimp.IncompleteScene",
             "Assimp marked the imported scene as incomplete");
     }
+
+    result.has_deformation = scene->mNumAnimations != 0 ||
+        scene->mNumSkeletons != 0;
+    for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
+        result.has_deformation |= scene->mMeshes[i]->HasBones() ||
+            scene->mMeshes[i]->mNumAnimMeshes != 0;
 
     const float unit_scale =
         source_scale_in_meters(*scene, settings, result);

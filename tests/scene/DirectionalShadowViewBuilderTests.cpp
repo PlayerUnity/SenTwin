@@ -76,6 +76,26 @@ int main() {
         shared_result.coverage_bounds.max.x > base.coverage_bounds.max.x,
         "Shared shadow view does not cover the second camera");
 
+    auto wide_game = shared;
+    wide_game.additional_camera_aspect = 3.0f;
+    wide_game.light.transform.set_euler_degrees({-50.0f, 30.0f, 0.0f});
+    const auto wide_view = DirectionalShadowViewBuilder::build(wide_game);
+    const float half_height = std::tan(glm::radians(30.0f)) * wide_game.shadow_distance;
+    const glm::vec3 far_center = second_camera.transform.position -
+        glm::vec3(0, 0, wide_game.shadow_distance);
+    for (float side : {-1.0f, 1.0f}) {
+        const auto wide_corner = far_center + glm::vec3(3.0f * half_height, side * half_height, 0.0f);
+        const auto shadow = wide_view.world_to_shadow * glm::vec4(wide_corner, 1.0f);
+        passed &= require(wide_view.valid && shadow.x >= 0.0f && shadow.x <= 1.0f &&
+            shadow.y >= 0.0f && shadow.y <= 1.0f,
+            "Wide Game view is clipped in the shared directional map");
+    }
+    wide_game.additional_camera->active = false;
+    const auto scene_only = DirectionalShadowViewBuilder::build(wide_game);
+    passed &= require(scene_only.valid && scene_only.texel_world_size.x < wide_view.texel_world_size.x &&
+        scene_only.coverage_bounds.max.x < wide_view.coverage_bounds.max.x,
+        "Inactive Game camera consumes directional map coverage from Scene");
+
     auto extreme = input;
     extreme.shadow_distance = 100000.0f;
     const auto extreme_result = DirectionalShadowViewBuilder::build(extreme);

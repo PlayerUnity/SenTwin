@@ -13,6 +13,8 @@
 #include <vector>
 
 namespace sentwin::assets {
+struct SkeletonAsset;
+struct AnimationAsset;
 
 struct ArtifactLoadStatistics {
     double header_read_milliseconds = 0.0;
@@ -77,6 +79,8 @@ struct MeshChunkArtifactPayload {
 
 class ModelArtifactWriter {
 public:
+    static bool write(const SkeletonAsset&, const std::filesystem::path&, std::string* error = nullptr);
+    static bool write(const AnimationAsset&, const std::filesystem::path&, std::string* error = nullptr);
     static bool write(const EnvironmentAsset&, const std::filesystem::path&, std::string* error = nullptr);
     static bool write(const ModelAsset& asset, const std::filesystem::path& path,
         std::string* error = nullptr);
@@ -90,6 +94,8 @@ public:
 
 class ModelArtifactReader {
 public:
+    static bool read(const std::filesystem::path&, SkeletonAsset&, std::string* error = nullptr);
+    static bool read(const std::filesystem::path&, AnimationAsset&, std::string* error = nullptr);
     static bool read(const std::filesystem::path&, EnvironmentAsset&, std::string* error = nullptr);
     static bool read(const std::filesystem::path& path, ModelAsset& asset,
         std::string* error = nullptr,

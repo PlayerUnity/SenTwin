@@ -44,6 +44,7 @@ int main() {
     mask[4*9+4]=Coverage::Occluded;
     check(!outline_edge(mask,9,9,4,4,2),"occluder boundary is not an outline destination");
     mask.assign(81,Coverage::Empty); mask[4*9+4]=Coverage::Occluded;
-    check(!outline_edge(mask,9,9,6,4),"hidden geometry cannot seed an outline");
+    check(outline_edge(mask,9,9,6,4),"fully hidden geometry retains its exterior silhouette");
+    check(!outline_edge(mask,9,9,4,4),"hidden geometry still has no interior fill");
     std::puts("Selection outline identity and silhouette tests passed");
 }

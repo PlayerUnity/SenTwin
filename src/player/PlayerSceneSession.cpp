@@ -6,7 +6,12 @@
 #include "../scene/TransformComponent.h"
 #include "../assets/RuntimeAssetRegistrySnapshot.h"
 #include "../assets/AssetDocumentReferences.h"
+#include "../assets/model/PublishedModelSlots.h"
+#include "../assets/model/PublishedSkinBinding.h"
+#include "../assets/model/AnimationAsset.h"
+#include "../assets/artifact/ModelArtifact.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
+#include "../assets/prefab/ModelPrefabVariant.h"
 #include "../assets/MaterialAssetSerializer.h"
 #include "../core/ResourceWorkAdmission.h"
 #include "../core/ResourceCommitBudget.h"
@@ -91,8 +96,7 @@ nlohmann::json parse_json_bytes(std::string_view bytes, std::stop_token cancella
 nlohmann::json read_json(const fs::path& path, std::stop_token cancellation = {}) {
     return parse_json_bytes(read_json_bytes(path, cancellation), cancellation);
 }
-void validate_scene_file(const fs::path& path) {
-    const auto root = read_json(path);
+void validate_scene_document(const nlohmann::json& root) {
     const int version = root.at("version").get<int>();
     if (version != 4 && version != 5 && version != 6) throw std::runtime_error("Unsupported packaged Scene version (expected 4, 5 or 6)");
     (void)sentwin::scene::read_display_settings(root);
@@ -176,6 +180,8 @@ RuntimeAssetRegistrySnapshot load_package_registry(const PlayerRuntimeContext& c
             dependency.relative_path = resource.relative_path.lexically_relative("Artifacts");
             dependency.dependencies = resource.dependencies;
             dependency.format_version = resource.format_version;
+            dependency.model_prefab.uuid = resource.model_prefab_uuid;
+            dependency.model_generation = resource.model_generation;
             registries.dependencies.upsert(std::move(dependency));
         }
     } else if (fs::exists(dependency_path)) {
@@ -189,6 +195,102 @@ RuntimeAssetRegistrySnapshot load_package_registry(const PlayerRuntimeContext& c
         }
     }
     return registries;
+}
+
+class PackagedModelReferences {
+public:
+    PackagedModelReferences(const PlayerRuntimeContext& context, const RuntimeAssetRegistrySnapshot& registries)
+        : root_(context.data_root / "Artifacts"), registries_(registries) {}
+
+    const PersistentArtifactEntry* prefab(const std::string& uuid) const {
+        return registries_.dependencies.find_model_prefab(uuid);
+    }
+
+    void validate(const scene::EmbeddedModelMesh& binding) {
+        auto slots = slots_.find(binding.model.uuid);
+        if (slots == slots_.end()) {
+            const auto* row = prefab(binding.prefab.uuid);
+            if (!row || row->uuid != binding.model.uuid || row->model_generation != binding.generation)
+                throw std::runtime_error("Packaged Model Prefab owner or generation mismatch: " + binding.prefab.uuid);
+            ModelContainerIndex index;
+            std::string error;
+            if (!ModelContainerIndexReader::read_metadata_only(package_path(root_, core::path_to_utf8(row->relative_path)),
+                    index, kMaxModelContainerMetadataBytes, &error) || index.prefab.uuid != binding.prefab.uuid)
+                throw std::runtime_error("Cannot verify packaged Model Prefab: " + error);
+            if (std::ranges::any_of(index.meshes, &ModelContainerMeshEntry::skinned)) {
+                const auto* skeleton_row = registries_.artifacts.find_by_uuid(index.skeleton_ref.uuid);
+                SkeletonAsset skeleton;
+                if (!skeleton_row || skeleton_row->type != AssetType::Skeleton || skeleton_row->missing ||
+                    !ModelArtifactReader::read(package_path(root_, core::path_to_utf8(skeleton_row->relative_path)), skeleton, &error) ||
+                    !validate_skeleton_container(skeleton, index, &error))
+                    throw std::runtime_error("Invalid packaged Model Skeleton: " + error);
+                std::size_t keys = 0;
+                for (const auto& ref : index.animation_refs) {
+                    const auto* clip_row = registries_.artifacts.find_by_uuid(ref.uuid);
+                    AnimationAsset clip;
+                    if (!clip_row || clip_row->type != AssetType::Animation || clip_row->missing ||
+                        !ModelArtifactReader::read(package_path(root_, core::path_to_utf8(clip_row->relative_path)), clip, &error) ||
+                        clip.handle != ref || !validate_animation_container(clip, skeleton, index) ||
+                        clip.key_count() > kModelAnimationKeyLimit - keys)
+                        throw std::runtime_error("Invalid packaged animation Clip " + ref.uuid + ": " + error);
+                    keys += clip.key_count();
+                }
+            }
+            slots = slots_.try_emplace(binding.model.uuid, SlotRecord{
+                row->model_generation, PublishedModelSlots(index), std::move(index.animation_refs)}).first;
+        }
+        if (slots->second.generation != binding.generation || !slots->second.slots.contains(binding))
+            throw std::runtime_error("Invalid packaged Model mesh slot or generation: " + binding.model.uuid);
+        const auto material = [&](const std::string& uuid) {
+            if (uuid.empty() || uuid == "material:default") return;
+            const auto* row = registries_.artifacts.find_by_uuid(uuid);
+            if (!row) row = registries_.assets.find_by_uuid(uuid);
+            if (!row || row->missing || row->type != AssetType::Material)
+                throw std::runtime_error("Missing packaged Model material: " + uuid);
+        };
+        for (const auto& slot : binding.slots) material(slot.material.uuid);
+        for (const auto& [slot, uuid] : binding.material_overrides) material(uuid);
+    }
+
+    void validate_animation(const nlohmann::json& object) const {
+        const auto playback = object.find("model_animation");
+        if (playback == object.end()) return;
+        const auto settings = scene::read_model_animation_playback(*playback);
+        const auto& link = object.at("prefab_instance");
+        const auto* owner = prefab(link.at("asset_uuid").get<std::string>());
+        if (!owner || link.at("instance_root_id") != object.at("id"))
+            throw std::runtime_error("Packaged animation selection has no generated Model Prefab root.");
+        const auto checked = slots_.find(owner->uuid);
+        if (checked == slots_.end() || std::ranges::find(checked->second.clips, settings.clip) == checked->second.clips.end())
+            throw std::runtime_error("Selected packaged Clip is missing from its Model: " + settings.clip.uuid);
+    }
+
+private:
+    struct SlotRecord {
+        std::string generation;
+        PublishedModelSlots slots;
+        std::vector<AssetHandle> clips;
+    };
+    fs::path root_;
+    const RuntimeAssetRegistrySnapshot& registries_;
+    std::map<std::string, SlotRecord> slots_;
+};
+
+void validate_prefab_template_baseline(const nlohmann::json& object,
+    const std::function<const scene::PrefabData*(const std::string&)>& resolve) {
+    const auto saved = object.find("prefab_source");
+    if (saved == object.end() || (saved->value("format_version", 1u) != scene::kNestedPrefabDataVersion &&
+        !saved->at("root_node_id").get<std::string>().starts_with("placement-"))) return;
+    scene::PrefabData baseline;
+    std::string before, after, error;
+    if (!assets::PrefabAssetSerializer::deserialize_from_utf8(saved->dump(), baseline, &error))
+        throw std::runtime_error("Invalid packaged Prefab baseline: " + error);
+    const auto* binding = scene::model_prefab_binding(baseline);
+    if (baseline.nested_models.empty() && (!binding || binding->prefab == baseline.asset_uuid)) return;
+    const auto* effective = resolve(baseline.asset_uuid.uuid);
+    if (!effective || !assets::PrefabAssetSerializer::serialize_to_utf8(baseline, before, &error) ||
+        !assets::PrefabAssetSerializer::serialize_to_utf8(*effective, after, &error) || before != after)
+        throw std::runtime_error("Packaged Scene Prefab baseline differs from the packaged template: " + baseline.asset_uuid.uuid);
 }
 PlayerStartupResult resolve_scene_path(const PlayerRuntimeContext& context,
     const RuntimeAssetRegistrySnapshot& registries, std::string_view uuid, fs::path& output) {
@@ -312,10 +414,19 @@ void prepare_player_scene(const std::shared_ptr<ScenePreparationJob>& job) noexc
         if (context.packaged_manifest) for (const auto& resource : context.packaged_manifest->resources)
             resources.emplace(resource.asset_uuid, &resource);
         std::set<std::string> visited;
+        PackagedModelReferences generated(context, registries);
+        std::map<std::string, scene::PrefabData> variant_templates;
+        const auto validate_model = [&](const scene::EmbeddedModelMesh& binding) { generated.validate(binding); };
         std::function<void(const std::string&, AssetType)> visit;
         visit = [&](const std::string& uuid, AssetType expected) {
             check_preparation_stop(*job);
             if (uuid.empty()) return;
+            if (expected == AssetType::Prefab) {
+                if (const auto* owner = generated.prefab(uuid)) {
+                    visit(owner->uuid, AssetType::Model);
+                    return;
+                }
+            }
             if (expected == AssetType::CSharpScript) {
                 if (context.script_assembly_path.empty() || context.script_manifest_path.empty())
                     throw PreparationFailure{SceneSwitchCode::MissingResource, "Script has no packaged runtime: " + uuid};
@@ -365,9 +476,38 @@ void prepare_player_scene(const std::shared_ptr<ScenePreparationJob>& job) noexc
                     return parse_json_bytes(bytes, job->stop.get_token());
                 }();
                 scene::PrefabData prefab; std::string error;
-                if (!assets::PrefabAssetSerializer::deserialize_from_utf8(document.dump(), prefab, &error) || prefab.asset_uuid.uuid != uuid)
-                    throw PreparationFailure{SceneSwitchCode::InvalidScene, "Invalid Prefab UUID " + uuid + ": " + error};
-                assets::visit_asset_document_references(document.at("nodes"), visit);
+                if (assets::is_model_prefab_variant_document(document)) {
+                    const auto variant = assets::read_model_prefab_variant(document);
+                    if (variant.asset.uuid != uuid ||
+                        !assets::resolve_model_prefab_variant(variant, registries.dependencies,
+                            context.data_root / "Artifacts", prefab, &error))
+                        throw PreparationFailure{SceneSwitchCode::InvalidScene, "Invalid Prefab Variant " + uuid + ": " + error};
+                    visit(variant.base.uuid, AssetType::Prefab);
+                    for (const auto& patch : variant.materials) visit(patch.material.uuid, AssetType::Material);
+                    variant_templates.emplace(uuid, std::move(prefab));
+                } else {
+                    if (!assets::PrefabAssetSerializer::deserialize_from_utf8(document.dump(), prefab, &error) || prefab.asset_uuid.uuid != uuid)
+                        throw PreparationFailure{SceneSwitchCode::InvalidScene, "Invalid Prefab UUID " + uuid + ": " + error};
+                    const auto owners = scene::prefab_nested_owners(prefab);
+                    for (const auto& occurrence : prefab.nested_models) {
+                        const auto& source = *occurrence.source;
+                        const auto* binding = scene::model_prefab_binding(source);
+                        visit(source.asset_uuid.uuid, AssetType::Prefab);
+                        const auto* base = generated.prefab(binding->prefab.uuid);
+                        if (!base || base->uuid != binding->model.uuid)
+                            throw PreparationFailure{SceneSwitchCode::InvalidScene, "Packaged nested model base is mismatched"};
+                        if (source.asset_uuid != binding->prefab) {
+                            const auto found = variant_templates.find(source.asset_uuid.uuid);
+                            const auto* variant_binding = found == variant_templates.end() ? nullptr : scene::model_prefab_binding(found->second);
+                            if (!variant_binding || variant_binding->prefab != binding->prefab)
+                                throw PreparationFailure{SceneSwitchCode::InvalidScene, "Packaged nested Variant base is mismatched"};
+                        }
+                    }
+                    for (const auto& row : document.at("nodes"))
+                        assets::visit_asset_document_references(row, visit, validate_model, 0,
+                            owners.contains(row.at("id").get<std::string>()));
+                    if (!prefab.nested_models.empty()) variant_templates.emplace(uuid, std::move(prefab));
+                }
             } else if (entry->type == AssetType::Material && !artifact) {
                 verify_document(file);
                 ::MaterialAsset material; std::string error;
@@ -386,7 +526,15 @@ void prepare_player_scene(const std::shared_ptr<ScenePreparationJob>& job) noexc
         visit(job->target, AssetType::Scene);
         visit(context.input_asset_uuid, AssetType::InputAction);
         visit(prepared->snapshot.configuration.display_settings.environment.environment_uuid, AssetType::Environment);
-        for (const auto& object : prepared->document.at("game_objects")) assets::visit_asset_document_references(object, visit);
+        for (const auto& object : prepared->document.at("game_objects")) {
+            assets::visit_asset_document_references(object, visit, validate_model);
+            generated.validate_animation(object);
+            validate_prefab_template_baseline(object, [&](const std::string& uuid) -> const scene::PrefabData* {
+                visit(uuid, AssetType::Prefab);
+                const auto row = variant_templates.find(uuid);
+                return row == variant_templates.end() ? nullptr : &row->second;
+            });
+        }
         for (const auto& object : prepared->snapshot.game_objects) for (const auto& component : object.components)
             if (const auto* script = std::get_if<scene::ScriptSnapshot>(&component)) {
                 const auto identity = CSharpScriptRuntime::validate_manifest_identity(package_path(context.data_root, context.script_manifest_path),
@@ -851,7 +999,35 @@ PlayerStartupResult PlayerSceneSession::load(const PlayerRuntimeContext& context
             return resolved;
         }
         status = PlayerStartupStatus::InvalidScene;
-        validate_scene_file(scene_path);
+        auto document = read_json(scene_path);
+        validate_scene_document(document);
+        PackagedModelReferences generated(context, registries);
+        std::map<std::string, scene::PrefabData> variant_templates;
+        for (const auto& object : document.at("game_objects")) {
+            assets::visit_asset_document_references(object, [](const auto&, AssetType) {},
+                [&](const scene::EmbeddedModelMesh& binding) { generated.validate(binding); });
+            generated.validate_animation(object);
+            validate_prefab_template_baseline(object, [&](const std::string& uuid) -> const scene::PrefabData* {
+                if (const auto saved = variant_templates.find(uuid); saved != variant_templates.end()) return &saved->second;
+                const auto* row = registries.assets.find_by_uuid(uuid);
+                if (!row || row->missing || row->type != AssetType::Prefab) return nullptr;
+                const auto file = package_path(context.data_root, core::path_to_utf8(row->relative_path));
+                const auto document = read_json(file);
+                scene::PrefabData effective;
+                std::string diagnostic;
+                if (assets::is_model_prefab_variant_document(document)) {
+                    const auto variant = assets::read_model_prefab_variant(document);
+                    if (variant.asset.uuid != uuid ||
+                        !assets::resolve_model_prefab_variant(variant, registries.dependencies,
+                            context.data_root / "Artifacts", effective, &diagnostic))
+                        throw std::runtime_error("Invalid packaged Prefab Variant: " + diagnostic);
+                } else if (!assets::PrefabAssetSerializer::deserialize_from_utf8(document.dump(), effective, &diagnostic) ||
+                    effective.asset_uuid.uuid != uuid || effective.nested_models.empty()) {
+                    throw std::runtime_error("Invalid packaged outer Prefab: " + diagnostic);
+                }
+                return &variant_templates.emplace(uuid, std::move(effective)).first->second;
+            });
+        }
         auto project = make_player_data_context(context, user_root);
         std::string error;
         if (!project.valid(&error)) throw std::runtime_error(error);
@@ -863,11 +1039,10 @@ PlayerStartupResult PlayerSceneSession::load(const PlayerRuntimeContext& context
         preparation_inputs->registries = registries;
         if (!candidate->asset_manager().install_runtime_registry_snapshot(project, std::move(registries), &error))
             throw std::runtime_error(error);
-        if (!candidate->load_from_file(scene_path)) throw std::runtime_error("Scene loading failed");
+        if (!candidate->load_from_document(document, scene_path)) throw std::runtime_error("Scene loading failed");
         sentwin::scene::SceneAuthoringSnapshot snapshot;
         auto capture = sentwin::scene::capture_authoring_snapshot(*candidate, snapshot);
         if (!capture.success()) throw std::runtime_error(capture.diagnostic);
-        const auto document = read_json(scene_path);
         if (snapshot.game_objects.size() != document.at("game_objects").size())
             throw std::runtime_error("Scene loader did not preserve the complete packaged object table");
         for (const auto& saved : document.at("game_objects")) {

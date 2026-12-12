@@ -69,6 +69,37 @@ int main() {
     std::filesystem::remove(hierarchy_file);
     std::filesystem::remove(hierarchy_file.parent_path());
 
+    Scene subtree_scene;
+    auto existing = subtree_scene.make_game_object_snapshot(GameObjectSnapshotKind::Empty);
+    auto existing_child = subtree_scene.make_game_object_snapshot(GameObjectSnapshotKind::Empty, existing.id);
+    auto trailing = subtree_scene.make_game_object_snapshot(GameObjectSnapshotKind::Empty);
+    passed &= require(subtree_scene.restore_game_object_snapshot(existing) &&
+        subtree_scene.restore_game_object_snapshot(existing_child) &&
+        subtree_scene.restore_game_object_snapshot(trailing), "Cannot create interleaved Scene roots");
+
+    GameObjectSubtreeSnapshot subtree;
+    subtree.root_id = GameObjectId::generate();
+    subtree.root.id = subtree.root_id;
+    subtree.root.name = "Repeated Part";
+    TransformSnapshot root_transform;
+    root_transform.local.position = {12, 0, 0};
+    subtree.root.components.emplace_back(root_transform);
+    auto& part = subtree.root.children.emplace_back();
+    part.id = GameObjectId::generate();
+    part.parent_id = subtree.root_id;
+    part.name = subtree.root.name;
+    TransformSnapshot part_transform;
+    part_transform.local.position = {3, 0, 0};
+    part.components.emplace_back(part_transform);
+    const auto restored = restore_subtree(subtree_scene, subtree, {}, 2);
+    const auto* child_object = subtree_scene.game_object(part.id);
+    const auto* child_transform = child_object ? child_object->component<TransformComponent>() : nullptr;
+    const auto subtree_location = subtree_scene.query_hierarchy_location(subtree.root_id);
+    passed &= require(restored.success && child_object && child_object->name() == subtree.root.name &&
+        subtree_location && subtree_location->sibling_index == 2 &&
+        child_transform && child_transform->world_transform()[3].x == 15.f,
+        "Subtree restore must preserve repeated names, root sibling index and child world transform");
+
     Scene idle_scene;
     idle_scene.create_empty_scene();
     (void)idle_scene.extract_render_data();

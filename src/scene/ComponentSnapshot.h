@@ -15,6 +15,7 @@
 #include "PointLightComponent.h"
 #include "SpotLightComponent.h"
 #include "ModelMaterialSlot.h"
+#include "EmbeddedModelMesh.h"
 #include "../assets/AssetHandle.h"
 
 #include <cstddef>
@@ -37,6 +38,7 @@ struct MeshRendererSnapshot {
     AssetHandle material_ref;
     Material material;
     std::uint32_t version = kComponentSnapshotVersion;
+    std::optional<EmbeddedModelMesh> embedded_model;
 };
 struct ModelSnapshot {
     AssetHandle model_ref;

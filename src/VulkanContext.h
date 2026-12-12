@@ -20,6 +20,7 @@ public:
     VkDevice device() const { return device_; }
     VkQueue graphics_queue() const { return graphics_queue_; }
     VkQueue present_queue() const { return present_queue_; }
+    float sampler_anisotropy_limit() const { return sampler_anisotropy_limit_; }
     bool timeline_semaphore_enabled() const {
         return timeline_semaphore_enabled_;
     }
@@ -63,6 +64,7 @@ private:
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue graphics_queue_ = VK_NULL_HANDLE;
     VkQueue present_queue_ = VK_NULL_HANDLE;
+    float sampler_anisotropy_limit_ = 1.0f;
     bool timeline_semaphore_enabled_ = false;
     bool multi_draw_indirect_supported_ = false;
     bool multi_draw_indirect_enabled_ = false;

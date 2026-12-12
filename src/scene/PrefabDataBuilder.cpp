@@ -69,6 +69,40 @@ PrefabDataBuildResult PrefabDataBuilder::build(
 
     bool external_reference = false;
     std::string external_diagnostic;
+    std::unordered_map<GameObjectId, std::size_t> nested_scope;
+    const auto capture_links = [&](auto&& self, const GameObjectSubtreeNodeSnapshot& node,
+        std::optional<std::size_t> occurrence) -> bool {
+        const auto* link = scene.prefab_instance_link(node.id);
+        if (link && scene.is_generated_model_prefab_member(node.id)) {
+            if (node.id == link->instance_root_id) {
+                if (occurrence || node.id == root_id || !link->source_prefab) return false;
+                if (model_prefab_has_skin(*link->source_prefab)) return false;
+                occurrence = candidate.nested_models.size();
+                candidate.nested_models.push_back({mapping.at(node.id), link->source_prefab, {},
+                    link->generated_overrides ? *link->generated_overrides : GeneratedPrefabOverrides{}});
+            }
+            if (!occurrence) return false;
+            auto& nested = candidate.nested_models[*occurrence];
+            if (link->source_prefab != nested.source ||
+                !mapping.contains(link->instance_root_id) ||
+                mapping.at(link->instance_root_id) != nested.occurrence) return false;
+            nested.nodes.push_back({mapping.at(node.id), link->prefab_node_id, link->orphan});
+        } else if (link && (occurrence || link->instance_root_id != root_id)) {
+            return false;
+        }
+        if (occurrence) nested_scope.emplace(node.id, *occurrence);
+        for (const auto& child : node.children)
+            if (!self(self, child, occurrence)) return false;
+        return true;
+    };
+    if (!capture_links(capture_links, snapshot->root, std::nullopt))
+        return fail(PrefabDataBuildStatus::InvalidPrefab,
+            "Save an ordinary parent with complete Model Prefab or Variant occurrences at depth one");
+    if (!candidate.nested_models.empty()) candidate.version = kNestedPrefabDataVersion;
+    const auto scope = [&](const GameObjectId& id) {
+        const auto row = nested_scope.find(id);
+        return row == nested_scope.end() ? candidate.nested_models.size() : row->second;
+    };
     std::function<void(const GameObjectSubtreeNodeSnapshot&, const PrefabNodeId&, std::size_t)> append =
         [&](const GameObjectSubtreeNodeSnapshot& source,
             const PrefabNodeId& parent_id,
@@ -84,16 +118,29 @@ PrefabDataBuildResult PrefabDataBuilder::build(
             node.components = source.components;
 
             for (auto& component : node.components) {
+                if (candidate.version == kNestedPrefabDataVersion)
+                    if (auto* button = std::get_if<UIButtonSnapshot>(&component); button && button->data.target_graphic_id.valid()) {
+                        const auto& target_id = button->data.target_graphic_id;
+                        const auto target = mapping.find(target_id);
+                        if (target == mapping.end() || scope(source.id) != scope(target_id)) {
+                            external_reference = true;
+                            external_diagnostic = "UI Button target belongs to another Prefab scope";
+                            return;
+                        }
+                        candidate.object_references.push_back({node.id, ComponentType::UIButton, "target_graphic_id",
+                            target->second});
+                        button->data.target_graphic_id = {};
+                    }
                 auto* properties = serialized_properties(component);
                 if (!properties) continue;
                 for (auto& property : *properties) {
                     auto* object_id = std::get_if<GameObjectId>(&property.value);
                     if (!object_id || !object_id->valid()) continue;
                     const auto target = mapping.find(*object_id);
-                    if (target == mapping.end()) {
+                    if (target == mapping.end() || scope(source.id) != scope(*object_id)) {
                         external_reference = true;
                         external_diagnostic = "Property '" + property.property_id +
-                            "' references a GameObject outside the Prefab subtree";
+                            "' references a GameObject outside its Prefab scope";
                         return;
                     }
                     candidate.object_references.push_back({

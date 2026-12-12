@@ -13,11 +13,13 @@
 namespace sentwin::editor {
 // Versioned in-process drag ABI. No filesystem path or native pointer.
 struct ModelAssetDrag {
-    uint32_t version = 1;
+    uint32_t version = 2;
     uint64_t project_generation = 0;
     uint64_t scene_generation = 0;
     std::array<char,128> project{};
     std::array<char,128> source{};
+    uint64_t artifact_generation = 0;
+    bool generated_prefab = false;
 };
 inline std::optional<ModelAssetDrag> make_model_asset_drag(std::string_view project,
     uint64_t generation, std::string_view source) {
@@ -33,7 +35,7 @@ inline std::optional<ModelAssetDrag> read_model_asset_drag(const void* data,size
     std::string_view project,uint64_t generation,uint64_t scene_generation=0) {
     if(!data || bytes!=sizeof(ModelAssetDrag)) return {};
     ModelAssetDrag result; std::memcpy(&result,data,sizeof(result));
-    if(result.version!=1 || result.project_generation!=generation || result.scene_generation!=scene_generation ||
+    if(result.version!=2 || result.project_generation!=generation || result.scene_generation!=scene_generation ||
         !std::memchr(result.project.data(),0,result.project.size()) ||
         !std::memchr(result.source.data(),0,result.source.size()) ||
         std::string_view(result.project.data())!=project || result.source[0]==0) return {};

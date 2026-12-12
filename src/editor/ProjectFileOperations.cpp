@@ -127,6 +127,8 @@ ProjectFileOperationResult perform_project_file_operation(const ProjectFileOpera
                 owner && owner->source_uuid != meta.source_uuid)
                 throw std::runtime_error("Model UUID ownership mismatch; operation refused.");
         }
+        const auto removable_artifacts = q.operation == ProjectFileOperation::Remove
+            ? registry.removable_artifacts_for_sources(source_ids) : std::set<std::string>{};
         if (cancelled()) { r.cancelled = true; return r; }
         fs::rename(q.source, destination); moved = true;
         if (fs::exists(sidecar(q.source))) {
@@ -140,32 +142,35 @@ ProjectFileOperationResult perform_project_file_operation(const ProjectFileOpera
                 assets::ModelAssetDeletionResult deletion;
                 deletion.source_uuid = original.source_uuid;
                 deletion.model_artifact_uuid = original.model_artifact_uuid;
-                // Source quarantine is not an Artifact purge. Preserve dependency
-                // artifacts, including shared textures, while retiring this model.
-                for (const auto& entry : registry.entries_for_source(original.source_uuid)) {
-                    if (entry.uuid != original.model_artifact_uuid)
-                        deletion.preserved_shared_artifact_uuids.push_back(entry.uuid);
-                }
-                if (!registry.dependents(original.model_artifact_uuid).empty())
-                    throw std::runtime_error("Model Artifact has external dependents; folder removal refused.");
-                // Remove the owning model container from the live Artifact tree
-                // as well; otherwise startup repair can rediscover the deleted
-                // model. Moving a disk file does not release in-flight GPU data.
                 const auto* model_entry = registry.find(original.model_artifact_uuid);
-                const auto relative = model_entry ? model_entry->relative_path :
-                    fs::path("models") / (original.model_artifact_uuid + ".model");
-                const auto artifact = q.project.artifact_root() / relative;
-                if (!project_asset_descendant(q.project.artifact_root(), artifact) || reparse(artifact))
-                    throw std::runtime_error("Unsafe model Artifact path; removal refused.");
-                if (fs::exists(artifact)) {
+                if ((model_entry && !removable_artifacts.contains(original.model_artifact_uuid)) ||
+                    (!model_entry && !registry.dependents(original.model_artifact_uuid).empty()))
+                    throw std::runtime_error("Model Artifact has external dependents; removal refused.");
+                const auto retire_artifact = [&](const fs::path& relative) {
+                    const auto artifact = q.project.artifact_root() / relative;
+                    if (!project_asset_descendant(q.project.artifact_root(), artifact) || reparse(artifact))
+                        throw std::runtime_error("Unsafe model Artifact path; removal refused.");
+                    if (!fs::exists(artifact)) return;
                     const auto backup = destination.parent_path() / "artifacts" / relative;
-                    if (!project_asset_descendant(destination.parent_path(), backup))
+                    if (!project_asset_descendant(destination.parent_path(), backup) || fs::exists(backup))
                         throw std::runtime_error("Unsafe Artifact recovery path.");
                     fs::create_directories(backup.parent_path());
                     fs::rename(artifact, backup);
                     retired_artifacts.emplace_back(artifact, backup);
+                };
+                for (const auto& entry : registry.entries_for_source(original.source_uuid)) {
+                    if (removable_artifacts.contains(entry.uuid)) {
+                        retire_artifact(entry.relative_path);
+                        deletion.deleted_artifact_uuids.push_back(entry.uuid);
+                    } else {
+                        deletion.preserved_shared_artifact_uuids.push_back(entry.uuid);
+                    }
                 }
-                registry.apply_delete_result(deletion);
+                if (!model_entry)
+                    retire_artifact(assets::model_owned_artifact_path(original, original.model_artifact_uuid,
+                        "models", ".model"));
+                if (!registry.apply_delete_result(deletion))
+                    throw std::runtime_error("Could not retire the model from the Artifact Registry.");
                 r.model_deletions.emplace_back(source, std::move(deletion));
             } else {
                 auto updated = original;

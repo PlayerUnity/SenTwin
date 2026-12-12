@@ -1,6 +1,7 @@
 #include "EditorTaskViewModel.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace sentwin::editor {
 
@@ -42,6 +43,49 @@ bool editor_task_active(EditorTaskState state) {
         state == EditorTaskState::Running ||
         state == EditorTaskState::Waiting ||
         state == EditorTaskState::CancelRequested;
+}
+
+namespace {
+const EditorTaskViewModel* primary_status_item(std::span<const EditorTaskViewModel> tasks, bool failures) {
+    const auto priority = [](EditorTaskType type) {
+        switch (type) {
+        case EditorTaskType::EditorShutdown: return 0;
+        case EditorTaskType::PlayerBuild: return 1;
+        case EditorTaskType::ModelImport:
+        case EditorTaskType::ModelReimport: return 2;
+        case EditorTaskType::ScriptCompilation: return 3;
+        case EditorTaskType::ModelDelete:
+        case EditorTaskType::RegistryRefresh: return 4;
+        case EditorTaskType::ArtifactLoad: return 5;
+        default: return 6;
+        }
+    };
+    const EditorTaskViewModel* primary = nullptr;
+    for (const auto& task : tasks) {
+        if (failures ? task.state != EditorTaskState::Failed : !editor_task_active(task.state)) continue;
+        if (!primary || priority(task.task_type) < priority(primary->task_type) ||
+            (priority(task.task_type) == priority(primary->task_type) &&
+                task.state == EditorTaskState::Running && primary->state != EditorTaskState::Running))
+            primary = &task;
+    }
+    return primary;
+}
+} // namespace
+
+const EditorTaskViewModel* primary_status_task(std::span<const EditorTaskViewModel> tasks) {
+    return primary_status_item(tasks, false);
+}
+
+const EditorTaskViewModel* primary_status_failure(std::span<const EditorTaskViewModel> tasks) {
+    return primary_status_item(tasks, true);
+}
+
+std::optional<float> measured_status_progress(const EditorTaskViewModel& task) {
+    if (!editor_task_active(task.state) || !task.progress_known || !std::isfinite(task.progress)) return {};
+    // The other producers publish a stage estimate or an indeterminate state.
+    // Chunk residency and individual GPU preparation report actual work counts.
+    if (task.task_type != EditorTaskType::ChunkLoad && task.task_type != EditorTaskType::GpuUpload) return {};
+    return std::clamp(task.progress, 0.0f, 1.0f);
 }
 
 void EditorTaskHistory::update(

@@ -70,6 +70,15 @@ int main() try {
     ++scene.models[0].published_pose_generation;++scene.generation;
     check(bindings.resolve(scene,cache).models[0].nodes[0].transform==scene.models[0].nodes[0].transform,
         "render-pose and authoritative generation collision must not retain old transform");
+    auto posed = std::make_shared<std::vector<glm::mat4>>(2, glm::mat4(1));
+    (*posed)[1][3].x = 1;
+    scene.models[0].mesh_ranges[0].skin_palette = posed;
+    ++scene.models[0].nodes[0].bounds_generation;
+    ++scene.models[0].source_update_generation;
+    ++scene.generation;
+    const auto& skinned = bindings.resolve(scene, cache).models[0].mesh_ranges[0];
+    check(skinned.skin_palette == posed && skinned.gpu_mesh == newest,
+        "Joint pose publication must refresh the palette without replacing geometry");
     cache.invalidate("mesh",3);bindings.resolve(scene,cache);
     check(resolved.models[0].mesh_ranges[0].gpu_mesh==newest,"invalidation retains leased exact content");
     scene.extraction_scope=2;++scene.generation;scene.models.clear();

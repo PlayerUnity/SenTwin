@@ -258,7 +258,31 @@ std::int32_t SENTWIN_MANAGED_ABI_CALL submit_mutation_callback(
                 }
                 return managed_invocation_context->submit_runtime_mutation(std::move(request)).success()?SenTwinManagedBridgeStatus_Success:SenTwinManagedBridgeStatus_NativeCallbackFailed;
             }
-            if (property == "text" && json["value"].is_string()) {
+            if (property == "anchoredPosition" && json["value"].is_array() &&
+                json["value"].size() == 2 && json["value"][0].is_number() && json["value"][1].is_number()) {
+                type = ComponentType::UIRect;
+                property_id = sentwin::scene::ComponentPropertyId::UIRectAnchoredPosition;
+                value = glm::vec2(json["value"][0].get<float>(), json["value"][1].get<float>());
+            } else if (property == "outline" && json["value"].is_array() &&
+                       (json["value"].size() == 4 || json["value"].size() == 10)) {
+                const auto& color = json["value"];
+                if (!std::ranges::all_of(color, [](const auto& channel) { return channel.is_number(); }))
+                    return SenTwinManagedBridgeStatus_InvalidArgument;
+                RuntimeMutationRequest request;
+                request.kind = RuntimeMutationRequest::Kind::SetOutline;
+                request.target_id = target;
+                RuntimeOutlineValue outline;
+                outline.color = {color[0].get<float>(), color[1].get<float>(), color[2].get<float>(), color[3].get<float>()};
+                if (color.size() == 10) {
+                    outline.center = {color[4].get<float>(), color[5].get<float>(), color[6].get<float>()};
+                    outline.half_size = {color[7].get<float>(), color[8].get<float>(), color[9].get<float>()};
+                    if (glm::any(glm::lessThanEqual(outline.half_size, glm::vec3(0))))
+                        return SenTwinManagedBridgeStatus_InvalidArgument;
+                }
+                request.value = outline;
+                return managed_invocation_context->submit_runtime_mutation(std::move(request)).success()
+                    ? SenTwinManagedBridgeStatus_Success : SenTwinManagedBridgeStatus_NativeCallbackFailed;
+            } else if (property == "text" && json["value"].is_string()) {
                 type = ComponentType::UIText;
                 property_id = sentwin::scene::ComponentPropertyId::UITextContent;
                 value = json["value"].get<std::string>();

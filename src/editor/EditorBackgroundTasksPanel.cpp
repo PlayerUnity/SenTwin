@@ -104,6 +104,7 @@ void EditorBackgroundTasksPanel::draw(
     const LocateCallback& locate,
     const OpenLogCallback& open_log) {
     if (!open || !*open) return;
+    if (requested_tab_ != RequestedTab::None) ImGui::SetNextWindowFocus();
     if (!ImGui::Begin(i18n::window("Background Tasks"), open)) { ImGui::End(); return; }
     if (ImGui::Button(i18n::text("Open Full Log")) && open_log) open_log();
     ImGui::SameLine();
@@ -113,18 +114,22 @@ void EditorBackgroundTasksPanel::draw(
             const size_t count = static_cast<size_t>(std::count_if(tasks.begin(), tasks.end(), [group](const auto& task) { return belongs_to(task.state, group); }));
             char label[48]{};
             std::snprintf(label, sizeof(label), "%s (%zu)", i18n::text(task_group_name(group)), count);
-            if (ImGui::BeginTabItem(label)) {
+            const bool requested = (requested_tab_ == RequestedTab::Running && group == TaskGroup::Running) ||
+                (requested_tab_ == RequestedTab::Failed && group == TaskGroup::Failed);
+            if (ImGui::BeginTabItem(label, nullptr, requested ? ImGuiTabItemFlags_SetSelected : 0)) {
                 if (count == 0) ImGui::TextDisabled("%s", i18n::text("No tasks"));
                 else draw_task_table(task_group_name(group), tasks, group, cancel, locate);
                 ImGui::EndTabItem();
             }
         }
         ImGui::EndTabBar();
+        requested_tab_ = RequestedTab::None;
     }
     ImGui::End();
 }
 
 void EditorBackgroundTasksPanel::draw_status_bar(
+    std::span<const EditorTaskViewModel> live_tasks,
     const std::vector<EditorTaskViewModel>& tasks,
     const EditorStatusMetrics& metrics,
     const std::string& recent_error,
@@ -132,17 +137,6 @@ void EditorBackgroundTasksPanel::draw_status_bar(
     const ScriptCompilationFeedback& script,
     const OpenLogCallback& open_console,
     const OpenLogCallback& open_source) {
-    size_t active = 0;
-    size_t measured = 0;
-    double progress = 0.0;
-    for (const auto& task : tasks) if (editor_task_active(task.state)) {
-        ++active;
-        if (task.progress_known) {
-            progress += std::clamp(task.progress, 0.0f, 1.0f);
-            ++measured;
-        }
-    }
-    if (measured > 0) progress /= static_cast<double>(measured);
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float height = EditorTheme::metrics().status_bar_height;
     ImGui::SetNextWindowPos({viewport->WorkPos.x, viewport->WorkPos.y + viewport->WorkSize.y - height});
@@ -156,20 +150,101 @@ void EditorBackgroundTasksPanel::draw_status_bar(
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::PopStyleColor();
-    const char* spinner[] = {"|", "/", "-", "\\"};
-    char script_text[256]{};
-    std::snprintf(script_text, sizeof(script_text), "%s%s%s###ScriptStatus",
-        script.busy ? spinner[static_cast<int>(ImGui::GetTime() * 4.0) % 4] : "",
-        script.busy ? " " : "", i18n::text(script.label));
-    ImGui::PushStyleColor(ImGuiCol_Text, script.failed
-        ? EditorTheme::color(EditorTheme::ColorToken::Error) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
-    if (ImGui::Selectable(script_text, false, 0,
-            {std::min(EditorTheme::px(285.0f), viewport->WorkSize.x * 0.40f), 0.0f})) {
-        if (script.failed && open_console) open_console();
-        ImGui::OpenPopup("ScriptStatusDetails");
+    using Color = EditorTheme::ColorToken;
+    const auto show_tasks = [&](RequestedTab tab) {
+        if (tasks_open) {
+            *tasks_open = true;
+            requested_tab_ = tab;
+        }
+    };
+    const auto button_width = [](const char* text) {
+        return ImGui::CalcTextSize(text, nullptr, true).x + 2.0f * ImGui::GetStyle().FramePadding.x;
+    };
+    const auto fit_button = [&](const char* label, const char* compact, const char* id) {
+        const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+        const char* text = button_width(label) <= available ? label : compact;
+        const std::string button = std::string(text) + "###" + id;
+        return ImGui::Button(button.c_str(), {std::min(button_width(text), available), 0.0f});
+    };
+
+    const auto latest = std::find_if(tasks.rbegin(), tasks.rend(), [&](const auto& task) {
+        const bool transient_report = task.task_type == EditorTaskType::ArtifactLoad ||
+            task.task_type == EditorTaskType::GpuUpload;
+        return transient_report && task.state == EditorTaskState::Failed &&
+            task.error == recent_error && !recent_error.empty();
+    });
+    const auto* failed_task = primary_status_failure(live_tasks);
+    if (!failed_task && latest != tasks.rend()) failed_task = &*latest;
+    const std::string error_key = failed_task ? failed_task->task_id + "\n" + failed_task->error : std::string{};
+    if (error_key.empty()) opened_error_key_.clear();
+    const bool show_error = script.failed || (failed_task && opened_error_key_ != error_key);
+    if (show_error) {
+        const auto summary = script.failed ? std::string(i18n::text("C# compile failed")) :
+            std::string(i18n::text(editor_task_type_name(failed_task->task_type))) + " · " + i18n::text("Failed");
+        const auto& detail = script.failed ? script.detail : failed_task->error;
+        ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::color(Color::Error));
+        const bool open_error = fit_button(summary.c_str(), i18n::text("Error"), "StatusError");
+        ImGui::PopStyleColor();
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + EditorTheme::px(400.0f));
+            ImGui::TextUnformatted(summary.c_str());
+            if (!detail.empty()) ImGui::TextWrapped("%s", detail.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+        if (open_error) {
+            if (script.failed && open_console) open_console();
+            else {
+                show_tasks(RequestedTab::Failed);
+                opened_error_key_ = error_key;
+            }
+        }
     }
-    ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", i18n::text(script.label), i18n::text("Click for compilation details"));
+
+    const auto* task = primary_status_task(live_tasks);
+    const bool script_activity = !script.failed && (script.busy || script.retry_play) &&
+        (!task || task->task_type == EditorTaskType::ScriptCompilation);
+    if (show_error && (task || script_activity)) ImGui::SameLine();
+    const float available = ImGui::GetContentRegionAvail().x;
+    if ((!show_error || available >= EditorTheme::px(105.0f)) && (task || script_activity)) {
+        std::string summary;
+        if (script_activity) {
+            summary = i18n::text(script.label);
+        } else {
+            summary = i18n::text(editor_task_type_name(task->task_type));
+            summary += " · ";
+            if (const auto progress = measured_status_progress(*task)) {
+                char value[16]{};
+                std::snprintf(value, sizeof(value), "%.0f%%", *progress * 100.0f);
+                summary += value;
+            } else {
+                summary += i18n::text("Working");
+            }
+        }
+        const char* compact = i18n::text(script.retry_play && script_activity ? "Play again" : "Working");
+        if (fit_button(summary.c_str(), compact, script_activity ? "ScriptStatus" : "StatusTask")) {
+            if (script_activity) ImGui::OpenPopup("ScriptStatusDetails");
+            else show_tasks(RequestedTab::Running);
+        }
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted(summary.c_str());
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + EditorTheme::px(400.0f));
+            if (task && !task->display_name.empty()) ImGui::TextWrapped("%s", task->display_name.c_str());
+            if (script_activity && !script.detail.empty()) ImGui::TextWrapped("%s", script.detail.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    } else if (!show_error) {
+        ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::color(Color::TextMuted));
+        if (fit_button(i18n::text("Background Tasks"), i18n::text("Tasks"), "StatusTask"))
+            show_tasks(RequestedTab::Running);
+        ImGui::PopStyleColor();
+        ImGui::SetItemTooltip("FPS %.1f | %.2f ms | Draw %llu | CPU %s | GPU %s | Chunk %llu/%llu",
+            metrics.fps, metrics.frame_time_ms, static_cast<unsigned long long>(metrics.draw_calls),
+            bytes_text(metrics.cpu_resident_bytes).c_str(), bytes_text(metrics.gpu_resident_bytes).c_str(),
+            static_cast<unsigned long long>(metrics.resident_chunks), static_cast<unsigned long long>(metrics.requested_chunks));
+    }
+
     ImGui::SetNextWindowPos({viewport->WorkPos.x + EditorTheme::px(8.0f),
         viewport->WorkPos.y + viewport->WorkSize.y - height - EditorTheme::px(4.0f)},
         ImGuiCond_Always, {0.0f, 1.0f});
@@ -182,40 +257,16 @@ void EditorBackgroundTasksPanel::draw_status_bar(
             script.elapsed_seconds, i18n::text("Errors"), script.errors, i18n::text("Warnings"), script.warnings);
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + EditorTheme::px(480.0f));
         if (!script.detail.empty()) ImGui::TextWrapped("%s", script.detail.c_str());
-        ImGui::TextWrapped("%s", i18n::text("Play is not queued. After checking or compiling, click Play again."));
+        if (script.retry_play) ImGui::TextWrapped("%s", i18n::text("Play is not queued. After checking or compiling, click Play again."));
         ImGui::PopTextWrapPos();
         if (ImGui::Button(i18n::text("Console")) && open_console) { open_console(); ImGui::CloseCurrentPopup(); }
         if (open_source) {
-            ImGui::SameLine();
+            if (ImGui::CalcTextSize(i18n::text("Open Source")).x + ImGui::GetStyle().FramePadding.x * 2.0f <=
+                ImGui::GetContentRegionAvail().x - button_width(i18n::text("Console")) - ImGui::GetStyle().ItemSpacing.x)
+                ImGui::SameLine();
             if (ImGui::Button(i18n::text("Open Source"))) { open_source(); ImGui::CloseCurrentPopup(); }
         }
         ImGui::EndPopup();
-    }
-    if (script.errors || script.warnings) {
-        ImGui::SameLine();
-        char diagnostics[96]{};
-        std::snprintf(diagnostics, sizeof(diagnostics), "%s %zu / %s %zu###ScriptDiagnostics",
-            i18n::text("Errors"), script.errors, i18n::text("Warnings"), script.warnings);
-        if (ImGui::SmallButton(diagnostics) && open_console) open_console();
-        if (open_source) {
-            ImGui::SameLine();
-            if (ImGui::SmallButton(i18n::text("Open Source"))) open_source();
-        }
-    }
-    ImGui::SameLine();
-    char task_text[64]{};
-    if (active > 0 && measured == 0)
-        std::snprintf(task_text, sizeof(task_text), "Tasks %zu | Working", active);
-    else
-        std::snprintf(task_text, sizeof(task_text), "Tasks %zu | %.0f%%", active, progress * 100.0);
-    if (ImGui::Selectable(task_text, false, ImGuiSelectableFlags_None, {EditorTheme::px(110.0f), 0.0f}) && tasks_open) *tasks_open = true;
-    ImGui::SameLine(); ImGui::TextDisabled("| FPS %.1f | %.2f ms | Draw %llu | CPU %s | GPU %s | Chunk %llu/%llu",
-        metrics.fps, metrics.frame_time_ms, static_cast<unsigned long long>(metrics.draw_calls),
-        bytes_text(metrics.cpu_resident_bytes).c_str(), bytes_text(metrics.gpu_resident_bytes).c_str(),
-        static_cast<unsigned long long>(metrics.resident_chunks), static_cast<unsigned long long>(metrics.requested_chunks));
-    if (!recent_error.empty()) {
-        ImGui::SameLine(); ImGui::TextColored(EditorTheme::color(EditorTheme::ColorToken::Error), "| Error");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", recent_error.c_str());
     }
     ImGui::End();
     ImGui::PopStyleVar(2);

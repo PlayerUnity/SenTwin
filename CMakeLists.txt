@@ -302,6 +302,7 @@ set(SHADER_SOURCES
     "${SHADER_SOURCE_DIR}/selection_mask.frag"
     "${SHADER_SOURCE_DIR}/selection_outline.frag"
     "${SHADER_SOURCE_DIR}/mesh.vert"
+    "${SHADER_SOURCE_DIR}/mesh_skin.vert"
     "${SHADER_SOURCE_DIR}/mesh.frag"
     "${SHADER_SOURCE_DIR}/mesh_point_shadow.frag"
     "${SHADER_SOURCE_DIR}/procedural_sky.vert"
@@ -336,6 +337,7 @@ foreach(SHADER_SOURCE ${SHADER_SOURCES})
         COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_BINARY_DIR}"
         COMMAND "${GLSLANG_VALIDATOR}" -V "${SHADER_SOURCE}" -o "${SHADER_BINARY}"
         DEPENDS "${SHADER_SOURCE}" "${SHADER_SOURCE_DIR}/material_surface.glsl"
+            "${SHADER_SOURCE_DIR}/model_vertex.glsl"
             "${SHADER_SOURCE_DIR}/material_alpha.glsl"
             "${SHADER_SOURCE_DIR}/spot_shadow.glsl"
             "${SHADER_SOURCE_DIR}/point_shadow.glsl"
@@ -555,8 +557,14 @@ set(SENTWIN_EDITOR_SOURCES
     src/editor/DuplicateGameObjectCommand.cpp
     src/editor/InstantiatePrefabCommand.h
     src/editor/InstantiatePrefabCommand.cpp
+    src/editor/ConvertLegacyModelCommand.cpp
+    src/scene/LegacyModelConversion.cpp
     src/editor/PrefabInstanceCommand.h
     src/editor/PrefabInstanceCommand.cpp
+    src/editor/PrefabApplyPlan.h
+    src/editor/PrefabApplyPlan.cpp
+    src/editor/PrefabApplyCommand.h
+    src/editor/PrefabApplyCommand.cpp
     src/editor/ReparentGameObjectCommand.h
     src/editor/ReparentGameObjectCommand.cpp
     src/editor/ScenePickingPolicy.h
@@ -564,6 +572,8 @@ set(SENTWIN_EDITOR_SOURCES
     src/editor/EditorTaskViewModel.cpp
     src/editor/EditorBackgroundTasksPanel.h
     src/editor/EditorBackgroundTasksPanel.cpp
+    src/editor/EditorPlaybackToolbar.cpp
+    src/editor/EditorPlaybackToolbar.h
     src/editor/EditorSceneSession.h
     src/editor/EditorSceneSession.cpp
     src/editor/EditorSceneDocumentState.h
@@ -579,6 +589,7 @@ set(SENTWIN_EDITOR_SOURCES
     src/editor/HierarchyPanel.cpp
     src/editor/InspectorPanel.h
     src/editor/InspectorPanel.cpp
+    src/editor/InspectorSelectionEdit.cpp
     src/editor/InspectorPropertyEdit.cpp
     src/editor/InspectorPropertyEditCoordinator.cpp
     src/editor/InspectorEditController.cpp
@@ -1040,11 +1051,13 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
     target_include_directories(SenTwinPlayerStartup PUBLIC src)
     target_link_libraries(SenTwinPlayerStartup PUBLIC SenTwinPlayerPackage PRIVATE nlohmann_json::nlohmann_json)
     target_link_libraries(SenTwinEditor PRIVATE SenTwinPlayerStartup)
+    set(SENTWIN_PLAYER_ASSET_SOURCES ${SENTWIN_ASSET_SOURCES})
+    list(REMOVE_ITEM SENTWIN_PLAYER_ASSET_SOURCES src/assets/import/ModelImportTransaction.cpp)
     add_library(SenTwinPlayerSceneServices STATIC
         src/player/PlayerSceneSession.cpp
         src/assets/input/InputActionAssetSerializer.cpp
         src/core/ProjectContext.cpp src/core/Log.cpp src/Camera.cpp src/PrimitiveMeshFactory.cpp
-        ${SENTWIN_ASSET_SOURCES} ${SENTWIN_SCENE_SOURCES} ${SENTWIN_SHARED_RUNTIME_SOURCES}
+        ${SENTWIN_PLAYER_ASSET_SOURCES} ${SENTWIN_SCENE_SOURCES} ${SENTWIN_SHARED_RUNTIME_SOURCES}
         ${SENTWIN_RUNTIME_UI_SOURCES} ${SENTWIN_INPUT_SOURCES}
         src/rhi/vulkan/GpuBuffer.cpp src/rhi/vulkan/GpuMesh.cpp
         src/rhi/vulkan/GpuPageAllocator.cpp src/rhi/vulkan/GpuUploadQueue.cpp
@@ -1054,7 +1067,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
     target_link_libraries(SenTwinPlayerSceneServices PUBLIC SenTwinPlayerStartup SenTwinPhysics SenTwinDotNetHost
         SenTwinTextEditing
         Vulkan::Vulkan glfw glm::glm spdlog::spdlog_header_only fmt::fmt-header-only nlohmann_json::nlohmann_json
-        SenTwinAssimpImporter Threads::Threads shell32 ole32 bcrypt)
+        Threads::Threads shell32 ole32 bcrypt)
     # Offline Editor/tool import only. Player consumes cooked EnvironmentAsset
     # and Texture Artifacts, never the importer or its background tasks.
     add_library(SenTwinEnvironmentImporter STATIC src/assets/environment/EnvironmentImportJob.cpp)
@@ -1100,6 +1113,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
     set(SENTWIN_PLAYER_RENDER_SOURCES ${SENTWIN_RHI_SOURCES})
     list(FILTER SENTWIN_PLAYER_RENDER_SOURCES EXCLUDE REGEX "/preview/|/null/|VulkanRhiRenderer|GpuBuffer|GpuMesh\\.|GpuPageAllocator|GpuUploadQueue|StagingBufferPool|VulkanBufferPagePool")
     add_library(SenTwinPlayerRenderer STATIC ${SENTWIN_PLAYER_RENDER_SOURCES}
+        src/rhi/vulkan/VulkanSelectionOutline.cpp
         src/VulkanRenderer.cpp src/VulkanOffscreenRenderTarget.cpp src/VulkanContext.cpp src/VulkanSwapchain.cpp
         src/platform/window/GlfwWindow.cpp src/editor/EditorCamera.cpp src/player/PlayerVulkanPresentation.cpp)
     target_compile_definitions(SenTwinPlayerRenderer PUBLIC SENTWIN_STANDALONE_RENDERER=1)
@@ -1142,8 +1156,12 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Fonts"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts/Inter-Regular.otf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/hub/fonts/SourceHanSansSC-Medium.otf"
             "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Fonts"
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/hub/fonts/SourceHanSans-OFL.txt"
+            "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/editor/fonts/Inter-OFL.txt"
             "$<TARGET_FILE_DIR:SenTwinPlayer>/Data/Licenses/Inter-OFL.txt"
@@ -1233,6 +1251,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
         add_executable(SenTwinPlayerBuildServiceTests
             tests/build/PlayerBuildServiceTests.cpp src/build/PlayerBuildService.cpp
             src/build/PlayerBuildPreflight.cpp src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
+            src/assets/import/ModelImportTransaction.cpp
             src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
         target_link_libraries(SenTwinPlayerBuildServiceTests PRIVATE SenTwinPlayerSceneServices SenTwinAssimpImporter SenTwinEnvironmentImporter)
         target_compile_options(SenTwinPlayerBuildServiceTests PRIVATE /utf-8)
@@ -1271,6 +1290,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
             add_executable(SenTwinMaterialPlayerPublicationTests
                 tests/build/MaterialWorkflowPublicationTests.cpp
                 src/editor/MaterialAssetCreationService.cpp src/editor/MaterialAssetEditCoordinator.cpp
+                src/assets/import/ModelImportTransaction.cpp
                 src/build/PlayerBuildService.cpp src/build/PlayerBuildPreflight.cpp
                 src/build/PlayerDependencyCollector.cpp src/build/PlayerDataBuilder.cpp
                 src/core/BuildSettingsService.cpp src/core/ProjectDescriptor.cpp)
@@ -1619,26 +1639,28 @@ if(WIN32)
         "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_RUNTIME_FILENAME}"
         DESTINATION "Editors/${PROJECT_VERSION}"
         COMPONENT Editor)
-    install(TARGETS SenTwinHub
-        RUNTIME_DEPENDENCIES
-            PRE_EXCLUDE_REGEXES
-                "api-ms-.*"
-                "ext-ms-.*"
-            POST_EXCLUDE_REGEXES
-                ".*[\\/]system32[\\/].*"
-        RUNTIME DESTINATION Hub
-        COMPONENT Hub
-    )
-    install(TARGETS SenTwinEditor
-        RUNTIME_DEPENDENCIES
-            PRE_EXCLUDE_REGEXES
-                "api-ms-.*"
-                "ext-ms-.*"
-            POST_EXCLUDE_REGEXES
-                ".*[\\/]system32[\\/].*"
-        RUNTIME DESTINATION "Editors/${PROJECT_VERSION}"
-        COMPONENT Editor
-    )
+    # VS creates a second startup item for executables with target install
+    # destinations in the CMake File API. Stage these two through the component
+    # installer so their build-tree executables are the available startup targets.
+    function(sentwin_install_windows_executable target component destination)
+        string(CONFIGURE [[
+            file(INSTALL DESTINATION "${CMAKE_INSTALL_PREFIX}/@destination@"
+                TYPE EXECUTABLE FILES "$<TARGET_FILE:@target@>")
+            file(GET_RUNTIME_DEPENDENCIES
+                EXECUTABLES "$<TARGET_FILE:@target@>"
+                RESOLVED_DEPENDENCIES_VAR _sentwin_runtime_dependencies
+                PRE_EXCLUDE_REGEXES "api-ms-.*" "ext-ms-.*"
+                POST_EXCLUDE_REGEXES ".*[\\/]system32[\\/].*")
+            foreach(_sentwin_dependency IN LISTS _sentwin_runtime_dependencies)
+                file(INSTALL DESTINATION "${CMAKE_INSTALL_PREFIX}/@destination@"
+                    TYPE SHARED_LIBRARY FILES "${_sentwin_dependency}" FOLLOW_SYMLINK_CHAIN)
+            endforeach()
+        ]] install_code @ONLY)
+        install(CODE "${install_code}" COMPONENT "${component}")
+    endfunction()
+
+    sentwin_install_windows_executable(SenTwinHub Hub Hub)
+    sentwin_install_windows_executable(SenTwinEditor Editor "Editors/${PROJECT_VERSION}")
     # The Editor carries only a clean Player runtime template. Project Scenes,
     # ScriptAssemblies and Artifacts are added later by PlayerBuildService.
     set(_sentwin_player_template "Editors/${PROJECT_VERSION}/Player")
@@ -1649,19 +1671,22 @@ if(WIN32)
         "${SENTWIN_DOTNET_HOST_NATIVE_DIR}/${SENTWIN_NETHOST_RUNTIME_FILENAME}"
         DESTINATION "${_sentwin_player_template}" COMPONENT Editor)
     foreach(_player_shader IN ITEMS
-            mesh.vert.spv mesh.frag.spv mesh_point_shadow.frag.spv procedural_sky.vert.spv procedural_sky.frag.spv
+            mesh.vert.spv mesh_skin.vert.spv mesh.frag.spv mesh_point_shadow.frag.spv procedural_sky.vert.spv procedural_sky.frag.spv
             grid.vert.spv grid.frag.spv runtime_ui_rect.vert.spv runtime_ui_rect.frag.spv
             runtime_ui_world.vert.spv
             runtime_ui_text.vert.spv runtime_ui_text.frag.spv
             runtime_ui_texture.vert.spv runtime_ui_texture.frag.spv
             shadow_depth.vert.spv spot_shadow_depth.vert.spv spot_shadow_depth.frag.spv hiz_build.comp.spv occlusion_cull.comp.spv
+            selection_mask.vert.spv selection_mask.frag.spv selection_outline.frag.spv
             player_present.vert.spv player_present.frag.spv view_display.frag.spv)
         install(FILES "${SHADER_BINARY_DIR}/${_player_shader}"
             DESTINATION "${_sentwin_player_template}/Data/Shaders" COMPONENT Editor)
     endforeach()
     install(FILES "${CMAKE_SOURCE_DIR}/assets/editor/fonts/Inter-Regular.otf"
+        "${CMAKE_SOURCE_DIR}/assets/hub/fonts/SourceHanSansSC-Medium.otf"
         DESTINATION "${_sentwin_player_template}/Data/Fonts" COMPONENT Editor)
     install(FILES "${CMAKE_SOURCE_DIR}/assets/editor/fonts/Inter-OFL.txt"
+        "${CMAKE_SOURCE_DIR}/assets/hub/fonts/SourceHanSans-OFL.txt"
         DESTINATION "${_sentwin_player_template}/Data/Licenses" COMPONENT Editor)
     install(FILES "${SENTWIN_DEVELOPMENT_DOTNET_ROOT}/LICENSE.txt"
         DESTINATION "${_sentwin_player_template}/Data/Licenses"
@@ -1920,6 +1945,9 @@ if(BUILD_TESTING)
     add_executable(SenTwinCoordinateCameraTests
         tests/math/CoordinateCameraTests.cpp
         src/Camera.cpp src/editor/EditorCamera.cpp
+        src/assets/core/AssetBounds.cpp
+        src/input/GLFWPlatformInputBackend.cpp src/input/GlfwInputKeyMap.cpp
+        src/input/InputDeviceState.cpp src/input/WindowsTextInput.cpp
         src/scene/CameraObject.cpp src/scene/Transform.cpp)
     target_link_libraries(SenTwinCoordinateCameraTests PRIVATE SenTwinCoordinateQueries glfw)
     add_test(NAME SenTwinCoordinateCameraTests COMMAND SenTwinCoordinateCameraTests)
@@ -3016,6 +3044,17 @@ if(BUILD_TESTING)
     target_link_libraries(SenTwinEditorThemeTests PRIVATE imgui::imgui)
     add_test(NAME SenTwinEditorThemeTests COMMAND SenTwinEditorThemeTests)
 
+    add_executable(SenTwinEditorChromeTests
+        tests/editor/EditorChromeTests.cpp
+        src/editor/EditorBackgroundTasksPanel.cpp
+        src/editor/EditorIconAtlas.cpp
+        src/editor/EditorPlaybackToolbar.cpp
+        src/editor/EditorTaskViewModel.cpp
+        src/editor/EditorTheme.cpp)
+    target_include_directories(SenTwinEditorChromeTests PRIVATE src)
+    target_link_libraries(SenTwinEditorChromeTests PRIVATE imgui::imgui)
+    add_test(NAME SenTwinEditorChromeTests COMMAND SenTwinEditorChromeTests)
+
     add_executable(SenTwinProjectDiagnosticsPanelTests
         tests/editor/ProjectDiagnosticsPanelTests.cpp
         src/editor/ProjectDiagnosticsPanel.cpp
@@ -3357,6 +3396,7 @@ if(BUILD_TESTING)
 
     add_executable(SenTwinModelArtifactTests
         tests/assets/ModelArtifactTests.cpp
+        tests/assets/ModelPrefabImportTests.cpp
         tests/assets/MaterialProjectFileOperationTests.cpp
         src/assets/MaterialAssetSerializer.cpp
         src/editor/ProjectFileOperations.cpp
@@ -3368,7 +3408,11 @@ if(BUILD_TESTING)
         src/assets/environment/EnvironmentAsset.cpp
         src/assets/artifact/ModelContainerArtifact.cpp
         src/assets/artifact/PersistentArtifactRegistry.cpp
+        src/assets/artifact/RegistryIndexVerification.cpp
         src/assets/registry/AssetRegistry.cpp
+        src/assets/registry/AssetRegistryScanner.cpp
+        src/assets/prefab/PrefabAssetIdentity.cpp
+        src/assets/input/InputActionAssetIdentity.cpp
         src/assets/import/ModelSourceMeta.cpp
         src/assets/import/ModelImportTransaction.cpp
         src/assets/import/ModelAssetDeletionService.cpp
@@ -3391,6 +3435,9 @@ if(BUILD_TESTING)
             SenTwinAssimpImporter
             Threads::Threads)
     add_test(NAME SenTwinModelArtifactTests COMMAND SenTwinModelArtifactTests)
+    add_test(NAME SenTwinModelPrefabImportTests COMMAND SenTwinModelArtifactTests --model-prefab-import)
+    add_test(NAME SenTwinModelSkinImportTests COMMAND SenTwinModelArtifactTests --model-skin-import)
+    add_test(NAME SenTwinModelAnimationImportTests COMMAND SenTwinModelArtifactTests --model-animation-import)
 
     add_executable(SenTwinAssetLoadJobTests
         tests/assets/AssetLoadJobTests.cpp
@@ -3412,6 +3459,7 @@ if(BUILD_TESTING)
     target_link_libraries(
         SenTwinAssetLoadJobTests
         PRIVATE nlohmann_json::nlohmann_json glm::glm Threads::Threads)
+    target_compile_definitions(SenTwinAssetLoadJobTests PRIVATE SENTWIN_CPU_CACHE_TEST_HOOKS)
     add_test(NAME SenTwinAssetLoadJobTests COMMAND SenTwinAssetLoadJobTests)
 
     add_executable(SenTwinStagingBufferPoolTests
@@ -3906,6 +3954,8 @@ if(BUILD_TESTING)
         src/runtime/SceneCameraQuery.cpp src/runtime/CameraQueryBridge.cpp
         src/input/InputActionSnapshot.cpp src/input/InputActionRuntime.cpp
         tests/scene/PrefabDataTests.cpp
+        tests/editor/ModelPrefabPlacementTests.cpp
+        tests/editor/PrefabApplyPlanTests.cpp
         tests/editor/HierarchyControllerTests.cpp
         tests/editor/HierarchyPanelTests.cpp
         tests/editor/HierarchyUiTests.cpp
@@ -3932,6 +3982,7 @@ if(BUILD_TESTING)
         src/editor/HierarchyController.cpp
         src/editor/HierarchyPanel.cpp
         src/editor/InspectorPanel.cpp
+        src/editor/InspectorSelectionEdit.cpp
         src/editor/InspectorPropertyEdit.cpp
         src/editor/InspectorPropertyEditCoordinator.cpp
         src/editor/InspectorEditController.cpp
@@ -3983,7 +4034,11 @@ if(BUILD_TESTING)
         src/editor/GameObjectPropertyCommands.cpp
         src/editor/ReparentGameObjectCommand.cpp
         src/editor/InstantiatePrefabCommand.cpp
+        src/editor/ConvertLegacyModelCommand.cpp
+        src/scene/LegacyModelConversion.cpp
         src/editor/PrefabInstanceCommand.cpp
+        src/editor/PrefabApplyPlan.cpp
+        src/editor/PrefabApplyCommand.cpp
         src/editor/PrefabCreationProjectUpdater.cpp
         src/editor/PrefabSourceLinkService.cpp
         src/editor/ProjectAssetEventQueue.cpp
@@ -4015,6 +4070,79 @@ if(BUILD_TESTING)
         HIERARCHY_UI_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
         HIERARCHY_UI_OUTPUT_ROOT="${CMAKE_CURRENT_BINARY_DIR}/Testing/HierarchyUi")
     add_test(NAME SenTwinPrefabDataTests COMMAND SenTwinPrefabDataTests)
+    set(model_prefab_placement_fixture "${CMAKE_CURRENT_BINARY_DIR}/Testing/resource-acceptance-model-prefab-placement")
+    add_test(NAME SenTwinModelPrefabPlacementFixture COMMAND SenTwinModelArtifactTests
+        --prepare-model-prefab-placement "${model_prefab_placement_fixture}")
+    set_tests_properties(SenTwinModelPrefabPlacementFixture PROPERTIES FIXTURES_SETUP ModelPrefabPlacement)
+    if(TARGET SenTwinPlayerBuildServiceTests)
+        add_test(NAME SenTwinModelSkinPlayerTests COMMAND powershell -NoProfile
+            -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/build/RunSkinPlayerTests.ps1"
+            -Builder "$<TARGET_FILE:SenTwinPlayerBuildServiceTests>" -PlayerDirectory "$<TARGET_FILE_DIR:SenTwinPlayer>")
+        set_tests_properties(SenTwinModelSkinPlayerTests PROPERTIES TIMEOUT 185 SKIP_RETURN_CODE 77)
+        add_test(NAME SenTwinModelAnimationPlayerTests COMMAND powershell -NoProfile
+            -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/build/RunSkinPlayerTests.ps1"
+            -Builder "$<TARGET_FILE:SenTwinPlayerBuildServiceTests>" -PlayerDirectory "$<TARGET_FILE_DIR:SenTwinPlayer>" -Animation)
+        set_tests_properties(SenTwinModelAnimationPlayerTests PROPERTIES TIMEOUT 185 SKIP_RETURN_CODE 77)
+        add_test(NAME SenTwinModelPrefabPlayerPackageTests COMMAND powershell -NoProfile
+            -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/editor/RunModelPrefabPlayerPackageTests.ps1"
+            -Builder "$<TARGET_FILE:SenTwinPlayerBuildServiceTests>" -PlayerDirectory "$<TARGET_FILE_DIR:SenTwinPlayer>"
+            -Project "${model_prefab_placement_fixture}/Placement.project")
+        set_tests_properties(SenTwinModelPrefabPlayerPackageTests PROPERTIES
+            FIXTURES_REQUIRED ModelPrefabPlacement RESOURCE_LOCK ModelPrefabPlacement TIMEOUT 120 SKIP_RETURN_CODE 77)
+        add_test(NAME SenTwinModelPrefabVariantPlayerPackageTests COMMAND powershell -NoProfile
+            -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/editor/RunModelPrefabPlayerPackageTests.ps1"
+            -Builder "$<TARGET_FILE:SenTwinPlayerBuildServiceTests>" -PlayerDirectory "$<TARGET_FILE_DIR:SenTwinPlayer>"
+            -Project "${model_prefab_placement_fixture}/Placement.project" -Variants)
+        set_tests_properties(SenTwinModelPrefabVariantPlayerPackageTests PROPERTIES
+            FIXTURES_REQUIRED ModelPrefabPlacement RESOURCE_LOCK ModelPrefabPlacement TIMEOUT 120 SKIP_RETURN_CODE 77)
+        add_test(NAME SenTwinNestedModelPrefabPlayerPackageTests COMMAND powershell -NoProfile
+            -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/editor/RunModelPrefabPlayerPackageTests.ps1"
+            -Builder "$<TARGET_FILE:SenTwinPlayerBuildServiceTests>" -PlayerDirectory "$<TARGET_FILE_DIR:SenTwinPlayer>"
+            -Project "${model_prefab_placement_fixture}/Placement.project" -Nested)
+        set_tests_properties(SenTwinNestedModelPrefabPlayerPackageTests PROPERTIES
+            FIXTURES_REQUIRED ModelPrefabPlacement RESOURCE_LOCK ModelPrefabPlacement TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endif()
+    add_test(NAME SenTwinModelPrefabPlacementTests COMMAND SenTwinPrefabDataTests
+        --model-prefab-placement "${model_prefab_placement_fixture}")
+    set_tests_properties(SenTwinModelPrefabPlacementTests PROPERTIES FIXTURES_REQUIRED ModelPrefabPlacement)
+    add_test(NAME SenTwinModelPrefabOverrideTests COMMAND SenTwinPrefabDataTests
+        --model-prefab-overrides "${model_prefab_placement_fixture}")
+    set_tests_properties(SenTwinModelPrefabOverrideTests PROPERTIES
+        FIXTURES_REQUIRED ModelPrefabPlacement RESOURCE_LOCK ModelPrefabPlacement)
+    add_test(NAME SenTwinLegacyModelConversionTests COMMAND SenTwinPrefabDataTests
+        --legacy-model-conversion "${model_prefab_placement_fixture}")
+    set_tests_properties(SenTwinLegacyModelConversionTests PROPERTIES
+        FIXTURES_REQUIRED ModelPrefabPlacement RESOURCE_LOCK ModelPrefabPlacement)
+    set(model_prefab_reimport_fixture "${CMAKE_CURRENT_BINARY_DIR}/Testing/model-prefab-reimport")
+    add_test(NAME SenTwinModelPrefabReimportFixture COMMAND SenTwinModelArtifactTests
+        --prepare-model-prefab-reimport "${model_prefab_reimport_fixture}")
+    set_tests_properties(SenTwinModelPrefabReimportFixture PROPERTIES FIXTURES_SETUP ModelPrefabReimport)
+    add_test(NAME SenTwinModelPrefabReimportTests COMMAND SenTwinPrefabDataTests
+        --model-prefab-reimport "${model_prefab_reimport_fixture}")
+    set_tests_properties(SenTwinModelPrefabReimportTests PROPERTIES FIXTURES_REQUIRED ModelPrefabReimport)
+    if(WIN32)
+        set(model_prefab_variant_fixture "${CMAKE_CURRENT_BINARY_DIR}/Testing/model-prefab-variant")
+        add_test(NAME SenTwinModelPrefabVariantFixture COMMAND SenTwinModelArtifactTests
+            --prepare-model-prefab-reimport "${model_prefab_variant_fixture}")
+        set_tests_properties(SenTwinModelPrefabVariantFixture PROPERTIES FIXTURES_SETUP ModelPrefabVariant)
+        add_test(NAME SenTwinModelPrefabVariantTests COMMAND SenTwinPrefabDataTests
+            --model-prefab-variant "${model_prefab_variant_fixture}")
+        set_tests_properties(SenTwinModelPrefabVariantTests PROPERTIES FIXTURES_REQUIRED ModelPrefabVariant)
+        set(model_prefab_nesting_fixture "${CMAKE_CURRENT_BINARY_DIR}/Testing/model-prefab-nesting")
+        add_test(NAME SenTwinNestedModelPrefabFixture COMMAND SenTwinModelArtifactTests
+            --prepare-model-prefab-reimport "${model_prefab_nesting_fixture}")
+        set_tests_properties(SenTwinNestedModelPrefabFixture PROPERTIES FIXTURES_SETUP NestedModelPrefab)
+        add_test(NAME SenTwinNestedModelPrefabTests COMMAND SenTwinPrefabDataTests
+            --model-prefab-nesting "${model_prefab_nesting_fixture}")
+        set_tests_properties(SenTwinNestedModelPrefabTests PROPERTIES FIXTURES_REQUIRED NestedModelPrefab)
+        add_test(NAME SenTwinModelPrefabRenderingTests COMMAND powershell -NoProfile
+            -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/editor/RunModelPrefabRenderingTests.ps1"
+            -Editor "$<TARGET_FILE:SenTwinEditor>" -Fixture "${model_prefab_placement_fixture}")
+        set_tests_properties(SenTwinModelPrefabRenderingTests PROPERTIES
+            FIXTURES_REQUIRED ModelPrefabPlacement RESOURCE_LOCK ModelPrefabPlacement TIMEOUT 120)
+        set_tests_properties(SenTwinModelPrefabPlacementTests PROPERTIES RESOURCE_LOCK ModelPrefabPlacement)
+    endif()
+    add_test(NAME SenTwinPrefabApplyPlanTests COMMAND SenTwinPrefabDataTests --prefab-apply-plan)
     add_test(NAME SenTwinRuntimeCameraQueryTests COMMAND SenTwinPrefabDataTests --runtime-camera-query)
     # Share the existing Scene test runtime instead of recompiling it into a second executable.
     add_test(NAME SenTwinHierarchyControllerTests COMMAND SenTwinPrefabDataTests --hierarchy-controller)
@@ -4197,7 +4325,7 @@ if(BUILD_TESTING)
             src/rhi/vulkan/TextureResidencyManager.cpp src/rhi/vulkan/GpuTexture.cpp
             src/rhi/vulkan/VulkanLocalLightSystem.cpp src/rhi/vulkan/VulkanViewDisplaySystem.cpp
             src/rhi/vulkan/VulkanSelectionOutline.cpp src/VulkanOffscreenRenderTarget.cpp)
-        target_link_libraries(SenTwinEnvironmentSessionValidationTests PRIVATE SenTwinPlayerSceneServices)
+        target_link_libraries(SenTwinEnvironmentSessionValidationTests PRIVATE SenTwinPlayerSceneServices SenTwinAssimpImporter)
         target_compile_definitions(SenTwinEnvironmentSessionValidationTests PRIVATE SENTWIN_TEST_CONFIGURATION="$<CONFIG>"
             SENTWIN_POINT_DEPTH_PROBE_SHADER="${_point_shadow_probe}"
             POINT_SHADER_DIR="${SHADER_BINARY_DIR}" POINT_MODEL_FIXTURE="${CMAKE_CURRENT_BINARY_DIR}/tests/point-light-plane.obj")

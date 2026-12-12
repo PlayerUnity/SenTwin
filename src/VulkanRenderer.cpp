@@ -69,7 +69,7 @@ sentwin::assets::AsyncRequestIdentity model_async_request_identity(
     const Scene& scene,
     const GameObjectId& object_id,
     const std::string& model_uuid,
-    std::uint64_t request_generation) {
+    std::uint64_t request_generation, bool embedded = false) {
     return {
         project_uuid,
         scene.runtime_scene_uuid().empty() ? "scene-runtime:" + std::to_string(scene.lifetime_generation()) : scene.runtime_scene_uuid(),
@@ -77,12 +77,32 @@ sentwin::assets::AsyncRequestIdentity model_async_request_identity(
         scene.runtime_epoch(),
         scene.play_session_generation(),
         object_id.value(),
-        static_cast<std::uint16_t>(ComponentType::Model),
+        static_cast<std::uint16_t>(embedded ? ComponentType::MeshRenderer : ComponentType::Model),
         static_cast<std::uint32_t>(
             sentwin::scene::ComponentPropertyId::ModelReference),
         model_uuid,
         request_generation,
         scene.asset_manager().artifact_registry_generation()};
+}
+
+struct ModelLoadTarget {
+    std::string uuid;
+    uint64_t generation = 0;
+};
+
+ModelLoadTarget model_load_target(const Scene& scene, const GameObjectId& id, bool embedded) {
+    if (embedded) {
+        const auto* renderer = scene.embedded_model_renderer(id);
+        if (!renderer) return {};
+        const auto& binding = *renderer->embedded_model();
+        const auto* row = scene.asset_manager().persistent_artifact_registry().find_model_prefab(binding.prefab.uuid);
+        if (!row || row->uuid != binding.model.uuid || row->model_generation != binding.generation) return {};
+        return {binding.model.uuid, renderer->embedded_request_generation()};
+    }
+    const auto* object = scene.game_object(id);
+    const auto* model = object ? object->component<ModelComponent>() : nullptr;
+    return model ? ModelLoadTarget{model->model_ref().uuid, scene.model_runtime_generation(id)}
+        : ModelLoadTarget{};
 }
 
 // These paths are preserved for continued validation, but must remain
@@ -428,7 +448,8 @@ void VulkanRenderer::init(
             context_->device(),
             *gpu_upload_queue_,
             scene_.asset_manager(),
-            &texture_system_error)) {
+            &texture_system_error,
+            context_->sampler_anisotropy_limit())) {
         throw std::runtime_error(
             "Failed to initialize Vulkan Texture System: " +
             texture_system_error);
@@ -512,9 +533,11 @@ void VulkanRenderer::init(
             performance_camera_pitch_ = value[4].get<float>();
         }
         performance_camera_motion_ = std::getenv("SENTWIN_PERF_MOTION") != nullptr;
+        performance_warm_reopen_ = std::getenv("SENTWIN_PERF_WARM_REOPEN") != nullptr;
         if (const char* duration = std::getenv("SENTWIN_PERF_EXIT_SECONDS"))
             performance_exit_seconds_ = std::clamp(std::stod(duration), 0.0, 3600.0);
         editor_camera_.set_pose(performance_camera_position_, performance_camera_yaw_, performance_camera_pitch_);
+        performance_scene_load_started_ = std::chrono::steady_clock::now();
         if (!scene_.load_from_file(performance_baseline_scene_)) {
             SENTWIN_ERROR(
                 "Performance Baseline scene is missing or invalid: '{}'",
@@ -589,9 +612,23 @@ void VulkanRenderer::init(
     sentwin::core::startup::report("Creating render resources and pipelines");
 #endif
     const auto hdr_format = VulkanOffscreenRenderTarget::supported_hdr_format(context_);
+#ifdef SENTWIN_STANDALONE_RENDERER
+    if (const auto* path = std::getenv("SENTWIN_TEST_SKIN_CAPTURE"); path && *path) {
+        skin_validation_capture_ = sentwin::core::path_from_utf8(path);
+        view_readback_for_validation_ = true;
+    }
+    if (const auto* path = std::getenv("SENTWIN_TEST_ANIMATION_CAPTURE"); path && *path)
+        animation_validation_capture_ = sentwin::core::path_from_utf8(path);
+#endif
     for (auto* view : {&scene_targets_, &game_targets_}) {
+        bool request_msaa = false;
+#ifndef SENTWIN_STANDALONE_RENDERER
+        request_msaa = view == &scene_targets_;
+#endif
         auto candidate = view->prepare(context_, swapchain_->extent(), hdr_format,
-            editor_runtime_context_.shader_root, view_readback_for_validation_);
+            editor_runtime_context_.shader_root, view_readback_for_validation_, request_msaa);
+        if (request_msaa && candidate)
+            SENTWIN_INFO("Scene View MSAA: {}x", static_cast<uint32_t>(candidate->hdr.sample_count()));
         sentwin::rhi::vulkan::VulkanViewTargets::Prepared previous;
         if (!view->publish(candidate, previous, context_->device(), {}))
             throw std::runtime_error("Initial view render targets were not prepared");
@@ -831,8 +868,8 @@ void VulkanRenderer::wait_for_project_close() {
 void VulkanRenderer::cleanup() {
 #ifdef SENTWIN_STANDALONE_RENDERER
     const auto texture_summary = texture_system_.statistics();
-    SENTWIN_INFO("Player render summary: Frames={} ModelDrawCalls={} UiDrawCalls={} TextureGpuEntries={} PendingTextureUploads={}",
-        player_presented_frames_, player_model_draw_calls_, player_ui_draw_calls_,
+    SENTWIN_INFO("Player render summary: Frames={} ModelDrawCalls={} SkinnedDrawCalls={} UiDrawCalls={} TextureGpuEntries={} PendingTextureUploads={}",
+        player_presented_frames_, player_model_draw_calls_, player_skinned_draw_calls_, player_ui_draw_calls_,
         texture_summary.gpu_cache_entries, texture_summary.pending_uploads);
 #endif
     if (shutting_down_) return;
@@ -998,6 +1035,7 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     visibility_system_.begin_render_frame();
     previous_frame_draw_calls_ = frame_draw_calls_;
     frame_draw_calls_ = 0;
+    frame_skinned_draw_calls_ = 0;
     scene_frame_draw_calls_ = 0;
     scene_visible_chunks_ = 0;
     scene_frame_rendered_ = false;
@@ -1217,7 +1255,10 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
     }
 
 #ifndef SENTWIN_STANDALONE_RENDERER
-    std::optional<glm::vec3> focus_position = imgui_layer_.scene_focus_position();
+    const auto focus = imgui_layer_.scene_focus_target();
+    const VkExtent2D scene_extent = scene_targets_.current().hdr.extent();
+    const float scene_aspect_ratio = scene_extent.height == 0 ? 1.0f :
+        static_cast<float>(scene_extent.width) / static_cast<float>(scene_extent.height);
     const bool scene_camera_input_enabled =
         imgui_layer_.is_scene_viewport_hovered() &&
         !imgui_layer_.is_scene_camera_input_blocked();
@@ -1230,9 +1271,9 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
             scene_camera_input_enabled
                 ? imgui_layer_.scene_viewport_mouse_wheel_delta() : 0.0f,
             imgui_layer_.is_scene_hand_tool_active(),
-            imgui_layer_.scene_focus_requested(),
-            focus_position ? &(*focus_position) : nullptr,
-            imgui_layer_.scene_focus_radius());
+            scene_aspect_ratio,
+            focus ? &*focus : nullptr,
+            scene_.lifetime_generation());
     } else {
         scene_.publish_material_updates();
         const auto& data = scene_.extract_render_data();
@@ -1247,14 +1288,25 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
             editor_camera_.set_pose(performance_camera_position_ + glm::vec3(40.0f * wave, 0, 0),
                 performance_camera_yaw_ + 0.04f * wave, performance_camera_pitch_);
         }
-        if (ready && performance_exit_seconds_ > 0 && performance_ready_seconds_ >= performance_exit_seconds_)
-            glfwSetWindowShouldClose(window_, GLFW_TRUE);
+        if (ready && performance_exit_seconds_ > 0 && performance_ready_seconds_ >= performance_exit_seconds_) {
+            if (performance_warm_reopen_ && performance_pass_ == 0) {
+                ++performance_pass_;
+                performance_ready_seconds_ = 0;
+                performance_first_model_presented_ = false;
+                performance_steady_model_recorded_ = false;
+                performance_scene_load_started_ = std::chrono::steady_clock::now();
+                SENTWIN_INFO("SENTWIN_PERF_JSON {}", (nlohmann::json{
+                    {"event", "ModelMeasurementReopen"}, {"frame", fd::state.frame_id}}).dump());
+                if (!scene_.load_from_file(performance_baseline_scene_))
+                    throw std::runtime_error("Cannot reopen the benchmark Scene");
+                imgui_layer_.set_scene(&scene_, performance_baseline_scene_);
+            } else {
+                glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            }
+        }
     }
 
-    VkExtent2D scene_extent = scene_targets_.current().hdr.extent();
     imgui_layer_.set_scene_camera_speed(editor_camera_.fly_speed());
-    float scene_aspect_ratio =
-        static_cast<float>(scene_extent.width) / static_cast<float>(scene_extent.height);
     imgui_layer_.set_scene_camera_matrices(
         editor_camera_.view_matrix(),
         editor_camera_.projection_matrix(scene_aspect_ratio));
@@ -1329,6 +1381,7 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
                 scene_.mark_model_missing(pending);
             }
         }
+        queue_embedded_model_loads();
     }
 #ifndef SENTWIN_STANDALONE_RENDERER
     imgui_layer_.end_frame();
@@ -1436,6 +1489,19 @@ void VulkanRenderer::draw_frame(bool& framebuffer_resized) {
         player_frame_presented_(scope);
     ++player_presented_frames_;
     player_model_draw_calls_ += frame_draw_calls_;
+    player_skinned_draw_calls_ += frame_skinned_draw_calls_;
+    if (frame_skinned_draw_calls_ == 2 && last_presented_scene_scope()) {
+        if (!skin_validation_capture_.empty()) {
+            capture_skin_validation_frame();
+            if (!animation_validation_capture_.empty())
+                animation_validation_start_ = scene_.runtime_elapsed_seconds();
+        } else if (animation_validation_start_ &&
+            scene_.runtime_elapsed_seconds() - *animation_validation_start_ >= .75) {
+            skin_validation_capture_ = std::move(animation_validation_capture_);
+            animation_validation_start_.reset();
+            capture_skin_validation_frame();
+        }
+    }
 #endif
     finish_performance_baselines(delta_time);
 
@@ -1584,7 +1650,7 @@ bool VulkanRenderer::instantiate_artifact_model(
     GameObjectId game_object_id,
     GameObjectId parent_id,
     bool transform_is_local,
-    uint64_t runtime_generation) {
+    uint64_t runtime_generation, bool embedded) {
     if (shutting_down_ || project_closing_) return false;
     const std::filesystem::path artifact_root =
         project_context_.artifact_root();
@@ -1603,6 +1669,15 @@ bool VulkanRenderer::instantiate_artifact_model(
     // requested; it must not permanently blacklist the Model Asset UUID.
     // A later explicit instantiate request creates a new lifetime and is
     // allowed to reuse the CPU/GPU warm cache.
+    if (embedded) {
+        const auto* renderer = scene_.embedded_model_renderer(game_object_id);
+        if (!renderer) return false;
+        const auto old = detached_embedded_model_generations_.find(model_ref.uuid);
+        if (old != detached_embedded_model_generations_.end()) {
+            if (old->second == renderer->embedded_model()->generation) return false;
+            detached_embedded_model_generations_.erase(old);
+        }
+    }
     runtime_detached_model_uuids_.erase(model_ref.uuid);
 
     sentwin::assets::ModelAssetLoadRequest request;
@@ -1611,6 +1686,11 @@ bool VulkanRenderer::instantiate_artifact_model(
         std::filesystem::path(artifact_root) / *model_relative_path;
     request.registry_generation =
         scene_.asset_manager().artifact_registry_generation();
+    if (embedded) {
+        const auto* renderer = scene_.embedded_model_renderer(game_object_id);
+        if (!renderer) return false;
+        request.generated_prefab_uuid = renderer->embedded_model()->prefab.uuid;
+    }
     for (const auto& entry : scene_.asset_manager().asset_registry().entries()) {
         if (entry.type != sentwin::assets::AssetType::Material) continue;
         request.user_material_paths.emplace(entry.handle.uuid, project_context_.assets_root / entry.relative_path);
@@ -1630,13 +1710,14 @@ bool VulkanRenderer::instantiate_artifact_model(
     pending->game_object_id = std::move(game_object_id);
     pending->parent_id = std::move(parent_id);
     pending->transform_is_local = transform_is_local;
+    pending->embedded = embedded;
     pending->registry_generation = request.registry_generation;
     pending->runtime_generation = runtime_generation;
     pending->project_uuid = project_context_.project_uuid;
     pending->scene_generation = scene_.lifetime_generation();
     pending->request_identity = model_async_request_identity(
         project_context_.project_uuid, scene_, pending->game_object_id,
-        pending->model_ref.uuid, pending->runtime_generation);
+        pending->model_ref.uuid, pending->runtime_generation, embedded);
     pending->queued_at = std::chrono::steady_clock::now();
     std::string start_error;
     // Keep queued requests lightweight; admit bounded background work below.
@@ -1651,6 +1732,32 @@ bool VulkanRenderer::instantiate_artifact_model(
     return true;
 }
 
+void VulkanRenderer::queue_embedded_model_loads() {
+    scene_.release_unused_embedded_models();
+    const auto& models = scene_.extract_render_data().models;
+    std::set<std::string> busy;
+    std::set<std::uint64_t> live;
+    for (const auto& job : pending_asset_loads_)
+        if (job->embedded) busy.insert(job->model_ref.uuid);
+    for (const auto& upload : pending_model_uploads_)
+        if (upload->embedded) busy.insert(upload->model_ref.uuid);
+    for (const auto& proxy : models) {
+        if (proxy.embedded_generation.empty() || proxy.runtime_instance) continue;
+        const auto target = model_load_target(scene_, proxy.game_object_id, true);
+        if (target.uuid.empty()) continue;
+        const auto* renderer = scene_.embedded_model_renderer(proxy.game_object_id);
+        if (scene_.has_embedded_model_resources(*renderer->embedded_model())) continue;
+        live.insert(target.generation);
+        if (failed_embedded_model_requests_.contains(target.generation) ||
+            !busy.insert(target.uuid).second) continue;
+        const auto* object = scene_.game_object(proxy.game_object_id);
+        if (!instantiate_artifact_model(proxy.model_ref, {}, object->name(), true,
+                proxy.game_object_id, {}, false, target.generation, true))
+            failed_embedded_model_requests_.insert(target.generation);
+    }
+    std::erase_if(failed_embedded_model_requests_, [&](auto generation) { return !live.contains(generation); });
+}
+
 bool VulkanRenderer::commit_artifact_model(
     const AssetHandle& model_ref,
     const Transform& transform,
@@ -1661,7 +1768,7 @@ bool VulkanRenderer::commit_artifact_model(
     bool transform_is_local,
     uint64_t runtime_generation,
     std::shared_ptr<const sentwin::assets::ModelAssetLoadResult> loaded_result,
-    std::chrono::steady_clock::time_point asset_load_queued_at) {
+    std::chrono::steady_clock::time_point asset_load_queued_at, bool embedded) {
     if (shutting_down_ || project_closing_ || !loaded_result) return false;
     const std::filesystem::path artifact_root =
         project_context_.artifact_root();
@@ -1712,6 +1819,9 @@ bool VulkanRenderer::commit_artifact_model(
     pending->retained_cpu_payload_bytes=loaded_result->retained_payload_bytes;
     pending->cpu_ready_at=loaded_result->ready_at;
     pending->create_info.model = model;
+    pending->create_info.skeleton = loaded_result->skeleton;
+    pending->create_info.animations = loaded_result->animations;
+    pending->create_info.artifact_content_hash = loaded_result->model_key.content_hash;
     pending->create_info.transform = transform;
     pending->create_info.active = active;
     pending->create_info.game_object_id =
@@ -1724,6 +1834,13 @@ bool VulkanRenderer::commit_artifact_model(
     pending->model_ref = model_ref;
     pending->restore = true;
     pending->runtime_generation = runtime_generation;
+    pending->embedded = embedded;
+    if (embedded) {
+        const auto* renderer = scene_.embedded_model_renderer(pending->create_info.game_object_id);
+        if (!renderer || loaded_result->embedded_slots.empty()) return false;
+        pending->model_generation = renderer->embedded_model()->generation;
+        pending->embedded_slots = loaded_result->embedded_slots;
+    }
     pending->project_uuid = project_context_.project_uuid;
     pending->scene_generation = scene_.lifetime_generation();
     pending->registry_generation =
@@ -1731,7 +1848,7 @@ bool VulkanRenderer::commit_artifact_model(
     pending->request_identity = model_async_request_identity(
         project_context_.project_uuid, scene_,
         pending->create_info.game_object_id, pending->model_ref.uuid,
-        pending->runtime_generation);
+        pending->runtime_generation, embedded);
     pending->started_at = total_begin;
     pending->asset_load_queued_at =
         asset_load_queued_at ==
@@ -1924,20 +2041,6 @@ void VulkanRenderer::retire_player_scene_publication() {
 
 void VulkanRenderer::process_asset_load_jobs() {
     if (shutting_down_) return;
-#ifndef SENTWIN_STANDALONE_RENDERER
-    if (pending_asset_loads_.empty()) {
-        imgui_layer_.set_asset_load_progress(false, 0.0f, {});
-    } else {
-        const auto ticket = pending_asset_loads_.front()->job->ticket();
-        imgui_layer_.set_asset_load_progress(
-            true,
-            ticket ? ticket->progress() : 0.0f,
-            ticket
-                ? std::string("Loading ") +
-                    pending_asset_loads_.front()->instance_name
-                : "Loading Asset");
-    }
-#endif
     auto iterator = pending_asset_loads_.begin();
     while (iterator != pending_asset_loads_.end()) {
         PendingAssetLoad& pending = **iterator;
@@ -1956,15 +2059,13 @@ void VulkanRenderer::process_asset_load_jobs() {
                     std::move(error), false});
             };
         if (pending.deferred_request) {
-            const auto* object = scene_.game_object(pending.game_object_id);
-            const auto* component = object ? object->component<ModelComponent>() : nullptr;
+            const auto target = model_load_target(scene_, pending.game_object_id, pending.embedded);
             const auto current = model_async_request_identity(project_context_.project_uuid, scene_,
-                pending.game_object_id, component ? component->model_ref().uuid : pending.model_ref.uuid,
-                scene_.model_runtime_generation(pending.game_object_id));
+                pending.game_object_id, target.uuid, target.generation, pending.embedded);
             if (project_closing_ || pending.project_uuid != project_context_.project_uuid ||
                 pending.scene_generation != scene_.lifetime_generation() ||
                 pending.registry_generation != scene_.asset_manager().artifact_registry_generation() ||
-                !component || component->model_ref().uuid != pending.model_ref.uuid ||
+                target.uuid != pending.model_ref.uuid ||
                 !sentwin::assets::validate_async_request_identity(pending.request_identity, current).success()) {
                 sentwin::core::CommitStep cleanup(sentwin::core::CommitLane::Model,sentwin::core::CommitReason::Cleanup,0,true);
                 record_terminal_task(sentwin::editor::EditorTaskState::Cancelled, "Queued load identity expired");
@@ -1983,6 +2084,7 @@ void VulkanRenderer::process_asset_load_jobs() {
             if (!pending.job->start_model_when_admitted(scene_.asset_manager().cpu_asset_cache(),
                     *pending.deferred_request, &admission_error, &error)) {
                 if(admission_error==sentwin::core::ResourceAdmissionError::QueueCapacity){++iterator;continue;}
+                if (pending.embedded) failed_embedded_model_requests_.insert(pending.runtime_generation);
                 record_terminal_task(sentwin::editor::EditorTaskState::Failed, error);
                 iterator = pending_asset_loads_.erase(iterator);
                 continue;
@@ -2027,15 +2129,10 @@ void VulkanRenderer::process_asset_load_jobs() {
             scene_.asset_manager().artifact_registry_generation()) {
             pending.job->cancel();
         }
-        const GameObject* pending_object =
-            scene_.game_object(pending.game_object_id);
-        const ModelComponent* pending_component = pending_object
-            ? pending_object->component<ModelComponent>() : nullptr;
+        const auto target = model_load_target(scene_, pending.game_object_id, pending.embedded);
         const auto current_identity = model_async_request_identity(
             project_context_.project_uuid, scene_, pending.game_object_id,
-            pending_component ? pending_component->model_ref().uuid
-                              : pending.model_ref.uuid,
-            scene_.model_runtime_generation(pending.game_object_id));
+            target.uuid, target.generation, pending.embedded);
         const auto identity_validation =
             sentwin::assets::validate_async_request_identity(
                 pending.request_identity, current_identity);
@@ -2047,13 +2144,11 @@ void VulkanRenderer::process_asset_load_jobs() {
         }
         if (pending.project_uuid != project_context_.project_uuid ||
             pending.scene_generation != scene_.lifetime_generation() ||
-            !pending_component ||
-            pending_component->model_ref().uuid != pending.model_ref.uuid) {
+            target.uuid != pending.model_ref.uuid) {
             pending.job->cancel();
         }
         if (pending.runtime_generation != 0 &&
-            pending.runtime_generation != scene_.model_runtime_generation(
-                pending.game_object_id)) {
+            pending.runtime_generation != target.generation) {
             pending.job->cancel();
         }
         if (!pending.job || !pending.job->result_ready()) {
@@ -2074,12 +2169,12 @@ void VulkanRenderer::process_asset_load_jobs() {
         if(!handoff){++iterator;continue;}
         auto result = pending.job->take_result();
         bool accepted = result.has_value() && result->model &&
-            identity_validation.success() && pending_component != nullptr;
+            identity_validation.success() && target.uuid == pending.model_ref.uuid;
         std::string rejection;
         if (!identity_validation.success()) {
             rejection = identity_validation.diagnostic;
-        } else if (!pending_component) {
-            rejection = "AsyncResultExpired: ModelComponent was removed";
+        } else if (target.uuid != pending.model_ref.uuid) {
+            rejection = "AsyncResultExpired: Model binding was removed";
         } else if (!result) {
             accepted = false;
             rejection = "Background load returned no result";
@@ -2138,11 +2233,12 @@ void VulkanRenderer::process_asset_load_jobs() {
                     pending.transform_is_local,
                     pending.runtime_generation,
                     std::make_shared<const sentwin::assets::ModelAssetLoadResult>(std::move(*result)),
-                    pending.queued_at)) {
+                    pending.queued_at, pending.embedded)) {
                 pending.job->mark_completed();
                 record_terminal_task(
                     sentwin::editor::EditorTaskState::Completed);
             } else {
+                if (pending.embedded) failed_embedded_model_requests_.insert(pending.runtime_generation);
                 pending.job->mark_failed();
                 record_terminal_task(
                     sentwin::editor::EditorTaskState::Failed,
@@ -2163,6 +2259,12 @@ void VulkanRenderer::process_asset_load_jobs() {
                 pending.model_ref.uuid,
                 pending.instance_name,
                 rejection);
+            if (pending.embedded) {
+                if (identity_validation.success())
+                    failed_embedded_model_requests_.insert(pending.runtime_generation);
+                iterator = pending_asset_loads_.erase(iterator);
+                continue;
+            }
             Scene::PendingModelInstance missing;
             missing.model_ref = pending.model_ref;
             missing.name = pending.instance_name;
@@ -2193,7 +2295,8 @@ bool VulkanRenderer::prepare_model_mesh(PendingModelUpload& pending) {
         return false;
     }
     const sentwin::rhi::vulkan::GpuMeshCacheKey gpu_key{
-        mesh_ref.uuid, std::to_string(key->second.artifact_format_version) + ":" + key->second.content_hash,
+        mesh_ref.uuid, std::to_string(key->second.artifact_format_version) + ":" + key->second.content_hash +
+            (cpu_mesh->skin_enabled ? ":skin" : ""),
         sentwin::rhi::vulkan::kGpuMeshLayoutVersion};
     // Preserve existing paged allocation, upload ownership and cache factory.
     // A single Mesh conversion is non-preemptible; its actual time is accounted
@@ -2216,7 +2319,7 @@ bool VulkanRenderer::prepare_model_mesh(PendingModelUpload& pending) {
     if (!uploaded) return false;
     if (!cache_hit) pending.upload_bytes += uploaded->complete_gpu_payload_bytes();
     pending.create_info.meshes.emplace(mesh_ref.uuid,ModelInstanceMeshBinding{
-        mesh_ref,uploaded->metadata(),gpu_key.artifact_version});
+        mesh_ref,uploaded->metadata(),gpu_key.artifact_version,cpu_mesh->skin_enabled ? cpu_mesh : nullptr});
     pending.gpu_meshes.emplace(mesh_ref.uuid, std::move(uploaded));
     ++pending.next_mesh;
     return true;
@@ -2249,17 +2352,12 @@ void VulkanRenderer::process_model_uploads() {
     auto pending = pending_model_uploads_.begin();
     while (pending != pending_model_uploads_.end()) {
         PendingModelUpload& model_upload = **pending;
-        const GameObject* upload_object = scene_.game_object(
-            model_upload.create_info.game_object_id);
-        const ModelComponent* upload_component = upload_object
-            ? upload_object->component<ModelComponent>() : nullptr;
+        const auto target = model_load_target(
+            scene_, model_upload.create_info.game_object_id, model_upload.embedded);
         const auto current_identity = model_async_request_identity(
             project_context_.project_uuid, scene_,
             model_upload.create_info.game_object_id,
-            upload_component ? upload_component->model_ref().uuid
-                             : model_upload.model_ref.uuid,
-            scene_.model_runtime_generation(
-                model_upload.create_info.game_object_id));
+            target.uuid, target.generation, model_upload.embedded);
         const auto identity_validation =
             sentwin::assets::validate_async_request_identity(
                 model_upload.request_identity, current_identity);
@@ -2268,9 +2366,7 @@ void VulkanRenderer::process_model_uploads() {
             model_upload.scene_generation != scene_.lifetime_generation() ||
             model_upload.registry_generation !=
                 scene_.asset_manager().artifact_registry_generation() ||
-            !identity_validation.success() || !upload_component ||
-            upload_component->model_ref().uuid !=
-                model_upload.model_ref.uuid) {
+            !identity_validation.success() || target.uuid != model_upload.model_ref.uuid) {
             expired_request=true;
             model_upload.cancelled = true;
             model_upload.error = identity_validation.success()
@@ -2283,8 +2379,7 @@ void VulkanRenderer::process_model_uploads() {
             model_upload.error = "RuntimeDetached";
         }
         if (model_upload.runtime_generation != 0 &&
-            model_upload.runtime_generation != scene_.model_runtime_generation(
-                model_upload.create_info.game_object_id)) {
+            model_upload.runtime_generation != target.generation) {
             expired_request=true;
             model_upload.cancelled = true;
             model_upload.error = "RuntimeDetached";
@@ -2383,6 +2478,8 @@ void VulkanRenderer::process_model_uploads() {
                 ModelRuntimeReferenceClass::PendingUpload,
                 "pending:" + std::to_string(
                     (*pending)->reference_version));
+            if (model_upload.embedded && !expired_request)
+                failed_embedded_model_requests_.insert(model_upload.runtime_generation);
             pending = pending_model_uploads_.erase(pending);
             continue;
         }
@@ -2408,8 +2505,10 @@ void VulkanRenderer::process_model_uploads() {
         std::string create_error;
         const auto instance_build_started =
             std::chrono::steady_clock::now();
-        ModelInstance* instance = scene_.create_model_instance(
-            std::move(model_upload.create_info), &create_error);
+        ModelInstance* instance = model_upload.embedded
+            ? scene_.publish_embedded_model(std::move(model_upload.create_info),
+                model_upload.model_generation, std::move(model_upload.embedded_slots), &create_error)
+            : scene_.create_model_instance(std::move(model_upload.create_info), &create_error);
         model_upload.cpu_statistics.model_instance_build_milliseconds +=
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() -
@@ -2421,6 +2520,7 @@ void VulkanRenderer::process_model_uploads() {
             preparation_budget.overrun);
         instance_finalized = true;
         if (!instance) {
+            if (model_upload.embedded) failed_embedded_model_requests_.insert(model_upload.runtime_generation);
             SENTWIN_ERROR(
                 "Cannot create Model Instance for '{}': {}",
                 model_upload.source_label,
@@ -2437,6 +2537,12 @@ void VulkanRenderer::process_model_uploads() {
                     for(const auto& level:mesh->chunks()[chunk].lods)lod=std::max(lod,level.level);
                 instance->mark_initial_chunk_resident(uuid,static_cast<std::uint32_t>(chunk),lod);
             }
+        }
+        if (model_upload.embedded) {
+            SENTWIN_INFO("Model Prefab resources published: uuid='{}' meshes={} uploadedBytes={}",
+                model_upload.model_ref.uuid, model_upload.gpu_meshes.size(), model_upload.upload_bytes);
+            pending = pending_model_uploads_.erase(pending);
+            continue;
         }
         if (!model_upload.display_name.empty()) {
             instance->set_name(model_upload.display_name);
@@ -2512,6 +2618,8 @@ void VulkanRenderer::process_model_uploads() {
                 model_upload.asset_load_queued_at).count());
         PendingFirstFrame first_frame;
         first_frame.instance = instance;
+        if (const auto* owner = scene_.game_object_for_model(instance)) first_frame.owner = owner->id();
+        first_frame.binding_version = instance->resource_binding_version();
         first_frame.source_label = model_upload.source_label;
         first_frame.model_uuid = model_upload.model_ref.uuid;
         first_frame.artifact_path = model_upload.artifact_path;
@@ -2883,6 +2991,35 @@ void VulkanRenderer::publish_editor_background_tasks(float delta_time) {
 void VulkanRenderer::finish_performance_baselines(float delta_time) {
     const auto now = std::chrono::steady_clock::now();
     const SceneRenderData& render_data = render_scene_data();
+#ifndef SENTWIN_STANDALONE_RENDERER
+    if (performance_baseline_enabled_ && frame_draw_calls_ > 0 && !render_data.models.empty() &&
+        std::ranges::all_of(render_data.models, [](const auto& model) { return model.runtime_ready(); })) {
+        const bool first = !performance_first_model_presented_;
+        const bool steady = !performance_steady_model_recorded_ && performance_ready_seconds_ >= 5.0;
+        if (first || steady) {
+            const auto meshes = gpu_mesh_cache_.statistics();
+            const auto textures = texture_system_.statistics();
+            const auto cpu = scene_.asset_manager().cpu_asset_cache_statistics();
+            const nlohmann::json observation{
+                {"event", first ? "FirstCompleteModelPresentation" : "SteadyModelPresentation"},
+                {"pass", performance_pass_}, {"frame", fd::state.frame_id},
+                {"fromSceneLoadMs", std::chrono::duration<double, std::milli>(now - performance_scene_load_started_).count()},
+                {"objects", scene_.game_objects().size()}, {"modelProxies", render_data.models.size()},
+                {"drawCalls", frame_draw_calls_}, {"indexedDrawInstances", model_draw_pass_.submitted_indexed_instances()},
+                {"meshUploads", meshes.upload_count}, {"meshResidentBytes", meshes.resident_bytes},
+                {"textureResidentBytes", textures.residency.resident_bytes}, {"cpuArtifactBytes", cpu.resident_bytes}};
+            SENTWIN_INFO("SENTWIN_PERF_JSON {}", observation.dump());
+            performance_first_model_presented_ = true;
+            performance_steady_model_recorded_ |= steady;
+        }
+    }
+#endif
+    std::erase_if(pending_first_frames_, [&](const auto& pending) {
+        const auto* owner = scene_.game_object(pending.owner);
+        const auto* model = owner ? owner->component<ModelComponent>() : nullptr;
+        const auto* live = model ? model->runtime_instance() : nullptr;
+        return !live || live != pending.instance || live->resource_binding_version() != pending.binding_version;
+    });
     const auto full_detail_ready =
         [&render_data](const ModelInstance* instance) {
             if (!instance) return false;
@@ -3160,6 +3297,10 @@ VulkanRenderer::model_runtime_resources(
     }
     if (!proxy.runtime_instance) return resources;
     proxy.runtime_instance->append_material_texture_references(resources);
+    if (proxy.embedded_materials)
+        for (const auto& [mesh, ranges] : *proxy.embedded_materials)
+            for (const auto& [submesh, material] : ranges)
+                append_model_material_texture_references(*material.surface, resources);
     for (const auto& texture : proxy.runtime_instance->textures()) {
         if (texture && texture->handle.valid()) {
             resources.push_back({
@@ -3226,10 +3367,12 @@ void VulkanRenderer::sync_runtime_resource_references() {
         auto& cached = instance_reference_collections_[owner];
         const auto version = model.runtime_instance->resource_binding_version();
         const auto material_generation=model.runtime_instance->material_generation();
-        if (cached.version != version || cached.material_generation!=material_generation) {
+        if (cached.version != version || cached.material_generation!=material_generation ||
+            cached.embedded_material_generation != model.embedded_material_generation) {
             cached.resources = ModelRuntimeResourceReferenceTracker::prepare(model_runtime_resources(model));
             cached.version = version;
             cached.material_generation=material_generation;
+            cached.embedded_material_generation = model.embedded_material_generation;
             model_runtime_resource_references_.set_prepared_owner_references(
                 ModelRuntimeReferenceClass::Instance, "instance:" + owner, cached.resources);
             fd::count(fd::Counter::ReferenceRebuild);
@@ -3269,6 +3412,7 @@ void VulkanRenderer::sync_runtime_resource_references() {
         if (model.active && model.runtime_instance && model.runtime_instance->active() && model.runtime_instance->render_ready()) {
             submitted_versions.push_back(model.runtime_instance->resource_binding_version());
             submitted_versions.push_back(model.runtime_instance->material_generation());
+            submitted_versions.push_back(model.embedded_material_generation);
         }
     }
     if (!submitted_reference_collection_ || submitted_versions != submitted_reference_versions_) {
@@ -3869,8 +4013,12 @@ void VulkanRenderer::log_model_instance_deletion_lifecycle(
 size_t VulkanRenderer::detach_model_runtime_resources(
     Scene::ModelInstanceDeletionContext& context) {
     if (context.model_uuid.empty()) return 0;
-    if (context.detach_all_model_instances)
+    if (context.detach_all_model_instances) {
         runtime_detached_model_uuids_.insert(context.model_uuid);
+        if (const auto* row = scene_.asset_manager().persistent_artifact_registry().find(context.model_uuid))
+            detached_embedded_model_generations_[context.model_uuid] = row->model_generation;
+        scene_.remove_embedded_model(context.model_uuid);
+    }
 
     if (context.game_object_id.valid()) {
         instance_reference_collections_.erase(context.game_object_id.value());
@@ -4196,6 +4344,7 @@ void VulkanRenderer::process_runtime_resource_cleanup() {
 }
 
 void VulkanRenderer::create_graphics_pipeline() {
+    using sentwin::rhi::vulkan::SkinnedVertex;
     const std::string vertex_shader_path =
         (editor_runtime_context_.shader_root / "mesh.vert.spv").string();
     const std::string fragment_shader_path =
@@ -4377,9 +4526,9 @@ void VulkanRenderer::create_graphics_pipeline() {
 
     VkPipelineLayoutCreateInfo pipeline_layout_info{};
     pipeline_layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    const std::array<VkDescriptorSetLayout, 2> descriptor_layouts{
-        descriptor_set_layout_,
-        texture_system_.descriptor_set_layout()};
+    const std::array<VkDescriptorSetLayout, 3> descriptor_layouts{
+        descriptor_set_layout_, texture_system_.descriptor_set_layout(),
+        model_draw_pass_.skin_palette_layout()};
     pipeline_layout_info.setLayoutCount =
         static_cast<uint32_t>(descriptor_layouts.size());
     pipeline_layout_info.pSetLayouts = descriptor_layouts.data();
@@ -4412,7 +4561,6 @@ void VulkanRenderer::create_graphics_pipeline() {
     pipeline_info.pColorBlendState = &color_blending;
     pipeline_info.pDynamicState = &dynamic_state;
     pipeline_info.layout = pipeline_layout_;
-    pipeline_info.renderPass = scene_targets_.current().hdr.render_pass();
     pipeline_info.subpass = 0;
     pipeline_info.basePipelineHandle = VK_NULL_HANDLE;
 
@@ -4443,26 +4591,21 @@ void VulkanRenderer::create_graphics_pipeline() {
             failure_message);
     };
 
-    create_pipeline(
-        VK_CULL_MODE_BACK_BIT,
-        false,
-        &graphics_pipeline_,
-        "Failed to create opaque Vulkan graphics pipeline");
-    create_pipeline(
-        VK_CULL_MODE_NONE,
-        false,
-        &double_sided_pipeline_,
-        "Failed to create double-sided Vulkan graphics pipeline");
-    create_pipeline(
-        VK_CULL_MODE_BACK_BIT,
-        true,
-        &blend_pipeline_,
-        "Failed to create alpha-blend Vulkan graphics pipeline");
-    create_pipeline(
-        VK_CULL_MODE_NONE,
-        true,
-        &blend_double_sided_pipeline_,
-        "Failed to create double-sided alpha-blend Vulkan graphics pipeline");
+    const auto skin_code = read_file((editor_runtime_context_.shader_root / "mesh_skin.vert.spv").string());
+    const VkShaderModule skin_module = create_shader_module(skin_code);
+    const VkVertexInputBindingDescription skin_binding{0, sizeof(SkinnedVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    std::array<VkVertexInputAttributeDescription, 7> skin_attributes{};
+    std::copy_n(attribute_descriptions.begin(), 5, skin_attributes.begin());
+    skin_attributes[5] = {5, 0, VK_FORMAT_R32G32B32A32_UINT, offsetof(SkinnedVertex, joints)};
+    skin_attributes[6] = {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SkinnedVertex, weights)};
+    auto skin_input = vertex_input;
+    skin_input.vertexBindingDescriptionCount = 1;
+    skin_input.pVertexBindingDescriptions = &skin_binding;
+    skin_input.vertexAttributeDescriptionCount = static_cast<uint32_t>(skin_attributes.size());
+    skin_input.pVertexAttributeDescriptions = skin_attributes.data();
+    auto skin_stage = vertex_stage;
+    skin_stage.module = skin_module;
+    const VkPipelineShaderStageCreateInfo skin_stages[]{skin_stage, fragment_stage};
 
     VkPipelineShaderStageCreateInfo sky_vertex_stage = vertex_stage;
     sky_vertex_stage.module = sky_vertex_shader_module;
@@ -4473,16 +4616,71 @@ void VulkanRenderer::create_graphics_pipeline() {
     VkPipelineVertexInputStateCreateInfo sky_vertex_input{};
     sky_vertex_input.sType =
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    pipeline_info.pStages = sky_stages;
-    pipeline_info.pVertexInputState = &sky_vertex_input;
-    rasterizer.cullMode = VK_CULL_MODE_NONE;
-    depth_stencil.depthTestEnable = VK_FALSE;
-    depth_stencil.depthWriteEnable = VK_FALSE;
-    color_blend_attachment.blendEnable = VK_FALSE;
-    check_vk(vkCreateGraphicsPipelines(
-        context_->device(), VK_NULL_HANDLE, 1, &pipeline_info, nullptr,
-        &procedural_sky_pipeline_),
-        "Failed to create procedural sky Vulkan graphics pipeline");
+
+    const auto create_view_pipelines = [&](const VulkanOffscreenRenderTarget& hdr, MainViewPipelines& pipelines) {
+        pipeline_info.renderPass = hdr.render_pass();
+        multisampling.rasterizationSamples = hdr.sample_count();
+        pipeline_info.pStages = shader_stages;
+        pipeline_info.pVertexInputState = &vertex_input;
+        depth_stencil.depthTestEnable = VK_TRUE;
+
+        create_pipeline(
+            VK_CULL_MODE_BACK_BIT,
+            false,
+            &pipelines.opaque,
+            "Failed to create opaque Vulkan graphics pipeline");
+        create_pipeline(
+            VK_CULL_MODE_NONE,
+            false,
+            &pipelines.double_sided,
+            "Failed to create double-sided Vulkan graphics pipeline");
+        create_pipeline(
+            VK_CULL_MODE_FRONT_BIT,
+            false,
+            &pipelines.mirrored,
+            "Failed to create mirrored Vulkan graphics pipeline");
+        create_pipeline(
+            VK_CULL_MODE_BACK_BIT,
+            true,
+            &pipelines.blend,
+            "Failed to create alpha-blend Vulkan graphics pipeline");
+        create_pipeline(
+            VK_CULL_MODE_NONE,
+            true,
+            &pipelines.blend_double_sided,
+            "Failed to create double-sided alpha-blend Vulkan graphics pipeline");
+        create_pipeline(
+            VK_CULL_MODE_FRONT_BIT,
+            true,
+            &pipelines.blend_mirrored,
+            "Failed to create mirrored alpha-blend Vulkan graphics pipeline");
+
+        pipeline_info.pStages = skin_stages;
+        pipeline_info.pVertexInputState = &skin_input;
+        create_pipeline(VK_CULL_MODE_NONE, false, &pipelines.skinned, "Failed to create skinned Vulkan graphics pipeline");
+        create_pipeline(VK_CULL_MODE_NONE, true, &pipelines.skinned_blend, "Failed to create skinned blend Vulkan graphics pipeline");
+
+        pipeline_info.pStages = sky_stages;
+        pipeline_info.pVertexInputState = &sky_vertex_input;
+        rasterizer.cullMode = VK_CULL_MODE_NONE;
+        depth_stencil.depthTestEnable = VK_FALSE;
+        depth_stencil.depthWriteEnable = VK_FALSE;
+        color_blend_attachment.blendEnable = VK_FALSE;
+        check_vk(vkCreateGraphicsPipelines(
+            context_->device(), VK_NULL_HANDLE, 1, &pipeline_info, nullptr,
+            &pipelines.sky),
+            "Failed to create procedural sky Vulkan graphics pipeline");
+    };
+    try {
+        create_view_pipelines(game_targets_.current().hdr, single_sample_pipelines_);
+        if (scene_targets_.current().hdr.sample_count() != VK_SAMPLE_COUNT_1_BIT)
+            create_view_pipelines(scene_targets_.current().hdr, scene_pipelines_);
+    } catch (...) {
+        vkDestroyShaderModule(context_->device(), skin_module, nullptr);
+        throw;
+    }
+    vkDestroyShaderModule(context_->device(), skin_module, nullptr);
+    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
     VkPipelineShaderStageCreateInfo grid_vertex_stage = vertex_stage;
     grid_vertex_stage.module = grid_vertex_shader_module;
@@ -4531,37 +4729,20 @@ void VulkanRenderer::create_graphics_pipeline() {
 }
 
 void VulkanRenderer::cleanup_graphics_pipeline() {
+    game_outline_.cleanup();
+    game_outline_unavailable_ = false;
 #ifndef SENTWIN_STANDALONE_RENDERER
     selection_outline_.cleanup();
 #endif
-    if (procedural_grid_pipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(
-            context_->device(), procedural_grid_pipeline_, nullptr);
-        procedural_grid_pipeline_ = VK_NULL_HANDLE;
+    for (auto* pipelines : {&single_sample_pipelines_, &scene_pipelines_}) {
+        for (const auto pipeline : {pipelines->opaque, pipelines->double_sided, pipelines->mirrored,
+                 pipelines->blend, pipelines->blend_double_sided, pipelines->blend_mirrored,
+                 pipelines->skinned, pipelines->skinned_blend, pipelines->sky})
+            vkDestroyPipeline(context_->device(), pipeline, nullptr);
+        *pipelines = {};
     }
-    if (procedural_sky_pipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(
-            context_->device(), procedural_sky_pipeline_, nullptr);
-        procedural_sky_pipeline_ = VK_NULL_HANDLE;
-    }
-    if (blend_double_sided_pipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(
-            context_->device(), blend_double_sided_pipeline_, nullptr);
-        blend_double_sided_pipeline_ = VK_NULL_HANDLE;
-    }
-    if (blend_pipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(context_->device(), blend_pipeline_, nullptr);
-        blend_pipeline_ = VK_NULL_HANDLE;
-    }
-    if (double_sided_pipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(
-            context_->device(), double_sided_pipeline_, nullptr);
-        double_sided_pipeline_ = VK_NULL_HANDLE;
-    }
-    if (graphics_pipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(context_->device(), graphics_pipeline_, nullptr);
-        graphics_pipeline_ = VK_NULL_HANDLE;
-    }
+    vkDestroyPipeline(context_->device(), procedural_grid_pipeline_, nullptr);
+    procedural_grid_pipeline_ = VK_NULL_HANDLE;
 
     if (pipeline_layout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(context_->device(), pipeline_layout_, nullptr);
@@ -4766,7 +4947,7 @@ void VulkanRenderer::write_directional_shadow_descriptor(VkDescriptorSet descrip
 }
 
 VulkanRenderer::DirectionalLighting VulkanRenderer::prepare_directional_lighting(
-    const SceneRenderData& render_data) {
+    const SceneRenderData& render_data, bool scene_lit, bool game_required) {
     DirectionalLighting lighting;
     const SceneDirectionalLightRenderData& directional_light =
         render_data.directional_light;
@@ -4783,37 +4964,36 @@ VulkanRenderer::DirectionalLighting VulkanRenderer::prepare_directional_lighting
     if (directional_light.game_object_id.valid() &&
         directional_light.active && directional_light.cast_shadows &&
         shadow_resource_ready && !performance_no_shadow_) {
-        SceneCameraRenderData scene_shadow_camera;
-        scene_shadow_camera.game_object_id = GameObjectId::from_string(
-            "editor:scene-view-camera");
-        scene_shadow_camera.active = true;
-        scene_shadow_camera.transform.position = editor_camera_.position();
-        scene_shadow_camera.transform.rotation = glm::quat_cast(
-            glm::inverse(editor_camera_.view_matrix()));
-        scene_shadow_camera.field_of_view_degrees =
-            editor_camera_.field_of_view_degrees();
-        scene_shadow_camera.near_plane = editor_camera_.near_plane();
-        scene_shadow_camera.far_plane = editor_camera_.far_plane();
-        std::optional<SceneCameraRenderData> game_shadow_camera;
-        if (render_data.camera.game_object_id.valid() &&
-            render_data.camera.active)
-            game_shadow_camera = render_data.camera;
-#ifdef SENTWIN_STANDALONE_RENDERER
-        scene_shadow_camera = render_data.camera;
-        game_shadow_camera.reset();
-#endif
+        const auto scene_extent = scene_targets_.extent();
+        const auto game_extent = game_targets_.extent();
+        scene_lit = scene_lit && scene_extent.width > 0 && scene_extent.height > 0;
+        const bool game_lit = game_required && game_extent.width > 0 && game_extent.height > 0 &&
+            render_data.camera.game_object_id.valid() && render_data.camera.active;
+        if (!scene_lit && !game_lit) return lighting;
+        SceneCameraRenderData camera = render_data.camera;
+        auto extent = game_extent;
+        std::optional<SceneCameraRenderData> additional_camera;
+        float additional_aspect = 0.f;
+        if (scene_lit) {
+            camera.game_object_id = GameObjectId::from_string("editor:scene-view-camera");
+            camera.active = true;
+            camera.transform.position = editor_camera_.position();
+            camera.transform.rotation = glm::quat_cast(glm::inverse(editor_camera_.view_matrix()));
+            camera.field_of_view_degrees = editor_camera_.field_of_view_degrees();
+            camera.near_plane = editor_camera_.near_plane();
+            camera.far_plane = editor_camera_.far_plane();
+            extent = scene_extent;
+            if (game_lit) {
+                additional_camera = render_data.camera;
+                additional_aspect = float(game_extent.width) / float(game_extent.height);
+            }
+        }
         lighting.shadow_view =
             sentwin::scene::DirectionalShadowViewBuilder::build({
-                directional_light,
-                scene_shadow_camera,
-                game_shadow_camera,
-                Aabb::invalid(),
-                std::max(scene_targets_.current().hdr.extent().width,
-                         game_targets_.current().hdr.extent().width),
-                std::max(scene_targets_.current().hdr.extent().height,
-                         game_targets_.current().hdr.extent().height),
+                directional_light, camera, additional_camera, Aabb::invalid(),
+                extent.width, extent.height,
                 directional_light.shadow_distance,
-                directional_shadow_system_.resources().resolution});
+                directional_shadow_system_.resources().resolution, additional_aspect});
     }
 
     return lighting;
@@ -4822,7 +5002,7 @@ VulkanRenderer::DirectionalLighting VulkanRenderer::prepare_directional_lighting
 void VulkanRenderer::publish_scene_lighting_view(
     const sentwin::rhi::vulkan::SceneLightingViewBinding& receiver, const SceneRenderData& data,
     const DirectionalLighting& lighting, const sentwin::scene::DirectionalShadowUniform& shadow,
-    const sentwin::rhi::vulkan::ShadowMapResources& directional_map) {
+    const sentwin::rhi::vulkan::ShadowMapResources& directional_map, bool neutral_scene_preview) {
     using sentwin::rhi::vulkan::RenderView;
     const bool is_scene = receiver.view == RenderView::Scene;
     const auto extent = (is_scene ? scene_targets_ : game_targets_).extent();
@@ -4859,7 +5039,7 @@ void VulkanRenderer::publish_scene_lighting_view(
     write_local_shadow_receivers(receiver, selected, shadow_fallback(), local_shadow_resources_,
         spot_shadow_system_, point_shadow_system_, gpu_cache_epoch_);
     environment_system_.write_slot(receiver.view_index(), receiver.image_index, receiver.descriptor_set,
-        scene_.display_settings().environment, texture_system_);
+        scene_.display_settings().environment, texture_system_, neutral_scene_preview);
 }
 
 void VulkanRenderer::create_camera_uniform_buffers(
@@ -5016,6 +5196,7 @@ bool VulkanRenderer::resize_view_targets(sentwin::rhi::vulkan::RenderView view, 
     VulkanViewTargets::Prepared candidate, previous;
     struct PreparedDependencies {
         VulkanHiZPyramid hiz;
+        VulkanSelectionOutline game_outline;
 #ifndef SENTWIN_STANDALONE_RENDERER
         VulkanSelectionOutline outline;
         ImGuiLayer& imgui;
@@ -5023,6 +5204,7 @@ bool VulkanRenderer::resize_view_targets(sentwin::rhi::vulkan::RenderView view, 
         explicit PreparedDependencies(ImGuiLayer& layer) : imgui(layer) {}
 #endif
         ~PreparedDependencies() {
+            game_outline.cleanup();
 #ifndef SENTWIN_STANDALONE_RENDERER
             imgui.discard_view_texture(binding);
             outline.cleanup();
@@ -5037,10 +5219,14 @@ bool VulkanRenderer::resize_view_targets(sentwin::rhi::vulkan::RenderView view, 
 #endif
     try {
         candidate = owner.prepare(context_, extent, owner.current().hdr.color_format(),
-            editor_runtime_context_.shader_root, view_readback_for_validation_);
+            editor_runtime_context_.shader_root, view_readback_for_validation_,
+            owner.current().hdr.sample_count() != VK_SAMPLE_COUNT_1_BIT);
         if (!candidate) return false;
         pending.hiz.init(context_, candidate->hdr.extent(), candidate->hdr.depth_image_view(),
             editor_runtime_context_.shader_root, gpu_queue_family_);
+        if (game && game_outline_.ready())
+            pending.game_outline.initialize(context_, candidate->display, descriptor_set_layout_,
+                texture_system_.descriptor_set_layout(), editor_runtime_context_.shader_root);
 #ifndef SENTWIN_STANDALONE_RENDERER
         if (!game && !swapchain_drained)
             pending.outline.initialize(context_, candidate->display, descriptor_set_layout_,
@@ -5078,6 +5264,7 @@ bool VulkanRenderer::resize_view_targets(sentwin::rhi::vulkan::RenderView view, 
         return false;
     }
     std::swap(hiz, pending.hiz);
+    if (game && game_outline_.ready()) std::swap(game_outline_, pending.game_outline);
     // ModelDrawPass borrows the stable Hi-Z object, not the previous image.
     model_draw_pass_.update_hi_z_descriptors();
     visibility_system_.invalidate_depth_history();
@@ -5280,7 +5467,7 @@ VulkanRenderer::PlayerCameraPresentation VulkanRenderer::record_command_buffer(
         {RenderView::Scene, image_index, descriptor_sets_[image_index]},
         {RenderView::Game, image_index, game_descriptor_sets_[image_index]},
     }};
-    record_scene_lighting(command_buffer, render_data, receivers, scene_required || game_required);
+    record_scene_lighting(command_buffer, render_data, receivers, scene_required, game_required);
 #ifndef SENTWIN_STANDALONE_RENDERER
     RecordedViewDisplay scene_display;
     if (scene_required) scene_display = record_scene_view_pass(command_buffer, render_data, receivers[0]);
@@ -5319,6 +5506,85 @@ VulkanRenderer::PlayerCameraPresentation VulkanRenderer::record_command_buffer(
     return camera_presentation;
 }
 
+#ifdef SENTWIN_STANDALONE_RENDERER
+void VulkanRenderer::capture_skin_validation_frame() {
+    const auto& target = game_targets_.current().display;
+    const auto extent = target.extent();
+    if (target.color_format() != VK_FORMAT_R8G8B8A8_SRGB && target.color_format() != VK_FORMAT_R8G8B8A8_UNORM)
+        throw std::runtime_error("Skin validation requires an RGBA8 display target");
+    const auto device = context_->device();
+    struct Readback {
+        VkDevice device;
+        VkCommandPool pool;
+        VkCommandBuffer command = VK_NULL_HANDLE;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        void* mapped = nullptr;
+        ~Readback() {
+            if (mapped) vkUnmapMemory(device, memory);
+            if (command) vkFreeCommandBuffers(device, pool, 1, &command);
+            if (buffer) vkDestroyBuffer(device, buffer, nullptr);
+            if (memory) vkFreeMemory(device, memory, nullptr);
+        }
+    } read{device, command_pool_};
+    const auto pixel_count = static_cast<std::size_t>(extent.width) * extent.height;
+    create_vulkan_buffer(context_->physical_device(), device, 4 * pixel_count,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        read.buffer, read.memory);
+    VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocate.commandPool = command_pool_;
+    allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocate.commandBufferCount = 1;
+    check_vk(vkAllocateCommandBuffers(device, &allocate, &read.command), "Allocate skin validation readback");
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    check_vk(vkBeginCommandBuffer(read.command, &begin), "Begin skin validation readback");
+    VkImageMemoryBarrier image{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    image.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+    image.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    image.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    image.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    image.srcQueueFamilyIndex = image.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    image.image = target.color_image();
+    image.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    constexpr auto display_stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    vkCmdPipelineBarrier(read.command, display_stages, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &image);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {extent.width, extent.height, 1};
+    vkCmdCopyImageToBuffer(read.command, image.image, image.newLayout, read.buffer, 1, &copy);
+    std::swap(image.oldLayout, image.newLayout);
+    image.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    image.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    host.srcQueueFamilyIndex = host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    host.buffer = read.buffer;
+    host.size = VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(read.command, VK_PIPELINE_STAGE_TRANSFER_BIT, display_stages | VK_PIPELINE_STAGE_HOST_BIT,
+        0, 0, nullptr, 1, &host, 1, &image);
+    check_vk(vkEndCommandBuffer(read.command), "End skin validation readback");
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &read.command;
+    const auto queue = context_->graphics_queue();
+    check_vk(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE), "Submit skin validation readback");
+    check_vk(vkQueueWaitIdle(queue), "Complete skin validation readback");
+    check_vk(vkMapMemory(device, read.memory, 0, VK_WHOLE_SIZE, 0, &read.mapped), "Map skin validation readback");
+    const auto* rgba = static_cast<const char*>(read.mapped);
+    std::ofstream output(skin_validation_capture_, std::ios::binary);
+    output << "P6\n" << extent.width << ' ' << extent.height << "\n255\n";
+    std::vector<char> rgb(3 * pixel_count);
+    for (std::size_t i = 0; i < pixel_count; ++i) std::memcpy(rgb.data() + 3 * i, rgba + 4 * i, 3);
+    output.write(rgb.data(), rgb.size());
+    output.close();
+    if (!output) throw std::runtime_error("Write skin validation readback");
+    skin_validation_capture_.clear();
+}
+#endif
+
 void VulkanRenderer::flush_gpu_frame_samples() {
     for (size_t i = 0; i < gpu_frame_sample_count_; ++i) {
         const auto& sample = gpu_frame_samples_[i];
@@ -5356,9 +5622,17 @@ void VulkanRenderer::gpu_pass(VkCommandBuffer command, fd::GpuPass pass, bool en
 }
 
 void VulkanRenderer::record_scene_lighting(VkCommandBuffer command, const SceneRenderData& data,
-    const std::array<sentwin::rhi::vulkan::SceneLightingViewBinding, 2>& receivers, bool views_required) {
+    const std::array<sentwin::rhi::vulkan::SceneLightingViewBinding, 2>& receivers,
+    bool scene_required, bool game_required) {
     using namespace sentwin::rhi::vulkan;
-    const auto lighting = prepare_directional_lighting(data);
+#ifdef SENTWIN_STANDALONE_RENDERER
+    const bool neutral_scene_preview = false;
+#else
+    const bool neutral_scene_preview = !imgui_layer_.scene_lighting_enabled();
+#endif
+    const bool scene_lit = scene_required && !neutral_scene_preview;
+    const bool views_required = scene_lit || game_required;
+    const auto lighting = prepare_directional_lighting(data, scene_lit, game_required);
     const auto lifetime = scene_.lifetime_generation();
     ShadowGeometrySnapshot candidates(data, texture_system_);
     const bool directional_recorded = views_required && directional_shadow_system_.enabled() &&
@@ -5388,7 +5662,8 @@ void VulkanRenderer::record_scene_lighting(VkCommandBuffer command, const SceneR
     directional_shadow_main_pass_statistics_ =
         sentwin::scene::directional_shadow_main_pass_statistics(uniform);
     for (const auto& receiver : receivers)
-        publish_scene_lighting_view(receiver, data, lighting, uniform, directional_map);
+        publish_scene_lighting_view(receiver, data, lighting, uniform, directional_map,
+            receiver.view == RenderView::Scene && neutral_scene_preview);
 }
 
 bool VulkanRenderer::record_directional_shadow_pass(VkCommandBuffer command_buffer,
@@ -5421,6 +5696,7 @@ bool VulkanRenderer::record_directional_shadow_pass(VkCommandBuffer command_buff
 void VulkanRenderer::record_view_render_statistics(
     bool scene_required,
     bool game_required) {
+    if (!Log::render_statistics_enabled()) return;
     auto& statistics = view_render_statistics_;
     ++statistics.frames;
     switch (sentwin::rhi::vulkan::classify_view_render_mode(
@@ -5478,8 +5754,20 @@ sentwin::rhi::vulkan::RecordedViewDisplay VulkanRenderer::record_game_view_pass(
     scene_.set_runtime_ui_text_geometry({},sentwin::runtime::ui::UiCanvasRenderMode::WorldSpace);
     // Screen Overlay is camera-independent. The no-camera branch establishes
     // new color before it runs; nothing consumes the old view's HDR history.
+    const bool has_outline = scene_.runtime_outline().object.valid();
+    if (has_outline && !game_outline_.ready() && !game_outline_unavailable_) {
+        try {
+            game_outline_.initialize(context_, game_targets_.current().display, descriptor_set_layout_,
+                texture_system_.descriptor_set_layout(), editor_runtime_context_.shader_root);
+        } catch (const std::exception& error) {
+            game_outline_.cleanup();
+            game_outline_unavailable_ = true;
+            SENTWIN_WARN("Runtime outline unavailable: {}", error.what());
+        }
+    }
     return record_main_view(command_buffer, data, receiver,
-        {.required=true, .has_camera=data.camera.game_object_id.valid(), .overlay=true});
+        {.required=true, .has_camera=data.camera.game_object_id.valid(),
+         .selection=has_outline && game_outline_.ready(), .overlay=true});
 }
 
 void VulkanRenderer::submit_runtime_ui_solid_rect(
@@ -5769,6 +6057,7 @@ sentwin::rhi::vulkan::RecordedViewDisplay VulkanRenderer::record_main_view(VkCom
     const bool scene_view = view == RenderView::Scene;
     const auto view_kind = scene_view ? VisibilityViewKind::Scene : VisibilityViewKind::Game;
     const auto& targets = (scene_view ? scene_targets_ : game_targets_).current();
+    const auto& pipelines = main_view_pipelines(scene_view);
     auto& hiz = scene_view ? scene_hiz_ : game_hiz_;
     const auto extent = targets.hdr.extent();
     const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
@@ -5858,15 +6147,18 @@ sentwin::rhi::vulkan::RecordedViewDisplay VulkanRenderer::record_main_view(VkCom
                 geometry.frustum, geometry.camera.position, geometry.camera.view_projection,
                 hdr.extent(), scene_view, hi_z_requested_, hiz_built, hiz_built,
                 geometry.draws.hi_z.enabled && !hiz_built,
-                pipeline_layout_, graphics_pipeline_, double_sided_pipeline_, blend_pipeline_, blend_double_sided_pipeline_,
+                pipeline_layout_, pipelines.opaque, pipelines.double_sided, pipelines.blend, pipelines.blend_double_sided,
                 descriptor_set, texture_system_.fallback_handle().bindable_descriptor(), pass_info(hdr, true),
                 viewport, scissor,
                 [this](const ModelInstance* instance) { mark_model_first_frame(instance); },
                 [this, command_buffer](fd::GpuPass step, bool end, bool executed) { gpu_pass(command_buffer, step, end, executed); },
                 performance_no_meshlet_, performance_keep_empty_cull_, scene_.material_binding_generation(),
+                pipelines.skinned, pipelines.skinned_blend,
+                pipelines.mirrored, pipelines.blend_mirrored,
             });
             gpu_pass(command_buffer, pass, true, result.gpu_work_recorded);
             frame_draw_calls_ += result.draw_calls;
+            frame_skinned_draw_calls_ += result.skinned_draw_calls;
             if (scene_view) scene_visible_chunks_ += result.visible_chunks;
         },
         .end_hdr = [&] { vkCmdEndRenderPass(command_buffer); },
@@ -5906,6 +6198,13 @@ sentwin::rhi::vulkan::RecordedViewDisplay VulkanRenderer::record_main_view(VkCom
         },
         .finish_visibility = [&] { visibility_system_.end_view(view_kind, true); },
         .selection = [&](const VulkanOffscreenRenderTarget& display, const Geometry& geometry) {
+            if (!scene_view) {
+                const auto& outline = scene_.runtime_outline();
+                frame_draw_calls_ += game_outline_.record(command_buffer, display, geometry.draws,
+                    {outline.object}, geometry.camera.view_projection, descriptor_set, texture_system_,
+                    {}, outline.color, true, outline.center, outline.half_size);
+                return;
+            }
 #ifndef SENTWIN_STANDALONE_RENDERER
             sentwin::editor::OutlineSelection selected{
                 imgui_layer_.selected_game_object_id(), imgui_layer_.selected_model_node_index()};
@@ -5935,13 +6234,14 @@ sentwin::rhi::vulkan::RecordedViewDisplay VulkanRenderer::record_main_view(VkCom
 
 void VulkanRenderer::record_main_view_background(VkCommandBuffer command_buffer, uint32_t image_index,
     bool scene_view, VkDescriptorSet descriptor_set, std::span<const SceneMeshRenderData> meshes) {
+    const auto& pipelines = main_view_pipelines(scene_view);
     // The sky is a fullscreen triangle with no vertex buffer. It samples the
     // same camera/light UBO as scene geometry, writes color only, and leaves
     // the cleared depth image untouched for models and Hi-Z.
     vkCmdBindPipeline(
         command_buffer,
         VK_PIPELINE_BIND_POINT_GRAPHICS,
-        procedural_sky_pipeline_);
+        pipelines.sky);
     vkCmdBindDescriptorSets(
         command_buffer,
         VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -5961,8 +6261,8 @@ void VulkanRenderer::record_main_view_background(VkCommandBuffer command_buffer,
     vkCmdBindPipeline(
         command_buffer,
         VK_PIPELINE_BIND_POINT_GRAPHICS,
-        graphics_pipeline_);
-    VkPipeline bound_pipeline = graphics_pipeline_;
+        pipelines.opaque);
+    VkPipeline bound_pipeline = pipelines.opaque;
     vkCmdBindDescriptorSets(
         command_buffer,
         VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -6005,10 +6305,12 @@ void VulkanRenderer::record_main_view_background(VkCommandBuffer command_buffer,
         const auto& authored=renderer->material_ref().asset?*renderer->material_ref().asset:fallback;
         const auto material=resolve_model_material(material_surface_data(authored));
         using namespace sentwin::rhi::vulkan;
-        const bool two_sided=material.double_sided || transform_reverses_winding(push_constant.model);
-        const auto pipeline=material.alpha_mode==sentwin::assets::AlphaMode::Blend
-            ? (two_sided?blend_double_sided_pipeline_:blend_pipeline_)
-            : (two_sided?double_sided_pipeline_:graphics_pipeline_);
+        const bool two_sided=material.double_sided;
+        const bool mirrored=transform_reverses_winding(push_constant.model);
+        const bool blend = material.alpha_mode == sentwin::assets::AlphaMode::Blend;
+        auto pipeline = blend ? pipelines.blend : pipelines.opaque;
+        if (two_sided) pipeline = blend ? pipelines.blend_double_sided : pipelines.double_sided;
+        else if (mirrored) pipeline = blend ? pipelines.blend_mirrored : pipelines.mirrored;
         if(bound_pipeline!=pipeline){vkCmdBindPipeline(command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);bound_pipeline=pipeline;}
         auto texture=texture_system_.request_material(model_texture_demand(material));
         if(!texture.valid())texture=texture_system_.fallback_handle();

@@ -17,5 +17,5 @@ std::array<InspectorPropertyEdit,6> draw_ui_button_fields(const InspectorPropert
 InspectorResourceAction draw_ui_image_reference(const InspectorUIResourceDisplay&);
 std::array<InspectorPropertyEdit,12> draw_ui_input_field_fields(const InspectorPropertyTarget&,sentwin::runtime::ui::UiInputFieldData);
 InspectorResourceAction draw_ui_font_reference(const InspectorUIResourceDisplay&);
-void draw_ui_resource_warning(const InspectorUIResourceDisplay&,bool font);
+void draw_ui_font_warning(const InspectorUIResourceDisplay&);
 }

@@ -13,7 +13,8 @@ enum class ColorToken {
     Border, Selection, Warning, WarningBackground, Error, Info,
     Folder, Scene, Model, Material, Texture,
     // Semantic surfaces, independent of docking position or runtime rendering.
-    Toolbar, TabBar, Control, ControlActive, Popup, RowAlternate, Count
+    Toolbar, TabBar, Control, ControlActive, Popup, RowAlternate,
+    AccentHover, OverlayBorder, AxisX, AxisY, AxisZ, Count
 };
 
 struct Metrics {
@@ -24,7 +25,7 @@ struct Metrics {
     float icon_size = 18.0f;
     float scene_tool_size = 22.0f;
     float scene_tool_gap = 2.0f;
-    float scene_overlay_rounding = 4.0f;
+    float scene_overlay_rounding = 6.0f;
     float ui_resize_handle_radius = 4.0f;
     float ui_alignment_tolerance = 6.0f;
     float warning_height = 72.0f;
@@ -44,7 +45,8 @@ struct Metrics {
 float sanitize_dpi_scale(float scale);
 struct ProjectStyle {
     float tree_width, tree_indent, thumbnail_size, cell_gap, row_gap;
-    float outline_width, outline_inset, rounding;
+    float outline_width, cell_inset, rounding;
+    float badge_size, badge_inset;
     ImVec2 grid_padding, tree_frame_padding, tree_item_spacing;
     ImVec4 background, hover, hover_tint, selection, accent, text, placeholder;
 };
@@ -63,6 +65,22 @@ AssetGridLayoutInput asset_grid_layout_input(float available_width, std::size_t 
     float logical_thumbnail_size = 64.0f);
 ImVec2 size(float width, float height);
 ImVec4 color(ColorToken token);
+void clipped_label(const char* text, float width);
+
+// Scoped styling and layout for Inspector property rows.
+class InspectorRows {
+public:
+    InspectorRows();
+    ~InspectorRows();
+    InspectorRows(const InspectorRows&) = delete;
+    InspectorRows& operator=(const InspectorRows&) = delete;
+
+    static float field_offset(float available_width);
+    static void label(const char* text, float width);
+    static std::string field(const char* text, const char* widget_id = nullptr);
+    static bool section(const char* label);
+};
+
 // Component sections are structural headers, not selected object rows.
 bool section_header(const char* label, ImGuiTreeNodeFlags flags = 0);
 void draw_missing_asset_warning(const char* asset_type, const std::string& uuid,

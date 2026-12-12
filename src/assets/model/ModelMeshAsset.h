@@ -65,6 +65,8 @@ struct MeshAsset {
     std::vector<MeshChunk> chunks;
     Aabb bounds;
     uint32_t gpu_layout_version = 4;
+    // Set only by a validated versioned skin binding.
+    bool skin_enabled = false;
 
     void recalculate_bounds();
     bool validate(std::string* error = nullptr) const;

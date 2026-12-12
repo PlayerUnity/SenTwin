@@ -5,12 +5,17 @@
 #include "GpuUploadQueue.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace sentwin::rhi::vulkan {
 
 VkFormat vulkan_texture_format(assets::PixelFormat format);
+inline constexpr float kDefaultMaterialTextureAnisotropy = 8.0f;
+std::optional<VkSamplerCreateInfo> default_material_texture_sampler(
+    const VkSamplerCreateInfo& authored, assets::TextureDimension dimension,
+    float enabled_anisotropy_limit);
 
 struct TextureUploadTicket {
     std::shared_ptr<GpuUploadTicket> gpu_ticket;
@@ -47,6 +52,9 @@ public:
 
     VkImageView image_view() const { return image_view_; }
     VkSampler sampler() const { return sampler_; }
+    std::optional<VkSamplerCreateInfo> material_sampler_info(float enabled_anisotropy_limit) const {
+        return default_material_texture_sampler(sampler_info_, dimension_, enabled_anisotropy_limit);
+    }
     assets::PixelFormat format() const { return format_; }
     assets::TextureDimension dimension() const {return dimension_;}
     const AssetHandle& source_handle() const { return source_handle_; }
@@ -58,6 +66,7 @@ private:
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
     VkImageView image_view_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
+    VkSamplerCreateInfo sampler_info_{};
     AssetHandle source_handle_;
     assets::PixelFormat format_ = assets::PixelFormat::Unknown;
     assets::TextureDimension dimension_=assets::TextureDimension::Texture2D;

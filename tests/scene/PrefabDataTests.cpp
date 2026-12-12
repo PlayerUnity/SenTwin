@@ -103,7 +103,27 @@ int run_asset_inspector_panel_tests();
 int run_inspector_ui_tests(int argc,char** argv);
 int run_hierarchy_ui_tests(int argc, char** argv);
 int run_runtime_camera_query_tests();
+int run_prefab_apply_plan_tests();
+int run_model_prefab_placement_tests(const std::filesystem::path&);
+int run_model_prefab_override_tests(const std::filesystem::path&);
+int run_model_prefab_reimport_tests(const std::filesystem::path&);
+int run_model_prefab_variant_tests(const std::filesystem::path&);
+int run_nested_model_prefab_tests(const std::filesystem::path&);
+int run_legacy_model_conversion_tests(const std::filesystem::path&);
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "--model-prefab-placement")
+        return run_model_prefab_placement_tests(std::filesystem::u8path(argv[2]));
+    if (argc == 3 && std::string_view(argv[1]) == "--model-prefab-overrides")
+        return run_model_prefab_override_tests(std::filesystem::u8path(argv[2]));
+    if (argc == 3 && std::string_view(argv[1]) == "--model-prefab-reimport")
+        return run_model_prefab_reimport_tests(std::filesystem::u8path(argv[2]));
+    if (argc == 3 && std::string_view(argv[1]) == "--model-prefab-variant")
+        return run_model_prefab_variant_tests(std::filesystem::u8path(argv[2]));
+    if (argc == 3 && std::string_view(argv[1]) == "--model-prefab-nesting")
+        return run_nested_model_prefab_tests(std::filesystem::u8path(argv[2]));
+    if (argc == 3 && std::string_view(argv[1]) == "--legacy-model-conversion")
+        return run_legacy_model_conversion_tests(std::filesystem::u8path(argv[2]));
+    if (argc == 2 && std::string_view(argv[1]) == "--prefab-apply-plan") return run_prefab_apply_plan_tests();
     if(argc==2 && std::string(argv[1])=="--local-lights-performance")return run_local_light_performance_tests();
     if(argc==2 && std::string(argv[1])=="--runtime-camera-query") return run_runtime_camera_query_tests();
     if(argc>=2 && std::string(argv[1])=="--inspector-ui")return run_inspector_ui_tests(argc,argv);

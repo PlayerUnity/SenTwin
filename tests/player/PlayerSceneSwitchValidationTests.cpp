@@ -21,7 +21,15 @@ struct MainViewValidationAccess {
     }
     static auto presented_frames(const VulkanRenderer& renderer) { return renderer.player_presented_frames_; }
     static bool point_supported(const VulkanRenderer& renderer) { return renderer.point_shadow_sampling_supported_; }
-    static nlohmann::json read(VulkanRenderer& renderer, VulkanContext& context) {
+    static nlohmann::json shadow_evidence(VulkanRenderer& renderer) {
+        const auto lighting = renderer.prepare_directional_lighting(renderer.render_scene_data(), false, true);
+        const auto& shadow = lighting.shadow_view;
+        return {{"valid", shadow.valid}, {"texel_world_size", {shadow.texel_world_size.x, shadow.texel_world_size.y}},
+            {"direction", {lighting.direction.x, lighting.direction.y, lighting.direction.z}},
+            {"diagnostic", renderer.directional_shadow_diagnostic_}};
+    }
+    static nlohmann::json read(VulkanRenderer& renderer, VulkanContext& context,
+        const std::filesystem::path& capture = {}) {
         const auto& display = renderer.game_targets_.current().display;
         const auto extent = display.extent();
         const auto bytes = VkDeviceSize(extent.width)*extent.height*4;
@@ -75,6 +83,13 @@ struct MainViewValidationAccess {
         };
         const auto center=sample(extent.width/2,extent.height/2);
         const auto sky=sample(4,4);
+        if (!capture.empty()) {
+            std::ofstream output(capture, std::ios::binary);
+            output << "P6\n" << extent.width << ' ' << extent.height << "\n255\n";
+            for (VkDeviceSize i = 0; i < bytes; i += 4)
+                output.write(reinterpret_cast<const char*>(pixels + i), 3);
+            if (!output) throw std::runtime_error("Could not write lighting validation capture");
+        }
         uint64_t hash=14695981039346656037ULL;
         for (VkDeviceSize i=0;i<bytes;++i) hash=(hash^pixels[i])*1099511628211ULL;
         vkUnmapMemory(device,gpu.memory);
@@ -193,6 +208,32 @@ nlohmann::json validation_switches(bool commit_faults=false) {
             Transform moved;moved.position={.75f,0,3};
             require(stable->set_runtime_game_object_transform(GameObjectId("point"),moved),"Move point for probe");
             sample_view("moved-point-a",6);
+            using Access = sentwin::tests::MainViewValidationAccess;
+            const auto saved_display = stable->display_settings();
+            auto display = saved_display;
+            display.environment.background = scene::EnvironmentBackground::Black;
+            stable->set_display_settings(display);
+            require(stable->set_runtime_game_object_active(GameObjectId("shared-body"), false) &&
+                stable->set_runtime_game_object_active(GameObjectId("canvas"), false), "Isolate the single-sided model probe");
+            for (const bool mirrored : {false, true}) {
+                for (const bool reversed : {false, true}) {
+                    Transform pose;
+                    pose.scale.x = mirrored ? -1.f : 1.f;
+                    pose.set_euler_degrees({0, reversed ? 180.f : 0.f, 0});
+                    require(stable->set_runtime_game_object_transform(GameObjectId("shared-model"), pose),
+                        "Set model sidedness probe pose");
+                    for (int i = 0; i < 4; ++i) frame();
+                    const auto pixels = Access::read(*renderer, context);
+                    require(reversed ? pixels["center"] == pixels["sky"] : pixels["center"] != pixels["sky"],
+                        "Production main view lost authored front/back visibility under a mirrored transform");
+                }
+            }
+            require(stable->set_runtime_game_object_transform(GameObjectId("shared-model"), Transform{}) &&
+                stable->set_runtime_game_object_active(GameObjectId("shared-body"), true) &&
+                stable->set_runtime_game_object_active(GameObjectId("canvas"), true), "Restore main view probe scene");
+            stable->set_display_settings(saved_display);
+            for (int i = 0; i < 4; ++i) frame();
+            std::cout << "MAIN_VIEW_SIDEDNESS Single-sided front/back and mirrored model pixels passed\n";
         }
         const auto gpu_before=renderer->player_gpu_cache_statistics();require(gpu_before.active_entries>0,"Real shared model mesh was not published");
         const auto cpu_before=stable->asset_manager().cpu_asset_cache_statistics();
@@ -364,9 +405,16 @@ nlohmann::json validation_switches(bool commit_faults=false) {
     } catch(...) {cleanup();throw;}
 }
 }
-int main() {
+#include "PlayerSceneLightingValidation.inl"
+int main(int argc, char** argv) {
     const auto logs=fs::temp_directory_path()/("SenTwinSceneSwitchValidation-"+generate_asset_uuid());
     try{Log::init(logs,"SenTwinSceneSwitchValidationTests",false);
+        if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--lighting-package") {
+            lighting_package_validation(fs::path(argv[2]), fs::path(argv[3]),
+                argc == 5 ? Json::parse(argv[4]) : Json{});
+            Log::shutdown();
+            return 0;
+        }
         const nlohmann::json evidence{{"schema",1},{"stress",validation_switches()},{"faults",validation_switches(true)}};
         std::ofstream("scene-switch-gpu-evidence.json")<<evidence.dump(2);Log::shutdown();fs::remove_all(logs);return 0;}
     catch(const std::exception& error){Log::shutdown();std::cerr<<error.what()<<'\n';return 1;}

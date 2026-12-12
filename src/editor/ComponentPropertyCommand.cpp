@@ -15,14 +15,15 @@ ComponentPropertyCommand::ComponentPropertyCommand(
     sentwin::scene::ComponentPropertyValue before,
     sentwin::scene::ComponentPropertyValue after,
     std::string merge_key,
-    EditorCommandClock::time_point timestamp)
+    EditorCommandClock::time_point timestamp,
+    Comparison comparison)
     : project_uuid_(std::move(project_uuid)),
       scene_generation_(scene_generation),
       game_object_id_(std::move(game_object_id)),
       component_type_(component_type),
       property_id_(property_id),
       before_(std::move(before)),
-      after_(std::move(after)) {
+      after_(std::move(after)), comparison_(comparison) {
     metadata_.name = "Change Component Property";
     metadata_.target_scene_id = std::move(scene_id);
     metadata_.merge_key = std::move(merge_key);
@@ -79,8 +80,7 @@ EditorCommandResult ComponentPropertyCommand::execute(
             game_object_id_, component_type_, property_id_, after_);
         !after_validation.success) return after_validation;
     if (!has_effect()) return EditorCommandResult::ok();
-    return target->write_component_property(
-        game_object_id_, component_type_, property_id_, after_);
+    return write_value(*target, after_);
 }
 
 EditorCommandResult ComponentPropertyCommand::undo(
@@ -103,6 +103,7 @@ bool ComponentPropertyCommand::try_merge(const IEditorCommand& newer) {
         property->game_object_id_ != game_object_id_ ||
         property->component_type_ != component_type_ ||
         property->property_id_ != property_id_ ||
+        property->comparison_ != comparison_ ||
         property->script_mode_ != script_mode_ ||
         property->script_property_id_ != script_property_id_) return false;
     if (script_mode_) {
@@ -142,7 +143,8 @@ bool ComponentPropertyCommand::has_effect() const noexcept {
     if (script_mode_)
         return !sentwin::scene::script_snapshot_equal(
             script_before_, script_after_);
-    return !sentwin::scene::component_property_values_equal(before_, after_);
+    return !sentwin::scene::component_property_values_equal(before_, after_,
+        comparison_ == Comparison::Exact ? 0.0f : sentwin::scene::component_property_default_tolerance);
 }
 
 std::size_t ComponentPropertyCommand::estimated_memory_bytes() const noexcept {
@@ -190,8 +192,14 @@ EditorCommandResult ComponentPropertyCommand::validate_and_apply(
     if (auto validation = target->validate_component_property(
             game_object_id_, component_type_, property_id_, value);
         !validation.success) return validation;
-    return target->write_component_property(
-        game_object_id_, component_type_, property_id_, value);
+    return write_value(*target, value);
+}
+
+EditorCommandResult ComponentPropertyCommand::write_value(IComponentPropertyCommandTargetResolver& target,
+    const sentwin::scene::ComponentPropertyValue& value) const {
+    if (comparison_ == Comparison::Exact)
+        return target.write_component_property_exact(game_object_id_, component_type_, property_id_, value);
+    return target.write_component_property(game_object_id_, component_type_, property_id_, value);
 }
 
 IComponentPropertyCommandTargetResolver* ComponentPropertyCommand::resolver(

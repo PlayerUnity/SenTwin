@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -16,6 +17,7 @@
 class GameObject;
 class ModelComponent;
 class ModelInstance;
+struct ModelInstanceMaterial;
 namespace sentwin::assets { struct MeshRenderMetadata; }
 namespace sentwin::rhi::vulkan {
 class GpuMesh;
@@ -49,6 +51,7 @@ struct RenderProxyMeshRange {
     bool geometry_ready = false;
     std::shared_ptr<const sentwin::assets::MeshRenderMetadata> metadata;
     std::string content_version;
+    std::shared_ptr<const std::vector<glm::mat4>> skin_palette;
 };
 
 struct RenderProxyNode {
@@ -67,6 +70,23 @@ struct RenderProxyNode {
     uint64_t bounds_generation = 0;
     RenderProxySelectionId selection_id;
 };
+
+struct ModelRenderMaterialOverride {
+    AssetHandle reference;
+    std::shared_ptr<const ModelInstanceMaterial> surface;
+};
+using ModelRenderMaterialOverrides = std::map<
+    std::string, std::map<uint32_t, ModelRenderMaterialOverride>, std::less<>>;
+
+inline const ModelRenderMaterialOverride* find_model_render_material_override(
+    const std::shared_ptr<const ModelRenderMaterialOverrides>& overrides,
+    std::string_view mesh, uint32_t submesh) {
+    if (!overrides) return nullptr;
+    const auto ranges = overrides->find(mesh);
+    if (ranges == overrides->end()) return nullptr;
+    const auto range = ranges->second.find(submesh);
+    return range == ranges->second.end() ? nullptr : &range->second;
+}
 
 // A frame-scoped, flattened representation of one renderable model
 // GameObject. Scene owns CPU instances/metadata and publishes null gpu_mesh.
@@ -88,6 +108,12 @@ struct ModelRenderProxy {
     uint64_t source_resource_binding_version = 0;
     // Includes render-only interpolation not represented by instance generation.
     uint64_t published_pose_generation = 1;
+    std::string embedded_generation;
+    // Shared resource/material/coverage state. The proxy uses GameObject world
+    // matrices and real IDs, never the resource's source node poses.
+    std::shared_ptr<ModelInstance> embedded_resources;
+    std::shared_ptr<const ModelRenderMaterialOverrides> embedded_materials;
+    uint64_t embedded_material_generation = 0;
 
     bool runtime_ready() const;
     RenderProxySelectionId node_selection(uint32_t node_index) const;

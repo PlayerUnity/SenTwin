@@ -134,10 +134,11 @@ struct ComponentPropertyDescriptor {
 
 ComponentPropertyValueType component_property_value_type(
     const ComponentPropertyValue& value) noexcept;
+inline constexpr float component_property_default_tolerance = 1.0e-5f;
 bool component_property_values_equal(
     const ComponentPropertyValue& left,
     const ComponentPropertyValue& right,
-    float tolerance = 1.0e-5f) noexcept;
+    float tolerance = component_property_default_tolerance) noexcept;
 std::string component_property_value_debug_string(
     const ComponentPropertyValue& value);
 } // namespace sentwin::scene

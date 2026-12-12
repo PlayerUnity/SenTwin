@@ -2,6 +2,7 @@
 
 #include "ComponentSnapshot.h"
 #include "GameObjectId.h"
+#include "PrefabData.h"
 
 #include <cstddef>
 #include <functional>
@@ -29,6 +30,7 @@ struct GameObjectSubtreeSnapshot {
     GameObjectId original_parent_id;
     std::size_t original_sibling_index = 0;
     GameObjectSubtreeNodeSnapshot root;
+    PrefabInstanceLinks generated_prefab_links; // structural command history
 };
 
 using GameObjectIdRemap = std::unordered_map<GameObjectId, GameObjectId>;

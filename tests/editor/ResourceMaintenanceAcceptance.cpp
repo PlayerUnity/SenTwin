@@ -1,6 +1,7 @@
 #include "ResourceMaintenanceAcceptance.h"
 #include "../../src/VulkanRenderer.h"
 #include "../../src/editor/EditorLayer.h"
+#include "../../src/editor/InspectorResourceController.h"
 #include "../../src/core/FrameDiagnostics.h"
 #include "../../src/core/FrameDiagnosticsExport.h"
 #include "../../src/core/Log.h"
@@ -22,6 +23,12 @@ struct ResourceMaintenanceAcceptance::State {
     size_t target_models=1,stable=0,sample_limit=300,skipped=0;
     bool previews=false,reopen=false,upload_close=false,upload_seen=false,done=false;
     bool preview_matrix=false;
+    bool model_prefab=false;
+    std::map<std::string, std::pair<glm::mat4, Aabb>> old_parts;
+    uint64_t old_draws=0, old_commands=0, old_draw_instances=0, old_uploads=0, override_commands=0;
+    GameObjectId second_model;
+    std::vector<GameObjectId> converted_ids;
+    uint64_t converted_draw_instances = 0;
     bool profiler_run=false,measured_loaded=false;
     std::string profiler_mode, audit_mode;
     uint64_t audit_start_ns=0, audit_work_frame=0, audit_upload_base=0;
@@ -54,6 +61,8 @@ std::unique_ptr<ResourceMaintenanceAcceptance> ResourceMaintenanceAcceptance::cr
     const auto workspace_build=fs::weakly_canonical(fs::path(__FILE__).parent_path().parent_path().parent_path()/"build");
     const auto relative=root.lexically_relative(workspace_build);
     const auto* audit=std::getenv("SENTWIN_RESOURCE_ADMISSION_AUDIT");
+    const auto* requested_mode=std::getenv("SENTWIN_RESOURCE_ACCEPTANCE_MODE");
+    const bool model_prefab=requested_mode && std::string_view(requested_mode)=="model-prefab";
     const bool in_build=!relative.empty()&&*relative.begin()!="..";
     const bool in_audit_temp=audit&&root.parent_path()==fs::weakly_canonical(fs::temp_directory_path()/"sentwin-resource-audit");
     if((!in_build&&!in_audit_temp) || !root.filename().string().starts_with("resource-acceptance-") ||
@@ -61,7 +70,8 @@ std::unique_ptr<ResourceMaintenanceAcceptance> ResourceMaintenanceAcceptance::cr
         throw std::runtime_error("Resource acceptance refuses non-isolated/unmarked Project");
     auto state=std::make_unique<State>();std::ifstream input(root/"ResourceAcceptance.json");input>>state->config;
     if(state->config.at("format_version")!=1 || !state->config.at("allow_scene_mutation").get<bool>() ||
-        state->config.at("project_uuid").get<std::string>()!=r.project_context_.project_uuid || state->config.at("models").size()!=4 || !r.performance_baseline_enabled_)
+        state->config.at("project_uuid").get<std::string>()!=r.project_context_.project_uuid ||
+        state->config.at("models").size()!=(model_prefab?1:4) || !r.performance_baseline_enabled_)
         throw std::runtime_error("Resource acceptance marker/scope/performance observation invalid");
     for(const auto& row:state->config.at("models")) {
         assets::ModelSourceMeta meta;std::string error;
@@ -71,6 +81,7 @@ std::unique_ptr<ResourceMaintenanceAcceptance> ResourceMaintenanceAcceptance::cr
             throw std::runtime_error("Resource acceptance source identity mismatch: "+error);
     }
     state->renderer=&r;state->previews=std::getenv("SENTWIN_RESOURCE_ACCEPTANCE_PREVIEWS")!=nullptr;
+    state->model_prefab=model_prefab;
     if(const auto* mode=std::getenv("SENTWIN_PROFILER_ACCEPTANCE")) {
         state->profiler_mode=mode;
         if(state->profiler_mode!="off"&&state->profiler_mode!="light"&&state->profiler_mode!="detail"&&state->profiler_mode!="panel")
@@ -90,9 +101,318 @@ std::unique_ptr<ResourceMaintenanceAcceptance> ResourceMaintenanceAcceptance::cr
     }
     return std::unique_ptr<ResourceMaintenanceAcceptance>(new ResourceMaintenanceAcceptance(std::move(state)));
 }
+
+void ResourceMaintenanceAcceptance::tick_model_prefab() {
+    auto& s = *state_;
+    auto& r = *s.renderer;
+    auto& e = *r.imgui_layer_.editor_layer_;
+    const auto& row = s.config.at("models").front();
+    const auto uuid = row.at("model_uuid").get<std::string>();
+    const auto draws = fd::state.counters[size_t(fd::Counter::ModelDrawCalls)];
+    const auto commands = fd::state.counters[size_t(fd::Counter::ModelIndirectCommands)];
+    const auto draw_instances = r.model_draw_pass_.submitted_indexed_instances();
+    const auto output = r.project_context_.project_root / "ModelPrefabPlacementResult.json";
+    const auto require = [](bool ok, const std::string& reason) {
+        if (!ok) throw std::runtime_error(reason);
+    };
+    const auto finish = [&](Json result) {
+        std::ofstream(output) << result.dump(2);
+        s.done = true;
+        e.mark_scene_saved();
+        glfwSetWindowShouldClose(r.window_, GLFW_TRUE);
+    };
+    const auto drop = [&](bool generated, glm::vec3 position) {
+        const auto generation = e.project_panel_.model_drag_generation();
+        require(generation.has_value(), "No active Project drop scope");
+        auto payload = editor::make_model_asset_drag(r.project_context_.project_uuid, *generation, uuid);
+        require(payload.has_value(), "Could not make production model drag payload");
+        payload->scene_generation = e.command_scene_generation_;
+        payload->artifact_generation = r.scene_.asset_manager().artifact_registry_generation();
+        payload->generated_prefab = generated;
+        const auto count = e.command_stack_.undo_count();
+        e.pending_model_asset_drop_ = EditorLayer::PendingModelAssetDrop{
+            *payload, e.current_command_scope(), {{}, r.scene_.game_objects().size()}, position};
+        e.commit_model_instance_drop();
+        require(e.command_stack_.undo_count() == count + 1, "Model drop did not record one history entry");
+        return e.selection_.primary_id();
+    };
+    const auto ready = [&](size_t count) {
+        const auto& models = r.scene_.extract_render_data().models;
+        return draws > 0 && commands > 0 && draw_instances > 0 && models.size() == count &&
+            std::ranges::all_of(models, [](const auto& model) { return model.runtime_ready(); });
+    };
+    const auto matrix_equal = [](const glm::mat4& a, const glm::mat4& b) {
+        for (int i = 0; i < 4; ++i) if (glm::length(a[i] - b[i]) > 1e-4f) return false;
+        return true;
+    };
+    try {
+        require(std::chrono::steady_clock::now() - s.started < std::chrono::seconds(70),
+            "Model Prefab render acceptance timeout at phase " + std::to_string(s.phase));
+        if (s.phase == 0) {
+            const auto* model = r.scene_.asset_manager().persistent_artifact_registry().find(uuid);
+            if (!model || model->model_prefab.uuid.empty() ||
+                !r.scene_.asset_manager().artifact_registry().find_by_uuid(uuid)) return;
+            s.current = drop(false, {});
+            s.phase = 1;
+            return;
+        }
+        if (s.phase == 1 && ready(1)) {
+            const auto& proxy = r.scene_.extract_render_data().models.front();
+            for (const auto& node : proxy.nodes)
+                if (node.mesh_range_count) s.old_parts[node.name] = {node.transform, node.world_bounds};
+            require(s.old_parts.size() == 2, "Fixture requires two legacy parts");
+            s.old_draws = draws;
+            s.old_commands = commands;
+            s.old_draw_instances = draw_instances;
+            s.old_uploads = r.gpu_mesh_cache_.statistics().upload_count;
+            auto context = e.command_context();
+            auto plan = scene::LegacyModelConversion::preview(r.scene_, s.current);
+            require(plan.ready(), "Legacy conversion preview failed: " + plan.diagnostic);
+            for (const auto& link : plan.generated.identity.nodes)
+                if (link.game_object_id != s.current) s.converted_ids.push_back(link.game_object_id);
+            const auto history = e.command_stack_.undo_count();
+            const auto conversion = editor::submit_legacy_model_conversion(e.command_stack_, context,
+                context.command_scope(), std::move(plan));
+            require(conversion.success && e.command_stack_.undo_count() == history + 1 &&
+                e.selection_.primary_id() == s.current && r.scene_.model_instances().empty(),
+                "Could not convert the live legacy instance: " + conversion.error);
+            s.phase = 10;
+            return;
+        }
+        if (s.phase == 10 && ready(2)) {
+            const auto& models = r.render_scene_data().models;
+            for (const auto& proxy : models) {
+                const auto& part = proxy.nodes.front();
+                const auto& expected = s.old_parts.at(part.name);
+                require(proxy.runtime_instance == models.front().runtime_instance &&
+                    matrix_equal(expected.first, part.transform) &&
+                    glm::length(expected.second.min - part.world_bounds.min) < 1e-4f &&
+                    glm::length(expected.second.max - part.world_bounds.max) < 1e-4f,
+                    "Converted part lost shared resources or changed its world matrix/bounds");
+            }
+            require(draw_instances == s.old_draw_instances &&
+                r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "Conversion duplicated draws or uploaded geometry again");
+            s.converted_draw_instances = draw_instances;
+            auto context = e.command_context();
+            const auto undo = e.command_stack_.undo(context);
+            require(undo.success && r.scene_.game_object(s.current)->component<ModelComponent>() &&
+                std::ranges::none_of(s.converted_ids, [&](const auto& id) { return r.scene_.game_object(id); }),
+                "Conversion Undo did not restore the legacy render owner: " + undo.error);
+            s.phase = 11;
+            return;
+        }
+        if (s.phase == 11 && ready(1)) {
+            require(draw_instances == s.old_draw_instances &&
+                r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "Conversion Undo changed draw count or re-uploaded meshes");
+            auto context = e.command_context();
+            const auto redo = e.command_stack_.redo(context);
+            require(redo.success && std::ranges::all_of(s.converted_ids,
+                [&](const auto& id) { return r.scene_.game_object(id); }),
+                "Conversion Redo did not reuse the generated part IDs: " + redo.error);
+            s.phase = 12;
+            return;
+        }
+        if (s.phase == 12 && ready(2)) {
+            require(draw_instances == s.old_draw_instances &&
+                r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "Conversion Redo changed draw count or re-uploaded meshes");
+            auto context = e.command_context();
+            require(e.command_stack_.undo(context).success, "Could not undo conversion for the placement regression");
+            require(e.command_stack_.undo(context).success, "Legacy drop Undo failed");
+            // Let the normal frame maintenance release the converted resource
+            // before testing cancellation of a fresh generated load.
+            r.queue_embedded_model_loads();
+            const auto cancelled_root = drop(true, {});
+            r.queue_embedded_model_loads();
+            r.process_asset_load_jobs();
+            require(!r.pending_asset_loads_.empty() || !r.pending_model_uploads_.empty(),
+                "Generated load was not queued for the Undo race");
+            require(e.command_stack_.undo(context).success && !r.scene_.game_object(cancelled_root),
+                "Could not Undo the in-flight generated placement");
+            s.phase = 5;
+            return;
+        }
+        if (s.phase == 5 && r.pending_asset_loads_.empty() && r.pending_model_uploads_.empty()) {
+            require(r.scene_.extract_render_data().models.empty() &&
+                r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "A late load published after Undo");
+            s.current = drop(true, {});
+            s.phase = 2;
+            return;
+        }
+        if (s.phase == 2 && ready(2)) {
+            require(r.scene_.model_instances().empty(), "Generated drop made a legacy ModelComponent");
+            for (const auto& proxy : r.scene_.extract_render_data().models) {
+                const auto& part = proxy.nodes.front();
+                const auto* object = r.scene_.game_object(proxy.game_object_id);
+                const auto& expected = s.old_parts.at(part.name);
+                require(object->component<MeshRendererComponent>() && !part.selection_id.selects_model_node() &&
+                    part.selection_id.game_object_id == object->id() && proxy.mesh_ranges.size() == 2,
+                    "Generated geometry does not resolve to a real GameObject and both ranges");
+                require(matrix_equal(expected.first, part.transform) &&
+                    glm::length(expected.second.min - part.world_bounds.min) < 1e-4f &&
+                    glm::length(expected.second.max - part.world_bounds.max) < 1e-4f,
+                    "Legacy/Prefab world matrix or bounds mismatch");
+            }
+            require(draw_instances == s.old_draw_instances, "One generated instance changed the submitted geometry count");
+            bool picked_part = false;
+            for (const auto& proxy : r.scene_.extract_render_data().models) {
+                const glm::vec4 clip = e.scene_projection_matrix_ * e.scene_view_matrix_ *
+                    glm::vec4(proxy.nodes.front().world_bounds.center(), 1.0f);
+                if (clip.w <= 0.0f) continue;
+                const auto ndc = glm::vec2(clip) / clip.w;
+                const ImVec2 screen{e.scene_viewport_min_.x + (.5f + .5f * ndc.x) * e.scene_viewport_size_.x,
+                    e.scene_viewport_min_.y + (.5f + .5f * ndc.y) * e.scene_viewport_size_.y};
+                const auto hit = e.scene_object_at(screen);
+                picked_part |= hit.game_object_id == proxy.game_object_id && !hit.selects_model_node();
+            }
+            require(picked_part, "Scene viewport picking did not return a real generated part ID");
+            require(r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "Generated instance re-uploaded legacy geometry");
+            s.second_model = drop(true, {4, 0, 0});
+            s.phase = 3;
+            return;
+        }
+        if (s.phase == 3 && ready(4)) {
+            const auto& proxies = r.render_scene_data().models;
+            std::map<std::string, const void*> meshes;
+            require(std::ranges::all_of(proxies, [&](const auto& proxy) {
+                return proxy.runtime_instance == proxies.front().runtime_instance &&
+                    std::ranges::all_of(proxy.mesh_ranges, [&](const auto& range) {
+                        return range.gpu_mesh &&
+                            meshes.try_emplace(range.mesh_ref.uuid, range.gpu_mesh.get()).first->second ==
+                                range.gpu_mesh.get();
+                    });
+            }), "Two generated instances did not share resource and GPU geometry bindings");
+            require(draw_instances == 2 * s.old_draw_instances &&
+                r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "Two generated instances drew duplicate geometry or caused another GPU upload");
+            const auto part_id = proxies.front().game_object_id;
+            const auto unrelated_id = proxies.back().game_object_id;
+            const auto part_before = proxies.front().nodes.front().transform;
+            const auto unrelated_before = proxies.back().nodes.front().transform;
+            const auto transform_for = [&](const GameObjectId& id) {
+                const auto& data = r.scene_.extract_render_data().models;
+                return std::ranges::find(data,id,&ModelRenderProxy::game_object_id)->nodes.front().transform;
+            };
+            const auto move = [&](const GameObjectId& id, float displacement) {
+                r.scene_.game_object(id)->component<TransformComponent>()->local_transform().position.x += displacement;
+                r.scene_.notify_game_object_changed(id);
+            };
+            const auto owner = r.scene_.prefab_instance_link(part_id)->instance_root_id;
+            move(owner, .25f);
+            require(matrix_equal(transform_for(part_id),
+                glm::translate(glm::mat4(1),glm::vec3(.25f,0,0)) * part_before) &&
+                matrix_equal(transform_for(unrelated_id), unrelated_before), "Moving a root did not move its parts independently");
+            const auto part_after_root = transform_for(part_id);
+            move(part_id, .25f);
+            require(matrix_equal(transform_for(part_id),
+                glm::translate(glm::mat4(1),glm::vec3(.25f,0,0)) * part_after_root) &&
+                matrix_equal(transform_for(unrelated_id), unrelated_before), "Moving one part affected another instance");
+            const auto* root = r.scene_.game_object(s.second_model);
+            const auto source_root = root->children().front();
+            const auto pivot = r.scene_.game_object(source_root)->children().front();
+            const auto child = r.scene_.game_object(pivot)->children().front();
+            auto context = e.command_context();
+            require(e.command_stack_.undo(context).success && !r.scene_.game_object(child),
+                "Undo left part of the second model tree");
+            require(e.command_stack_.redo(context).success && r.scene_.game_object(child),
+                "Redo did not restore the second model's original IDs");
+            const auto saved = r.project_context_.assets_root / "PlacementSaved.scene";
+            auto* moved = r.scene_.game_object(child)->component<TransformComponent>();
+            moved->local_transform().position.x += .25f;
+            r.scene_.notify_game_object_changed(child);
+            const auto local_position = moved->local_transform().position;
+            require(r.scene_.save_to_file(saved) && r.scene_.load_from_file(saved),
+                "Could not save/reopen generated model Scene");
+            const auto* link = r.scene_.prefab_instance_link(child);
+            require(link && link->source_prefab && link->instance_root_id == s.second_model &&
+                !link->missing_prefab && r.scene_.game_object(child)->parent_id() == pivot &&
+                r.scene_.game_object(child)->component<TransformComponent>()->local_transform().position == local_position &&
+                r.scene_.game_object(child)->component<MeshRendererComponent>()->embedded_model()->slots.size() == 2,
+                "Save/reopen did not restore model identity, hierarchy or baseline");
+            r.imgui_layer_.set_scene(&r.scene_, saved);
+            s.duplicate = child;
+            s.phase = 4;
+            return;
+        }
+        if (s.phase == 4 && ready(4)) {
+            require(draw_instances == 2 * s.old_draw_instances &&
+                r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "Reopened instance did not render with shared geometry");
+            auto context = e.command_context();
+            const auto* renderer = r.scene_.embedded_model_renderer(s.duplicate);
+            const auto& binding = *renderer->embedded_model();
+            const editor::InspectorResourceTarget target{context.command_scope(), s.duplicate,
+                editor::InspectorResourceKind::Material, binding.slots.front().slot_id,
+                renderer->embedded_request_generation(), r.scene_.asset_manager().artifact_registry_generation()};
+            const auto result = editor::InspectorResourceController::choose(r.scene_, e.command_stack_, e.edit_session_,
+                context, target, s.config.at("override_material_uuid").get<std::string>(), true);
+            require(result.command.changed(), "Could not bind the generated material slot: " + result.command.error);
+            s.phase = 6;
+            return;
+        }
+        if (s.phase == 6 && ready(4)) {
+            const auto& models = r.render_scene_data().models;
+            const auto edited = std::ranges::find(models, s.duplicate, &ModelRenderProxy::game_object_id);
+            const auto& range = edited->mesh_ranges.front();
+            const auto* override = find_model_render_material_override(edited->embedded_materials,
+                range.mesh_ref.uuid, range.submesh_index);
+            require(override && override->reference.uuid == s.config.at("override_material_uuid").get<std::string>() &&
+                override->surface->base_color.r > .75f && std::ranges::count_if(models,
+                    [](const auto& model) { return model.embedded_materials != nullptr; }) == 1,
+                "The material override did not reach exactly one renderer");
+            require(commands > s.old_commands && draw_instances == 2 * s.old_draw_instances &&
+                r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "The material slot did not split its draw batch with shared GPU geometry");
+            s.override_commands = commands;
+            auto changed = *r.scene_.asset_manager().loaded_material_asset(override->reference.uuid);
+            changed.material.base_color.r = .4f;
+            require(r.scene_.asset_manager().register_material_asset(changed) != nullptr, "Shared material preview failed");
+            s.phase = 7;
+            return;
+        }
+        if (s.phase == 7 && ready(4)) {
+            const auto& models = r.render_scene_data().models;
+            const auto edited = std::ranges::find(models, s.duplicate, &ModelRenderProxy::game_object_id);
+            const auto& range = edited->mesh_ranges.front();
+            const auto* override = find_model_render_material_override(edited->embedded_materials,
+                range.mesh_ref.uuid, range.submesh_index);
+            require(override && std::abs(override->surface->base_color.r - .4f) < 1e-5f,
+                "Shared Material generation did not refresh the authored slot");
+            auto context = e.command_context();
+            require(e.command_stack_.undo(context).success, "Material override Undo failed");
+            s.phase = 8;
+            return;
+        }
+        if (s.phase == 8 && ready(4)) {
+            require(commands == s.old_commands && draw_instances == 2 * s.old_draw_instances &&
+                r.gpu_mesh_cache_.statistics().upload_count == s.old_uploads,
+                "Undo did not resume inherited rendering and rejoin the original batch");
+            VkPhysicalDeviceProperties gpu{};
+            vkGetPhysicalDeviceProperties(r.context_->physical_device(), &gpu);
+            finish({{"pass",true},{"gpu",gpu.deviceName},{"legacy_draws",s.old_draws},
+                {"two_prefab_draws",draws},{"mesh_uploads",s.old_uploads},
+                {"legacy_geometry_commands",s.old_commands},{"two_prefab_geometry_commands",commands},
+                {"overridden_geometry_commands",s.override_commands},
+                {"legacy_draw_instances",s.old_draw_instances},{"two_prefab_draw_instances",draw_instances},
+                {"converted_draw_instances",s.converted_draw_instances},
+                {"conversion_undo_redo_reused_ids",true},
+                {"restored_part_id",s.duplicate.value()}});
+        }
+    } catch (const std::exception& error) {
+        finish({{"pass",false},{"reason",error.what()},{"phase",s.phase},{"draws",draws},
+            {"geometry_commands",commands},{"legacy_geometry_commands",s.old_commands},
+            {"draw_instances",draw_instances},{"legacy_draw_instances",s.old_draw_instances}});
+    }
+}
+
 void ResourceMaintenanceAcceptance::tick() {
     auto& s=*state_;auto& r=*s.renderer;
     if(s.done || r.project_closing_ || glfwWindowShouldClose(r.window_))return;
+    if (s.model_prefab) { tick_model_prefab(); return; }
     auto& e=*r.imgui_layer_.editor_layer_;
     const auto tick_time=std::chrono::steady_clock::now();
     const auto interval_ms=s.last_tick==std::chrono::steady_clock::time_point{}?0.:

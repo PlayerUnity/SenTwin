@@ -1,10 +1,15 @@
 #include "ModelContainerArtifact.h"
+#include "../model/AnimationAsset.h"
+
+#include <glm/gtc/quaternion.hpp>
+#include <unordered_set>
 
 #include "ArtifactHeader.h"
 #include "../../core/Utf8Path.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <chrono>
 #include <fstream>
@@ -16,19 +21,26 @@ namespace sentwin::assets {
 namespace {
 
 using json = nlohmann::json;
+constexpr uint32_t kContainerMetadataChecksum = 1u;
 
 void fail(std::string* error, std::string message) {
     if (error) *error = std::move(message);
 }
 
 uint32_t crc32(const uint8_t* data, size_t size) {
+    static constexpr auto table = [] {
+        std::array<uint32_t, 256> values{};
+        for (uint32_t i = 0; i < values.size(); ++i) {
+            uint32_t value = i;
+            for (int bit = 0; bit < 8; ++bit)
+                value = (value >> 1) ^ (0xedb88320u & (0u - (value & 1u)));
+            values[i] = value;
+        }
+        return values;
+    }();
     uint32_t result = 0xffffffffu;
-    for (size_t i = 0; i < size; ++i) {
-        result ^= data[i];
-        for (uint32_t bit = 0; bit < 8; ++bit)
-            result = (result >> 1) ^
-                (0xedb88320u & (0u - (result & 1u)));
-    }
+    for (size_t i = 0; i < size; ++i)
+        result = (result >> 8) ^ table[(result ^ data[i]) & 0xffu];
     return ~result;
 }
 
@@ -253,6 +265,7 @@ json index_json(const ModelContainerIndex& index) {
             {"index", range_json(mesh.index_payload)},
             {"lod", range_json(mesh.lod_payload)},
             {"meshlet", range_json(mesh.meshlet_payload)}});
+        if (mesh.skinned) meshes.back()["skinned"] = true;
     }
     json chunks = json::array();
     for (const auto& chunk : index.chunks) {
@@ -277,7 +290,7 @@ json index_json(const ModelContainerIndex& index) {
             {"meshletPrimitive", convert(
                 chunk.payload_ranges.meshlet_primitive)}});
     }
-    return {{"modelUuid", index.model_ref.uuid}, {"name", index.name},
+    json value{{"modelUuid", index.model_ref.uuid}, {"name", index.name},
         {"sourcePath", sentwin::core::path_to_utf8(index.source_path)},
         {"rootNode", index.root_node},
         {"materialRefs", handles_json(index.material_refs)},
@@ -288,9 +301,40 @@ json index_json(const ModelContainerIndex& index) {
         {"indexVersion", index.header.index_version},
         {"nodes", std::move(nodes)}, {"meshes", std::move(meshes)},
         {"chunks", std::move(chunks)}};
+    if (index.header.index_version >= 3)
+        value["prefab"] = {{"uuid", index.prefab.uuid},
+            {"nodeIds", index.prefab.node_ids}, {"meshSlots", index.prefab.mesh_slots},
+            {"diagnostic", index.prefab.diagnostic}};
+    return value;
 }
 
 } // namespace
+
+bool model_prefab_local_transform(
+    const glm::mat4& matrix, glm::vec3& position, glm::quat& rotation,
+    glm::vec3& scale) {
+    for (int column = 0; column < 4; ++column)
+        for (int row = 0; row < 4; ++row)
+            if (!std::isfinite(matrix[column][row])) return false;
+    if (matrix[0].w != 0 || matrix[1].w != 0 ||
+        matrix[2].w != 0 || matrix[3].w != 1) return false;
+    position = glm::vec3(matrix[3]);
+    glm::mat3 basis(matrix);
+    for (int i = 0; i < 3; ++i) {
+        scale[i] = glm::length(basis[i]);
+        if (!std::isfinite(scale[i]) || scale[i] < 1e-7f) return false;
+        basis[i] /= scale[i];
+    }
+    if (glm::determinant(basis) < 0) {
+        basis[0] = -basis[0];
+        scale[0] = -scale[0];
+    }
+    rotation = glm::normalize(glm::quat_cast(basis));
+    const auto reconstructed = glm::mat3_cast(rotation);
+    for (int i = 0; i < 3; ++i)
+        if (!(glm::length(reconstructed[i] - basis[i]) <= 2e-6f)) return false;
+    return true;
+}
 
 bool ModelContainerIndex::validate(
     uint64_t file_size,
@@ -299,7 +343,7 @@ bool ModelContainerIndex::validate(
         fail(error, "Model Container identity or root node is invalid");
         return false;
     }
-    if ((header.index_version != 1 && header.index_version != kModelContainerIndexVersion) ||
+    if (header.index_version < 1 || header.index_version > kModelContainerIndexVersion ||
         header.node_count != nodes.size() ||
         header.mesh_count != meshes.size() ||
         header.chunk_count != chunks.size()) {
@@ -321,6 +365,10 @@ bool ModelContainerIndex::validate(
     }
     for (size_t mesh_index = 0; mesh_index < meshes.size(); ++mesh_index) {
         const auto& mesh = meshes[mesh_index];
+        if (mesh.skinned && (header.index_version < 4 || !skeleton_ref.valid() || prefab.uuid.empty() || mesh.chunk_count)) {
+            fail(error, "Skinned mesh requires a versioned Skeleton binding and unchunked geometry");
+            return false;
+        }
         if (!mesh.mesh_ref.valid() || mesh.first_chunk > chunks.size() ||
             mesh.chunk_count > chunks.size() - mesh.first_chunk) {
             fail(error, "Model Container Mesh Chunk range is invalid");
@@ -332,6 +380,76 @@ bool ModelContainerIndex::validate(
                 return false;
             }
         }
+    }
+    if (!prefab.uuid.empty()) {
+        const auto valid_id = [](const std::string& id) {
+            return !id.empty() && id.size() <= 256 &&
+                std::ranges::none_of(id, [](unsigned char ch) {
+                    return std::iscntrl(ch) || std::isspace(ch) || ch == '/' || ch == '\\';
+                });
+        };
+        const auto invalid = [&](std::string message) {
+            fail(error, "Invalid model Prefab: " + std::move(message));
+            return false;
+        };
+        if (header.index_version < 3 || !valid_id(prefab.uuid) ||
+            prefab.uuid == model_ref.uuid || prefab.node_ids.size() != nodes.size() ||
+            prefab.mesh_slots.size() != meshes.size() ||
+            (!animation_refs.empty() && (!skeleton_ref.valid() || animation_refs.size() > kModelClipLimit)) ||
+            (skeleton_ref.valid() && (header.index_version < 4 ||
+                !std::ranges::any_of(meshes, &ModelContainerMeshEntry::skinned))))
+            return invalid("identity, table size, or rig eligibility");
+        std::unordered_set<std::string> ids{prefab.uuid, model_ref.uuid};
+        if (skeleton_ref.valid() && (!valid_id(skeleton_ref.uuid) || !ids.insert(skeleton_ref.uuid).second))
+            return invalid("duplicate or invalid Skeleton identity");
+        for (const auto& clip : animation_refs)
+            if (!valid_id(clip.uuid) || !ids.insert(clip.uuid).second)
+                return invalid("duplicate or invalid Animation identity");
+        for (const auto& material : material_refs)
+            if (!valid_id(material.uuid) || !ids.insert(material.uuid).second)
+                return invalid("duplicate or invalid material identity");
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const auto& id = prefab.node_ids[i];
+            if (!valid_id(id) || !ids.insert(id).second)
+                return invalid("duplicate or invalid node identity");
+            const auto& node = nodes[i];
+            // The importer's node table is preorder, with each parent before
+            // its children. The order also determines contiguous sibling indices.
+            if (i == root_node ? (i != 0 || node.parent_index != kInvalidModelNodeIndex)
+                               : node.parent_index >= i)
+                return invalid("node is disconnected or out of order");
+            glm::vec3 position, scale;
+            glm::quat rotation;
+            if (!model_prefab_local_transform(node.local_transform, position, rotation, scale))
+                return invalid("local transform cannot be represented at " + node.source_node_path);
+            std::unordered_set<uint32_t> references;
+            for (auto mesh : node.mesh_indices)
+                if (!references.insert(mesh).second)
+                    return invalid("duplicate mesh on " + node.source_node_path);
+        }
+        for (size_t i = 0; i < meshes.size(); ++i) {
+            const auto& mesh = meshes[i];
+            if (!valid_id(mesh.mesh_ref.uuid) || !ids.insert(mesh.mesh_ref.uuid).second ||
+                mesh.submeshes.empty() || mesh.submeshes.size() != prefab.mesh_slots[i].size())
+                return invalid("invalid MeshRenderer mesh or slot table");
+            uint64_t expected_first_index = 0;
+            for (size_t j = 0; j < mesh.submeshes.size(); ++j) {
+                const auto& slot = prefab.mesh_slots[i][j];
+                const auto& range = mesh.submeshes[j];
+                if (!valid_id(slot) || !ids.insert(slot).second || !range.index_count ||
+                    range.first_index != expected_first_index ||
+                    !range.validate(mesh.index_payload.count, nullptr) ||
+                    (range.material_ref.valid() && std::ranges::find(
+                        material_refs, range.material_ref) == material_refs.end()))
+                    return invalid("invalid MeshRenderer range, slot, or material");
+                expected_first_index += range.index_count;
+            }
+            if (expected_first_index != mesh.index_payload.count)
+                return invalid("MeshRenderer ranges do not cover the Mesh index buffer");
+        }
+    } else if (!prefab.node_ids.empty() || !prefab.mesh_slots.empty()) {
+        fail(error, "Model Prefab identity is missing");
+        return false;
     }
     return valid_range(header.node_table, file_size, "Node Table", error) &&
         valid_range(header.mesh_table, file_size, "Mesh Table", error) &&
@@ -401,6 +519,8 @@ bool build_model_container_index(
     index.use_imported_materials = model.use_imported_materials;
     index.material_remaps = model.material_remaps;
     index.skeleton_ref = model.skeleton_ref;
+    if (std::ranges::any_of(mesh_assets, [](const auto& mesh) { return mesh && mesh->skin_enabled; }))
+        index.header.index_version = kModelContainerIndexVersion;
     index.animation_refs = model.animation_refs;
     index.bounds = model.bounds;
     std::unordered_map<std::string, uint32_t> mesh_indices;
@@ -418,6 +538,7 @@ bool build_model_container_index(
         entry.gpu_layout_version = mesh->gpu_layout_version;
         entry.first_chunk = static_cast<uint32_t>(index.chunks.size());
         entry.chunk_count = static_cast<uint32_t>(mesh->chunks.size());
+        entry.skinned = mesh->skin_enabled;
         entry.bounds = mesh->bounds;
         entry.submeshes = mesh->submeshes;
         const uint32_t mesh_index = static_cast<uint32_t>(index.meshes.size());
@@ -461,10 +582,11 @@ bool pack_model_container(
     const ModelAsset& model,
     std::span<const std::shared_ptr<MeshAsset>> meshes,
     ModelContainerPackage& package,
-    std::string* error) {
+    std::string* error, ModelPrefabTemplate prefab) {
     package = {};
     if (!build_model_container_index(model, meshes, package.index, error))
         return false;
+    package.index.prefab = std::move(prefab);
     for (size_t mesh_index = 0; mesh_index < meshes.size(); ++mesh_index) {
         const MeshAsset& mesh = *meshes[mesh_index];
         ModelContainerMeshEntry& entry = package.index.meshes[mesh_index];
@@ -515,6 +637,7 @@ bool unpack_model_container_meshes(
         const auto& source = package.index.meshes[mesh_index];
         auto mesh = std::make_shared<MeshAsset>();
         mesh->handle = source.mesh_ref;
+        mesh->skin_enabled = source.skinned;
         mesh->name = source.name;
         mesh->geometry.topology = source.topology;
         mesh->gpu_layout_version = source.gpu_layout_version;
@@ -728,7 +851,7 @@ bool ModelContainerIndexWriter::write(
     append(kArtifactHeaderVersion);
     append(artifact_asset_type_code(AssetType::Model));
     append(kModelContainerArtifactFormatVersion);
-    append(uint32_t{0});
+    append(index.header.index_version >= 3 ? kContainerMetadataChecksum : 0u);
     append(kArtifactHeaderSizeV1);
     append(uint64_t{kArtifactHeaderSizeV1 + metadata.size()});
     append(uint64_t{kArtifactHeaderSizeV1});
@@ -736,6 +859,7 @@ bool ModelContainerIndexWriter::write(
     append(uint64_t{0});
     append(uint32_t{0});
     append(uint32_t{0});
+    if (index.header.index_version >= 3) append(crc32(metadata.data(), metadata.size()));
     header.resize(kArtifactHeaderSizeV1, 0);
     std::error_code filesystem_error;
     std::filesystem::create_directories(path.parent_path(), filesystem_error);
@@ -793,7 +917,7 @@ bool ModelContainerIndexWriter::write(
     append(kArtifactHeaderVersion);
     append(artifact_asset_type_code(AssetType::Model));
     append(kModelContainerArtifactFormatVersion);
-    append(uint32_t{0});
+    append(package.index.header.index_version >= 3 ? kContainerMetadataChecksum : 0u);
     append(kArtifactHeaderSizeV1);
     append(uint64_t{kArtifactHeaderSizeV1 + metadata.size() +
         payload.size()});
@@ -802,6 +926,7 @@ bool ModelContainerIndexWriter::write(
     append(uint64_t{0});
     append(uint32_t{0});
     append(uint32_t{0});
+    if (package.index.header.index_version >= 3) append(crc32(metadata.data(), metadata.size()));
     header.resize(kArtifactHeaderSizeV1, 0);
     std::error_code filesystem_error;
     std::filesystem::create_directories(path.parent_path(), filesystem_error);
@@ -860,6 +985,15 @@ bool ModelContainerIndexReader::parse_metadata(const ArtifactIdentity& identity,
             return false;
         }
         const auto parse_started = std::chrono::steady_clock::now();
+        const bool has_checksum = (identity.header.flags & kContainerMetadataChecksum) != 0;
+        if (has_checksum) {
+            uint32_t expected = 0;
+            std::memcpy(&expected, identity.header.content_hash.data(), sizeof expected);
+            if (expected != crc32(bytes.data(), bytes.size())) {
+                fail(error, "Model Container metadata checksum does not match");
+                return false;
+            }
+        }
         const uint64_t identity_prefix =
             sizeof(uint32_t) + identity.uuid.size() +
             sizeof(uint32_t) + identity.name.size();
@@ -877,6 +1011,10 @@ bool ModelContainerIndexReader::parse_metadata(const ArtifactIdentity& identity,
         index.source_path = sentwin::core::path_from_utf8(
             value.value("sourcePath", std::string{}));
         index.root_node = value.at("rootNode").get<uint32_t>();
+        if (index.model_ref.uuid != identity.uuid) {
+            fail(error, "Model Container UUID differs from its Artifact header");
+            return false;
+        }
         const auto read_handles = [](const json& values) {
             std::vector<AssetHandle> handles;
             for (const auto& value : values)
@@ -894,6 +1032,17 @@ bool ModelContainerIndexReader::parse_metadata(const ArtifactIdentity& identity,
         if (value.contains("bounds"))
             index.bounds = read_bounds(value.at("bounds"));
         index.header.index_version = value.at("indexVersion").get<uint32_t>();
+        if (index.header.index_version >= 3 && !has_checksum) {
+            fail(error, "Version 3 Model Container metadata has no checksum");
+            return false;
+        }
+        if (index.header.index_version >= 3) {
+            const auto& prefab = value.at("prefab");
+            index.prefab.uuid = prefab.at("uuid").get<std::string>();
+            index.prefab.node_ids = prefab.at("nodeIds").get<std::vector<std::string>>();
+            index.prefab.mesh_slots = prefab.at("meshSlots").get<std::vector<std::vector<std::string>>>();
+            index.prefab.diagnostic = prefab.at("diagnostic").get<std::string>();
+        }
         for (const auto& source : value.at("meshes")) {
             ModelContainerMeshEntry mesh;
             mesh.mesh_ref.uuid = source.at("uuid").get<std::string>();
@@ -904,6 +1053,7 @@ bool ModelContainerIndexReader::parse_metadata(const ArtifactIdentity& identity,
                 source.at("gpuLayoutVersion").get<uint32_t>();
             mesh.first_chunk = source.at("firstChunk").get<uint32_t>();
             mesh.chunk_count = source.at("chunkCount").get<uint32_t>();
+            mesh.skinned = source.value("skinned", false);
             mesh.bounds = read_bounds(source.at("bounds"));
             for (const auto& value : source.at("submeshes")) {
                 SubMesh submesh;

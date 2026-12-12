@@ -12,7 +12,7 @@ CameraComponent::CameraComponent(
     set_far_plane(far_plane);
 }
 
-void CameraComponent::set_field_of_view_degrees(float value) {
+void CameraComponent::set_field_of_view_degrees(float value) noexcept {
     field_of_view_degrees_ = std::clamp(value, 1.0f, 179.0f);
 }
 

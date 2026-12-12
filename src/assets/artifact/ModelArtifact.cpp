@@ -1,4 +1,6 @@
 #include "ModelArtifact.h"
+#include "../model/SkeletonAsset.h"
+#include "../model/AnimationAsset.h"
 #include "../../core/Utf8Path.h"
 
 #include "ArtifactHeader.h"
@@ -1761,7 +1763,9 @@ bool verify_binary_artifact(
             static_cast<uint32_t>(BinarySectionKind::TextureData));
         required_sections.push_back(
             static_cast<uint32_t>(BinarySectionKind::TextureData));
-    } else if (identity.header.asset_type != AssetType::Environment) {
+    } else if (identity.header.asset_type != AssetType::Environment &&
+               identity.header.asset_type != AssetType::Skeleton &&
+               identity.header.asset_type != AssetType::Animation) {
         fail(error, "Binary Artifact type is unsupported");
         return false;
     }
@@ -1805,6 +1809,125 @@ bool verify_binary_artifact(
 } // namespace
 
 namespace sentwin::assets {
+
+bool ModelArtifactWriter::write(const AnimationAsset& clip, const std::filesystem::path& path, std::string* error) {
+    if (!clip.validate(error)) return false;
+    const auto vectors = [](const auto& keys) {
+        auto values = json::array();
+        for (const auto& key : keys) values.push_back({key.seconds, vec3(key.value)});
+        return values;
+    };
+    auto tracks = json::array();
+    for (const auto& track : clip.tracks) {
+        auto rotations = json::array();
+        for (const auto& key : track.rotations)
+            rotations.push_back({key.seconds, {key.value.w, key.value.x, key.value.y, key.value.z}});
+        tracks.push_back({{"bone", track.bone}, {"translation", vectors(track.translations)},
+            {"rotation", std::move(rotations)}, {"scale", vectors(track.scales)}});
+    }
+    return write_binary_sections(clip.handle.uuid, clip.name, AssetType::Animation,
+        kBinaryArtifactFormatVersion, ".animation", path, {json_section(json{{"version", 1},
+            {"model", clip.model.uuid}, {"prefab", clip.prefab.uuid}, {"skeleton", clip.skeleton.uuid},
+            {"duration", clip.duration}, {"tracks", std::move(tracks)}})}, error);
+}
+
+bool ModelArtifactReader::read(const std::filesystem::path& path, AnimationAsset& clip, std::string* error) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size > 16 * 1024 * 1024) { fail(error, "Missing or oversized animation Clip"); return false; }
+    ArtifactFileScope scope(path, error);
+    ArtifactIdentity identity;
+    if (!scope.valid() || !read_active_artifact_identity(path, identity, error)) return false;
+    if (identity.header.asset_type != AssetType::Animation || identity.header.format_version != kBinaryArtifactFormatVersion) {
+        fail(error, "Unsupported Animation Artifact version or type"); return false;
+    }
+    if (!verify_binary_artifact(path, identity, error)) return false;
+    std::unordered_map<uint32_t, BinarySectionLocation> locations;
+    json source;
+    if (!read_section_table(path, identity, locations, error) || !read_binary_descriptor(path, locations, source, error))
+        return false;
+    try {
+        if (source.at("version") != 1 || !source.at("tracks").is_array() ||
+            source.at("tracks").size() > kSkinBoneLimit) throw std::runtime_error("Unsupported Clip schema or track count");
+        AnimationAsset candidate{{identity.uuid}, identity.name, {source.at("model")}, {source.at("prefab")},
+            {source.at("skeleton")}, source.at("duration")};
+        std::size_t total_keys = 0;
+        for (const auto& channel : source.at("tracks")) {
+            auto& track = candidate.tracks.emplace_back();
+            track.bone = channel.at("bone");
+            const auto keys = [&](const char* label, auto& target, const auto& parse) {
+                const auto& values = channel.at(label);
+                if (!values.is_array() || values.size() > kModelClipKeyLimit - total_keys)
+                    throw std::runtime_error("Clip exceeds the key budget");
+                total_keys += values.size();
+                for (const auto& key : values)
+                    target.push_back({key.at(0).get<double>(), parse(key.at(1))});
+            };
+            keys("translation", track.translations, as_vec3);
+            keys("scale", track.scales, as_vec3);
+            keys("rotation", track.rotations, [](const json& q) {
+                return glm::quat(q.at(0), q.at(1), q.at(2), q.at(3));
+            });
+        }
+        if (!candidate.validate(error)) return false;
+        clip = std::move(candidate);
+        return true;
+    } catch (const std::exception& exception) {
+        fail(error, std::string("Invalid Animation Artifact: ") + exception.what());
+        return false;
+    }
+}
+
+bool ModelArtifactWriter::write(const SkeletonAsset& asset, const std::filesystem::path& path, std::string* error) {
+    if (!asset.validate(error)) return false;
+    auto bones = json::array();
+    auto meshes = json::array();
+    for (const auto& bone : asset.bones)
+        bones.push_back({{"node", bone.node}, {"parent", bone.parent}, {"bind", mat4(bone.bind_model)}});
+    for (const auto& mesh : asset.meshes) {
+        auto joints = json::array();
+        for (const auto& joint : mesh.joints)
+            joints.push_back({{"bone", joint.bone}, {"inverseBind", mat4(joint.inverse_bind)}});
+        meshes.push_back({{"mesh", mesh.mesh.uuid}, {"owner", mesh.owner_node},
+            {"bind", mat4(mesh.bind_model)}, {"joints", std::move(joints)}});
+    }
+    return write_binary_sections(asset.handle.uuid, asset.name, AssetType::Skeleton,
+        kBinaryArtifactFormatVersion, ".skeleton", path, {json_section(json{{"model", asset.model.uuid},
+            {"prefab", asset.prefab.uuid}, {"bones", std::move(bones)}, {"meshes", std::move(meshes)}})}, error);
+}
+
+bool ModelArtifactReader::read(const std::filesystem::path& path, SkeletonAsset& asset, std::string* error) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size > 4 * 1024 * 1024) { fail(error, "Missing or oversized Skeleton Artifact"); return false; }
+    ArtifactFileScope scope(path, error);
+    ArtifactIdentity identity;
+    if (!scope.valid() || !read_active_artifact_identity(path, identity, error)) return false;
+    if (identity.header.asset_type != AssetType::Skeleton || identity.header.format_version != kBinaryArtifactFormatVersion) {
+        fail(error, "Unsupported Skeleton Artifact version or type"); return false;
+    }
+    if (!verify_binary_artifact(path, identity, error)) return false;
+    std::unordered_map<uint32_t, BinarySectionLocation> locations;
+    json source;
+    if (!read_section_table(path, identity, locations, error) || !read_binary_descriptor(path, locations, source, error))
+        return false;
+    try {
+        SkeletonAsset candidate{{identity.uuid}, identity.name, {source.at("model")}, {source.at("prefab")}};
+        for (const auto& bone : source.at("bones"))
+            candidate.bones.push_back({bone.at("node"), bone.at("parent"), as_mat4(bone.at("bind"))});
+        for (const auto& mesh : source.at("meshes")) {
+            SkinMeshBinding binding{{mesh.at("mesh")}, mesh.at("owner"), as_mat4(mesh.at("bind"))};
+            for (const auto& joint : mesh.at("joints"))
+                binding.joints.push_back({joint.at("bone"), as_mat4(joint.at("inverseBind"))});
+            candidate.meshes.push_back(std::move(binding));
+        }
+        if (!candidate.validate(error)) return false;
+        asset = std::move(candidate);
+        return true;
+    } catch (const std::exception& exception) {
+        fail(error, std::string("Invalid Skeleton Artifact: ") + exception.what()); return false;
+    }
+}
 
 bool ModelArtifactWriter::write(const EnvironmentAsset& a, const std::filesystem::path& p, std::string* e) {
     if(!a.validate(e))return false;
@@ -2057,6 +2180,14 @@ bool ModelArtifactVerifier::verify(
     const std::filesystem::path& path,
     AssetType expected_type,
     std::string* error) {
+    if (expected_type == AssetType::Skeleton) {
+        SkeletonAsset asset;
+        return ModelArtifactReader::read(path, asset, error);
+    }
+    if (expected_type == AssetType::Animation) {
+        AnimationAsset clip;
+        return ModelArtifactReader::read(path, clip, error);
+    }
     ArtifactFileScope file_scope(path, error);
     if (!file_scope.valid()) return false;
     ArtifactIdentity identity;

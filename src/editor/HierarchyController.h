@@ -77,6 +77,9 @@ public:
         const ModelDropLocation& location, std::optional<glm::vec3> world_position);
     bool can_place_model(const Scene& scene, const ModelDropLocation& location,
         std::optional<glm::vec3> world_position = {}) const;
+    EditorCommandResult place_model_prefab(Scene&, EditorCommandStack&, EditorCommandContext&,
+        const std::string& artifact_uuid, const std::string& name, const ModelDropLocation&,
+        std::optional<glm::vec3> world_position, uint64_t artifact_generation);
     EditorCommandResult edit_name(Scene& scene, EditorCommandStack& stack, EditorEditSession& session,
         EditorCommandContext& context, const GameObjectId& id, const std::string& before_frame,
         const std::string& candidate, HierarchyNameEditEvent event);

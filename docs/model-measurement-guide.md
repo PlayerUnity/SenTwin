@@ -11,6 +11,7 @@
 
 - `SENTWIN_FRAME_DIAGNOSTICS=1`：CPU 阶段、工作计数、完整图形 CommandBuffer GPU Timestamp。
 - `SENTWIN_FRAME_SAMPLES=1`：在 Trace 导出逐帧原始样本，供整段窗口计算分位数。不要取多次 P95 的平均值。
+- `SENTWIN_RENDER_STATISTICS=1`：按 120 帧输出视口和绘制分类汇总。此开关独立于帧采样，默认关闭。
 - CPU 每种 context 最多 1024 帧；最长五秒或容量满时导出并清空，不覆盖测量证据。GPU 延迟结果缓冲最多 128 条。关闭诊断不创建新增 GPU QueryPool，不格式化原始样本。
 - 高频记录为 Trace，不进入用户 Console。CPU 导出耗时归到下一宿主帧的 DiagnosticsOutput，并计入其完整时间，避免把采集成本隐藏掉。
 - `FrameFlags` 为位集合：1=Loading，2=Resize；可同时存在。Context 低两位是实际绘制视口，4=相机矩阵变化，8=引用模型。Flags=0 也不自动表示稳定，分析器仍需要预热和连续采样窗口。

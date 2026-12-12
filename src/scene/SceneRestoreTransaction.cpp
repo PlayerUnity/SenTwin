@@ -24,6 +24,7 @@ struct SceneRestoreTransaction::Impl {
     bool has_candidate = false;
 
     GameObjectContainer old_game_objects;
+    PrefabInstanceLinks old_prefab_links;
     CameraObject old_camera;
     LightObject old_light;
     ViewDisplaySettings old_display;
@@ -110,6 +111,7 @@ SceneRestoreResult SceneRestoreTransaction::commit() {
     try {
         using std::swap;
         swap(scene_.game_objects_, impl_->old_game_objects);
+        swap(scene_.prefab_instance_links_, impl_->old_prefab_links);
         swap(scene_.model_instances_, impl_->old_model_instances);
         swap(scene_.pending_model_instances_, impl_->old_pending_models);
         swap(scene_.missing_model_instances_, impl_->old_missing_models);
@@ -145,6 +147,7 @@ SceneRestoreResult SceneRestoreTransaction::commit() {
         impl_->has_old_state = true;
 
         swap(scene_.game_objects_, impl_->candidate.game_objects);
+        swap(scene_.prefab_instance_links_, impl_->candidate.prefab_links);
         scene_.game_camera_ = scene_.create_default_game_camera();
         scene_.directional_light_ = {};
         scene_.display_settings_ = impl_->candidate.configuration.display_settings;
@@ -200,6 +203,7 @@ SceneRestoreResult SceneRestoreTransaction::rollback() noexcept {
 
     using std::swap;
     swap(scene_.game_objects_, impl_->old_game_objects);
+    swap(scene_.prefab_instance_links_, impl_->old_prefab_links);
     swap(scene_.model_instances_, impl_->old_model_instances);
     swap(scene_.pending_model_instances_, impl_->old_pending_models);
     swap(scene_.missing_model_instances_, impl_->old_missing_models);

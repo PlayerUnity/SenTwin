@@ -57,6 +57,8 @@ struct MeshImportSettings {
     // Exact source reference -> explicit path (relative to the model or absolute).
     std::map<std::string, std::string> texture_relocations;
     bool import_skeleton = true;
+    bool enable_skinning = false;
+    bool enable_model_animation = false;
     bool import_animations = true;
     bool calculate_bounds = true;
     bool improve_vertex_cache_locality = true;
@@ -112,6 +114,22 @@ struct ModelTextureSource {
     bool enabled = true;
 };
 
+enum class ModelDependencyKind : uint8_t { Geometry, Material, Texture };
+
+struct ModelDependencyHash {
+    std::filesystem::path path;
+    std::string hash;
+    ModelDependencyKind kind = ModelDependencyKind::Texture;
+    bool operator==(const ModelDependencyHash&) const = default;
+};
+
+struct ModelImportInput {
+    std::string source_hash;
+    std::string settings_hash;
+    std::string meta_hash;
+    std::vector<ModelDependencyHash> dependencies;
+};
+
 struct ModelImportResult {
     bool success = false;
     ModelSourceFormat source_format = ModelSourceFormat::Unknown;
@@ -121,10 +139,27 @@ struct ModelImportResult {
     std::vector<std::shared_ptr<MaterialAsset>> materials;
     std::vector<std::shared_ptr<TextureAsset>> textures;
     std::shared_ptr<SkeletonAsset> skeleton;
-    std::vector<std::shared_ptr<AnimationAsset>> animations;
+    struct ImportedSkin {
+        std::size_t mesh;
+        uint32_t owner;
+        std::vector<uint32_t> joint_nodes;
+        std::vector<glm::mat4> inverse_binds;
+    };
+    std::vector<ImportedSkin> skins;
+    struct ImportedAnimation {
+        std::shared_ptr<AnimationAsset> clip;
+        std::vector<uint32_t> source_nodes; // same order as the temporary channels
+        std::string persistent_id;
+    };
+    std::vector<ImportedAnimation> animations;
     std::vector<ImportMessage> messages;
     std::vector<ModelTextureSource> texture_sources;
     std::vector<std::filesystem::path> material_override_sources;
+    ModelImportInput input;
+    // Source features, even when the corresponding import settings are disabled.
+    bool has_deformation = false;
+    std::vector<std::string> persistent_node_keys;
+    std::map<std::string, std::string> texture_source_keys;
     ImportStatistics statistics;
 
     void add_message(

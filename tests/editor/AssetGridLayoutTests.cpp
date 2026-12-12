@@ -5,6 +5,7 @@
 #include "editor/EditorI18n.h"
 #include "editor/ProjectDirectoryDisplayList.h"
 #include "editor/ProjectFolderOperations.h"
+#include <imgui_internal.h>
 #include <chrono>
 #include <iostream>
 #include <limits>
@@ -61,6 +62,24 @@ int main() {
         check(query_visible_asset_cell_preview(true,preview,query)->state==state,"Cell preview state lost");
     }
     check(queries==4,"Preview query count incorrect");
+    AssetPreviewQueryResult badge_result;
+    for (const auto pending : {AssetPreviewState::Queued, AssetPreviewState::Preparing,
+             AssetPreviewState::ReadyForGpu, AssetPreviewState::Rendering, AssetPreviewState::Waiting}) {
+        badge_result.state = pending;
+        check(asset_cell_preview_badge(badge_result) == AssetCellBadge::Loading, "Pending preview must use the loading mark");
+    }
+    badge_result.state = AssetPreviewState::Failed;
+    badge_result.error.type = AssetPreviewErrorType::DecodeFailed;
+    check(asset_cell_preview_badge(badge_result) == AssetCellBadge::Failed, "Decode failure must use the failed mark");
+    for (const auto missing : {AssetPreviewErrorType::AssetMissing, AssetPreviewErrorType::ArtifactMissing}) {
+        badge_result.error.type = missing;
+        check(asset_cell_preview_badge(badge_result) == AssetCellBadge::Missing, "Missing resource must have its own mark");
+    }
+    badge_result.error.type = AssetPreviewErrorType::None;
+    for (const auto unmarked : {AssetPreviewState::NotRequested, AssetPreviewState::Ready, AssetPreviewState::Stale, AssetPreviewState::Cancelled}) {
+        badge_result.state = unmarked;
+        check(asset_cell_preview_badge(badge_result) == AssetCellBadge::None, "Normal and inactive previews must be unmarked");
+    }
     check(asset_cell_preview_extent(96)==128 && asset_cell_preview_extent(160)==256 &&
         asset_cell_preview_extent(999)==512,"Preview size classes incorrect");
     check(asset_cell_image_fit(200,100,64) == std::pair<float,float>{64,32}, "Image aspect ratio changed");
@@ -157,6 +176,99 @@ int main() {
         ImGui::EndFrame();
     }
     ImGui::DestroyContext();
+    for (const bool list : {false, true}) {
+        ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {512, 480};
+        io.DeltaTime = 1.0f / 60.0f;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        auto& platform = ImGui::GetPlatformIO();
+        platform.Renderer_TextureMaxWidth = platform.Renderer_TextureMaxHeight = 4096;
+        io.Fonts->AddFontDefault();
+        EditorTheme::apply(1);
+        ImGui::GetStyle().HoverDelayShort = 0;
+        ImGui::GetStyle().HoverDelayNormal = 0;
+        ImGui::GetStyle().HoverStationaryDelay = 0;
+
+        AssetCellInput cell;
+        cell.list_view = list;
+        cell.selected = true;
+        cell.icon = sentwin::core::EditorAssetIcon::Folder;
+        cell.name = "A long Project item name that is wider than the space reserved for the caption.txt";
+        cell.display_name = cell.name.substr(0, cell.name.size() - 4);
+        ImGuiID id{};
+        ImRect item;
+        ImVec2 click_point;
+        bool selected_fill = false, hover_fill = false, focused = false, focus_outline = false, request_focus = false;
+        bool hovered = false, clicked = false;
+        std::string log;
+        const auto draw = [&] {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({335, 210});
+            ImGui::Begin("Project cell fixture", nullptr, ImGuiWindowFlags_NoSavedSettings);
+            const auto origin = ImGui::GetCursorScreenPos();
+            const auto bounds = EditorTheme::project_grid_layout(320, 1, ImGui::GetTextLineHeight(), list ? 20.0f : 64.0f);
+            click_point = {origin.x + float(bounds.cell_width) * 0.84f,
+                origin.y + (list ? float(bounds.cell_height) * 0.5f
+                                 : float(bounds.thumbnail_size + bounds.name_height * 0.5))};
+            if (request_focus) { ImGui::SetKeyboardFocusHere(); request_focus = false; }
+            auto* draw_list = ImGui::GetWindowDrawList();
+            const int first_vertex = draw_list->VtxBuffer.Size;
+            ImGui::LogToBuffer();
+            clicked = draw_asset_cell(cell, bounds);
+            id = ImGui::GetItemID();
+            item = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+            hovered = ImGui::IsItemHovered();
+            focused = ImGui::IsItemFocused();
+            log = GImGui->LogBuffer.c_str();
+            ImGui::LogFinish();
+            const auto style = EditorTheme::project_style();
+            const auto outside_thumbnail = [&](const ImDrawVert& vertex) {
+                return vertex.pos.x > origin.x + float(bounds.cell_width) * 0.75f &&
+                    (list || vertex.pos.y > origin.y + float(bounds.thumbnail_size));
+            };
+            const auto painted = [&](ImVec4 color) {
+                const auto ink = ImGui::GetColorU32(color);
+                for (int i = first_vertex; i < draw_list->VtxBuffer.Size; ++i) {
+                    const auto& vertex = draw_list->VtxBuffer[i];
+                    if (vertex.col == ink && outside_thumbnail(vertex)) return true;
+                }
+                return false;
+            };
+            selected_fill = painted(style.selection);
+            hover_fill = painted(style.hover_tint);
+            focus_outline = painted(style.accent);
+            ImGui::End();
+            ImGui::Render();
+        };
+        draw();
+        const auto initial_id = id;
+        const auto initial_item = item;
+        check(selected_fill, "Selection must cover the caption area as well as the thumbnail");
+        cell.icon = sentwin::core::EditorAssetIcon::Model;
+        cell.badge = AssetCellBadge::Loading;
+        draw();
+        check(id == initial_id && item.Min.x == initial_item.Min.x && item.Min.y == initial_item.Min.y &&
+            item.Max.x == initial_item.Max.x && item.Max.y == initial_item.Max.y && selected_fill,
+            "Changing asset type or preview state must preserve cell geometry and interaction ID");
+        request_focus = true;
+        draw(); draw();
+        check(focused && focus_outline, "Keyboard focus must outline the complete cell");
+        io.AddMousePosEvent(click_point.x, click_point.y);
+        draw(); draw();
+        check(hovered && hover_fill && id == initial_id, "Hover feedback and tooltip must preserve the full-cell Selectable");
+        check(log.find(cell.name) != std::string::npos, "Hover tooltip must show the full long filename");
+        io.AddMouseButtonEvent(0, true);
+        draw();
+        const bool clicked_on_press = clicked;
+        io.AddMouseButtonEvent(0, false);
+        draw();
+        check(clicked_on_press || clicked, "Caption side of the cell must remain selectable");
+        ImGui::DestroyContext();
+    }
     ProjectDirectoryCache cache;
     ProjectDirectoryDisplayList display;
     display.query(cache, "Assets", "Assets", "");

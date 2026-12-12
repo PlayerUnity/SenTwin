@@ -124,7 +124,8 @@ void VulkanEnvironmentSystem::update(AssetManager& assets,VulkanTextureSystem& t
         return out;
     });}catch(const std::exception& e){fail(e.what());}
 }
-void VulkanEnvironmentSystem::write_slot(size_t view,size_t image,VkDescriptorSet set,const scene::EnvironmentLightingSettings& settings,VulkanTextureSystem& textures) {
+void VulkanEnvironmentSystem::write_slot(size_t view,size_t image,VkDescriptorSet set,const scene::EnvironmentLightingSettings& settings,VulkanTextureSystem& textures,
+    bool neutral_scene_preview) {
     auto& slot=slots_.at(view).at(image);
     auto pins=active_;
     if(!pins.complete()) {
@@ -136,7 +137,7 @@ void VulkanEnvironmentSystem::write_slot(size_t view,size_t image,VkDescriptorSe
         pins=fallback_;
     }
     if(!pins.complete())throw std::runtime_error("Environment fallback images are not resident");
-    const auto value=environment_uniform(settings,active_.complete(),pins.specular_mips);
+    const auto value=environment_uniform(settings,active_.complete(),pins.specular_mips,neutral_scene_preview);
     if(!slot.written || slot.pins.textures!=pins.textures) {
         write_environment_binding(device_,set,{slot.buffer,0,sizeof(value)},pins.descriptors());slot.pins=std::move(pins);slot.written=true;
     }

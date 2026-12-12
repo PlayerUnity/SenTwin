@@ -75,7 +75,7 @@ int main() {
             check(std::abs(r.max.y-r.min.y-a.height)<.01f,"Loading/Missing/Failed preserve row height");
         }
         const auto source=frame(-100,-100,false,false,0,HierarchyRowState::None,HierarchyRowKind::SourceNode);
-        check(std::abs(source.max.y-source.min.y-a.height)<.01f,"Source badge preserves row height");
+        check(std::abs(source.max.y-source.min.y-a.height)<.01f,"Source row preserves row height");
     }
     io.ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
     EditorTheme::apply(1);

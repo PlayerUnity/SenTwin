@@ -1,5 +1,6 @@
 #include "UIComponentDrawers.h"
 #include "EditorTheme.h"
+#include "InspectorResourceSlot.h"
 #include "EditorI18n.h"
 #include "ProjectDragPayloads.h"
 #include <imgui.h>
@@ -131,16 +132,32 @@ std::array<InspectorPropertyEdit,12> draw_ui_input_field_fields(
     return f.edits;
 }
 InspectorResourceAction draw_ui_image_reference(const InspectorUIResourceDisplay& data){
-    InspectorResourceAction result;ImGui::Text("Texture: %s",data.label.c_str());accept_ui_resource_drop(result);
-    if(ImGui::Button("Select Texture..."))result.kind=InspectorResourceAction::Kind::Select;
-    ImGui::SameLine();ImGui::BeginDisabled(data.uuid.empty());if(ImGui::Button("Clear Texture"))result.kind=InspectorResourceAction::Kind::Clear;ImGui::EndDisabled();return result;
+    const char* state = data.uuid.empty() ? "Unbound" :
+        data.wrong_type ? "Load Failed" : data.missing ? "Texture Missing" : "Bound";
+    const auto tone = data.wrong_type ? InspectorSlotTone::Failed :
+        data.missing ? InspectorSlotTone::Missing : InspectorSlotTone::Neutral;
+    inspector_slot_summary("Texture", !data.uuid.empty() && data.known ? std::string_view(data.label) : std::string_view{},
+        state, tone, data.missing && !data.wrong_type);
+    auto result = inspector_slot_drop(project_drag_payload::asset);
+    const auto select = std::string(i18n::text("Select Texture...")) + "###Select Texture...";
+    const auto clear = std::string(i18n::text("Clear Texture")) + "###Clear Texture";
+    const auto action = inspector_slot_actions(select.c_str(), clear.c_str(), true, !data.uuid.empty());
+    if (action != InspectorResourceAction::Kind::None) result.kind = action;
+    if (!data.uuid.empty() && inspector_slot_details("InspectorUIImageTextureDetails")) {
+        inspector_slot_detail("UUID", data.uuid);
+        inspector_slot_detail("Path", data.path);
+        if (data.missing) {
+            inspector_slot_detail("Reason", i18n::text(data.wrong_type ? "Texture type is invalid" : "Texture UUID is unavailable; reference retained."));
+            inspector_slot_detail("Fallback", i18n::text("UI missing-texture placeholder"));
+        }
+    }
+    return result;
 }
 InspectorResourceAction draw_ui_font_reference(const InspectorUIResourceDisplay& data){
     InspectorResourceAction result;if(ImGui::Button(("Font: "+data.label+"###SelectUITextFont").c_str(),ImVec2(-1,0)))result.kind=InspectorResourceAction::Kind::Select;
     accept_ui_resource_drop(result);return result;
 }
-void draw_ui_resource_warning(const InspectorUIResourceDisplay& data,bool font){
-    if(font){if(!data.uuid.empty()&&!data.known)ImGui::TextDisabled("Font UUID: %s",data.uuid.c_str());}
-    else if(data.missing)EditorTheme::draw_missing_asset_warning("Texture",data.uuid,"UI missing-texture placeholder");
+void draw_ui_font_warning(const InspectorUIResourceDisplay& data){
+    if(!data.uuid.empty()&&!data.known)ImGui::TextDisabled("Font UUID: %s",data.uuid.c_str());
 }
 }

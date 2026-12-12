@@ -4,7 +4,7 @@
 
 #include <chrono>
 #include <cstddef>
-#include <deque>
+#include <list>
 #include <memory>
 #include <string>
 
@@ -73,6 +73,9 @@ public:
 
 private:
     friend class EditorEditSession;
+    enum class ReservedAction { Execute, Undo, Redo };
+    using History = std::list<std::unique_ptr<IEditorCommand>>;
+    EditorCommandResult run_reserved_action(IEditorCommand&, EditorCommandContext&, ReservedAction);
 
     EditorCommandResult record_executed(
         std::unique_ptr<IEditorCommand> command,
@@ -86,11 +89,10 @@ private:
         EditorCommandResult result,
         EditorCommandContext& context,
         const char* operation);
-    std::size_t memory_bytes(
-        const std::deque<std::unique_ptr<IEditorCommand>>& history) const noexcept;
+    std::size_t memory_bytes(const History& history) const noexcept;
 
-    std::deque<std::unique_ptr<IEditorCommand>> undo_history_;
-    std::deque<std::unique_ptr<IEditorCommand>> redo_history_;
+    History undo_history_;
+    History redo_history_;
     std::size_t history_capacity_ = 256;
     std::size_t history_memory_budget_ = 64 * 1024 * 1024;
     EditorCommandClock::duration merge_window_;

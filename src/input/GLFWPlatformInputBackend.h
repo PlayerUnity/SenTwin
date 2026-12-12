@@ -39,6 +39,7 @@ public:
     bool set_editor_mouse_capture(bool captured) override;
     [[nodiscard]] bool cursor_locked() const noexcept override { return cursor_locked_; }
     [[nodiscard]] bool editor_mouse_capture() const noexcept override { return editor_mouse_capture_; }
+    [[nodiscard]] std::optional<InputVector2> editor_captured_mouse_delta() const noexcept;
     [[nodiscard]] double last_poll_milliseconds() const noexcept override {
         return last_poll_milliseconds_;
     }
@@ -78,6 +79,9 @@ private:
     bool have_cursor_position_ = false;
     bool cursor_locked_ = false;
     bool editor_mouse_capture_ = false;
+    bool editor_capture_active_ = false;
+    std::optional<InputVector2> editor_cursor_position_;
+    InputVector2 editor_mouse_delta_{};
     double last_poll_milliseconds_ = 0.0;
 };
 

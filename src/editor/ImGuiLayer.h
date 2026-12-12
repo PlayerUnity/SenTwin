@@ -5,6 +5,7 @@
 #include "../VulkanSwapchain.h"
 #include "../rhi/vulkan/ViewDisplayBinding.h"
 #include "EditorSceneSession.h"
+#include "SceneViewPresentation.h"
 #include "EditorTaskViewModel.h"
 #include "../core/FrameDiagnosticsResources.h"
 #include "preview/AssetPreviewTypes.h"
@@ -82,10 +83,9 @@ public:
     bool is_scene_hand_tool_active() const;
     bool hi_z_occlusion_enabled() const;
     float scene_viewport_mouse_wheel_delta() const;
-    bool scene_focus_requested() const;
-    std::optional<glm::vec3> scene_focus_position() const;
-    float scene_focus_radius() const;
+    std::optional<sentwin::editor::scene_view::FocusTarget> scene_focus_target() const;
     bool editor_grid_visible() const;
+    bool scene_lighting_enabled() const;
     float editor_grid_base_size() const;
     std::optional<float> scene_exposure_override() const;
     std::optional<std::filesystem::path> take_pending_model_drop();
@@ -93,8 +93,6 @@ public:
     uint32_t selected_model_node_index() const;
     std::optional<sentwin::scene::SceneRestoreNotification>
         take_scene_restore_notification();
-    void set_asset_load_progress(
-        bool active, float progress, std::string label);
     void set_runtime_background_tasks(
         std::vector<sentwin::editor::EditorTaskViewModel> tasks);
     void set_status_metrics(sentwin::editor::EditorStatusMetrics metrics);

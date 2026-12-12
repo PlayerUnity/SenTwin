@@ -321,6 +321,7 @@ UiLayoutUpdateResult UIRuntimeLayoutSystem::update(
                     cached.entry.transform=transform;
                     cached.entry.clip_polygon=clip_polygon;
                     cached.entry.render_mode=canvas_node.canvas->render_mode;
+                    cached.entry.canvas_scale=current.scale;
                     found = cache_.insert_or_assign(node.id, std::move(cached)).first;
                     ++result.statistics.recalculated_nodes;
                 } else {

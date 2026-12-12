@@ -56,6 +56,40 @@ GameObject& GameObjectContainer::create(
     return result;
 }
 
+GameObject* GameObjectContainer::restore(std::string name, GameObjectId id, size_t root_sibling_index) {
+    if (!id.valid() || find(id)) return nullptr;
+    auto object = std::make_unique<GameObject>(std::move(name), std::move(id));
+    auto* restored = object.get();
+    auto insertion = objects_.end();
+    if (root_sibling_index < objects_.size()) {
+        size_t root_index = 0;
+        insertion = std::find_if(objects_.begin(), objects_.end(), [&](const auto& existing) {
+            return !existing->parent_id().valid() && root_index++ == root_sibling_index;
+        });
+    }
+    const auto position = objects_.insert(insertion, std::move(object));
+    try {
+        if (hierarchy_.register_object(*restored)) return restored;
+    } catch (...) {
+        objects_.erase(position);
+        throw;
+    }
+    objects_.erase(position);
+    return nullptr;
+}
+
+bool GameObjectContainer::attach_restored_child(const GameObjectId& child_id,
+    const GameObjectId& parent_id, size_t sibling_index) {
+    auto* child = find(child_id);
+    auto* parent = find(parent_id);
+    if (!child || !parent || child->parent_id().valid() ||
+        hierarchy_.would_create_cycle(child_id, parent_id)) return false;
+    auto restored_parent = parent_id;
+    if (!parent->insert_child_id(child_id, sibling_index)) return false;
+    child->set_parent_id(std::move(restored_parent));
+    return true;
+}
+
 size_t GameObjectContainer::index_of(const GameObjectId& id) const {
     const auto found = std::find_if(
         objects_.begin(), objects_.end(),

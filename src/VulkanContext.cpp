@@ -3,6 +3,8 @@
 #include "rhi/vulkan/VulkanFeatureCapabilities.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <string_view>
 
 VKAPI_ATTR VkBool32 VKAPI_CALL VulkanContext::validation_callback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
     VkDebugUtilsMessageTypeFlagsEXT type, const VkDebugUtilsMessengerCallbackDataEXT* data, void* user) {
@@ -53,6 +55,7 @@ void VulkanContext::cleanup() {
     }
 
     physical_device_ = VK_NULL_HANDLE;
+    sampler_anisotropy_limit_ = 1.0f;
     timeline_semaphore_enabled_ = false;
     multi_draw_indirect_supported_ = false;
     multi_draw_indirect_enabled_ = false;
@@ -79,14 +82,21 @@ void VulkanContext::create_instance() {
     std::vector<const char*> enabled_layers;
     constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
 
-#ifndef NDEBUG
-    if (is_validation_layer_available(kValidationLayer)) {
-        enabled_layers.push_back(kValidationLayer); validation_enabled_ = true;
-        SENTWIN_INFO("Validation layer enabled: {}", kValidationLayer);
-    } else {
-        SENTWIN_WARN("Validation layer not found, continuing without it");
-    }
+#ifdef NDEBUG
+    const auto* validation_option = std::getenv("SENTWIN_VULKAN_VALIDATION");
+    const bool request_validation = validation_option && std::string_view(validation_option) == "1";
+#else
+    const bool request_validation = true;
 #endif
+    if (request_validation) {
+        if (is_validation_layer_available(kValidationLayer)) {
+            enabled_layers.push_back(kValidationLayer);
+            validation_enabled_ = true;
+            SENTWIN_INFO("Validation layer enabled: {}", kValidationLayer);
+        } else {
+            SENTWIN_WARN("Validation layer not found, continuing without it");
+        }
+    }
 
     std::vector<const char*> extensions(glfw_extensions, glfw_extensions + glfw_extension_count);
     if (validation_enabled_) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -360,6 +370,8 @@ void VulkanContext::create_logical_device() {
     VkPhysicalDeviceProperties device_properties{};
     vkGetPhysicalDeviceProperties(
         physical_device_, &device_properties);
+    sampler_anisotropy_limit_ = device_features.samplerAnisotropy == VK_TRUE
+        ? device_properties.limits.maxSamplerAnisotropy : 1.0f;
     const bool vulkan_12 =
         VK_VERSION_MAJOR(device_properties.apiVersion) > 1 ||
         (VK_VERSION_MAJOR(device_properties.apiVersion) == 1 &&

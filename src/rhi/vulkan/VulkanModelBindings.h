@@ -40,8 +40,10 @@ public:
                             target.hierarchy_world_bounds.min==node.hierarchy_world_bounds.min &&
                             target.hierarchy_world_bounds.max==node.hierarchy_world_bounds.max)continue;
                         target=node;
-                        for(std::size_t r=node.mesh_range_begin;r<node.mesh_range_begin+node.mesh_range_count;++r)
+                        for(std::size_t r=node.mesh_range_begin;r<node.mesh_range_begin+node.mesh_range_count;++r) {
                             to.mesh_ranges[r].chunk_world_bounds=from.mesh_ranges[r].chunk_world_bounds;
+                            to.mesh_ranges[r].skin_palette=from.mesh_ranges[r].skin_palette;
+                        }
                     }
                     to.source_update_generation=from.source_update_generation;
                     to.published_pose_generation=from.published_pose_generation;
@@ -49,6 +51,10 @@ public:
                 if(replaced || bindings_changed)for(auto& range:to.mesh_ranges) {
                     range.gpu_mesh=cache.find({range.mesh_ref.uuid,range.content_version,kGpuMeshLayoutVersion});
                     range.geometry_ready=range.gpu_mesh!=nullptr;
+                }
+                if (to.embedded_material_generation != from.embedded_material_generation) {
+                    to.embedded_material_generation = from.embedded_material_generation;
+                    to.embedded_materials = from.embedded_materials;
                 }
                 to.active=from.active;to.runtime_detached=from.runtime_detached;to.render_ready=from.render_ready;
             }

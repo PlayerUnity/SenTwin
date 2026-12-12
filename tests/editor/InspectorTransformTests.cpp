@@ -182,47 +182,42 @@ void world_and_proxy_tests() {
     check(!InspectorEditController::preview_world(f.target.scene,f.session,f.context,f.identity(),expected).success&&!f.session.active(),"singular parent safely rejects");
 }
 
-struct Control {ImVec2 min,max;ImGuiID id;};
-void reference_fields(const Transform& local,std::array<Control,9>& controls) {
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),ImGui::GetWindowContentRegionMax().x-EditorTheme::px(48)));
-    ImGui::SmallButton("Reset");size_t index=0;
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,EditorTheme::size(4,2));
-    if(ImGui::BeginTable("##TransformFields",2,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_NoSavedSettings)) {
-        ImGui::TableSetupColumn("Label",ImGuiTableColumnFlags_WidthFixed,EditorTheme::px(68));
-        ImGui::TableSetupColumn("Value",ImGuiTableColumnFlags_WidthStretch);
-        const auto row=[&](const char* label,const char* key,glm::vec3 values,float speed) {
-            ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(i18n::text(label));
-            ImGui::TableSetColumnIndex(1);ImGui::SetNextItemWidth(-1);ImGui::PushID(key);ImGui::PushMultiItemsWidths(3,ImGui::CalcItemWidth());
-            for(int axis=0;axis<3;++axis) {
-                if(axis)ImGui::SameLine(0,ImGui::GetStyle().ItemInnerSpacing.x);
-                ImGui::DragFloat(axis==0?"##X":axis==1?"##Y":"##Z",&values[axis],speed);ImGui::PopItemWidth();
-                controls[index++]={ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),ImGui::GetItemID()};
-            }ImGui::PopID();
-        };
-        row("Position","TransformPosition",local.position,.01f);row("Rotation","TransformRotation",local.euler_degrees(),.1f);row("Scale","TransformScale",local.scale,.01f);
-        ImGui::EndTable();
-    }ImGui::PopStyleVar();
-}
 void drawer_tests() {
     Fixture f;ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={900,720};io.DeltaTime=1.f/60;
     io.BackendFlags|=ImGuiBackendFlags_RendererHasTextures;ImGui::GetPlatformIO().Renderer_TextureMaxWidth=4096;
     ImGui::GetPlatformIO().Renderer_TextureMaxHeight=4096;io.Fonts->AddFontDefault();EditorTheme::apply(1);i18n::set_locale(i18n::Locale::English);
-    std::array<Control,9> controls;bool reference=true;
+    std::array<ImGuiID,9> ids;
+    std::array<ImVec2,9> positions;
+    bool narrow = false;
     const auto draw=[&] {
-        ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({500,650});ImGui::Begin("Transform fixture");
-        if(reference)reference_fields(f.local(),controls);
-        else {
-            const auto result=draw_transform_component_fields(f.identity(),f.local());check(result.count==9,"nine unchanged axis controls");
-            if(result.reset)check(InspectorEditController::reset(f.target.scene,f.stack,f.session,f.context,f.identity(),true).success,"Reset control command");
-            for(size_t i=0;i<result.count;++i)check(InspectorEditController::apply(f.target.scene,f.stack,f.session,f.context,result.edits[i],true).command.success,"native control operation");
+        ImGui::NewFrame();ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({narrow?140.0f:500.0f,650});ImGui::Begin("Transform fixture");
+        const auto result=draw_transform_component_fields(f.identity(),f.local());check(result.count==9,"nine unchanged axis controls");
+        if(result.reset)check(InspectorEditController::reset(f.target.scene,f.stack,f.session,f.context,f.identity(),true).success,"Reset control command");
+        for(size_t i=0;i<result.count;++i)check(InspectorEditController::apply(f.target.scene,f.stack,f.session,f.context,result.edits[i],true).command.success,"native control operation");
+
+        const auto table_id=ImGui::GetID("##TransformFields");
+        const auto* table=ImGui::TableFindByID(table_id);
+        check(table!=nullptr,"Transform table present");
+        const auto& value=table->Columns[1];
+        size_t row=0;
+        for(const char* scope:{"TransformPosition","TransformRotation","TransformScale"}) {
+            const auto seed=ImHashStr(scope,0,table_id);
+            size_t axis=0;
+            for(const char* name:{"##X","##Y","##Z"}) {
+                ids[row*3+axis]=ImHashStr(name,0,seed);
+                positions[row*3+axis]={value.WorkMinX+(narrow ? .5f : (axis+.5f)/3.0f)*(value.WorkMaxX-value.WorkMinX),
+                    table->OuterRect.Min.y+(narrow ? row*3+axis : row)*table->RowMinHeight+8.0f};
+                ++axis;
+            }
+            ++row;
         }ImGui::End();ImGui::Render();
     };
     const auto mouse=[&](ImVec2 p,bool down){io.AddMousePosEvent(p.x,p.y);io.AddMouseButtonEvent(0,down);draw();};
-    const auto point=[&](size_t i){return ImVec2{(controls[i].min.x+controls[i].max.x)*.5f,(controls[i].min.y+controls[i].max.y)*.5f};};
-    draw();draw();reference=false;draw();draw();
+    const auto point=[&](size_t i){return positions[i];};
+    draw();draw();
     for(size_t i=0;i<9;++i) {
         mouse(point(i),false);mouse(point(i),true);
-        check(GImGui->ActiveId==controls[i].id,"original axis ID and geometry preserved");
+        check(GImGui->ActiveId==ids[i],"aligned axis retains its original ID");
         mouse(point(i),false);check(!f.session.active()&&f.stack.undo_count()==0,"passive click no history");
     }
     auto p=point(0);mouse(p,true);mouse({p.x+30,p.y},true);mouse({p.x+60,p.y},true);
@@ -241,6 +236,17 @@ void drawer_tests() {
     p=point(1);mouse(p,true);mouse({p.x+40,p.y},true);io.AddKeyEvent(ImGuiKey_Escape,true);draw();
     io.AddKeyEvent(ImGuiKey_Escape,false);mouse({p.x+40,p.y},false);
     check(equal_transform_snapshot(f.local(),expected)&&f.stack.undo_count()==2&&!f.session.active(),"native Escape restores complete Before");
+    const auto wide_ids = ids;
+    narrow = true; draw(); draw();
+    check(ids == wide_ids && point(0).x == point(2).x && point(0).y < point(2).y,
+        "narrow Transform stacks axes in the aligned value column with the original IDs");
+    p = point(2); mouse(p,false); mouse(p,true); mouse({p.x+18,p.y},true);
+    check(GImGui->ActiveId == wide_ids[2] && f.session.active(),"narrow Z acquires the original drag transaction");
+    narrow = false; draw();
+    check(GImGui->ActiveId == wide_ids[2] && f.session.active(),"resizing during a drag keeps axis focus and the same transaction");
+    mouse({p.x+18,p.y},false);
+    check(!f.session.active() && f.stack.undo_count()==3 && f.stack.undo(f.context).success &&
+        equal_transform_snapshot(f.local(),expected),"resize and release commit exactly one undoable edit");
     ImGui::DestroyContext();
 }
 }

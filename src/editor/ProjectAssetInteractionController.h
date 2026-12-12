@@ -18,6 +18,12 @@ public:
         else { state.primary_asset = id; state.inspector_source = InspectorSelectionSource::ProjectAsset; }
         return true;
     }
+    void drag_target(ProjectPanelState& state, std::span<const ProjectDirectoryDisplayEntry> entries,
+        const ProjectAssetIdentity& id, bool preserve_inspector) {
+        const auto source = state.inspector_source;
+        context_target(state, entries, id);
+        if (preserve_inspector) state.inspector_source = source;
+    }
     OperationResult can_operate(const ProjectPanelState& state, const ProjectAssetIdentity& id,
         Operation operation, bool supported, bool busy) const {
         if (busy) return {false,"Project asset operations are unavailable while the project is busy or closing."};

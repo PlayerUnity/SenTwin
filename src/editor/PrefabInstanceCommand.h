@@ -13,5 +13,8 @@ public:enum class Action{RevertAll,Unpack};
  std::string diagnostic_target_id()const override{return identity_.instance_root_id.value();}
  EditorCommandResult execute(EditorCommandContext&)override;EditorCommandResult undo(EditorCommandContext&)override;EditorCommandResult redo(EditorCommandContext&)override;
  std::size_t estimated_snapshot_bytes()const noexcept override;
+ bool requires_reserved_history() const noexcept override {
+     return baseline_ && (!baseline_->nested_models.empty() || sentwin::scene::model_prefab_binding(*baseline_));
+ }
 private:EditorCommandResult apply(EditorCommandContext&,bool after);EditorCommandScope scope_;sentwin::scene::GameObjectSubtreeSnapshot before_;std::optional<sentwin::scene::GameObjectSubtreeSnapshot> after_;sentwin::scene::PrefabInstanceIdentity identity_;std::shared_ptr<const sentwin::scene::PrefabData> baseline_;std::uint64_t generation_;Action action_;EditorCommandMetadata metadata_;
 };}

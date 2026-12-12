@@ -107,11 +107,49 @@ bool exact_mip_regression() {
     return true;
 }
 
+bool default_material_sampling() {
+    using sentwin::rhi::vulkan::default_material_texture_sampler;
+    VkSamplerCreateInfo authored{};
+    authored.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    authored.minFilter = authored.magFilter = VK_FILTER_LINEAR;
+    authored.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    authored.addressModeU = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+    authored.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    authored.maxLod = 10.0f;
+    authored.maxAnisotropy = 1.0f;
+
+    const auto sampling = default_material_texture_sampler(authored, TextureDimension::Texture2D, 16.0f);
+    const auto limited = default_material_texture_sampler(authored, TextureDimension::Texture2D, 4.0f);
+    bool passed = require(sampling && sampling->anisotropyEnable && sampling->maxAnisotropy == 8.0f &&
+        sampling->addressModeU == authored.addressModeU && sampling->addressModeV == authored.addressModeV &&
+        sampling->maxLod == authored.maxLod && authored.maxAnisotropy == 1.0f,
+        "An already cooked 1x material texture should use 8x with its original addressing and mips");
+    passed &= require(limited && limited->maxAnisotropy == 4.0f &&
+        !default_material_texture_sampler(authored, TextureDimension::Texture2D, 1.0f),
+        "The default requires enabled anisotropy and respects the device limit");
+    passed &= require(!default_material_texture_sampler(authored, TextureDimension::TextureCube, 16.0f),
+        "Cube maps retain their authored filtering");
+
+    auto point_sampled = authored;
+    point_sampled.minFilter = VK_FILTER_NEAREST;
+    auto single_mip = authored;
+    single_mip.maxLod = 0.0f;
+    auto custom = authored;
+    custom.anisotropyEnable = VK_TRUE;
+    custom.maxAnisotropy = 2.0f;
+    passed &= require(!default_material_texture_sampler(point_sampled, TextureDimension::Texture2D, 16.0f) &&
+        !default_material_texture_sampler(single_mip, TextureDimension::Texture2D, 16.0f) &&
+        !default_material_texture_sampler(custom, TextureDimension::Texture2D, 16.0f),
+        "Point-sampled, single-mip and explicitly anisotropic textures retain their authored filtering");
+    return passed;
+}
+
 } // namespace
 
 int main() {
     bool passed = true;
     passed &= exact_mip_regression();
+    passed &= default_material_sampling();
     using namespace sentwin::math;
     passed &= require(std::abs(srgb_to_linear(.5f)-.21404114f)<1e-6f &&
         std::abs(linear_to_srgb(.18f)-.46135613f)<1e-6f,

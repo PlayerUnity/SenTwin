@@ -1,4 +1,5 @@
 #include "VulkanModelDrawPass.h"
+#include "../../assets/model/SkeletonAsset.h"
 #include "GpuTimestampRecorder.h"
 #include "ModelDrawBindingState.h"
 #include "ModelMaterialFlags.h"
@@ -83,6 +84,13 @@ void VulkanModelDrawPass::init(
     cleanup();
     physical_device_ = physical_device;
     device_ = device;
+    const VkDescriptorSetLayoutBinding palette_binding{
+        0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo palette_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    palette_layout.bindingCount = 1;
+    palette_layout.pBindings = &palette_binding;
+    check_vk(vkCreateDescriptorSetLayout(device_, &palette_layout, nullptr, &skin_palette_layout_),
+        "Failed to create skin palette descriptor layout");
     scene_hiz_ = scene_hiz;
     game_hiz_ = game_hiz;
     if (shader_root.empty() || !shader_root.is_absolute())
@@ -133,6 +141,8 @@ void VulkanModelDrawPass::cleanup() {
     cleanup_occlusion_resources();
     cleanup_indirect_buffers();
     cleanup_instance_buffers();
+    if (skin_palette_layout_) vkDestroyDescriptorSetLayout(device_, skin_palette_layout_, nullptr);
+    skin_palette_layout_ = VK_NULL_HANDLE;
     physical_device_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
     scene_hiz_ = nullptr;
@@ -169,8 +179,24 @@ void VulkanModelDrawPass::create_instance_buffers(size_t frame_count) {
     instance_buffers_.resize(frame_count, VK_NULL_HANDLE);
     instance_buffer_memories_.resize(frame_count, VK_NULL_HANDLE);
     instance_buffers_mapped_.resize(frame_count, nullptr);
-    const VkDeviceSize bytes =
-        sizeof(GpuInstanceData) * kMaximumGpuInstances;
+    constexpr VkDeviceSize instance_bytes = sizeof(GpuInstanceData) * kMaximumGpuInstances;
+    constexpr VkDeviceSize skin_bytes = 2 * 64 * sentwin::assets::kSkinBoneLimit * sizeof(glm::mat4);
+    const VkDeviceSize bytes = instance_bytes + skin_bytes;
+    const VkDescriptorPoolSize palette_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, static_cast<uint32_t>(frame_count)};
+    VkDescriptorPoolCreateInfo palette_pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    palette_pool.maxSets = static_cast<uint32_t>(frame_count);
+    palette_pool.poolSizeCount = 1;
+    palette_pool.pPoolSizes = &palette_size;
+    check_vk(vkCreateDescriptorPool(device_, &palette_pool, nullptr, &skin_palette_pool_),
+        "Failed to create skin palette descriptor pool");
+    std::vector<VkDescriptorSetLayout> layouts(frame_count, skin_palette_layout_);
+    skin_palette_sets_.resize(frame_count);
+    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool = skin_palette_pool_;
+    allocate.descriptorSetCount = static_cast<uint32_t>(frame_count);
+    allocate.pSetLayouts = layouts.data();
+    check_vk(vkAllocateDescriptorSets(device_, &allocate, skin_palette_sets_.data()),
+        "Failed to allocate skin palette descriptors");
     for (size_t index = 0; index < frame_count; ++index) {
         create_vulkan_buffer(
             physical_device_,
@@ -191,6 +217,13 @@ void VulkanModelDrawPass::create_instance_buffers(size_t frame_count) {
                 0,
                 &instance_buffers_mapped_[index]),
             "Failed to map GPU instance buffer");
+        const VkDescriptorBufferInfo palette{instance_buffers_[index], instance_bytes, skin_bytes};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = skin_palette_sets_[index];
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &palette;
+        vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
         const GpuInstanceData identity{
             glm::mat4(1.0f),
             glm::mat4(1.0f),
@@ -209,6 +242,9 @@ void VulkanModelDrawPass::create_instance_buffers(size_t frame_count) {
 
 void VulkanModelDrawPass::cleanup_instance_buffers() {
     if (device_ == VK_NULL_HANDLE) return;
+    if (skin_palette_pool_) vkDestroyDescriptorPool(device_, skin_palette_pool_, nullptr);
+    skin_palette_pool_ = VK_NULL_HANDLE;
+    skin_palette_sets_.clear();
     for (size_t index = 0; index < instance_buffers_.size(); ++index) {
         if (index < instance_buffers_mapped_.size() &&
             instance_buffers_mapped_[index] != nullptr)
@@ -830,6 +866,7 @@ void VulkanModelDrawPass::accumulate(
 }
 
 void VulkanModelDrawPass::finish_frame() {
+    if (!Log::render_statistics_enabled()) return;
     accumulate(window_statistics_, frame_statistics_);
     if (++statistics_frame_count_ < 120) return;
     const double divisor =
@@ -1191,7 +1228,8 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
         draw_batch_cache_key,
         input.texture_system->binding_generation());
     for (VkPipeline pipeline : {input.graphics_pipeline, input.double_sided_pipeline,
-             input.blend_pipeline, input.blend_double_sided_pipeline})
+             input.blend_pipeline, input.blend_double_sided_pipeline,
+             input.mirrored_pipeline, input.blend_mirrored_pipeline})
         hash_combine(draw_batch_cache_key, reinterpret_cast<uintptr_t>(pipeline));
     hash_combine(draw_batch_cache_key, reinterpret_cast<uintptr_t>(input.pipeline_layout));
     bool draw_batch_cache_hit =
@@ -1307,12 +1345,14 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             }
             const auto& chunk =
                 gpu_mesh->chunks()[chunk_index];
+            const auto* override = find_model_render_material_override(draw.embedded_materials,
+                gpu_mesh->source_handle().uuid, chunk.submesh_index);
             const ModelInstanceMaterial& material =
-                instance->material(draw.node_index,gpu_mesh->source_handle().uuid,chunk.submesh_index,chunk.material_ref);
+                override ? *override->surface :
+                    instance->material(draw.node_index,gpu_mesh->source_handle().uuid,chunk.submesh_index,chunk.material_ref);
             fd::count(fd::Counter::MaterialLookup);
-            const bool effective_double_sided =
-                material.double_sided ||
-                transform_reverses_winding(draw.transform);
+            const bool effective_double_sided = material.double_sided;
+            const bool mirrored = transform_reverses_winding(draw.transform);
             VkPipeline pipeline = input.graphics_pipeline;
             if (material.alpha_mode ==
                 sentwin::assets::AlphaMode::Blend) {
@@ -1322,12 +1362,17 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             } else if (effective_double_sided) {
                 pipeline = input.double_sided_pipeline;
             }
+            if (!effective_double_sided && mirrored) {
+                pipeline = material.alpha_mode == sentwin::assets::AlphaMode::Blend
+                    ? input.blend_mirrored_pipeline : input.mirrored_pipeline;
+            }
             const ChunkGeometryInstanceBatchKey key{
                 reinterpret_cast<uintptr_t>(gpu_mesh.get()),
                 chunk_index,
                 lod_level,
                 reinterpret_cast<uintptr_t>(pipeline),
-                instance->material_source_uuid(draw.node_index,gpu_mesh->source_handle().uuid,chunk.submesh_index,chunk.material_ref),
+                override ? override->reference.uuid :
+                    instance->material_source_uuid(draw.node_index,gpu_mesh->source_handle().uuid,chunk.submesh_index,chunk.material_ref),
                 {
                     material.base_color_texture_ref.uuid,
                     material.normal_texture_ref.uuid,
@@ -2428,6 +2473,9 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
         frame_statistics_.indexed_indirect_commands +=
             command_range.count;
         ++frame_statistics_.indexed_indirect_batches;
+        if (fd::state.active)
+            for (size_t i = command_range.first; i < command_range.first + command_range.count; ++i)
+                frame_statistics_.submitted_indexed_instances += contiguous_indexed_commands[i].instanceCount;
         record_draw(
             scene_view,
             batch.mesh_uuid,
@@ -2437,12 +2485,32 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
 
     indexed_profile.finish();
     fd::Scope legacy_profile(fd::Stage::LegacyCommandRecord);
+    std::size_t skin_draw = 0;
     // Imported models retain their ModelNode hierarchy. Non-chunk legacy
     // meshes keep the direct draw path; Chunk meshes were submitted above.
     // instance nodes without flattening them into independent scene mesh entries.
     for (const auto& draw : visible_draws.legacy_models) {
         const ModelInstance* instance = draw.instance;
         const std::shared_ptr<GpuMesh>& gpu_mesh = draw.gpu_mesh;
+        const bool skinned = gpu_mesh->skinned();
+        std::size_t palette_base = 0;
+        if (skinned) {
+            if (!draw.skin_palette || draw.skin_palette->empty() ||
+                draw.skin_palette->size() > sentwin::assets::kSkinBoneLimit ||
+                input.image_index >= skin_palette_sets_.size()) continue;
+            if (skin_draw >= 64) {
+                if (!skin_budget_reported_) SENTWIN_WARN("Skin palette budget exceeded; excess skinned draws are hidden");
+                skin_budget_reported_ = true;
+                continue;
+            }
+            palette_base = ((input.scene_view ? 0 : 64) + skin_draw++) * sentwin::assets::kSkinBoneLimit;
+            auto* data = static_cast<std::byte*>(instance_buffers_mapped_[input.image_index]) +
+                sizeof(GpuInstanceData) * kMaximumGpuInstances + palette_base * sizeof(glm::mat4);
+            std::memcpy(data, draw.skin_palette->data(), draw.skin_palette->size() * sizeof(glm::mat4));
+            const auto descriptor = skin_palette_sets_[input.image_index];
+            vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, input.pipeline_layout,
+                2, 1, &descriptor, 0, nullptr);
+        }
         gpu_mesh->bind(command_buffer);
         const auto& submeshes = gpu_mesh->submeshes();
         ++frame_statistics_.draw_batches;
@@ -2452,15 +2520,17 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
              ++submesh_index) {
             fd::count(fd::Counter::LegacySubmeshVisit);
             fd::count(fd::Counter::MaterialLookup);
+            const auto* override = find_model_render_material_override(draw.embedded_materials,
+                gpu_mesh->source_handle().uuid, static_cast<uint32_t>(submesh_index));
             const ModelInstanceMaterial& material =
-                instance->material(draw.node_index,gpu_mesh->source_handle().uuid,
-                    static_cast<uint32_t>(submesh_index),submeshes[submesh_index].material_ref);
+                override ? *override->surface :
+                    instance->material(draw.node_index,gpu_mesh->source_handle().uuid,
+                        static_cast<uint32_t>(submesh_index),submeshes[submesh_index].material_ref);
             const bool alpha_blend =
                 material.alpha_mode ==
                 sentwin::assets::AlphaMode::Blend;
-            const bool effective_double_sided =
-                material.double_sided ||
-                transform_reverses_winding(draw.transform);
+            const bool effective_double_sided = skinned || material.double_sided;
+            const bool mirrored = transform_reverses_winding(draw.transform);
             VkPipeline material_pipeline = input.graphics_pipeline;
             if (alpha_blend) {
                 material_pipeline = effective_double_sided
@@ -2469,6 +2539,11 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             } else if (effective_double_sided) {
                 material_pipeline = input.double_sided_pipeline;
             }
+            if (!effective_double_sided && mirrored) {
+                material_pipeline = alpha_blend ? input.blend_mirrored_pipeline : input.mirrored_pipeline;
+            }
+            if (skinned) material_pipeline = alpha_blend ? input.skinned_blend_pipeline : input.skinned_pipeline;
+            if (!material_pipeline) continue;
             if (bound_pipeline != material_pipeline) {
                 fd::count(fd::Counter::ModelPipelineBind);
                 vkCmdBindPipeline(
@@ -2503,6 +2578,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
             push_constant.model = draw.transform;
             push_constant.normal_matrix =
                 glm::transpose(glm::inverse(push_constant.model));
+            if (skinned) push_constant.normal_matrix[3][3] = static_cast<float>(palette_base);
             push_constant.base_color = material.base_color;
             push_constant.material_factors = glm::vec4(
                 material.metallic,
@@ -2519,6 +2595,7 @@ VulkanModelDrawPassResult VulkanModelDrawPass::execute(
                 &push_constant);
             gpu_mesh->draw_submesh(
                 command_buffer, submesh_index);
+            if (skinned) ++result.skinned_draw_calls;
             ++result.draw_calls;
             record_draw(
                 scene_view,

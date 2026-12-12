@@ -1058,6 +1058,7 @@ const VisibleDrawList& VulkanVisibilitySystem::build_visible_draw_list(
                     !binding.gpu_mesh->valid())
                     continue;
                 if (!binding.gpu_mesh->uses_chunk_resources()) {
+                    if (binding.skin_palette && (!node.world_bounds.valid() || !frustum.intersects(node.world_bounds))) continue;
                     result.legacy_models.push_back({
                         model.game_object_id,
                         node.selection_id,
@@ -1067,6 +1068,8 @@ const VisibleDrawList& VulkanVisibilitySystem::build_visible_draw_list(
                         binding.gpu_mesh,
                         selected_game_object_ ==
                             model.game_object_id,
+                        model.embedded_materials,
+                        binding.skin_palette,
                     });
                     continue;
                 }
@@ -1181,6 +1184,7 @@ const VisibleDrawList& VulkanVisibilitySystem::build_visible_draw_list(
                         world_bounds,
                         selected_game_object_ ==
                             model.game_object_id,
+                        model.embedded_materials,
                     });
                 }
             }

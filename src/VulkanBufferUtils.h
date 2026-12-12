@@ -35,7 +35,8 @@ void create_vulkan_image(
     VkDeviceMemory& image_memory,
     uint32_t mip_levels = 1,
     uint32_t array_layers = 1,
-    VkImageCreateFlags flags = 0);
+    VkImageCreateFlags flags = 0,
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
 
 VkImageView create_vulkan_image_view(
     VkDevice device,

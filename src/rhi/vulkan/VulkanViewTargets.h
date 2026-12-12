@@ -51,17 +51,18 @@ public:
 
     // No current attachment, descriptor or history is edited during prepare.
     Prepared prepare(VulkanContext* context, VkExtent2D size, VkFormat format,
-        const std::filesystem::path& shaders, bool readback = false) const {
+        const std::filesystem::path& shaders, bool readback = false, bool request_msaa = false) const {
         const auto old = extent();
         if (!size.width || !size.height || (ready() && old.width == size.width && old.height == size.height))
             return {};
         Prepared candidate(new Attachments(this, generation() + 1));
-        candidate->hdr.init(context, size.width, size.height, readback, format);
+        candidate->hdr.init(context, size.width, size.height, readback, format, nullptr, request_msaa);
         candidate->display.init(context, size.width, size.height, readback,
             VK_FORMAT_R8G8B8A8_SRGB, &candidate->hdr);
         candidate->display_pass.initialize(context, candidate->hdr, candidate->display, shaders);
         if (ready() && (candidate->hdr.color_format() != current_->hdr.color_format() ||
-            candidate->hdr.depth_format() != current_->hdr.depth_format()))
+            candidate->hdr.depth_format() != current_->hdr.depth_format() ||
+            candidate->hdr.sample_count() != current_->hdr.sample_count()))
             throw std::runtime_error("View replacement changed render pass compatibility");
         return candidate;
     }

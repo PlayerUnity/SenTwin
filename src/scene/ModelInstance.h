@@ -19,11 +19,14 @@
 #include <vector>
 #include <tuple>
 
+namespace sentwin::assets { struct SkeletonAsset; struct AnimationAsset; }
+
 struct ModelInstanceMeshBinding {
     AssetHandle mesh_ref;
     std::shared_ptr<const sentwin::assets::MeshRenderMetadata> metadata;
     // Artifact format version + content hash, never a backend pointer/handle.
     std::string content_version;
+    std::shared_ptr<const sentwin::assets::MeshAsset> skin_source;
 };
 
 struct ModelInstanceTextureUv {
@@ -57,6 +60,9 @@ struct ModelInstanceMaterial {
     glm::vec3 emissive{0.0f};
     float normal_scale=1.0f,occlusion_strength=1.0f;
 };
+
+void append_model_material_texture_references(const ModelInstanceMaterial& material,
+    std::vector<ModelRuntimeResourceKey>& resources);
 
 ModelInstanceMaterial resolve_model_material(const sentwin::assets::MaterialAsset&);
 
@@ -101,6 +107,9 @@ struct ModelInstanceCreateInfo {
     GameObjectId game_object_id;
     GameObjectId parent_id;
     bool transform_is_local = false;
+    std::string artifact_content_hash;
+    std::shared_ptr<const sentwin::assets::SkeletonAsset> skeleton;
+    std::vector<std::shared_ptr<const sentwin::assets::AnimationAsset>> animations;
 };
 
 struct ModelMaterialSlot {
@@ -116,8 +125,12 @@ public:
         ModelInstanceCreateInfo create_info,
         std::string* error = nullptr);
     std::unique_ptr<ModelInstance> clone(std::string name) const;
+    std::unique_ptr<ModelInstance> clone_for_owner(std::string name,
+        const GameObjectId& owner, const GameObjectId& parent) const;
 
     bool update_world_transforms();
+    // Publish the pose computed on a copy of this same instance.
+    void adopt_prepared_pose(ModelInstance& prepared) noexcept;
     const std::vector<uint32_t>& last_updated_nodes() const {
         return last_updated_nodes_;
     }
@@ -145,6 +158,7 @@ public:
     void mark_resource_bindings_changed() { resource_binding_version_ = next_model_resource_binding_version(); }
 
     const AssetHandle& model_ref() const { return model_ref_; }
+    const std::string& artifact_content_hash() const { return artifact_content_hash_; }
     const std::string& name() const { return name_; }
     void set_name(std::string name) {
         if (name_ == name) return;
@@ -212,6 +226,7 @@ private:
     mutable uint64_t visibility_material_generation_ = 0;
     mutable uint64_t visibility_material_signature_ = 0;
     AssetHandle model_ref_;
+    std::string artifact_content_hash_;
     std::string name_;
     bool active_ = true;
     bool runtime_detached_ = false;

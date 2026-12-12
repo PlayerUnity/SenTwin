@@ -31,8 +31,23 @@ bool require(bool value, const std::string& message) {
 }
 
 bool material_project_move_test();
+int model_prefab_import_tests();
+int model_skin_import_tests();
+int model_animation_import_tests();
+int prepare_model_prefab_placement_fixture(const std::filesystem::path&);
+int prepare_model_prefab_reimport_fixture(const std::filesystem::path&);
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--model-prefab-import") == 0)
+        return model_prefab_import_tests();
+    if (argc == 2 && std::strcmp(argv[1], "--model-skin-import") == 0)
+        return model_skin_import_tests();
+    if (argc == 2 && std::strcmp(argv[1], "--model-animation-import") == 0)
+        return model_animation_import_tests();
+    if (argc == 3 && std::strcmp(argv[1], "--prepare-model-prefab-placement") == 0)
+        return prepare_model_prefab_placement_fixture(std::filesystem::u8path(argv[2]));
+    if (argc == 3 && std::strcmp(argv[1], "--prepare-model-prefab-reimport") == 0)
+        return prepare_model_prefab_reimport_fixture(std::filesystem::u8path(argv[2]));
     if (argc == 4 && std::strcmp(argv[1], "--reimport-project") == 0) {
         const auto fixture = std::filesystem::absolute(std::filesystem::u8path(argv[2])).lexically_normal();
         const auto workspace_build = std::filesystem::absolute("build");
@@ -1252,8 +1267,8 @@ int main(int argc, char** argv) {
     ModelContainerPackage unicode_package;
     std::shared_ptr<ModelAsset> unicode_model;
     passed &= require(ModelContainerIndexReader::read(
-        transaction_root / "Library/Artifacts/models" /
-            (transaction_result.source_meta.model_artifact_uuid + ".model"),
+        transaction_root / "Library/Artifacts" / model_owned_artifact_path(
+            transaction_result.source_meta, transaction_result.source_meta.model_artifact_uuid, "models", ".model"),
         unicode_package, &error) &&
         unpack_model_container_model(unicode_package, unicode_model, &error) &&
         unicode_model->source_path == source_path &&
@@ -1263,9 +1278,6 @@ int main(int argc, char** argv) {
         "Chinese Model Container path/name/UUID did not round-trip: " + error);
     const std::string obsolete_texture_uuid =
         transaction_import.textures.front()->handle.uuid;
-    const auto obsolete_texture_path =
-        transaction_root/"Library/Artifacts/textures"/
-        (obsolete_texture_uuid + ".texture");
     ModelImportResult reimport = transaction_import;
     reimport.model =
         std::make_shared<ModelAsset>(*transaction_import.model);
@@ -1284,9 +1296,10 @@ int main(int argc, char** argv) {
         transaction_root/"Library/Artifacts",
         transaction_root/"Library/ArtifactRegistry.nregistry");
     passed &= require(reimport_committed, "Reimport failed: " + error);
-    passed &= require(
-        !std::filesystem::exists(obsolete_texture_path),
-        "Reimport did not remove an obsolete unreferenced Artifact");
+    PersistentArtifactRegistry reimport_registry;
+    passed &= require(reimport_registry.load(transaction_root / "Library/ArtifactRegistry.nregistry", &error) &&
+        !reimport_registry.find(obsolete_texture_uuid),
+        "Reimport still publishes an obsolete unreferenced Artifact");
 
     auto temporarily_missing_source = source_path;
     temporarily_missing_source += ".external-delete";
@@ -1457,7 +1470,7 @@ int main(int argc, char** argv) {
     };
     for (int change = 0; change < 4; ++change) {
         auto changed = cache_meta;
-        if (change == 0) ++changed.importer_version;
+        if (change == 0) changed.importer_version = kAssimpMeshImporterVersion - 1;
         if (change == 1) changed.target_platform = "different-target";
         if (change == 2) ++changed.texture_artifact_version;
         if (change == 3) changed.version = 2; // compatible identity, stale cache key
@@ -1471,7 +1484,8 @@ int main(int argc, char** argv) {
     passed &= require(evaluate_model_reimport(async_source, changed_settings, async_request.artifact_root,
         settings_check, &error) && settings_check.decision == ModelReimportDecision::FullImport,
         "Changed import settings reused cache");
-    const auto container_path = async_request.artifact_root / "models" / (stable_uuid + ".model");
+    auto container_path = async_request.artifact_root /
+        model_owned_artifact_path(cache_meta, stable_uuid, "models", ".model");
     const auto saved_time = std::filesystem::last_write_time(container_path);
     {
         std::fstream file(container_path, std::ios::binary | std::ios::in | std::ios::out);
@@ -1518,6 +1532,12 @@ int main(int argc, char** argv) {
             dependency_result->import.import_result.textures.size(),
         "Material-library change incorrectly assumed stable mesh/material membership");
 
+    if (!dependency_result || !dependency_result->success) {
+        std::cerr << (dependency_result ? dependency_result->error : "No dependency job result");
+        return 1;
+    }
+    container_path = async_request.artifact_root /
+        model_owned_artifact_path(dependency_result->commit.source_meta, stable_uuid, "models", ".model");
     const auto geometry_before_texture_change = calculate_model_file_hash(container_path);
     { std::fstream image(async_texture, std::ios::binary | std::ios::in | std::ios::out);
       image.seekp(-1, std::ios::end); image.put(char(127)); }
@@ -1532,6 +1552,8 @@ int main(int argc, char** argv) {
     auto texture_result = texture_job.take_result();
     passed &= require(texture_result && texture_result->success && texture_result->dependencies_only &&
         texture_result->commit.source_meta.model_artifact_uuid == stable_uuid &&
+        async_request.artifact_root / model_owned_artifact_path(
+            texture_result->commit.source_meta, stable_uuid, "models", ".model") == container_path &&
         calculate_model_file_hash(container_path) == geometry_before_texture_change,
         "Texture reimport changed geometry container or persistent identity");
 
@@ -1599,6 +1621,7 @@ int main(int argc, char** argv) {
         // Keep another model's dependency usable when deleting this source folder.
         auto external_model = *moved_registry.find(moved_meta.model_artifact_uuid);
         external_model.uuid = "external-model"; external_model.source_uuid = "external-source";
+        external_model.model_prefab = {};
         external_model.source_path = async_asset_root/"External.fbx";
         moved_registry.upsert(std::move(external_model));
         passed &= require(moved_registry.save(context.artifact_registry_path(), &error), error);
@@ -1653,8 +1676,9 @@ int main(int argc, char** argv) {
             removed_registry.source_state(moved_meta.source_uuid) == ArtifactLifecycleState::Deleted &&
             !removed_registry.find(moved_meta.model_artifact_uuid),
             "Folder deletion did not tombstone the removed model");
-        passed &= require(!std::filesystem::exists(context.artifact_root()/"models"/(moved_meta.model_artifact_uuid+".model")) &&
-            std::filesystem::exists(removed_folder.recovery_path.parent_path()/"artifacts/models"/(moved_meta.model_artifact_uuid+".model")),
+        const auto relative_model = model_owned_artifact_path(moved_meta, moved_meta.model_artifact_uuid, "models", ".model");
+        passed &= require(!std::filesystem::exists(context.artifact_root()/relative_model) &&
+            std::filesystem::exists(removed_folder.recovery_path.parent_path()/"artifacts"/relative_model),
             "Deleted model container could be rediscovered on the next startup");
         // Container-format meshes live inside .model, not as invented Registry entries.
         for (const auto& uuid : moved_meta.material_artifact_uuids) {

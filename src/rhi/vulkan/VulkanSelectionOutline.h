@@ -7,7 +7,7 @@
 #include <functional>
 
 namespace sentwin::rhi::vulkan {
-// Editor-only GPU overlay. No persistent Scene ownership or independent asset cache.
+// GPU overlay. No persistent Scene ownership or independent asset cache.
 class VulkanSelectionOutline {
 public:
     void initialize(VulkanContext* context, const VulkanOffscreenRenderTarget& scene,
@@ -15,11 +15,14 @@ public:
                     const std::filesystem::path& shaders);
     // Caller completes all in-flight viewport users before cleanup.
     void cleanup();
+    bool ready() const noexcept { return context_ != nullptr; }
     uint32_t record(VkCommandBuffer command, const VulkanOffscreenRenderTarget& scene,
                     const VisibleDrawList& draws, const sentwin::editor::OutlineSelection& selection,
                     const glm::mat4& view_projection, VkDescriptorSet camera,
                     VulkanTextureSystem& textures,
-                    const std::function<void(sentwin::core::diagnostics::GpuPass, bool)>& marker = {});
+                    const std::function<void(sentwin::core::diagnostics::GpuPass, bool)>& marker = {},
+                    glm::vec4 color = {1.0f, 0.38f, 0.04f, 1.0f}, bool visible_only = false,
+                    glm::vec3 center = {}, glm::vec3 half_size = {});
 private:
     void update_images(const VulkanOffscreenRenderTarget& scene);
     VulkanContext* context_ = nullptr;

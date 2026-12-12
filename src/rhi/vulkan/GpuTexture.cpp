@@ -23,6 +23,20 @@ VkFormat vulkan_texture_format(assets::PixelFormat format) {
     }
 }
 
+std::optional<VkSamplerCreateInfo> default_material_texture_sampler(
+    const VkSamplerCreateInfo& authored, assets::TextureDimension dimension,
+    float enabled_anisotropy_limit) {
+    if (dimension != assets::TextureDimension::Texture2D || enabled_anisotropy_limit <= 1.0f ||
+        authored.anisotropyEnable || authored.maxLod <= authored.minLod ||
+        authored.minFilter != VK_FILTER_LINEAR || authored.magFilter != VK_FILTER_LINEAR ||
+        authored.mipmapMode != VK_SAMPLER_MIPMAP_MODE_LINEAR) return std::nullopt;
+
+    auto sampler = authored;
+    sampler.anisotropyEnable = VK_TRUE;
+    sampler.maxAnisotropy = std::min(kDefaultMaterialTextureAnisotropy, enabled_anisotropy_limit);
+    return sampler;
+}
+
 namespace {
 
 VkSamplerAddressMode vk_address(assets::TextureAddressMode mode) {
@@ -124,6 +138,7 @@ std::shared_ptr<TextureUploadTicket> GpuTexture::enqueue_upload(
         sampler_info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
         check_vk(vkCreateSampler(device, &sampler_info, nullptr, &sampler_),
             "Failed to create texture sampler");
+        sampler_info_ = sampler_info;
         source_handle_ = texture.handle;
         format_ = texture.format;
         dimension_ = texture.dimension;
@@ -162,6 +177,7 @@ void GpuTexture::destroy() {
         if (memory_) vkFreeMemory(device_, memory_, nullptr);
     }
     sampler_ = VK_NULL_HANDLE;
+    sampler_info_ = {};
     image_view_ = VK_NULL_HANDLE;
     image_ = VK_NULL_HANDLE;
     memory_ = VK_NULL_HANDLE;

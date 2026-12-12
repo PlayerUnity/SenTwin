@@ -24,6 +24,10 @@ public:
     EditorCommandResult undo(EditorCommandContext&) override;
     EditorCommandResult redo(EditorCommandContext&) override;
     std::size_t estimated_memory_bytes() const noexcept override;
+    bool requires_reserved_history() const noexcept override {
+        return !instance_.source_prefab.nested_models.empty() ||
+            sentwin::scene::model_prefab_binding(instance_.source_prefab) != nullptr;
+    }
 private:
     EditorCommandResult restore(EditorCommandContext&);
     IInstantiatePrefabCommandTargetResolver* resolver(EditorCommandContext&) const;

@@ -36,7 +36,7 @@ inline bool outline_edge(std::span<const OutlineCoverage> mask, int width, int h
         for (int dx = -radius; dx <= radius; ++dx) {
             const int nx = x+dx, ny = y+dy;
             if (dx*dx+dy*dy <= radius*radius && nx >= 0 && ny >= 0 && nx < width && ny < height &&
-                mask[size_t(ny)*width+nx] == OutlineCoverage::Visible) return true;
+                mask[size_t(ny)*width+nx] != OutlineCoverage::Empty) return true;
         }
     return false;
 }

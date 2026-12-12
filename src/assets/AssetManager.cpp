@@ -171,11 +171,11 @@ void AssetManager::pump_registry_maintenance(uint64_t operation_token) {
             last_asset_registry_changes_.push_back(change);
             if((change.current?change.current->type:change.previous->type)==AssetType::Material) {
                 if(!current || current->missing) {
-                    material_assets_.erase(change.uuid());pending_material_updates_.insert(change.uuid());++material_content_generations_[change.uuid()];
+                    material_assets_.erase(change.uuid());pending_material_updates_.insert(change.uuid());advance_material_generation(change.uuid());
                 } else {
                     ::MaterialAsset value;std::string error;
                     if(MaterialAssetSerializer::load(project_context_.assets_root/current->relative_path,value,&error) && value.handle.uuid==change.uuid()) {
-                        register_material_asset(value);material_load_errors_.erase(change.uuid());
+                        register_material_asset(value);clear_material_load_error(change.uuid());
                     } else material_load_failed(change.uuid(),error);
                 }
             }
@@ -282,6 +282,7 @@ void AssetManager::begin_init(
     registry_disk_size_=0;registry_disk_time_={};registry_last_pumped_generation_=0;
     registry_started_=std::chrono::steady_clock::now();registry_next_check_=registry_started_;
     runtime_registry_read_only_ = project_context.runtime_read_only;
+    ++material_status_generation_;
     material_load_errors_.clear();missing_material_.reset();material_missing_reports_.clear();
     project_context_ = project_context;
     default_material_asset();
@@ -376,6 +377,7 @@ void AssetManager::cleanup() {
     cancel_registry_maintenance();registry_job_.reset();registry_result_.reset();
     if(registry_save_.valid())registry_save_.wait();
     ++registry_operation_token_;registry_initialized_=registry_interactive_=false;
+    ++material_status_generation_;
     material_load_errors_.clear();missing_material_.reset();material_missing_reports_.clear();
     pending_material_updates_.clear();
     material_content_generations_.clear();
@@ -455,13 +457,13 @@ std::shared_ptr<MaterialAsset> AssetManager::register_material_asset(
         if(MaterialAssetSerializer::same_content(*found->second,asset))return found->second;
         *found->second = asset;
         pending_material_updates_.insert(asset.handle.uuid);
-        ++material_content_generations_[asset.handle.uuid];
+        advance_material_generation(asset.handle.uuid);
         return found->second;
     }
 
     auto registered_asset = std::make_shared<MaterialAsset>(asset);
     pending_material_updates_.insert(asset.handle.uuid);
-    ++material_content_generations_[asset.handle.uuid];
+    advance_material_generation(asset.handle.uuid);
     material_assets_[asset.handle.uuid] = registered_asset;
     return registered_asset;
 }
@@ -470,6 +472,15 @@ std::vector<std::string> AssetManager::take_material_updates() {
     std::vector<std::string> result(pending_material_updates_.begin(),pending_material_updates_.end());
     pending_material_updates_.clear();return result;
 }
+void AssetManager::advance_material_generation(const std::string& uuid) {
+    ++material_content_generations_[uuid];
+    ++material_status_generation_;
+}
+
+void AssetManager::clear_material_load_error(const std::string& uuid) {
+    if (material_load_errors_.erase(uuid)) ++material_status_generation_;
+}
+
 uint64_t AssetManager::material_content_generation(const std::string& uuid) const {
     const auto i=material_content_generations_.find(uuid);return i==material_content_generations_.end()?0:i->second;
 }
@@ -510,9 +521,10 @@ void AssetManager::material_load_failed(const std::string& id,const std::string&
     const auto found=material_load_errors_.find(id);
     if(found!=material_load_errors_.end()&&found->second.state==state&&found->second.diagnostic==diagnostic)return;
     if(state==S::MaterialMissing) {
-        material_assets_.erase(id);pending_material_updates_.insert(id);++material_content_generations_[id];
+        material_assets_.erase(id);pending_material_updates_.insert(id);advance_material_generation(id);
     }
     material_load_errors_[id]={state,diagnostic,loaded_material_asset(id)!=nullptr};
+    ++material_status_generation_;
     if(state==S::ParseFailed)SENTWIN_WARN("Material parse failed: uuid='{}'; last valid display retained when available",id);
     else SENTWIN_WARN("Material Missing: uuid='{}'; reference retained, magenta fallback",id);
     SENTWIN_TRACE("Material parse detail: uuid='{}' {}",id,diagnostic);
@@ -564,12 +576,16 @@ void AssetManager::reload_material_assets(bool refresh_registries) {
         refresh_asset_registry(asset_root);
     }
     load_registered_material_assets(asset_root);
-    std::erase_if(material_load_errors_,[&](const auto& error){const auto* entry=asset_registry_.find_by_uuid(error.first);return !entry||entry->missing;});
+    if (std::erase_if(material_load_errors_, [&](const auto& error) {
+            const auto* entry = asset_registry_.find_by_uuid(error.first);
+            return !entry || entry->missing;
+        }))
+        ++material_status_generation_;
     for(auto i=material_assets_.begin();i!=material_assets_.end();) {
         const auto* entry=asset_registry_.find_by_uuid(i->first);
         if(i->first!=kDefaultMaterialUuid && (!entry || entry->missing)) {
-            material_load_errors_.erase(i->first);
-            pending_material_updates_.insert(i->first);++material_content_generations_[i->first];i=material_assets_.erase(i);
+            clear_material_load_error(i->first);
+            pending_material_updates_.insert(i->first);advance_material_generation(i->first);i=material_assets_.erase(i);
         } else ++i;
     }
 }
@@ -853,7 +869,7 @@ bool AssetManager::apply_project_asset_created_or_modified(
             sentwin::assets::AssetRegistrationResult::DuplicatePath)
         return false;
     last_asset_registry_changes_.push_back(std::move(change));
-    material_load_errors_.erase(material.handle.uuid);
+    clear_material_load_error(material.handle.uuid);
     register_material_asset(material);
     return true;
 }
@@ -889,7 +905,7 @@ bool AssetManager::apply_project_asset_deleted(
         return true;
     }
     const sentwin::assets::AssetRegistryEntry removed = *previous;
-    material_load_errors_.erase(removed.handle.uuid);
+    clear_material_load_error(removed.handle.uuid);
     last_asset_registry_changes_.clear();
     sentwin::assets::AssetRegistryChange change;
     change.type = sentwin::assets::AssetRegistryChangeType::Removed;
@@ -898,7 +914,7 @@ bool AssetManager::apply_project_asset_deleted(
     asset_registry_.remove_uuid(removed.handle.uuid);
     material_assets_.erase(removed.handle.uuid);
     pending_material_updates_.insert(removed.handle.uuid);
-    ++material_content_generations_[removed.handle.uuid];
+    advance_material_generation(removed.handle.uuid);
     return true;
 }
 
@@ -1043,10 +1059,15 @@ bool AssetManager::apply_model_import_completed(
     const sentwin::assets::ModelSourceMeta& source_meta,
     std::string* error) {
     if(runtime_registry_read_only_)return false;
-    registry_mutated();
     sentwin::assets::PersistentArtifactRegistry updated;
     if (!updated.load(project_context_.artifact_registry_path(), error))
         return false;
+    const auto* published_model = updated.find(source_meta.model_artifact_uuid);
+    if (!published_model || published_model->source_uuid != source_meta.source_uuid ||
+        (!source_meta.generation.empty() && published_model->model_generation != source_meta.generation)) {
+        if (error) *error = "Model import result does not match the published generation";
+        return false;
+    }
     const auto previous =
         persistent_artifact_registry_.entries_for_source(
             source_meta.source_uuid);
@@ -1056,7 +1077,8 @@ bool AssetManager::apply_model_import_completed(
     for (const auto& entry : current)
         current_uuids.insert(entry.uuid);
 
-    last_artifact_registry_changes_.clear();
+    auto candidate_registry = artifact_registry_;
+    std::vector<sentwin::assets::AssetRegistryChange> changes;
     for (const auto& entry : previous) {
         if (current_uuids.contains(entry.uuid)) continue;
         if (const auto* old = artifact_registry_.find_by_uuid(entry.uuid)) {
@@ -1064,10 +1086,9 @@ bool AssetManager::apply_model_import_completed(
             change.type =
                 sentwin::assets::AssetRegistryChangeType::Removed;
             change.previous = *old;
-            last_artifact_registry_changes_.push_back(std::move(change));
+            changes.push_back(std::move(change));
         }
-        invalidate_cpu_asset(entry.uuid);
-        artifact_registry_.remove_uuid(entry.uuid);
+        candidate_registry.remove_uuid(entry.uuid);
     }
     for (const auto& persistent : current) {
         sentwin::assets::AssetRegistryEntry entry;
@@ -1105,12 +1126,12 @@ bool AssetManager::apply_model_import_completed(
         sentwin::assets::AssetRegistrationResult mutation;
         if (change.type ==
             sentwin::assets::AssetRegistryChangeType::Added)
-            mutation = artifact_registry_.apply_created(entry, error);
+            mutation = candidate_registry.apply_created(entry, error);
         else if (change.type ==
                  sentwin::assets::AssetRegistryChangeType::Moved)
-            mutation = artifact_registry_.apply_moved(entry, error);
+            mutation = candidate_registry.apply_moved(entry, error);
         else
-            mutation = artifact_registry_.apply_modified(entry, error);
+            mutation = candidate_registry.apply_modified(entry, error);
         if (mutation ==
                 sentwin::assets::AssetRegistrationResult::InvalidEntry ||
             mutation ==
@@ -1120,10 +1141,13 @@ bool AssetManager::apply_model_import_completed(
             mutation ==
                 sentwin::assets::AssetRegistrationResult::NotFound)
             return false;
-        last_artifact_registry_changes_.push_back(std::move(change));
-        invalidate_cpu_asset(persistent.uuid);
+        changes.push_back(std::move(change));
     }
+    registry_mutated();
+    artifact_registry_ = std::move(candidate_registry);
     persistent_artifact_registry_ = std::move(updated);
+    last_artifact_registry_changes_ = std::move(changes);
+    for (const auto& change : last_artifact_registry_changes_) invalidate_cpu_asset(change.uuid());
     artifact_registry_generation_.fetch_add(1);
     return true;
 }
@@ -1298,7 +1322,7 @@ void AssetManager::load_registered_material_assets(
             continue;
         }
         if(loaded_asset.handle!=entry.handle){material_load_failed(entry.handle.uuid,"Material file identity mismatch");continue;}
-        material_load_errors_.erase(entry.handle.uuid);
+        clear_material_load_error(entry.handle.uuid);
         register_material_asset(loaded_asset);
     }
 }

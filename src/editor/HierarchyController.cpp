@@ -1,4 +1,5 @@
 #include "HierarchyController.h"
+#include "EditorHierarchyFilter.h"
 #include "EditorCommandStack.h"
 #include "EditorTransaction.h"
 #include "CreateGameObjectCommand.h"
@@ -8,8 +9,11 @@
 #include "BatchReparentGameObjectsCommand.h"
 #include "HierarchyCommandGroup.h"
 #include "InstantiatePrefabCommand.h"
+#include "../assets/prefab/ModelPrefabVariant.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
+#include "../assets/model/ModelPrefabData.h"
 #include "../scene/PrefabInstantiationService.h"
+#include "../scene/PrefabInstanceSyncService.h"
 #include "../scene/Scene.h"
 #include "../scene/CameraComponent.h"
 #include "../scene/DirectionalLightComponent.h"
@@ -49,7 +53,9 @@ EditorCommandResult HierarchyController::prepare_name_edit(Scene& scene, EditorC
             {.deactivated = true});
     }
     cancelled_ui_drag = session.descriptor().merge_key.starts_with("ui-rect-drag:");
-    auto result = cancelled_ui_drag || !session.changed() ? session.cancel_edit(context) : session.commit_edit(stack, context);
+    auto result = cancelled_ui_drag || !session.changed() ||
+        session.descriptor().source == EditorEditSource::InspectorSelection
+        ? session.cancel_edit(context) : session.commit_edit(stack, context);
     if (!result.success && session.active()) session.cancel_edit(context);
     if (!session.active()) clear_name_edit();
     return result;
@@ -67,7 +73,8 @@ void HierarchyController::validate_selection(const Scene* scene, EditorSelection
         const auto* owner = scene->game_object(node->game_object_id);
         const auto* model = owner ? owner->component<ModelComponent>() : nullptr;
         const auto* instance = model ? model->runtime_instance() : nullptr;
-        if (!instance || node->node_index >= instance->nodes().size()) selection.clear();
+        if (!instance || node->node_index >= instance->nodes().size() ||
+            hierarchy_model_node_is_helper(instance->nodes(), node->node_index)) selection.clear();
     }
 }
 bool HierarchyController::click(const Scene& scene, EditorSelection& selection,
@@ -86,7 +93,8 @@ bool HierarchyController::select_source(const Scene& scene, EditorSelection& sel
     const auto* object = scene.game_object(owner);
     const auto* model = object ? object->component<ModelComponent>() : nullptr;
     const auto* instance = model ? model->runtime_instance() : nullptr;
-    if (!instance || node >= instance->nodes().size()) return false;
+    if (!instance || node >= instance->nodes().size() ||
+        hierarchy_model_node_is_helper(instance->nodes(), node)) return false;
     selection.select_model_node(owner, node); anchor_ = {}; return true;
 }
 HierarchyNavigationResult HierarchyController::navigate(const std::vector<HierarchyNavigationRow>& rows,
@@ -242,6 +250,9 @@ HierarchyDropPreview HierarchyController::preview_drop(Scene& scene, const Hiera
     auto drop=hierarchy_batch_drop(drag,target,zone,object?object->children().size():0,roots,
         [&](const auto& id){return scene.query_hierarchy_location(id);});
     if(!drop) return {{}, "Self, missing target or invalid hierarchy"};
+    for (const auto& request : drop->requests)
+        if (!scene.can_edit_model_prefab_hierarchy(request))
+            return {{}, "Unpack the Model Prefab before changing inherited hierarchy"};
     for(const auto& request:drop->requests) if(!scene.can_reparent(request))
         return {{}, "Cannot preserve world Transform: cycle, singular Parent or non-TRS shear"};
     return {std::move(drop), {}};
@@ -282,11 +293,30 @@ EditorCommandResult HierarchyController::instantiate_prefab(Scene& scene, Editor
     EditorCommandContext& context, const std::filesystem::path& path, const GameObjectId& parent) {
     if(!allowed(stack,context) || (parent.valid() && !scene.game_object(parent)) ||
         (path.extension()!=".prefab" && path.extension()!=".nprefab")) return unavailable();
+    if (scene.is_generated_model_prefab_member(parent))
+        return EditorCommandResult::failed("Unpack the Model Prefab before adding child objects");
     sentwin::scene::PrefabData prefab; std::string error;
-    if(!sentwin::assets::PrefabAssetSerializer::load(path,prefab,&error)) return EditorCommandResult::failed(error);
+    using namespace sentwin::assets;
+    if (!PrefabAssetSerializer::load(path, prefab, &error)) {
+        const auto ordinary_error = error;
+        ModelPrefabVariant variant;
+        auto& assets = scene.asset_manager();
+        if (!PrefabAssetSerializer::load_variant(path, variant, &error)) return EditorCommandResult::failed(ordinary_error);
+        std::error_code path_error;
+        if (!std::filesystem::equivalent(path, model_variant_path(assets.asset_registry(),
+                assets.project_context().assets_root, variant.asset), path_error) ||
+            !resolve_model_prefab_variant(variant, assets.persistent_artifact_registry(),
+                assets.project_context().artifact_root(), prefab, &error))
+            return EditorCommandResult::failed(error.empty() ? "Prefab Variant UUID does not match the registry" : error);
+        for (auto* object = scene.game_object(parent); object; object = scene.game_object(object->parent_id()))
+            if (scene.prefab_instance_link(object->id()))
+                return EditorCommandResult::failed("Nested Prefab Variants are unsupported");
+    }
     const auto index=parent.valid()?scene.game_object(parent)->children().size():scene.game_objects().size();
     auto prepared=sentwin::scene::PrefabInstantiationService::prepare(prefab,parent,index,std::nullopt,&error);
     if(!prepared) return EditorCommandResult::failed(error);
+    if (!prefab.nested_models.empty() && !sentwin::scene::PrefabInstanceSyncService::prepare_nested_placement(
+        prepared->snapshot, scene.asset_manager(), error)) return EditorCommandResult::failed(error);
     return stack.execute(std::make_unique<InstantiatePrefabCommand>(context.command_scope(),std::move(*prepared)),context);
 }
 EditorCommandResult HierarchyController::place_model(Scene& scene, EditorSelection& selection, EditorCommandStack& stack,
@@ -313,6 +343,42 @@ bool HierarchyController::can_place_model(const Scene& scene, const ModelDropLoc
     const auto* transform=parent?parent->component<TransformComponent>():nullptr;
     return transform && std::isfinite(glm::determinant(transform->world_transform())) &&
         std::abs(glm::determinant(transform->world_transform()))>1e-7f;
+}
+EditorCommandResult HierarchyController::place_model_prefab(
+    Scene& scene, EditorCommandStack& stack, EditorCommandContext& context,
+    const std::string& uuid, const std::string& name, const ModelDropLocation& location,
+    std::optional<glm::vec3> position, uint64_t artifact_generation) {
+    if (!allowed(stack, context) || !can_place_model(scene, location, position) ||
+        scene.is_generated_model_prefab_member(location.parent)) return unavailable();
+    auto& assets = scene.asset_manager();
+    if (assets.project_context().runtime_read_only ||
+        assets.project_context().project_uuid != context.command_scope().project_uuid) return unavailable();
+    const auto& registry = assets.persistent_artifact_registry();
+    const auto* row = registry.find(uuid);
+    if (artifact_generation != assets.artifact_registry_generation() ||
+        !row || row->state != sentwin::assets::ArtifactLifecycleState::Valid || row->model_prefab.uuid.empty())
+        return EditorCommandResult::failed("Generated Model Prefab or drag generation is unavailable");
+    const auto* parent = location.parent.valid() ? scene.game_object(location.parent) : nullptr;
+    Transform placement;
+    if (position) {
+        glm::mat4 world(1.0f);
+        world[3] = glm::vec4(*position, 1.0f);
+        if (parent) world = glm::inverse(parent->component<TransformComponent>()->world_transform()) * world;
+        if (!sentwin::assets::model_prefab_local_transform(world, placement.position, placement.rotation, placement.scale))
+            return EditorCommandResult::failed("Model Prefab placement cannot be represented under this parent");
+    }
+    sentwin::assets::ModelContainerIndex index;
+    sentwin::scene::PrefabData prefab;
+    std::string error;
+    if (!registry.read_model_prefab(row->model_prefab.uuid, assets.project_context().artifact_root(), index, &error) ||
+        !sentwin::assets::prepare_model_prefab_template(index, row->model_generation,
+            scene.make_unique_game_object_name(name), prefab, &error))
+        return EditorCommandResult::failed(error);
+    auto instance = sentwin::scene::PrefabInstantiationService::prepare(
+        prefab, location.parent, location.index, placement, &error);
+    if (!instance) return EditorCommandResult::failed(error);
+    return stack.execute(std::make_unique<InstantiatePrefabCommand>(
+        context.command_scope(), std::move(*instance)), context);
 }
 EditorCommandResult HierarchyController::edit_name(Scene& scene, EditorCommandStack& stack, EditorEditSession& session,
     EditorCommandContext& context, const GameObjectId& id, const std::string& before_frame,

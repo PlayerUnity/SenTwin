@@ -2,6 +2,7 @@
 
 #include "ComponentSnapshot.h"
 #include "GameObjectId.h"
+#include "PrefabData.h"
 #include "ViewDisplaySettings.h"
 
 #include <nlohmann/json_fwd.hpp>
@@ -39,6 +40,7 @@ struct SceneAuthoringSnapshot {
     std::uint32_t version = kSceneAuthoringSnapshotVersion;
     SceneAuthoringConfiguration configuration;
     std::vector<SceneAuthoringGameObjectSnapshot> game_objects;
+    PrefabInstanceLinks prefab_links;
 };
 
 enum class SceneAuthoringSnapshotStatus : std::uint8_t {

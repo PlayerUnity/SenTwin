@@ -23,6 +23,7 @@ enum class EditorEditSource : uint8_t {
     Other,
     Inspector,
     Gizmo,
+    InspectorSelection,
 };
 
 using EditorEditValue = std::any;

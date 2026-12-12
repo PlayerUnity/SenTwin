@@ -8,20 +8,20 @@
     ],
     "locations": {
       "##GameObjectName": [
-        450.0,
+        982.0,
         28.0
       ],
       "##InspectorObjectActive": [
-        336.0,
-        28.0
+        480.0,
+        52.0
       ],
       "FOV": [
-        336.0,
-        480.0
+        982.0,
+        448.0
       ],
       "TransformPosition.X": [
-        421.0,
-        118.0
+        489.0,
+        168.0
       ]
     }
   },

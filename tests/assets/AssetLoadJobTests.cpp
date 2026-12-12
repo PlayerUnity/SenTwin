@@ -7,10 +7,16 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <thread>
 
 using namespace sentwin::assets;
+
+namespace sentwin::assets {
+thread_local std::function<void()> cpu_cache_before_decode_for_test;
+}
 
 namespace {
 
@@ -89,52 +95,58 @@ int main() {
         "Could not write Model Container test Artifact");
 
     CpuAssetCache cache;
-    // A real sufficiently large decode gives the control thread time to
-    // invalidate after key lookup. statistics() must remain responsive while IO
-    // and deserialization are in flight, rather than waiting on the global lock.
+    // Stop the worker after lookup and before decode. The control operation
+    // must finish while the worker is still parked, regardless of machine speed.
     {
-        MeshAsset slow = mesh;
-        slow.handle.uuid = "lifecycle-mesh";
-        slow.geometry.vertices.positions.resize(2000000, glm::vec3(0));
-        const auto slow_path = root / "Lifecycle.mesh";
-        passed &= require(ModelArtifactWriter::write(slow, slow_path, &error), error.c_str());
+        MeshAsset original = mesh;
+        original.handle.uuid = "lifecycle-mesh";
+        const auto path = root / "Lifecycle.mesh";
         for (int operation=0; operation<4; ++operation) {
-            bool published_before_invalidation=false;
+            if (!require(ModelArtifactWriter::write(original, path, &error), error.c_str())) return 1;
             CpuAssetCache lifecycle_cache;
+            std::promise<void> at_decode, resume_decode;
+            auto ready = at_decode.get_future();
+            auto resume = resume_decode.get_future();
             auto load = std::async(std::launch::async, [&] {
+                cpu_cache_before_decode_for_test = [&] {
+                    at_decode.set_value();
+                    resume.wait();
+                };
                 std::string diagnostic;
-                return lifecycle_cache.load_mesh(slow_path, nullptr, nullptr, &diagnostic);
+                return lifecycle_cache.load_mesh(path, nullptr, nullptr, &diagnostic);
             });
-            while (load.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready &&
-                lifecycle_cache.statistics().cache_misses == 0)
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            const bool loading = load.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
-            passed &= require(loading, "Cache lock blocked the control thread until decode completed");
-            if (operation==0) lifecycle_cache.invalidate(slow.handle.uuid);
-            else if (operation==1) lifecycle_cache.clear();
-            else if (operation==2) {
-                // A legitimate schedule may complete before the writer starts.
-                // Make that branch deterministic: invalidation must evict the
-                // cache, not revoke already-owned immutable shared CPU data.
+            if (ready.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+                resume_decode.set_value();
                 load.wait();
-                slow.name = "Reimported Lifecycle";
-                passed &= require(ModelArtifactWriter::write(slow, slow_path, &error), error.c_str());
-                published_before_invalidation=lifecycle_cache.statistics().mesh_entries!=0;
-                lifecycle_cache.invalidate(slow.handle.uuid);
+                std::cerr << "Mesh worker did not reach the decode boundary\n";
+                return 1;
             }
-            else {
-                std::filesystem::remove(slow_path, filesystem_error);
-                lifecycle_cache.invalidate(slow.handle.uuid);
-            }
-            const auto completed=load.get();
-            passed &= require((published_before_invalidation || !completed) && lifecycle_cache.statistics().mesh_entries == 0,
+            auto replacement = original;
+            replacement.name = "Reimported Lifecycle";
+            auto control = std::async(std::launch::async, [&] {
+                if (lifecycle_cache.statistics().cache_misses != 1) return false;
+                if (operation == 1) {
+                    lifecycle_cache.clear();
+                    return true;
+                }
+                if (operation == 2 && !ModelArtifactWriter::write(replacement, path, &error)) return false;
+                if (operation == 3 && !std::filesystem::remove(path, filesystem_error)) return false;
+                lifecycle_cache.invalidate(original.handle.uuid);
+                return true;
+            });
+            const bool responsive = control.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+            resume_decode.set_value();
+            passed &= require(responsive, "Cache lock blocked the control operation at the decode boundary");
+            passed &= require(control.get(), "Mesh lifecycle invalidation failed");
+            passed &= require(!load.get() && lifecycle_cache.statistics().mesh_entries == 0,
                 "Invalidate/clear/reimport/delete published an obsolete in-flight CPU asset");
-            if(published_before_invalidation)passed &= require(completed&&completed->handle==slow.handle&&completed->name!=slow.name,
-                "Reimport revoked or mutated a completed shared CPU asset");
-            if (operation==2) {
-                auto replacement = lifecycle_cache.load_mesh(slow_path, nullptr, nullptr, &error);
-                passed &= require(replacement && replacement->name == slow.name,
+            if (operation == 2) {
+                auto held = lifecycle_cache.load_mesh(path, nullptr, nullptr, &error);
+                passed &= require(held && held->name == replacement.name,
                     "Reimport failed to load the replacement asset after invalidation");
+                lifecycle_cache.invalidate(original.handle.uuid);
+                passed &= require(held && held->name == replacement.name && lifecycle_cache.statistics().mesh_entries == 0,
+                    "Invalidation revoked or mutated a completed shared CPU asset");
             }
         }
     }

@@ -118,6 +118,8 @@ public:
     MaterialAsset* selected_material_asset();
     const std::filesystem::path& selected_asset_path() const;
     const std::filesystem::path& missing_selected_asset_path() const { return missing_selected_asset_path_; }
+    std::optional<sentwin::assets::ModelPrefabSummary> selected_model_prefab_summary() const;
+    std::string selected_model_import_diagnostic() const;
     std::optional<sentwin::editor::preview::AssetPreviewRequest>
         selected_asset_preview_request(
             std::uint32_t width,
@@ -128,6 +130,7 @@ public:
             sentwin::editor::preview::AssetPreviewRequest request) const;
     std::uint64_t resolve_asset_preview_texture(
         sentwin::editor::preview::AssetPreviewHandle handle) const;
+    std::uint64_t query_material_slot_preview_texture(std::string_view uuid, std::uint32_t extent) const;
     // Read-only UUID-based request construction for editor UI consumers. Uses
     // the same service keys/generations as Project and Inspector, without I/O.
     std::optional<sentwin::editor::preview::AssetPreviewRequest>
@@ -288,6 +291,9 @@ private:
             std::uint32_t width,
             std::uint32_t height,
             std::uint64_t preview_settings_generation) const;
+    std::optional<sentwin::editor::preview::AssetPreviewRequest>
+        build_material_preview_request(const std::string& uuid, std::uint32_t width,
+            std::uint32_t height, std::uint64_t preview_settings_generation) const;
 
 private:
     sentwin::core::ProjectContext project_context_{};
@@ -366,6 +372,7 @@ private:
     std::chrono::steady_clock::time_point import_started_at_{};
     std::filesystem::path active_delete_source_;
     std::string last_import_status_;
+    std::string last_import_error_;
     ProjectDirectoryCache directory_cache_;
     ProjectAssetEventQueue asset_event_queue_;
     sentwin::editor::ScriptCompilationService owned_script_compilation_service_;

@@ -1,5 +1,11 @@
 # SenTwin 当前路线图
 
+## 2026-12-08 模型导入与实例编辑
+
+模型工作流转向 Unity 6 的模型 Prefab 模式。源模型导入后生成只读、可重新导入的模板，拖入 Scene 或 Hierarchy 后创建可编辑的 GameObject 子树。根对象保存摆放，子零件可独立编辑并记录覆盖，同源实例共享模型和材质资源。
+
+先交付静态模型模板、稳定身份和实例化，再接通逐节点覆盖、重新导入同步、兼容转换与默认入口。模型 Variant、嵌套及骨骼动画按阶段验收。基础动画使用 Rig 预览与受控 Alt 拖放入口。默认入口切换以保存重开、Undo/Redo、Editor 与 Player 验证及复杂模型性能对照为条件。见[技术方案](model-import-architecture.md)和[实施路线](model-prefab-implementation.md)。
+
 ## 2026-10-13 大模型导入性能
 
 sx1 完整导入事务历史基线为 185.15 秒，不能标记为已优化到 Unity 观察值。
@@ -193,7 +199,7 @@ Hub 本地项目管理和本地多 Editor 版本管理已经达到 MVP 水平；
 - Hub 网络下载、在线更新、账号、云服务和插件市场。
 - 完整 Editor Version Manager 在线服务；当前仅为本地版本管理 MVP。
 - 运行中无缝热重载、C# 调试器、任意 NuGet、Native AOT Player、Python 后端和脚本沙箱。
-- Prefab 嵌套/Variant/Apply、进阶物理（基础 Physics MVP 已实现）、动画系统和 GPU Skinning。
+- Prefab 嵌套和 Variant 按 [模型 Prefab 实施路线](model-prefab-implementation.md)分阶段交付。普通 Prefab 已有单字段 Camera FOV Apply。进阶物理、动画系统和 GPU Skinning 有各自的交付范围。
 - 未登记的自定义 Component、批量 Add/Remove 与完整多选编辑。
 - BC 离线纹理压缩和任意数量 UV Set，除非真实数字孪生资产明确需要。
 - Mesh Shader 专用路径；必须继续保留普通 Indexed Draw 兼容路径。

@@ -128,6 +128,7 @@ ShadowCasterList ShadowCasterCollector::prepare(const SceneRenderData& data,
                 chunked_bindings.emplace(range.node_index,range.mesh_binding_index,range.mesh_ref.uuid);
         }
         for (const RenderProxyMeshRange& range : model.mesh_ranges) {
+            if (range.skin_palette) continue;
             fd::count(fd::Counter::ShadowRangeVisit);
             if (!range.mesh_ref.valid() || !range.geometry_ready ||
                 range.node_index >= model.nodes.size())

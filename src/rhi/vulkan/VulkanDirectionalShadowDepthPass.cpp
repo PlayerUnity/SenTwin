@@ -46,6 +46,7 @@ struct BatchKey {
     std::uint32_t first_index;
     std::uint32_t index_count;
     std::int32_t base_vertex;
+    std::uint32_t raster_profile;
     bool operator==(const BatchKey&) const = default;
 };
 
@@ -58,9 +59,15 @@ struct BatchKeyHash {
         value ^= std::hash<std::uint32_t>{}(key.first_index);
         value ^= std::hash<std::uint32_t>{}(key.index_count);
         value ^= std::hash<std::int32_t>{}(key.base_vertex);
+        value ^= std::hash<std::uint32_t>{}(key.raster_profile) << 3;
         return value;
     }
 };
+
+std::uint32_t raster_profile(const glm::mat4& model, bool double_sided) {
+    if (double_sided) return 2;
+    return glm::determinant(glm::mat3(model)) < 0.0f ? 1 : 0;
+}
 
 } // namespace
 
@@ -89,13 +96,14 @@ VulkanDirectionalShadowDepthPass::build_batches(
         }
         const BatchKey key{item.vertex_buffer, item.vertex_offset,
             item.index_buffer, item.index_offset, item.index_type,
-            item.first_index, item.index_count, item.vertex_offset_indices};
+            item.first_index, item.index_count, item.vertex_offset_indices,
+            raster_profile(item.model, item.double_sided)};
         auto [found, inserted] = lookup.emplace(key, batches.size());
         if (inserted) {
             batches.push_back({item.vertex_buffer, item.vertex_offset,
                 item.index_buffer, item.index_offset, item.index_type,
                 item.first_index, item.index_count,
-                item.vertex_offset_indices, {}});
+                item.vertex_offset_indices, {}, key.raster_profile});
         }
         batches[found->second].instances.push_back(item.model);
     }
@@ -115,6 +123,7 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::initialize(
     cleanup();
     physical_device_ = physical_device;
     device_ = device;
+    VkShaderModule module = VK_NULL_HANDLE;
     try {
         VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4)};
         VkPipelineLayoutCreateInfo layout{};
@@ -124,7 +133,7 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::initialize(
         check_vk(vkCreatePipelineLayout(device, &layout, nullptr,
             &pipeline_layout_), "Failed to create shadow pipeline layout");
         const auto code = read_binary(shader_root / "shadow_depth.vert.spv");
-        const VkShaderModule module = shader_module(device, code);
+        module = shader_module(device, code);
         VkPipelineShaderStageCreateInfo stage{};
         stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -183,9 +192,17 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::initialize(
         pipeline.pDynamicState = &dynamic;
         pipeline.layout = pipeline_layout_;
         pipeline.renderPass = render_pass;
-        check_vk(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-            &pipeline, nullptr, &pipeline_), "Failed to create shadow pipeline");
+        const auto create_profiles = [&](auto& profiles) {
+            for (std::size_t i = 0; i < profiles.size(); ++i) {
+                raster.cullMode = i == 2 ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+                raster.frontFace = i == 1 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                check_vk(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
+                    &pipeline, nullptr, &profiles[i]), "Failed to create directional shadow pipeline");
+            }
+        };
+        create_profiles(pipelines_);
         vkDestroyShaderModule(device, module, nullptr);
+        module = VK_NULL_HANDLE;
 
         // Reuse the exact Spot/Point Alpha shaders and existing material set.
         // Only Mask enables a fragment stage. Opaque retains its old pipeline.
@@ -210,18 +227,16 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::initialize(
                 for(uint32_t i=0;i<5;++i)alpha_attributes[3+i]={5+i,1,VK_FORMAT_R32G32B32A32_SFLOAT,i*16};
                 vertex.vertexAttributeDescriptionCount=alpha_attributes.size();vertex.pVertexAttributeDescriptions=alpha_attributes.data();
                 pipeline.stageCount=2;pipeline.pStages=stages.data();pipeline.layout=mask_layout_;
-                // Keep Directional's established conservative CullNone and
-                // raster bias, including mirrored/industrial FBX fallback.
-                check_vk(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pipeline,nullptr,&mask_pipeline_),"Directional Mask depth pipeline");
+                create_profiles(mask_pipelines_);
             } catch(const std::exception&) {
-                if(mask_pipeline_)vkDestroyPipeline(device,mask_pipeline_,nullptr);
+                for (auto profile : mask_pipelines_) if (profile) vkDestroyPipeline(device,profile,nullptr);
                 if(mask_layout_)vkDestroyPipelineLayout(device,mask_layout_,nullptr);
-                mask_pipeline_={};mask_layout_={};
+                mask_pipelines_={};mask_layout_={};
             }
             for(auto m:modules)if(m)vkDestroyShaderModule(device,m,nullptr);
         }
         // One bounded arena, not separate 64B and 80B full-capacity buffers.
-        const VkDeviceSize bytes = (mask_pipeline_?sizeof(SpotShadowInstance):sizeof(glm::mat4)) * kMaxShadowInstances;
+        const VkDeviceSize bytes = (mask_supported()?sizeof(SpotShadowInstance):sizeof(glm::mat4)) * kMaxShadowInstances;
         instance_buffers_.resize(frames);
         instance_memories_.resize(frames);
         instance_mapped_.resize(frames);
@@ -236,6 +251,7 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::initialize(
         }
         return {};
     } catch (const std::exception& error) {
+        if (module) vkDestroyShaderModule(device, module, nullptr);
         cleanup();
         return {false, error.what(), {}};
     }
@@ -245,7 +261,7 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::execute(
     const ShadowDepthPassInput& input, const ShadowMapResources& target) {
     core::diagnostics::DetailScope profile(core::diagnostics::Stage::ShadowDepthRecord);
     ShadowDepthPassResult result;
-    if (!target.valid() || pipeline_ == VK_NULL_HANDLE ||
+    if (!target.valid() || pipelines_[0] == VK_NULL_HANDLE ||
         input.command_buffer == VK_NULL_HANDLE || !input.shadow_view ||
         !input.shadow_view->valid || !input.casters ||
         input.frame_slot >= instance_buffers_.size())
@@ -302,11 +318,11 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::execute(
     vkCmdSetViewport(input.command_buffer, 0, 1, &viewport);
     vkCmdSetScissor(input.command_buffer, 0, 1, &scissor);
     vkCmdSetDepthBias(input.command_buffer, 1.25f, 0.0f, 1.75f);
-    vkCmdBindPipeline(input.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdPushConstants(input.command_buffer, pipeline_layout_,
         VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4),
         &input.shadow_view->light_view_projection);
     for (const auto& batch : batches) {
+        vkCmdBindPipeline(input.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_[batch.raster_profile]);
         std::copy(batch.instances.begin(), batch.instances.end(), mapped + cursor);
         const VkBuffer vertex_buffers[]{batch.vertex_buffer,
             instance_buffers_[input.frame_slot]};
@@ -325,10 +341,11 @@ ShadowDepthPassResult VulkanDirectionalShadowDepthPass::execute(
         core::diagnostics::count(core::diagnostics::Counter::ShadowDepthDrawCalls);
     }
     if(!masked.empty()){
-        vkCmdBindPipeline(input.command_buffer,VK_PIPELINE_BIND_POINT_GRAPHICS,mask_pipeline_);
         vkCmdPushConstants(input.command_buffer,mask_layout_,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(glm::mat4),&input.shadow_view->light_view_projection);
         const auto mask_start=cursor*sizeof(glm::mat4);size_t mask_cursor=0;
         for(const auto* item:masked){const auto& g=item->geometry;const auto& m=item->material;
+            vkCmdBindPipeline(input.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                mask_pipelines_[raster_profile(g.model, m.double_sided)]);
             const SpotShadowInstance instance{g.model,{m.base_color.a,m.alpha_cutoff,float(m.alpha_mode),m.base_color_texture_ref.valid()?1.f:0.f}};
             const auto offset=mask_start+mask_cursor*sizeof(SpotShadowInstance);
             std::memcpy(static_cast<std::byte*>(instance_mapped_[input.frame_slot])+offset,&instance,sizeof(instance));
@@ -354,14 +371,14 @@ void VulkanDirectionalShadowDepthPass::cleanup() {
             if (instance_buffers_[i]) vkDestroyBuffer(device_, instance_buffers_[i], nullptr);
             if (instance_memories_[i]) vkFreeMemory(device_, instance_memories_[i], nullptr);
         }
-        if (pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);
+        for (auto pipeline : pipelines_) if (pipeline) vkDestroyPipeline(device_, pipeline, nullptr);
         if (pipeline_layout_) vkDestroyPipelineLayout(device_, pipeline_layout_, nullptr);
-        if (mask_pipeline_) vkDestroyPipeline(device_,mask_pipeline_,nullptr);
+        for (auto pipeline : mask_pipelines_) if (pipeline) vkDestroyPipeline(device_,pipeline,nullptr);
         if (mask_layout_) vkDestroyPipelineLayout(device_,mask_layout_,nullptr);
     }
     instance_buffers_.clear(); instance_memories_.clear(); instance_mapped_.clear();
-    pipeline_ = VK_NULL_HANDLE; pipeline_layout_ = VK_NULL_HANDLE;
-    mask_pipeline_ = VK_NULL_HANDLE; mask_layout_ = VK_NULL_HANDLE;
+    pipelines_ = {}; pipeline_layout_ = VK_NULL_HANDLE;
+    mask_pipelines_ = {}; mask_layout_ = VK_NULL_HANDLE;
     physical_device_ = VK_NULL_HANDLE; device_ = VK_NULL_HANDLE;
 }
 

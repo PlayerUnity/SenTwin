@@ -4,6 +4,7 @@
 #include "../../scene/ShadowCasterCollector.h"
 
 #include <filesystem>
+#include <array>
 #include <span>
 
 namespace sentwin::rhi::vulkan {
@@ -35,6 +36,7 @@ struct ShadowDepthDrawBatch {
     std::uint32_t index_count = 0;
     std::int32_t vertex_offset_indices = 0;
     std::vector<glm::mat4> instances;
+    std::uint32_t raster_profile = 0;
 };
 
 struct ShadowDepthPassStatistics {
@@ -71,7 +73,7 @@ public:
         const std::filesystem::path& shader_root,
         VkDescriptorSetLayout material_layout = VK_NULL_HANDLE);
     void cleanup();
-    bool mask_supported() const noexcept { return mask_pipeline_ != VK_NULL_HANDLE; }
+    bool mask_supported() const noexcept { return mask_pipelines_[0] != VK_NULL_HANDLE; }
     ShadowDepthPassResult execute(
         const ShadowDepthPassInput& input,
         const ShadowMapResources& target);
@@ -85,9 +87,9 @@ private:
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
-    VkPipeline pipeline_ = VK_NULL_HANDLE;
+    std::array<VkPipeline, 3> pipelines_{}; // normal, mirrored, double-sided
     VkPipelineLayout mask_layout_ = VK_NULL_HANDLE;
-    VkPipeline mask_pipeline_ = VK_NULL_HANDLE;
+    std::array<VkPipeline, 3> mask_pipelines_{};
     std::vector<VkBuffer> instance_buffers_;
     std::vector<VkDeviceMemory> instance_memories_;
     std::vector<void*> instance_mapped_;

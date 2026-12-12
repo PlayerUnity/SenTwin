@@ -1242,7 +1242,8 @@ ComponentPropertyAccessResult write_property(
     const GameObjectId& object_id,
     ComponentType component_type,
     ComponentPropertyId property_id,
-    const ComponentPropertyValue& value) {
+    const ComponentPropertyValue& value,
+    float equality_tolerance) {
     auto validation = validate_property_value(
         scene, object_id, component_type, property_id, value);
     if (!validation.success) return validation;
@@ -1251,7 +1252,7 @@ ComponentPropertyAccessResult write_property(
     auto before = read_property(
         scene, object_id, component_type, property_id);
     if (!before.success) return before;
-    if (component_property_values_equal(*before.value, value))
+    if (component_property_values_equal(*before.value, value, equality_tolerance))
         return ComponentPropertyAccessResult::ok(before.value, false);
 
     GameObject* object = scene.game_object(object_id);

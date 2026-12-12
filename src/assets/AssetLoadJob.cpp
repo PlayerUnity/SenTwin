@@ -1,4 +1,6 @@
 #include "AssetLoadJob.h"
+#include "model/PublishedSkinBinding.h"
+#include "model/AnimationAsset.h"
 
 #include "artifact/ModelArtifact.h"
 #include "artifact/ModelContainerArtifact.h"
@@ -406,6 +408,16 @@ ModelAssetLoadResult AssetLoadJob::prepare_model(CpuAssetCache* asset_cache,
                 ticket->state_.store(AssetLoadState::Failed);
                 return result;
             }
+            if (!request.generated_prefab_uuid.empty()) {
+                if (container.index.prefab.uuid != request.generated_prefab_uuid) {
+                    result.error = "Model Artifact no longer contains the requested Prefab";
+                    ticket->state_.store(AssetLoadState::Failed);
+                    return result;
+                }
+                for (std::size_t i = 0; i < container.index.meshes.size(); ++i)
+                    result.embedded_slots.emplace(container.index.meshes[i].mesh_ref.uuid,
+                        container.index.prefab.mesh_slots[i]);
+            }
             ticket->progress_.store(0.12f);
             if (cancelled()) return result;
             const auto model_decode_started = std::chrono::steady_clock::now();
@@ -423,6 +435,50 @@ ModelAssetLoadResult AssetLoadJob::prepare_model(CpuAssetCache* asset_cache,
                     container, result.meshes, &result.error, &result.statistics)) {
                 ticket->state_.store(AssetLoadState::Failed);
                 return result;
+            }
+            if (std::ranges::any_of(container.index.meshes, &ModelContainerMeshEntry::skinned)) {
+                if (request.generated_prefab_uuid.empty()) {
+                    for (auto& mesh : result.meshes) mesh->skin_enabled = false;
+                    result.warnings.push_back("Legacy ModelComponent uses the imported bind shape for a rigged model");
+                } else {
+                    const auto path = request.artifact_paths.find(container.index.skeleton_ref.uuid);
+                    auto skeleton = std::make_shared<SkeletonAsset>();
+                    if (path == request.artifact_paths.end() ||
+                        !ModelArtifactReader::read(path->second, *skeleton, &result.error) ||
+                        !validate_skeleton_container(*skeleton, container.index, &result.error)) {
+                        if (result.error.empty()) result.error = "Missing Skeleton Artifact";
+                        ticket->state_.store(AssetLoadState::Failed);
+                        return result;
+                    }
+                    for (const auto& skin : skeleton->meshes) {
+                        const auto mesh = std::ranges::find_if(result.meshes, [&](const auto& mesh) { return mesh->handle == skin.mesh; });
+                        if (mesh == result.meshes.end() || !valid_skin_weights((*mesh)->geometry.vertices, skin.joints.size())) {
+                            result.error = "Skinned mesh weights or palette indices are invalid";
+                            ticket->state_.store(AssetLoadState::Failed);
+                            return result;
+                        }
+                    }
+                    result.skeleton = std::move(skeleton);
+                    std::size_t animation_keys = 0;
+                    for (const auto& ref : container.index.animation_refs) {
+                        if (cancelled()) return result;
+                        const auto path = request.artifact_paths.find(ref.uuid);
+                        auto clip = std::make_shared<AnimationAsset>();
+                        std::string error;
+                        if (path == request.artifact_paths.end() ||
+                            !ModelArtifactReader::read(path->second, *clip, &error) ||
+                            clip->handle != ref || !validate_animation_container(*clip, *result.skeleton, container.index) ||
+                            clip->key_count() > kModelAnimationKeyLimit - animation_keys) {
+                            result.warnings.push_back("Animation Clip " + ref.uuid + " unavailable: " +
+                                (error.empty() ? "missing, invalid joint binding or animation budget exceeded" : error));
+                            continue;
+                        }
+                        animation_keys += clip->key_count();
+                        result.retained_payload_bytes += sizeof(AnimationAsset) + clip->key_count() *
+                            std::max(sizeof(AnimationKey<glm::vec3>), sizeof(AnimationKey<glm::quat>));
+                        result.animations.push_back(std::move(clip));
+                    }
+                }
             }
             ticket->progress_.store(0.24f);
             result.statistics.mesh_deserialize_milliseconds += std::chrono::duration<double, std::milli>(

@@ -1,6 +1,7 @@
 #include "ModelImportService.h"
 
 #include "AssimpMeshImporter.h"
+#include "ModelFileFingerprint.h"
 #include "ModelTextureDependency.h"
 #include "../../core/Utf8Path.h"
 
@@ -149,8 +150,8 @@ bool copy_gltf_dependencies(
         return false;
     }
 
-    std::set<std::filesystem::path> dependencies;
-    const auto collect_uris = [&](const char* collection_name) {
+    std::map<std::filesystem::path, bool> dependencies;
+    const auto collect_uris = [&](const char* collection_name, bool required) {
         if (!document.contains(collection_name) ||
             !document[collection_name].is_array()) {
             return;
@@ -160,23 +161,26 @@ bool copy_gltf_dependencies(
             const std::string uri = entry["uri"].get<std::string>();
             if (uri.starts_with("data:")) continue;
             const std::filesystem::path relative_uri =
-                std::filesystem::path(uri).lexically_normal();
+                sentwin::core::path_from_utf8(uri).lexically_normal();
             if (relative_uri.is_absolute() ||
                 (!relative_uri.empty() && *relative_uri.begin() == "..")) {
                 continue;
             }
-            dependencies.insert(relative_uri);
+            dependencies[relative_uri] |= required;
         }
     };
-    collect_uris("buffers");
-    collect_uris("images");
+    collect_uris("buffers", true);
+    collect_uris("images", false);
 
-    for (const std::filesystem::path& relative : dependencies) {
+    for (const auto& [relative, required] : dependencies) {
         const std::filesystem::path dependency_source =
             source.parent_path() / relative;
         const std::filesystem::path dependency_destination =
             destination.parent_path() / relative;
         std::error_code filesystem_error;
+        if (!required && !std::filesystem::is_regular_file(dependency_source, filesystem_error))
+            continue; // The importer reports optional image dependencies and keeps fallback materials.
+        filesystem_error.clear();
         if (std::filesystem::equivalent(
                 dependency_source,
                 dependency_destination,
@@ -428,7 +432,8 @@ IMeshImporter* ModelImportService::importer_for_extension(
 }
 
 ModelImportServiceResult ModelImportService::import_model(
-    const ModelImportRequest& request) {
+    const ModelImportRequest& request,
+    const std::function<ModelImportInput(const std::filesystem::path&)>& capture_input) {
     const std::string extension = request.source_path.extension().string();
     IMeshImporter* importer = importer_for_extension(extension);
     const ModelSourceFormat format = model_source_format_from_extension(extension);
@@ -537,6 +542,7 @@ ModelImportServiceResult ModelImportService::import_model(
     }
 
     const auto dependency_started = std::chrono::steady_clock::now();
+    const auto source_before_dependencies = read_model_file_fingerprint(destination);
     FbxDependencyCopyResult fbx_dependencies;
     if (format == ModelSourceFormat::Fbx) {
         fbx_dependencies =
@@ -553,9 +559,26 @@ ModelImportServiceResult ModelImportService::import_model(
             dependency_error);
     }
 
+    if (source_before_dependencies.empty() ||
+        source_before_dependencies != read_model_file_fingerprint(destination))
+        return failed_result(request, format, "ModelImport.SourceChanged",
+            "Model source changed while its dependencies were being prepared");
     const double dependency_ms = std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-dependency_started).count();
+    auto input = capture_input ? capture_input(destination) : ModelImportInput{};
     result.import_result = importer->import(destination, request.settings);
+    if (!result.import_result.input.source_hash.empty() &&
+        result.import_result.input.source_hash != source_before_dependencies) {
+        result.import_result.success = false;
+        result.import_result.add_message(ImportSeverity::Error, "ModelImport.SourceChanged",
+            "Model source changed before parsing");
+    }
+    if (capture_input) {
+        auto& dependencies = input.dependencies;
+        const auto& read_inputs = result.import_result.input.dependencies;
+        dependencies.insert(dependencies.end(), read_inputs.begin(), read_inputs.end());
+        result.import_result.input = std::move(input);
+    }
     result.import_result.statistics.dependency_milliseconds = dependency_ms;
     result.import_result.messages.insert(
         result.import_result.messages.end(),

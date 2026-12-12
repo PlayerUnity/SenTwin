@@ -181,6 +181,9 @@ bool GpuMesh::upload(
     VkQueue transfer_queue,
     const sentwin::assets::MeshAsset& cpu_mesh,
     std::string* error) {
+    if (cpu_mesh.skin_enabled) {
+        set_error(error, "Skinned Mesh requires the streamed indexed upload path"); return false;
+    }
     std::string validation_error;
     if (!cpu_mesh.validate(&validation_error)) {
         set_error(error, "Cannot upload invalid CPU MeshAsset: " + validation_error);
@@ -286,11 +289,18 @@ bool GpuMesh::enqueue_upload(
     std::vector<Vertex> vertices;
     if (!build_vertices(cpu_mesh, vertices, error)) return false;
 
-    const VkDeviceSize vertex_bytes = sizeof(Vertex) * vertices.size();
+    const bool skinned = cpu_mesh.skin_enabled;
+    if (skinned && (!cpu_mesh.chunks.empty() || !cpu_mesh.lod_indices.empty() ||
+            cpu_mesh.geometry.vertices.bone_indices.size() != vertices.size() ||
+            cpu_mesh.geometry.vertices.bone_weights.size() != vertices.size())) {
+        set_error(error, "Skinned Mesh requires complete weights and direct indexed geometry"); return false;
+    }
+    const VkDeviceSize vertex_bytes = (skinned ? sizeof(SkinnedVertex) : sizeof(Vertex)) * vertices.size();
     const VkDeviceSize index_bytes =
         sizeof(uint32_t) *
         (cpu_mesh.geometry.indices.size() + cpu_mesh.lod_indices.size());
     destroy();
+    skinned_ = skinned;
     page_pool_ = &page_pool;
     source_handle_ = cpu_mesh.handle;
     metadata_ = sentwin::assets::make_mesh_render_metadata(cpu_mesh);
@@ -558,7 +568,16 @@ bool GpuMesh::enqueue_upload(
         std::make_shared<std::vector<std::byte>>(static_cast<size_t>(vertex_bytes));
     auto index_data =
         std::make_shared<std::vector<std::byte>>(static_cast<size_t>(index_bytes));
-    std::memcpy(vertex_data->data(), vertices.data(), vertex_data->size());
+    if (skinned) {
+        const auto& streams = cpu_mesh.geometry.vertices;
+        for (std::size_t i = 0; i < vertices.size(); ++i) {
+            const auto& joints = streams.bone_indices[i];
+            const auto& weights = streams.bone_weights[i];
+            const SkinnedVertex packed{vertices[i], {joints.x, joints.y, joints.z, joints.w},
+                {weights.x, weights.y, weights.z, weights.w}};
+            std::memcpy(vertex_data->data() + i * sizeof(packed), &packed, sizeof(packed));
+        }
+    } else std::memcpy(vertex_data->data(), vertices.data(), vertex_data->size());
     const size_t base_index_bytes =
         sizeof(uint32_t) * cpu_mesh.geometry.indices.size();
     std::memcpy(
@@ -1047,6 +1066,7 @@ uint32_t GpuMesh::chunk_allocation_count(size_t chunk_index) const {
 }
 
 void GpuMesh::destroy() {
+    skinned_ = false;
     // Empty -> uploaded metadata is also observable by a previously bound mesh.
     // Both upload entry points call destroy before installing their descriptors.
     gpu_mesh_topology_epoch.fetch_add(1, std::memory_order_relaxed);

@@ -502,35 +502,47 @@ void local_drawer_tests() {
     const auto locale=sentwin::editor::i18n::locale();
     struct Locale { sentwin::editor::i18n::Locale value; ~Locale(){sentwin::editor::i18n::set_locale(value);} } restore{locale};
     sentwin::editor::i18n::set_locale(sentwin::editor::i18n::Locale::English);
-    bool is_spot=false; ImVec2 origin{}; float row_height=0;
+    bool is_spot=false, advanced=false; ImVec2 origin{}; float row_height=0, value_x=0;
     const auto draw=[&] {
         ImGui::NewFrame(); ImGui::SetNextWindowPos({0,0}); ImGui::SetNextWindowSize({650,750});
-        ImGui::Begin("Local light drawer fixture"); ImGui::PushItemWidth(220);
-        origin=ImGui::GetCursorScreenPos(); row_height=ImGui::GetFrameHeightWithSpacing();
+        ImGui::Begin("Local light drawer fixture");
+        origin=ImGui::GetCursorScreenPos();
+        value_x=origin.x+EditorTheme::InspectorRows::field_offset(ImGui::GetContentRegionAvail().x)+12.0f;
+        {
+            const EditorTheme::InspectorRows rows;
+            row_height=ImGui::GetFrameHeightWithSpacing();
+        }
         const InspectorPropertyTarget key{context.command_scope(),is_spot?spot.id:point.id,
             is_spot?ComponentType::SpotLight:ComponentType::PointLight};
         const auto edits=is_spot ? draw_spot_light_component_fields(key,target.scene.game_object(spot.id)->component<SpotLightComponent>()->data()) :
             draw_point_light_component_fields(key,target.scene.game_object(point.id)->component<PointLightComponent>()->data());
-        check(edits.size()==(is_spot?10u:8u),"drawer emits original light and five shadow configuration controls, not notes");
+        const auto common_count=is_spot?7u:5u;
+        advanced=edits.size()==common_count+3;
+        check(edits.size()==common_count || advanced,"drawer emits edits for the visible properties");
         for(const auto& edit:edits) {
             check(edit.target.object==key.object && edit.target.component==key.component,"drawer stable target");
             check(InspectorPropertyEditCoordinator::apply(target.scene,stack,session,context,edit,true).command.success,
                 "native ImGui event passes original coordinator");
         }
-        ImGui::PopItemWidth(); ImGui::End(); ImGui::Render();
+        ImGui::End(); ImGui::Render();
     };
     const auto mouse=[&](ImVec2 position,bool down) {io.AddMousePosEvent(position.x,position.y);io.AddMouseButtonEvent(0,down);draw();};
     for(bool kind:{false,true}) {
         is_spot=kind; draw(); draw();
+        check(!advanced,"point and spot Advanced groups are collapsed by default");
         const ComponentType type=kind?ComponentType::SpotLight:ComponentType::PointLight;
         const auto id=kind?spot.id:point.id;
+        const auto* window=ImGui::FindWindowByName("Local light drawer fixture");
+        const auto scope=ImHashStr(kind?"SpotLightFields":"PointLightFields",0,window->ID);
+        const std::array labels{"Linear RGB","Intensity","Range","Inner Spot Angle","Outer Spot Angle"};
         for(int row=1;row<=(kind?4:2);++row) {
             const auto property=row==1?(kind?ComponentPropertyId::SpotLightIntensity:ComponentPropertyId::PointLightIntensity):
                 row==2?(kind?ComponentPropertyId::SpotLightRange:ComponentPropertyId::PointLightRange):ComponentPropertyId::SpotLightAngles;
             const auto before=*read_property(target.scene,id,type,property).value;
             const auto count=stack.undo_count();
-            const ImVec2 start{origin.x+100,origin.y+row*row_height+ImGui::GetFrameHeight()*.5f};
+            const ImVec2 start{value_x,origin.y+row*row_height+8.0f};
             mouse(start,false); mouse(start,true);
+            check(GImGui->ActiveId==ImHashStr(labels[row],0,scope),"aligned local light fields retain their IDs");
             mouse({start.x+30,start.y},true); mouse({start.x+60,start.y},true);
             check(session.active() && stack.undo_count()==count,"continuous local drag stays one shared active transaction");
             mouse({start.x+60,start.y},false);
@@ -541,6 +553,13 @@ void local_drawer_tests() {
                 stack.redo(context).success && stack.undo(context).success,"local drawer Undo/Redo exact configuration");
             draw();
         }
+        const auto advanced_id=ImHashStr("###InspectorAdvancedShadows",0,scope);
+        for(float y=origin.y+row_height*3; y<origin.y+300; y+=4.0f) {
+            const ImVec2 header{value_x,y};
+            mouse(header,false);
+            if(GImGui->HoveredId==advanced_id) { mouse(header,true); mouse(header,false); break; }
+        }
+        check(advanced,"native Advanced header reveals local shadow bias and resolution");
     }
     sentwin::editor::i18n::set_locale(sentwin::editor::i18n::Locale::ChineseSimplified);
     check(std::string(sentwin::editor::i18n::text("Point Light"))!="Point Light" &&

@@ -78,6 +78,7 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
     const float aspect = static_cast<float>(input.viewport_width) /
         static_cast<float>(input.viewport_height);
     const auto corners = camera_corners(input.camera, aspect, far_plane);
+    std::optional<std::array<glm::vec3, 8>> additional_corners;
     Aabb coverage;
     for (const glm::vec3& corner : corners) {
         if (!finite(corner)) return result;
@@ -85,7 +86,7 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
     }
     if (input.additional_camera.has_value()) {
         const SceneCameraRenderData& additional = *input.additional_camera;
-        if (additional.active &&
+        if (additional.active && additional.game_object_id.valid() &&
             std::isfinite(additional.field_of_view_degrees) &&
             additional.field_of_view_degrees > 0.0f &&
             additional.field_of_view_degrees < 179.0f &&
@@ -97,9 +98,10 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
             const float additional_far = std::min(
                 additional.far_plane, input.shadow_distance);
             if (additional_far > additional.near_plane) {
-                const auto additional_corners = camera_corners(
-                    additional, aspect, additional_far);
-                for (const glm::vec3& corner : additional_corners) {
+                const float additional_aspect = std::isfinite(input.additional_camera_aspect) &&
+                    input.additional_camera_aspect > 0.0f ? input.additional_camera_aspect : aspect;
+                additional_corners = camera_corners(additional, additional_aspect, additional_far);
+                for (const glm::vec3& corner : *additional_corners) {
                     if (!finite(corner)) return result;
                     coverage.expand(corner);
                 }
@@ -109,11 +111,15 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
 
     // A valid caster bound tightens the world coverage only when it overlaps
     // the camera slice. Invalid or disjoint bounds cannot disable shadows.
+    bool clipped_coverage = false;
     if (input.caster_bounds.valid()) {
         Aabb intersection(
             glm::max(coverage.min, input.caster_bounds.min),
             glm::min(coverage.max, input.caster_bounds.max));
-        if (intersection.valid()) coverage = intersection;
+        if (intersection.valid()) {
+            coverage = intersection;
+            clipped_coverage = true;
+        }
     }
     const glm::vec3 coverage_size = coverage.size();
     if (!coverage.valid() || !finite(coverage_size) ||
@@ -145,13 +151,28 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
         {coverage.min.x, coverage.max.y, coverage.max.z},
         {coverage.max.x, coverage.max.y, coverage.max.z},
     }};
-    for (const glm::vec3& corner : coverage_corners)
-        light_space.expand(glm::vec3(view * glm::vec4(corner, 1.0f)));
+    const auto light_space_bounds = [&](const glm::mat4& light_view) {
+        Aabb bounds;
+        const auto include = [&](const auto& points) {
+            for (const auto& point : points)
+                bounds.expand(glm::vec3(light_view * glm::vec4(point, 1.0f)));
+        };
+        if (clipped_coverage) include(coverage_corners);
+        else {
+            include(corners);
+            if (additional_corners) include(*additional_corners);
+        }
+        return bounds;
+    };
+    light_space = light_space_bounds(view);
 
     glm::vec2 extent = glm::vec2(light_space.size()) * 0.5f;
     extent = glm::max(extent, glm::vec2(0.01f));
+    // Keep a texel for filtering and half a texel for projection snapping.
+    const float resolution = static_cast<float>(input.shadow_map_resolution);
+    extent *= resolution / (resolution - 3.0f);
     result.texel_world_size = (extent * 2.0f) /
-        static_cast<float>(input.shadow_map_resolution);
+        resolution;
     const glm::vec3 light_right = glm::normalize(glm::cross(light_direction, up));
     const glm::vec3 light_up = glm::normalize(glm::cross(light_right, light_direction));
     const float center_right = glm::dot(center, light_right);
@@ -164,9 +185,7 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
              result.texel_world_size.y - center_up);
     eye = center - light_direction * (radius * 2.0f + 1.0f);
     view = glm::lookAtRH(eye, center, up);
-    light_space.reset();
-    for (const glm::vec3& corner : coverage_corners)
-        light_space.expand(glm::vec3(view * glm::vec4(corner, 1.0f)));
+    light_space = light_space_bounds(view);
     glm::vec2 snapped_center = glm::vec2(light_space.center());
     snapped_center.x = std::round(snapped_center.x / result.texel_world_size.x) *
         result.texel_world_size.x;
@@ -181,6 +200,7 @@ DirectionalShadowView DirectionalShadowViewBuilder::build(
         snapped_center.y - extent.y, snapped_center.y + extent.y,
         near_plane, depth_far);
     projection[1][1] *= -1.0f; // SenTwin Vulkan projection convention.
+    projection[3][1] *= -1.0f;
     const glm::mat4 view_projection = projection * view;
     glm::mat4 texture_bias(1.0f);
     texture_bias[0][0] = 0.5f;

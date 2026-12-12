@@ -23,5 +23,6 @@ struct TransformDrawerResult {
     size_t count = 0;
 };
 // Borrow-free values: no Scene/Component, command stack or transaction owner.
-TransformDrawerResult draw_transform_component_fields(const InspectorTransformTarget&, Transform displayed);
+TransformDrawerResult draw_transform_component_fields(const InspectorTransformTarget&, Transform displayed,
+    bool show_reset = true);
 }

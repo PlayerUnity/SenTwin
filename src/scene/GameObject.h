@@ -59,6 +59,8 @@ public:
     std::unique_ptr<GameObject> clone(
         GameObjectId new_id,
         std::string new_name) const;
+    // Publish a prepared hierarchy without discarding unrelated runtime bindings.
+    void take_unchanged_components(GameObject& previous, bool mesh_replaced) noexcept;
 
     template <std::derived_from<Component> T, typename... Args>
     T* add_component(Args&&... args) {

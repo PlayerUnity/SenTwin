@@ -121,7 +121,7 @@ EditorCommandResult EditorEditSession::preview_update(
             std::move(result), command.get(), context,
             &descriptor_.game_object_id);
     if (!command_->try_merge(*command)) {
-        auto rollback = command->undo(context);
+        auto rollback = command->rollback_unrecorded(context);
         if (!rollback.success)
             return EditorCommandResult::failed(
                 "Editor transaction merge and rollback both failed: " + rollback.error);
@@ -164,11 +164,18 @@ EditorCommandResult EditorEditSession::commit_edit(
             "Editor edit session commit is disabled by the editor lifecycle",
             EditorCommandStatus::Cancelled), command_.get(), context,
             &descriptor_.game_object_id);
+    if (auto validation = command_->validate_preview_commit(context); !validation.success) {
+        validation = contextualize_transaction(std::move(validation), command_.get(), context,
+            &descriptor_.game_object_id);
+        auto rollback = cancel_edit(context);
+        return stack.apply_result_policy(rollback.success ? std::move(validation) : std::move(rollback),
+            context, "TransactionCommit");
+    }
     state_ = EditorEditSessionState::Committing;
     if (!changed_ || !command_->has_effect()) {
         const std::string command_name = command_->metadata().name;
         const std::string target = descriptor_.game_object_id.value();
-        auto rollback = command_->undo(context);
+        auto rollback = command_->rollback_unrecorded(context);
         if (context.target_resolver)
             context.target_resolver->cancel_editor_edit_preview();
         ++stats_.no_change;
@@ -239,7 +246,7 @@ EditorCommandResult EditorEditSession::cancel_edit(EditorCommandContext& context
         reset();
         return EditorCommandResult::ok();
     }
-    auto result = command_->undo(context);
+    auto result = command_->rollback_unrecorded(context);
     if (context.target_resolver)
         context.target_resolver->cancel_editor_edit_preview();
     ++stats_.cancelled;

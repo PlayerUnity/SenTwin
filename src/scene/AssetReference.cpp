@@ -44,10 +44,16 @@ std::optional<AssetReferenceType> reference_type(
 }
 
 AssetReferenceResult validate_slot(const AssetReferenceSlot& slot) {
+    const bool embedded = slot.property_id == ComponentPropertyId::MeshRendererMaterialReference &&
+        !slot.stable_slot_id.empty();
     if(slot.property_id==ComponentPropertyId::ModelMaterialReference &&
         (!slot.stable_slot_id.starts_with("model-slot-v1 ") || slot.stable_slot_id.size()>65536))
         return AssetReferenceResult::failed(AssetReferenceError::SlotMissing,"Invalid stable Model material slot");
-    if(slot.property_id!=ComponentPropertyId::ModelMaterialReference&&!slot.stable_slot_id.empty())
+    if (embedded && (!EmbeddedModelMesh::valid_identity(slot.stable_slot_id) ||
+                     !EmbeddedModelMesh::valid_identity(slot.embedded_generation)))
+        return AssetReferenceResult::failed(AssetReferenceError::SlotMissing, "Invalid embedded material slot identity");
+    if (!embedded && (!slot.embedded_generation.empty() || slot.restore_orphan ||
+        (slot.property_id != ComponentPropertyId::ModelMaterialReference && !slot.stable_slot_id.empty())))
         return AssetReferenceResult::failed(AssetReferenceError::SlotMissing,"Unexpected stable slot identity");
     const AssetReferenceSlot* registered = find_asset_reference_slot(
         slot.component_type, slot.property_id, slot.slot_index);
@@ -111,6 +117,20 @@ AssetReferenceResult read_asset_reference(
         return AssetReferenceResult::ok(AssetReferenceValue{
             object->component<UIImageComponent>()->data().texture_ref.uuid});
     const auto* renderer = object->component<MeshRendererComponent>();
+    if (const auto& embedded = renderer->embedded_model()) {
+        if (slot.property_id == ComponentPropertyId::MeshRendererMaterialReference &&
+            embedded->generation == slot.embedded_generation) {
+            const auto found = embedded->material_overrides.find(slot.stable_slot_id);
+            if (found != embedded->material_overrides.end())
+                return AssetReferenceResult::ok(AssetReferenceValue{found->second});
+            if (embedded->find_slot(slot.stable_slot_id) || slot.restore_orphan)
+                return AssetReferenceResult::ok(AssetReferenceValue{});
+        }
+        return AssetReferenceResult::failed(AssetReferenceError::SlotMissing,
+            "Embedded Model geometry or material slot is unavailable");
+    }
+    if (!slot.embedded_generation.empty())
+        return AssetReferenceResult::failed(AssetReferenceError::SlotMissing, "Embedded renderer was replaced");
     if (slot.property_id ==
         ComponentPropertyId::MeshRendererMeshReference)
         return AssetReferenceResult::ok(
@@ -146,6 +166,18 @@ AssetReferenceResult validate_asset_reference(
     const AssetReferenceValue& value) {
     const auto current = read_asset_reference(scene, object_id, slot);
     if (!current.success) return current;
+    if (!slot.embedded_generation.empty() && scene.asset_manager().project_context().runtime_read_only)
+        return AssetReferenceResult::failed(AssetReferenceError::SlotMissing, "Model Prefab authoring requires a writable Scene");
+    if (!slot.embedded_generation.empty() && !value.empty()) {
+        const auto& binding = *scene.embedded_model_renderer(object_id)->embedded_model();
+        const auto* row = scene.asset_manager().persistent_artifact_registry().find_model_prefab(binding.prefab.uuid);
+        const auto* target = binding.find_slot(slot.stable_slot_id);
+        const bool matching_source = row && row->uuid == binding.model.uuid &&
+            row->model_generation == binding.generation;
+        if (!EmbeddedModelMesh::valid_identity(value.uuid) ||
+            (!slot.restore_orphan && (!matching_source || !target || !scene.matches_embedded_material_slot(object_id, *target))))
+            return AssetReferenceResult::failed(AssetReferenceError::SlotMissing, "Embedded material slot is missing or orphaned");
+    }
     return validate_asset_reference(
         slot, value, scene.asset_manager().asset_registry(),
         scene.asset_manager().artifact_registry());
@@ -179,6 +211,8 @@ AssetReferenceResult write_asset_reference(
                ComponentPropertyId::MeshRendererMeshReference) {
         object->component<MeshRendererComponent>()->mesh().handle.uuid =
             value.uuid;
+    } else if (!slot.embedded_generation.empty()) {
+        object->component<MeshRendererComponent>()->set_embedded_material_override(slot.stable_slot_id, value.uuid);
     } else {
         object->component<MeshRendererComponent>()
             ->material_ref().handle.uuid = value.uuid;

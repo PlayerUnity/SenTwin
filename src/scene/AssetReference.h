@@ -20,7 +20,9 @@ struct AssetReferenceSlot {
         ComponentPropertyId::MeshRendererMaterialReference;
     std::uint32_t slot_index = 0;
     AssetReferenceType asset_type = AssetReferenceType::Material;
-    std::string stable_slot_id; // Model material slot; never a transient index
+    std::string stable_slot_id; // Material slot identity, independent of the draw order
+    std::string embedded_generation;
+    bool restore_orphan = false; // Undo of an explicit removal of a retained record
 
     bool operator==(const AssetReferenceSlot&) const = default;
 };

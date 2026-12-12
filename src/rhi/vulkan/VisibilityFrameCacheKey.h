@@ -137,6 +137,8 @@ inline VisibilityFrameCacheKey make_visibility_cache_key(
         if (!instance) continue;
         hash_combine(key.candidate_membership, instance->resource_binding_version());
         hash_combine(key.material_generation, instance->visibility_material_signature());
+        if (!model.embedded_generation.empty())
+            hash_combine(key.material_generation, model.embedded_material_generation);
         hash_combine(
             key.model_transform_generation,
             instance->active() ? 1 : 0);

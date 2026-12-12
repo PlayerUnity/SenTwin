@@ -338,6 +338,10 @@ struct VulkanModelDrawPassInput {
     bool diagnostic_disable_meshlet = false;
     bool diagnostic_keep_empty_cull = false;
     uint64_t material_publication_generation = 0;
+    VkPipeline skinned_pipeline = VK_NULL_HANDLE;
+    VkPipeline skinned_blend_pipeline = VK_NULL_HANDLE;
+    VkPipeline mirrored_pipeline = VK_NULL_HANDLE;
+    VkPipeline blend_mirrored_pipeline = VK_NULL_HANDLE;
 };
 
 struct VulkanModelDrawPassResult {
@@ -351,6 +355,7 @@ struct VulkanModelDrawPassResult {
     uint64_t indirect_batches = 0;
     uint64_t indexed_indirect_commands = 0;
     uint64_t indexed_indirect_batches = 0;
+    uint32_t skinned_draw_calls = 0;
 };
 
 class VulkanModelDrawPass {
@@ -366,6 +371,7 @@ public:
         bool draw_indirect_count_enabled,
         bool draw_indirect_count_uses_khr,uint32_t queue_family=UINT32_MAX);
     void cleanup();
+    VkDescriptorSetLayout skin_palette_layout() const { return skin_palette_layout_; }
     void recreate_frame_resources(size_t frame_count);
     void update_hi_z_descriptors();
     bool reset_hi_z_confirmation(
@@ -382,6 +388,7 @@ public:
         bool scene_view);
     void record_selection_highlight_draw();
     void finish_frame();
+    uint64_t submitted_indexed_instances() const { return frame_statistics_.submitted_indexed_instances; }
     bool bind_compatibility_instance_buffer(
         VkCommandBuffer command_buffer,
         uint32_t image_index) const;
@@ -408,6 +415,7 @@ private:
         uint64_t indirect_batches = 0;
         uint64_t indexed_indirect_commands = 0;
         uint64_t indexed_indirect_batches = 0;
+        uint64_t submitted_indexed_instances = 0;
         uint64_t draw_batch_cache_hits = 0;
         uint64_t draw_batch_cache_misses = 0;
         double draw_batch_build_ms = 0.0;
@@ -529,6 +537,10 @@ private:
     std::vector<VkBuffer> instance_buffers_;
     std::vector<VkDeviceMemory> instance_buffer_memories_;
     std::vector<void*> instance_buffers_mapped_;
+    VkDescriptorSetLayout skin_palette_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool skin_palette_pool_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> skin_palette_sets_;
+    bool skin_budget_reported_ = false;
     InstanceBufferUpdateCache instance_updates_;
     MappedIndirectCommandUpdates indirect_updates_;
     std::vector<VkBuffer> indirect_buffers_;

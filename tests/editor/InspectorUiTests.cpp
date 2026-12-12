@@ -188,11 +188,11 @@ public:
     ImVec2 locate(const char* label,std::optional<ComponentType> component={}){
         const auto* w=ImGui::FindWindowByName(i18n::window("Inspector"));auto seed=w->ID;
         if(component){const int c=int(*component);seed=ImHashData(&c,sizeof(c),seed);}const auto wanted=ImHashStr(label,0,seed);
-        // Resource status/UUID text can move a SameLine button away from the
-        // three old probe columns. Still find the REAL ID via mouse events,
-        // not a hardcoded button coordinate or direct command submission.
+        // Resource actions can be as narrow as one icon near the right edge.
+        // Find their actual ImGui IDs by hovering the rendered controls.
         std::vector<float> columns{bounds.x+16,bounds.x+130,bounds.x+bounds.z-18};
         for(float x=bounds.x+32;x<bounds.x+bounds.z-16;x+=64)columns.push_back(x);
+        for(float offset=26;offset<=78;offset+=8)columns.push_back(bounds.x+bounds.z-offset);
         for(float y=bounds.y+28;y<height-15;y+=4)for(float x:columns) {
             mouse({x,y},false);if(GImGui->HoveredId==wanted){locations[label]={x,y};return {x,y};}
         }throw std::runtime_error(std::string("native Inspector item not found: ")+label);
@@ -203,7 +203,12 @@ public:
     json geometry(){return {{"inspector",{bounds.x,bounds.y,bounds.z,bounds.w}},{"locations",locations}};}
     void evidence(){png(output/(checkpoint+".actual.png"),pixels);write_json(output/(checkpoint+".state.json"),state());write_json(output/(checkpoint+".geometry.json"),geometry());write_json(output/"input-sequence.json",inputs);}
     void capture(const std::string& name){checkpoint=name;mouse({80,1100},false);settle();draw(true);
-        if(self_check&&name=="01-initial")for(int y=80;y<82;++y)for(int x=int(bounds.x)+10;x<int(bounds.x)+250;++x){const auto p=(y*width+x)*4;pixels[p]=255;pixels[p+1]=0;pixels[p+2]=255;}
+        std::vector<unsigned char> clean_frame;
+        if (self_check && name == "01-initial") {
+            // Isolate the injected corruption from any pending baseline review.
+            clean_frame = pixels;
+            for(int y=80;y<82;++y)for(int x=int(bounds.x)+10;x<int(bounds.x)+250;++x){const auto p=(y*width+x)*4;pixels[p]=255;pixels[p+1]=0;pixels[p+2]=255;}
+        }
         evidence();
         if(candidates){
             // Explicit review artifacts ONLY. Still compare all authoritative
@@ -215,12 +220,18 @@ public:
             write_json(output/"candidate-baseline"/(name+".json"),{{"state",state()},{"geometry",geometry()}});return;
         }
         if(record){fs::create_directories(output/"candidate-baseline");png(output/"candidate-baseline"/(name+".png"),pixels);write_json(output/"candidate-baseline"/(name+".json"),{{"state",state()},{"geometry",geometry()}});return;}
-        int w=0,h=0,n=0;auto* expected=stbi_load((golden/(name+".png")).string().c_str(),&w,&h,&n,4);require(expected&&w==width&&h==height,"missing/different reviewed Inspector baseline: "+name);
+        int w=0,h=0,n=0;
+        std::unique_ptr<unsigned char, decltype(&stbi_image_free)> expected(nullptr, stbi_image_free);
+        if (clean_frame.empty()) {
+            expected.reset(stbi_load((golden/(name+".png")).string().c_str(),&w,&h,&n,4));
+            require(expected&&w==width&&h==height,"missing/different reviewed Inspector baseline: "+name);
+        }
+        const auto* clean_pixels = clean_frame.empty() ? expected.get() : clean_frame.data();
         size_t bad=0,protected_bad=0,protected_size=0;std::vector<unsigned char> diff(pixels.size());
-        for(int y=0;y<height;++y)for(int x=0;x<width;++x){const auto p=(y*width+x)*4;int delta=0;for(int c=0;c<3;++c)delta=std::max(delta,std::abs(int(pixels[p+c])-int(expected[p+c])));const bool different=delta>12;
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x){const auto p=(y*width+x)*4;int delta=0;for(int c=0;c<3;++c)delta=std::max(delta,std::abs(int(pixels[p+c])-int(clean_pixels[p+c])));const bool different=delta>12;
             bad+=different;if(x>=bounds.x&&x<bounds.x+bounds.z&&y>=bounds.y&&y<bounds.y+bounds.w){++protected_size;protected_bad+=different;}
             diff[p]=different?255:pixels[p]/4;diff[p+1]=0;diff[p+2]=different?255:0;diff[p+3]=255;}
-        stbi_image_free(expected);png(output/(name+".diff.png"),diff);const bool image_ok=bad<=size_t(width*height*.001)&&protected_bad<=size_t(protected_size*.0002);
+        png(output/(name+".diff.png"),diff);const bool image_ok=bad<=size_t(width*height*.001)&&protected_bad<=size_t(protected_size*.0002);
         comparisons.push_back({{"name",name},{"bad_pixels",bad},{"protected_bad_pixels",protected_bad},{"global_ok",bad<=size_t(width*height*.001)},
             {"protected_ok",protected_bad<=size_t(protected_size*.0002)},{"image_ok",image_ok}});write_json(output/"comparison.json",comparisons);
         require(image_ok,"image regression: "+name);json baseline;std::ifstream(golden/(name+".json"))>>baseline;

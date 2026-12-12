@@ -139,8 +139,21 @@ PlayerPackageResult validate_player_manifest(const PlayerManifest& m) {
                 return fail(Status::InvalidManifest, "Artifact resource must be in Data/Artifacts.");
         } else if (!r.relative_path.empty()) return fail(Status::InvalidManifest, "Builtin must not carry a disk path.");
     }
-    for (const auto& r : m.resources) for (const auto& id : r.dependencies)
-        if (!resources.contains(id)) return fail(Status::InvalidDependencies, "Resource dependency is absent from package: " + id);
+    std::set<std::string> model_prefabs;
+    for (const auto& r : m.resources) {
+        if (!r.model_prefab_uuid.empty() || !r.model_generation.empty()) {
+            const auto valid_id = [](const std::string& id) {
+                return !id.empty() && id.size() <= 256 &&
+                    id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:") == std::string::npos;
+            };
+            if (r.type != assets::AssetType::Model || r.storage != PlayerResourceStorage::Artifact ||
+                r.format_version != 2 || !valid_id(r.model_prefab_uuid) || !valid_id(r.model_generation) ||
+                resources.contains(r.model_prefab_uuid) || !model_prefabs.insert(r.model_prefab_uuid).second)
+                return fail(Status::InvalidManifest, "Invalid or duplicate generated Model Prefab identity.");
+        }
+        for (const auto& id : r.dependencies)
+            if (!resources.contains(id)) return fail(Status::InvalidDependencies, "Resource dependency is absent from package: " + id);
+    }
     std::set<std::string> scene_ids;
     bool startup = false;
     for (const auto& s : m.scenes) {
@@ -181,9 +194,16 @@ PlayerPackageResult save_player_manifest(const fs::path& file, const PlayerManif
             {"StartupSceneUuid", m.startup_scene_uuid}, {"InputActionAssetUuid", m.input_action_asset_uuid},
             {"Scenes", Json::array()}, {"Resources", Json::array()}, {"Files", Json::array()}};
         for (const auto& s : m.scenes) j["Scenes"].push_back({{"AssetUuid", s.asset_uuid}, {"RelativePath", core::path_to_utf8(s.relative_path)}, {"Enabled", s.enabled}});
-        for (const auto& r : m.resources) j["Resources"].push_back({{"AssetUuid", r.asset_uuid}, {"Type", static_cast<unsigned>(r.type)},
-            {"Storage", static_cast<unsigned>(r.storage)}, {"RelativePath", core::path_to_utf8(r.relative_path)},
-            {"FormatVersion", r.format_version}, {"Dependencies", r.dependencies}});
+        for (const auto& r : m.resources) {
+            Json row{{"AssetUuid", r.asset_uuid}, {"Type", static_cast<unsigned>(r.type)},
+                {"Storage", static_cast<unsigned>(r.storage)}, {"RelativePath", core::path_to_utf8(r.relative_path)},
+                {"FormatVersion", r.format_version}, {"Dependencies", r.dependencies}};
+            if (!r.model_prefab_uuid.empty()) {
+                row["ModelPrefabUuid"] = r.model_prefab_uuid;
+                row["ModelGeneration"] = r.model_generation;
+            }
+            j["Resources"].push_back(std::move(row));
+        }
         for (const auto& f : m.files) j["Files"].push_back({{"RelativePath", core::path_to_utf8(f.relative_path)}, {"Size", f.size}, {"Sha256", f.sha256}});
         if (m.scripts.enabled) j["ScriptRuntime"] = {{"DotNetRuntimeVersion", m.scripts.dotnet_runtime_version},
             {"Assembly", core::path_to_utf8(m.scripts.assembly)}, {"Manifest", core::path_to_utf8(m.scripts.manifest)}, {"Generation", m.scripts.generation}};
@@ -221,7 +241,8 @@ PlayerPackageResult load_player_manifest(const fs::path& file, PlayerManifest& o
             if (storage > static_cast<unsigned>(PlayerResourceStorage::Builtin) || type > static_cast<unsigned>(assets::AssetType::Environment))
                 return fail(Status::InvalidManifest, "Invalid resource storage/type.");
             m.resources.push_back({v.at("AssetUuid"), static_cast<assets::AssetType>(type),
-                static_cast<PlayerResourceStorage>(storage), core::path_from_utf8(v.at("RelativePath").get<std::string>()), v.at("FormatVersion"), v.at("Dependencies")});
+                static_cast<PlayerResourceStorage>(storage), core::path_from_utf8(v.at("RelativePath").get<std::string>()),
+                v.at("FormatVersion"), v.at("Dependencies"), v.value("ModelPrefabUuid", ""), v.value("ModelGeneration", "")});
         }
         for (const auto& v : j.at("Files")) m.files.push_back({core::path_from_utf8(v.at("RelativePath").get<std::string>()), v.at("Size"), v.at("Sha256")});
         if (j.contains("ScriptRuntime")) { const auto& v = j.at("ScriptRuntime"); m.scripts = {true, v.at("DotNetRuntimeVersion"),

@@ -147,13 +147,18 @@ int main() {
     ShadowDepthPassStatistics statistics;
     const auto batches = VulkanDirectionalShadowDepthPass::build_batches(
         casters, draw_items, statistics);
-    passed &= require(batches.size() == 1 &&
-        batches.front().instances.size() == 2,
-        "primitive and chunk instances sharing geometry form one batch");
-    passed &= require(statistics.shadow_draw_batches == 1 &&
+    passed &= require(batches.size() == 2 &&
+        batches[0].raster_profile == 0 && batches[1].raster_profile == 2,
+        "Single-sided and double-sided instances sharing geometry need distinct raster batches");
+    passed &= require(statistics.shadow_draw_batches == 2 &&
         statistics.duplicate_items == 1 &&
         statistics.rejected_items == 1 &&
         statistics.triangle_estimate == 24,
         "duplicate items are rejected and triangle estimates include instances");
+    chunk.double_sided = false;
+    const std::array mirrored_items{primitive, chunk};
+    const auto mirrored_batches = VulkanDirectionalShadowDepthPass::build_batches(casters, mirrored_items, statistics);
+    passed &= require(mirrored_batches.size() == 2 && mirrored_batches[1].raster_profile == 1,
+        "Mirrored single-sided geometry must keep its authored front face");
     return passed ? 0 : 1;
 }

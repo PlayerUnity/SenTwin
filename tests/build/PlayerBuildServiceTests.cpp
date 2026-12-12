@@ -3,12 +3,22 @@
 #include "core/Utf8Path.h"
 #include "core/Log.h"
 #include "assets/AssetUuid.h"
+#include "assets/AssetLoadJob.h"
 #include "BuildVersion.h"
 #include "scene/Scene.h"
 #include "scene/MeshRendererComponent.h"
 #include "assets/MaterialAssetSerializer.h"
 #include "assets/import/AssimpMeshImporter.h"
 #include "assets/import/ModelImportTransaction.h"
+#include "assets/import/ModelImportService.h"
+#include "assets/model/ModelPrefabData.h"
+#include "assets/model/SkeletonAsset.h"
+#include "assets/model/AnimationAsset.h"
+#include "../assets/SkinRigFixture.h"
+#include "assets/prefab/ModelPrefabVariant.h"
+#include "scene/PrefabInstantiationService.h"
+#include "scene/PrefabDataBuilder.h"
+#include "scene/PrefabInstanceSyncService.h"
 #include "player/PlayerSceneSession.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -45,10 +55,593 @@ bool clean(const fs::path& root) {
         if (file.path().filename().wstring().starts_with(L".sentwin-build-") || file.path().filename().wstring().starts_with(L".sentwin-player-")) return false;
     return true;
 }
+
+core::ProjectContext gate_project(const fs::path& project_file) {
+    core::ProjectDescriptor descriptor;
+    std::string error;
+    require(core::ProjectDescriptorSerializer::load(project_file, descriptor, &error), error);
+    auto project = core::ProjectContext::legacy_development(project_file.parent_path(),
+        descriptor.project_name, descriptor.project_uuid);
+    project.project_file = project_file;
+    return project;
+}
+
+scene::PrefabData gate_template(Scene& scene, const assets::ModelSourceMeta& meta) {
+    const auto& manager = scene.asset_manager();
+    const auto& registry = manager.persistent_artifact_registry();
+    assets::ModelContainerIndex index;
+    scene::PrefabData prefab;
+    std::string error;
+    require(registry.read_model_prefab(meta.model_prefab_uuid, manager.project_context().artifact_root(), index, &error), error);
+    require(assets::prepare_model_prefab_template(index, meta.generation, index.name, prefab, &error), error);
+    return prefab;
+}
+
+scene::PreparedPrefabInstance gate_instance(Scene& scene, const scene::PrefabData& prefab, const Transform& placement) {
+    std::string error;
+    auto ready = scene::PrefabInstantiationService::prepare(prefab, {}, scene.game_objects().size(), placement, &error);
+    require(ready.has_value(), error);
+    const auto restored = scene::restore_subtree(scene, ready->snapshot, {}, ready->snapshot.original_sibling_index);
+    require(restored.success, restored.error);
+    require(scene.attach_prefab_instance(ready->identity, false, std::make_shared<scene::PrefabData>(prefab)),
+        "Generated Model Prefab association could not be created");
+    return std::move(*ready);
+}
+
+void gate_camera(Scene& scene) {
+    scene.create_empty_scene();
+    const auto camera = scene.game_object_for_camera()->id();
+    scene.game_object(camera)->component<TransformComponent>()->local_transform().position = {2, 3.8f, 14};
+    scene.notify_game_object_changed(camera);
+}
+
+int prepare_gate_comparison(const fs::path& project_file, const fs::path& source, std::size_t count) {
+    const auto project = gate_project(project_file);
+    Log::init(project.logs_root, "SenTwinModelPrefabComparison", false);
+    assets::ModelSourceMeta meta;
+    require(assets::load_model_source_meta(assets::model_meta_path(project.assets_root / source), meta),
+        "Comparison model is not published");
+    Json evidence = Json::array();
+    for (const bool generated : {false, true}) {
+        Scene scene;
+        scene.set_project_context(project);
+        scene.initialize_asset_manager();
+        scene.initialize_asset_registry();
+        gate_camera(scene);
+        std::optional<scene::PrefabData> prefab;
+        if (generated) prefab = gate_template(scene, meta);
+        const auto prepare_start = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i < count; ++i) {
+            Transform pose;
+            pose.position = {4.f * float(i % 8), 0, -4.f * float(i / 8)};
+            if (prefab) (void)gate_instance(scene, *prefab, pose);
+            else {
+                auto old = scene.make_game_object_snapshot(GameObjectSnapshotKind::Model);
+                old.transform = pose;
+                old.model->model_ref.uuid = meta.model_artifact_uuid;
+                require(scene.restore_game_object_snapshot(old), "Legacy comparison instance");
+            }
+        }
+        const auto begin = std::chrono::steady_clock::now();
+        const auto name = (generated ? "GateGenerated-" : "GateLegacy-") + std::to_string(count) + ".scene";
+        const auto path = project.assets_root / name;
+        require(scene.save_to_file(path), "Comparison Scene save");
+        const auto saved = std::chrono::steady_clock::now();
+        require(scene.load_from_file(path), "Comparison Scene open");
+        const auto elapsed = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        evidence.push_back({{"scene", name}, {"model", meta.model_artifact_uuid}, {"generation", meta.generation},
+            {"objects", scene.game_objects().size()}, {"bytes", fs::file_size(path)}, {"instances", count},
+            {"scene_prepare_ms", elapsed(prepare_start, begin)}, {"save_ms", elapsed(begin, saved)},
+            {"open_ms", elapsed(saved, std::chrono::steady_clock::now())}});
+    }
+    write(project.project_root / ("GateComparison-" + std::to_string(count) + ".json"), evidence.dump(2));
+    return 0;
+}
+
+int package_skin_rig(const fs::path& root, const fs::path& player, bool animated = false) {
+    const auto project_file = root / "Rig.project";
+    fs::create_directories(root);
+    core::ProjectDescriptor descriptor;
+    descriptor.project_name = "Model skin validation";
+    descriptor.project_uuid = generate_asset_uuid();
+    descriptor.engine_version = build::EngineVersion;
+    std::string error;
+    require(core::ProjectDescriptorSerializer::save(project_file, descriptor, &error), error);
+    const auto project = gate_project(project_file);
+    Log::init(project.logs_root, "SenTwinSkinValidation", false);
+
+    assets::ModelImportRequest rig;
+    rig.asset_root = project.assets_root;
+    rig.source_path = project.assets_root / "Rig.gltf";
+    rig.settings.enable_skinning = true;
+    rig.settings.enable_model_animation = animated;
+    if (animated) test::write_animated_rig(rig.source_path);
+    else test::write_skin_rig(rig.source_path);
+    auto candidate = assets::ModelImportService{}.import_model(rig, [&](const auto& path) {
+        return assets::snapshot_model_import_input(path, rig.settings, {});
+    });
+    require(candidate.success(), candidate.import_result.messages.empty() ? "Rig import failed" :
+        candidate.import_result.messages.back().message);
+    assets::ModelImportCommitResult committed;
+    assets::ModelImportCommitOptions options;
+    options.asset_root = project.assets_root;
+    require(assets::ModelImportTransaction{}.commit(rig.source_path, rig.settings, candidate.import_result, committed,
+        &error, project.artifact_root(), project.artifact_registry_path(), options), error);
+    const auto& meta = committed.source_meta;
+
+    Scene scene;
+    scene.set_project_context(project);
+    scene.initialize_asset_manager();
+    scene.initialize_asset_registry();
+    scene.create_empty_scene();
+    const auto camera = scene.game_object_for_camera()->id();
+    scene.game_object(camera)->component<TransformComponent>()->local_transform().position = {0, 0, 5};
+    scene.notify_game_object_changed(camera);
+    const auto prefab = gate_template(scene, meta);
+    const auto fabric = std::ranges::find_if(prefab.nodes, [&](const auto& node) {
+        const auto* mesh = assets::prefab_node_mesh(prefab, node.id);
+        return mesh && mesh->skeleton.valid();
+    });
+    const auto tip = std::ranges::find(prefab.nodes, "Tip joint", &scene::PrefabNodeData::name);
+    require(fabric != prefab.nodes.end() && tip != prefab.nodes.end(), "Missing stable rig nodes");
+    Transform placement;
+    placement.position.x = -1.8f;
+    const auto first = gate_instance(scene, prefab, placement);
+    placement.position.x = 1.25f;
+    const auto second = gate_instance(scene, prefab, placement);
+    const auto id = [&](const auto& instance, const auto& node) {
+        const auto part = std::ranges::find(instance.identity.nodes, node.id, &scene::PrefabInstanceNodeLink::prefab_node_id);
+        require(part != instance.identity.nodes.end(), "Rig object identity missing");
+        return part->game_object_id;
+    };
+    const auto left = id(first, *fabric), right = id(second, *fabric);
+    const auto left_tip = id(first, *tip), right_tip = id(second, *tip);
+
+    auto& manager = scene.asset_manager();
+    assets::AssetLoadJob job;
+    assets::ModelAssetLoadRequest load;
+    load.model_uuid = meta.model_artifact_uuid;
+    load.generated_prefab_uuid = meta.model_prefab_uuid;
+    for (const auto& [uuid, row] : manager.persistent_artifact_registry().entries())
+        load.artifact_paths.emplace(uuid, project.artifact_root() / row.relative_path);
+    load.model_artifact_path = load.artifact_paths.at(load.model_uuid);
+    require(job.start_model(manager.cpu_asset_cache(), std::move(load), &error) != nullptr, error);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!job.result_ready() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    auto result = job.take_result();
+    require(result && result->skeleton && result->meshes.size() == 1, result ? result->error : "Rig load timed out");
+    ModelInstanceCreateInfo resources;
+    resources.model = result->model;
+    resources.skeleton = result->skeleton;
+    resources.animations = result->animations;
+    resources.materials = result->materials;
+    resources.textures = result->textures;
+    for (const auto& mesh : result->meshes)
+        resources.meshes.emplace(mesh->handle.uuid, ModelInstanceMeshBinding{mesh->handle,
+            assets::make_mesh_render_metadata(*mesh), meta.generation, mesh});
+    require(scene.publish_embedded_model(resources, meta.generation, result->embedded_slots, &error) != nullptr, error);
+    job.mark_completed();
+    const auto verify_pose = [&](float offset, float right_offset = 0.f) {
+        scene.update(0);
+        const auto& models = scene.extract_render_data().models;
+        const auto a = std::ranges::find(models, left, &ModelRenderProxy::game_object_id);
+        const auto b = std::ranges::find(models, right, &ModelRenderProxy::game_object_id);
+        require(a != models.end() && b != models.end() && a->nodes.size() == 1 && b->nodes.size() == 1 &&
+            a->mesh_ranges.size() == 1 && b->mesh_ranges.size() == 1 && a->mesh_ranges[0].skin_palette &&
+            b->mesh_ranges[0].skin_palette && a->runtime_instance == b->runtime_instance,
+            "Posed instances did not share one model resource with independent palettes");
+        require(std::abs(a->nodes[0].world_bounds.max.x - (-1.2f + offset)) < 1e-4f &&
+            std::abs(b->nodes[0].world_bounds.max.x - (1.85f + right_offset)) < 1e-4f,
+            "Only the edited instance's posed Bounds should increase");
+        const auto& vertices = result->meshes.front()->geometry.vertices;
+        for (std::size_t i = 0; i < vertices.positions.size(); ++i) {
+            const auto p = vertices.positions[i];
+            const auto shifted = p + glm::vec3(p.x > 0 ? offset : 0, 0, 0);
+            require(glm::distance(assets::skin_position(vertices, i, *a->mesh_ranges[0].skin_palette), shifted) < 1e-4f,
+                "Scene palette produced a wrong vertex position");
+        }
+    };
+    const auto left_root = first.identity.instance_root_id;
+    const auto right_root = second.identity.instance_root_id;
+    AssetHandle stretch;
+    if (animated) {
+        const auto clips = scene.model_animation_clips(left_root);
+        const auto selected = std::ranges::find_if(clips, [](const auto& clip) { return clip->name == "Stretch"; });
+        require(clips.size() == 2 && selected != clips.end(), "Published animation Clips did not reach the Scene");
+        stretch = (*selected)->handle;
+        require(scene.set_model_animation(left_root, scene::ModelAnimationPlayback{stretch, true, false}) &&
+            scene.set_model_animation(right_root, scene::ModelAnimationPlayback{stretch, false, false, .15}),
+            "Clip setup failed");
+        scene.begin_play_runtime(1, 1);
+        verify_pose(0);
+        scene.update(.4f);
+        verify_pose(.5f);
+        require(scene.pause_runtime(), "Could not pause animated Scene");
+        scene.update(.4f);
+        verify_pose(.5f);
+        require(scene.step_runtime(.25f), "Could not step animated Scene");
+        verify_pose(1);
+        require(scene.set_model_animation_running(right_root, true) && scene.step_runtime(.2f),
+            "Could not step a second instance from its own offset");
+        verify_pose(1, .4f);
+        require(scene.set_model_animation_running(left_root, false), "Could not stop one Clip");
+        verify_pose(0, .4f);
+        require(scene.game_object(left_tip)->component<TransformComponent>()->local_transform().position.x == 0.f &&
+            scene.game_object(right_tip)->component<TransformComponent>()->local_transform().position.x == 0.f,
+            "Animation modified authored Transform");
+        const auto posed_generation = scene.extract_render_data().generation;
+        scene.begin_stop_runtime(2);
+        verify_pose(0);
+        require(scene.extract_render_data().generation > posed_generation,
+            "Stop did not invalidate the published renderer pose");
+        scene.cancel_play_runtime_enter();
+
+        const AssetHandle missing{generate_asset_uuid()};
+        require(scene.set_model_animation(left_root, scene::ModelAnimationPlayback{missing}), "Missing Clip setup failed");
+        scene.begin_play_runtime(3, 2);
+        scene.update(.4f);
+        verify_pose(0);
+        require(!scene.model_animation_diagnostic(left_root).empty() &&
+            scene.prefab_instance_link(left_root)->animation->clip == missing,
+            "Missing Clip lost its persistent reference or diagnostic");
+        scene.begin_stop_runtime(4);
+        scene.cancel_play_runtime_enter();
+        require(scene.set_model_animation(left_root, scene::ModelAnimationPlayback{stretch, true, false}), "Clip restore failed");
+    }
+    for (const bool posed : (animated ? std::vector<bool>{false} : std::vector<bool>{false, true})) {
+        const float offset = posed ? 1.f : 0.f;
+        scene.game_object(left_tip)->component<TransformComponent>()->local_transform().position.x = offset;
+        scene.notify_game_object_changed(left_tip);
+        verify_pose(offset);
+        const auto scene_name = fs::path(animated ? "Animated.scene" : (posed ? "Posed.scene" : "Bind.scene"));
+        require(scene.save_to_file(project.assets_root / scene_name), "Rig Scene save failed");
+        if (animated) {
+            const auto saved = Json::parse(std::ifstream(project.assets_root / scene_name));
+            const auto row = std::ranges::find_if(saved.at("game_objects"), [&](const auto& object) {
+                return object.at("id") == left_root.value();
+            });
+            require(row != saved.at("game_objects").end() && row->at("model_animation").size() == 5 &&
+                row->at("model_animation").at("clip") == stretch.uuid,
+                "Scene animation serialization retained runtime-only state");
+        }
+        const auto scene_uuid = generate_asset_uuid();
+        auto sidecar = project.assets_root / scene_name;
+        sidecar += ".meta";
+        write(sidecar, Json{{"version", 1}, {"assetType", "Scene"}, {"uuid", scene_uuid}}.dump());
+        build::PlayerBuildRequest request;
+        request.build_generation = 1;
+        auto& data = request.data;
+        auto& dep = data.dependency_request;
+        dep.project = project;
+        dep.asset_registry = manager.asset_registry();
+        dep.artifact_registry = manager.artifact_registry();
+        for (const auto& [uuid, row] : manager.persistent_artifact_registry().entries())
+            dep.artifact_dependencies.push_back(row);
+        require(dep.asset_registry.register_asset({{scene_uuid}, assets::AssetType::Scene, scene_name}) ==
+            assets::AssetRegistrationResult::Added, "Could not register the rig Scene");
+        dep.settings.project_uuid = project.project_uuid;
+        dep.settings.product_name = "SenTwin Skin Validation";
+        dep.settings.startup_scene_uuid = scene_uuid;
+        dep.settings.scenes = {{scene_uuid, fs::path("Assets") / scene_name, true}};
+        auto missing = dep;
+        missing.artifact_registry.remove_uuid(meta.skeleton_artifact_uuid);
+        require(!build::PlayerDependencyCollector::collect(missing).complete(), "Collector accepted a missing Skeleton");
+        if (animated) {
+            missing = dep;
+            missing.artifact_registry.remove_uuid(stretch.uuid);
+            require(!build::PlayerDependencyCollector::collect(missing).complete(), "Collector accepted a missing Clip");
+        }
+        data.project_generation = 1;
+        data.output_directory = root.parent_path() / (animated ? "AnimatedPlayer" : (posed ? "PosedPlayer" : "BindPlayer"));
+        data.editor_installation_root = player.parent_path().parent_path() / "Release";
+        data.hub_installation_root = player.parent_path().parent_path() / "Hub" / "Release";
+        request.player_file_roots = {player};
+        for (const auto* name : {"SenTwinPlayer.exe", "vulkan-1.dll", "glfw3.dll", "nethost.dll", "spdlog.dll", "fmt.dll"})
+            request.player_files.push_back({player / name, name});
+        data.runtime_input_roots = {player};
+        for (const auto* group : {"Shaders", "Fonts", "Licenses"})
+            request.runtime_directories.push_back({player / "Data" / group, group});
+        const auto built = run(request);
+        require(built.success(), built.message);
+        player::PlayerRuntimeContext runtime;
+        auto status = player::resolve_player_runtime_context(data.output_directory / "SenTwinPlayer.exe", {}, runtime);
+        require(status.success() && runtime.packaged_manifest, status.message);
+        const auto& rows = runtime.packaged_manifest->resources;
+        require(std::ranges::count(rows, assets::AssetType::Skeleton, &player::PlayerResourceRecord::type) == 1 &&
+            std::ranges::none_of(rows, [](const auto& row) { return row.type == assets::AssetType::Mesh; }),
+            "Package must contain one shared Skeleton and no duplicated embedded Mesh");
+        if (animated)
+            require(std::ranges::count(rows, assets::AssetType::Animation, &player::PlayerResourceRecord::type) == 2,
+                "Package lost the shared animation Clip dependencies");
+        player::PlayerSceneSession session;
+        status = session.load(runtime, root / "Reopen");
+        require(status.success(), status.message);
+        const auto& loaded = session.render_scene();
+        require(loaded.embedded_model_renderer(left) && loaded.embedded_model_renderer(right) &&
+            loaded.prefab_instance_link(left_tip) && loaded.prefab_instance_link(right_tip) &&
+            loaded.game_object(left_tip)->component<TransformComponent>()->local_transform().position.x == offset &&
+            loaded.game_object(right_tip)->component<TransformComponent>()->local_transform().position.x == 0.f,
+            "Save/reopen failed to preserve independent authored poses and stable IDs");
+        if (animated)
+            require(loaded.prefab_instance_link(left_root)->animation == scene.prefab_instance_link(left_root)->animation &&
+                loaded.prefab_instance_link(right_root)->animation == scene.prefab_instance_link(right_root)->animation,
+                "Saved Clip selection and instance playback parameters were lost");
+        session.shutdown();
+    }
+    if (animated) test::write_animated_rig(rig.source_path, 1.25f);
+    auto source = Json::parse(std::ifstream(rig.source_path));
+    source["asset"]["generator"] = "Compatible rig reimport";
+    write(rig.source_path, source.dump());
+    auto reimport = assets::ModelImportService{}.import_model(rig, [&](const auto& path) {
+        return assets::snapshot_model_import_input(path, rig.settings, {});
+    });
+    assets::ModelImportCommitResult next;
+    require(reimport.success() && assets::ModelImportTransaction{}.commit(rig.source_path, rig.settings,
+        reimport.import_result, next, &error, project.artifact_root(), project.artifact_registry_path(), options), error);
+    require(manager.apply_model_import_completed(next.source_meta, &error), error);
+    const auto merged = scene::PrefabInstanceSyncService::synchronize_generated_models(scene);
+    require(merged.instances_updated == 2 && scene.embedded_model_renderer(left) && scene.embedded_model_renderer(right) &&
+        scene.game_object(left_tip)->component<TransformComponent>()->local_transform().position.x == (animated ? 0.f : 1.f) &&
+        scene.game_object(right_tip)->component<TransformComponent>()->local_transform().position.x == 0.f,
+        "Compatible rig reimport changed the IDs or independent authored poses");
+    if (animated) {
+        require(scene.prefab_instance_link(left_root)->animation->clip == stretch &&
+            std::ranges::find(next.source_meta.prefab_identities.at("animations"), stretch.uuid, &assets::ModelIdentityEvidence::id) !=
+                next.source_meta.prefab_identities.at("animations").end(),
+            "Reimport did not preserve the selected Clip UUID and authored settings");
+        source["animations"].erase(0);
+        write(rig.source_path, source.dump());
+        auto removed = assets::ModelImportService{}.import_model(rig, [&](const auto& path) {
+            return assets::snapshot_model_import_input(path, rig.settings, {});
+        });
+        assets::ModelImportCommitResult without_stretch;
+        require(removed.success() && assets::ModelImportTransaction{}.commit(rig.source_path, rig.settings,
+            removed.import_result, without_stretch, &error, project.artifact_root(), project.artifact_registry_path(), options), error);
+        require(manager.apply_model_import_completed(without_stretch.source_meta, &error) &&
+            scene::PrefabInstanceSyncService::synchronize_generated_models(scene).instances_updated == 2 &&
+            scene.prefab_instance_link(left_root)->animation->clip == stretch &&
+            !scene.model_animation_diagnostic(left_root).empty(),
+            "Removing a source Clip rebound or discarded the saved selection");
+    }
+    std::cout << "Rig Scene posed Bounds, shared resources, pose persistence, Reimport and package closure passed\n";
+    return 0;
+}
+
+int package_model_prefab(const fs::path& project_file, const fs::path& player, const fs::path& output,
+    bool variants, bool nested) {
+    build::PlayerBuildRequest request;
+    request.build_generation = 1;
+    auto& data = request.data;
+    auto& dep = data.dependency_request;
+    dep.project = gate_project(project_file);
+    const auto& project = dep.project;
+    require(project.project_root.filename() == "resource-acceptance-model-prefab-placement",
+        "Expected the isolated model Prefab placement fixture");
+    Log::init(project.logs_root, "SenTwinModelPrefabPackageTests", false);
+    Scene scene;
+    scene.set_project_context(project);
+    scene.initialize_asset_manager();
+    scene.initialize_asset_registry();
+    gate_camera(scene);
+    assets::ModelSourceMeta meta;
+    require(assets::load_model_source_meta(project.assets_root / "Parts.gltf.meta", meta), "Published model source metadata");
+    const auto prefab = gate_template(scene, meta);
+    const auto suffix = generate_asset_uuid();
+    const auto texture_path = fs::path("Gate-" + suffix + ".texture");
+    assets::TextureAsset texture;
+    texture.handle.uuid = generate_asset_uuid();
+    texture.name = "Fixture override texture";
+    texture.width = texture.height = 1;
+    texture.format = assets::PixelFormat::Rgba8Srgb;
+    texture.color_space = assets::ColorSpace::Srgb;
+    texture.usage = assets::TextureUsage::Color;
+    texture.data = {std::byte{0xff}, std::byte{0x30}, std::byte{0x20}, std::byte{0xff}};
+    texture.mip_levels = {{1, 1, 1, 0, 0, 0, 4}};
+    std::string error;
+    require(assets::ModelArtifactWriter::write(texture, project.artifact_root() / texture_path, &error), error);
+    MaterialAsset material;
+    material.handle.uuid = generate_asset_uuid();
+    material.name = "Fixture instance-only material";
+    assets::MaterialTextureBinding color;
+    color.semantic = assets::MaterialTextureSemantic::BaseColor;
+    color.texture_ref = texture.handle;
+    material.textures.push_back(color);
+    const auto material_path = fs::path("Gate-" + suffix + ".mat");
+    require(MaterialAssetSerializer::save(material, project.assets_root / material_path, &error), error);
+    const auto mapped = scene.asset_manager().asset_registry().find_by_path("Mapped.mat")->handle;
+    auto template_a = prefab;
+    auto template_b = prefab;
+    std::vector<assets::AssetRegistryEntry> variant_rows;
+    const auto geometry = std::ranges::find_if(prefab.nodes, [&](const auto& node) {
+        return assets::prefab_node_mesh(prefab, node.id) != nullptr;
+    });
+    require(geometry != prefab.nodes.end(), "Generated model has no part");
+    const auto& authored_slot = assets::prefab_node_mesh(prefab, geometry->id)->slots.front();
+    if (variants) {
+        const auto make_variant = [&](const std::string& name, const AssetHandle& uuid, scene::PrefabData& effective) {
+            assets::ModelPrefabVariant variant{{generate_asset_uuid()}, prefab.asset_uuid, name, meta.generation,
+                {{geometry->id, authored_slot.slot_id, authored_slot.mesh, uuid}}};
+            const auto path = fs::path(name + "-" + suffix + ".prefab");
+            const auto& registry = scene.asset_manager().persistent_artifact_registry();
+            require(assets::PrefabAssetSerializer::create_variant(variant, project.assets_root / path, &error) &&
+                assets::resolve_model_prefab_variant(variant, registry, project.artifact_root(), effective, &error), error);
+            variant_rows.push_back({variant.asset, assets::AssetType::Prefab, path});
+        };
+        if (!nested) make_variant("Variant A", mapped, template_a);
+        make_variant("Variant B", material.handle, template_b);
+    }
+    const auto a = gate_instance(scene, template_a, Transform{});
+    Transform second;
+    second.position.x = 4;
+    const auto b = gate_instance(scene, template_b, second);
+    const auto part = std::ranges::find(a.identity.nodes, geometry->id, &scene::PrefabInstanceNodeLink::prefab_node_id);
+    const auto part_b = std::ranges::find(b.identity.nodes, geometry->id, &scene::PrefabInstanceNodeLink::prefab_node_id);
+    require(part != a.identity.nodes.end() && part_b != b.identity.nodes.end(), "Packaged part identity is unavailable");
+    auto* authored = scene.game_object(part->game_object_id);
+    authored->component<TransformComponent>()->local_transform().position.x += .25f;
+    scene.notify_game_object_changed(authored->id());
+    const auto edited_position = authored->component<TransformComponent>()->local_transform().position;
+    auto* mesh = authored->component<MeshRendererComponent>();
+    const auto& slot = authored_slot.slot_id;
+    const auto scene_material = variants ? scene.asset_manager().asset_registry().find_by_path("Override.mat")->handle :
+        material.handle;
+    mesh->set_embedded_material_override(slot, scene_material.uuid);
+    GameObjectId outer_id;
+    AssetHandle outer_asset;
+    if (nested) {
+        auto& outer = scene.create_game_object("Nested assembly");
+        outer_id = outer.id();
+        outer.add_component<TransformComponent>();
+        require(scene.set_game_object_parent_at(a.identity.instance_root_id, outer_id, 0) &&
+            scene.set_game_object_parent_at(b.identity.instance_root_id, outer_id, 1),
+            "Could not form the nested assembly");
+        outer_asset.uuid = generate_asset_uuid();
+        const auto captured = scene::PrefabDataBuilder::build(scene, outer_id, outer_asset);
+        require(captured.success() && captured.data->nested_models.size() == 2, captured.diagnostic);
+        const auto relative = fs::path("Assembly-" + suffix + ".prefab");
+        require(assets::PrefabAssetSerializer::save(*captured.data, project.assets_root / relative, &error), error);
+        scene::PrefabInstanceIdentity identity{outer_asset, outer_id, {{captured.data->root_node_id, outer_id}}};
+        require(scene.attach_nested_prefab_source(identity, std::make_shared<scene::PrefabData>(*captured.data),
+            1, captured.game_object_to_prefab_node), "Could not link the nested assembly");
+        variant_rows.push_back({outer_asset, assets::AssetType::Prefab, relative});
+    }
+
+    const auto scene_name = fs::path("PackageGate-" + suffix + ".scene");
+    const auto scene_path = project.assets_root / scene_name;
+    require(scene.save_to_file(scene_path), "Scene with generated instances could not be saved");
+    const auto scene_uuid = generate_asset_uuid();
+    auto sidecar = scene_path; sidecar += ".meta";
+    write(sidecar, Json{{"version", 1}, {"assetType", "Scene"}, {"uuid", scene_uuid}}.dump());
+    dep.asset_registry = scene.asset_manager().asset_registry();
+    dep.artifact_registry = scene.asset_manager().artifact_registry();
+    for (const auto& [uuid, entry] : scene.asset_manager().persistent_artifact_registry().entries())
+        dep.artifact_dependencies.push_back(entry);
+    const auto add = [](auto& registry, assets::AssetRegistryEntry entry) {
+        require(registry.register_asset(entry) == assets::AssetRegistrationResult::Added, "Publishing fixture registry entry");
+    };
+    add(dep.asset_registry, {{scene_uuid}, assets::AssetType::Scene, scene_name});
+    add(dep.asset_registry, {material.handle, assets::AssetType::Material, material_path});
+    for (const auto& row : variant_rows) add(dep.asset_registry, row);
+    add(dep.artifact_registry, {texture.handle, assets::AssetType::Texture, texture_path});
+    dep.artifact_dependencies.push_back({texture.handle.uuid, assets::AssetType::Texture, texture_path,
+        {}, {}, {}, assets::kTextureArtifactFormatVersion});
+    dep.settings.project_uuid = project.project_uuid;
+    dep.settings.product_name = "SenTwin Model Prefab Package Validation";
+    dep.settings.startup_scene_uuid = scene_uuid;
+    dep.settings.scenes = {{scene_uuid, fs::path("Assets") / scene_name, true}};
+
+    data.project_generation = 1;
+    data.output_directory = output;
+    data.editor_installation_root = player.parent_path().parent_path() / "Release";
+    data.hub_installation_root = player.parent_path().parent_path() / "Hub" / "Release";
+    request.player_file_roots = {player};
+    for (const auto* name : {"SenTwinPlayer.exe", "vulkan-1.dll", "glfw3.dll", "nethost.dll", "spdlog.dll", "fmt.dll"})
+        request.player_files.push_back({player / name, name});
+    data.runtime_input_roots = {player};
+    for (const auto* group : {"Shaders", "Fonts", "Licenses"})
+        request.runtime_directories.push_back({player / "Data" / group, group});
+
+    auto stale = request;
+    for (auto& entry : stale.data.dependency_request.artifact_dependencies)
+        if (entry.uuid == meta.model_artifact_uuid) entry.model_generation = "expired-generation";
+    const auto refused = run(std::move(stale));
+    require(refused.status == Status::PreflightFailed && !fs::exists(output), "Stale generation must fail preflight without output");
+    auto missing = dep;
+    missing.artifact_registry.remove_uuid(texture.handle.uuid);
+    require(!build::PlayerDependencyCollector::collect(missing).complete(),
+        "Collector omitted a texture referenced through authored material");
+    const auto result = run(request);
+    require(result.success(), result.message);
+    player::PlayerRuntimeContext runtime;
+    auto status = player::resolve_player_runtime_context(output / "SenTwinPlayer.exe", {}, runtime);
+    require(status.success() && runtime.packaged_manifest, status.message);
+    const auto& resources = runtime.packaged_manifest->resources;
+    const auto model = std::ranges::find(resources, meta.model_artifact_uuid, &player::PlayerResourceRecord::asset_uuid);
+    require(model != resources.end() && model->model_prefab_uuid == meta.model_prefab_uuid &&
+        model->model_generation == meta.generation, "Model Prefab publication identity did not survive staging");
+    require(std::ranges::none_of(resources, [](const auto& row) { return row.type == assets::AssetType::Mesh; }) &&
+        std::ranges::find(resources, material.handle.uuid, &player::PlayerResourceRecord::asset_uuid) != resources.end() &&
+        std::ranges::find(resources, texture.handle.uuid, &player::PlayerResourceRecord::asset_uuid) != resources.end(),
+        "Packaged resource closure is missing authored dependencies or duplicated embedded meshes");
+    if (variants) {
+        require(std::ranges::count(resources, assets::AssetType::Prefab, &player::PlayerResourceRecord::type) == 2,
+            "Package did not include exactly two Variant assets");
+        const auto variant = std::ranges::find(resources, template_b.asset_uuid.uuid, &player::PlayerResourceRecord::asset_uuid);
+        require(variant != resources.end() && variant->format_version == 2 &&
+            std::ranges::find(variant->dependencies, material.handle.uuid) != variant->dependencies.end() &&
+            std::ranges::find(variant->dependencies, meta.model_artifact_uuid) != variant->dependencies.end(),
+            "Variant row does not own the container and texture-bearing material dependencies");
+    }
+    player::PlayerSceneSession session;
+    status = session.load(runtime, output.parent_path() / ("session-" + suffix));
+    require(status.success(), status.message);
+    const auto& loaded = session.render_scene();
+    const auto* link = loaded.prefab_instance_link(authored->id());
+    const auto* loaded_mesh = loaded.embedded_model_renderer(authored->id());
+    require(loaded.game_object(a.identity.instance_root_id) && loaded.game_object(b.identity.instance_root_id) &&
+        link && !link->missing_prefab && link->prefab_node_id == part->prefab_node_id &&
+        loaded_mesh && loaded_mesh->embedded_model()->material_overrides.at(slot) == scene_material.uuid &&
+        loaded.game_object(authored->id())->component<TransformComponent>()->local_transform().position == edited_position,
+        "Packaged Scene did not preserve generated IDs, model association, Transform and slot override");
+    if (variants) {
+        const auto* other = loaded.embedded_model_renderer(part_b->game_object_id);
+        require(link->prefab_asset_uuid == template_a.asset_uuid && other &&
+            loaded.prefab_instance_link(part_b->game_object_id)->prefab_asset_uuid == template_b.asset_uuid &&
+            loaded_mesh->embedded_model()->find_slot(slot)->material ==
+                assets::prefab_node_mesh(template_a, geometry->id)->find_slot(slot)->material &&
+            other->embedded_model()->find_slot(slot)->material == material.handle &&
+            loaded.asset_manager().loaded_material_asset(material.handle.uuid) &&
+            other->embedded_model()->material_overrides.empty(),
+            "Packaged Scene changed the inherited and explicit material layers");
+    }
+    if (nested) {
+        const auto* outer = loaded.prefab_instance_link(outer_id);
+        const auto* first = loaded.prefab_instance_link(a.identity.instance_root_id);
+        const auto* second = loaded.prefab_instance_link(b.identity.instance_root_id);
+        const auto row = std::ranges::find(resources, outer_asset.uuid, &player::PlayerResourceRecord::asset_uuid);
+        require(outer && outer->prefab_asset_uuid == outer_asset && first && second &&
+            first->outer_instance_root_id == outer_id && second->outer_instance_root_id == outer_id &&
+            first->outer_occurrence != second->outer_occurrence &&
+            row != resources.end() && row->format_version == scene::kNestedPrefabDataVersion &&
+            std::ranges::find(row->dependencies, template_b.asset_uuid.uuid) != row->dependencies.end(),
+            "Package did not retain the outer asset, both occurrences and the nested Variant dependency");
+    }
+    session.shutdown();
+    std::cout << "Generated Model Prefab package and standalone Scene identity verified\n";
+    return 0;
+}
 }
 #include "PbrAcceptanceFixture.h"
 #include <cstdlib>
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 4 && (std::wstring_view(argv[1]) == L"--skin-rig-package" ||
+        std::wstring_view(argv[1]) == L"--animation-rig-package")) {
+        try {
+            return package_skin_rig(fs::absolute(argv[2]), fs::absolute(argv[3]),
+                std::wstring_view(argv[1]) == L"--animation-rig-package");
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
+    if (argc == 5 && (std::wstring_view(argv[1]) == L"--model-prefab-package" ||
+            std::wstring_view(argv[1]) == L"--model-prefab-variant-package" ||
+            std::wstring_view(argv[1]) == L"--model-prefab-nested-package" ||
+            std::wstring_view(argv[1]) == L"--model-prefab-compare")) {
+        try {
+            if (std::wstring_view(argv[1]) != L"--model-prefab-compare")
+                return package_model_prefab(fs::absolute(argv[2]), fs::absolute(argv[3]), fs::absolute(argv[4]),
+                    std::wstring_view(argv[1]) != L"--model-prefab-package",
+                    std::wstring_view(argv[1]) == L"--model-prefab-nested-package");
+            const auto count = std::stoul(argv[4]);
+            require(count > 0 && count <= 64, "Comparison fixture supports 1 to 64 placements");
+            return prepare_gate_comparison(fs::absolute(argv[2]), fs::path(argv[3]), count);
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
     // Retained acceptance fixture: REAL build service, runtime files and Scene,
     // not the synthetic orchestration files used by the unit tests below.
     if(argc==4 && (std::wstring_view(argv[1])==L"--local-shadows" || std::wstring_view(argv[1])==L"--spot-shadows" || std::wstring_view(argv[1])==L"--local-lights" || std::wstring_view(argv[1])==L"--model-boundary" || std::wstring_view(argv[1])==L"--hdr-display" || std::wstring_view(argv[1])==L"--pbr")) {
@@ -321,6 +914,7 @@ int wmain(int argc, wchar_t** argv) {
             dep.settings.startup_scene_uuid = scene_uuid;
             data.output_directory = fs::absolute(argv[4]);
             data.editor_installation_root = installation;
+            data.hub_installation_root = installation.parent_path() / "Hub";
             data.project_generation = 1;
             const auto player = installation / "Player";
             request.player_file_roots.push_back(player);
@@ -333,6 +927,7 @@ int wmain(int argc, wchar_t** argv) {
             for (const auto* name : {"SenTwin.ScriptCore.dll", "SenTwin.ScriptHost.dll", "SenTwin.ScriptHost.runtimeconfig.json"})
                 data.runtime_files.push_back({installation / "Managed" / name, fs::path("Managed") / name});
             const auto dotnet = installation / "Runtime/dotnet";
+            data.runtime_input_roots = {player, installation / "Managed", dotnet};
             data.dotnet_runtime_version = core::path_to_utf8(fs::directory_iterator(dotnet / "host/fxr")->path().filename());
             request.runtime_directories.push_back({dotnet, "DotNet"});
             build::PlayerBuildService service;

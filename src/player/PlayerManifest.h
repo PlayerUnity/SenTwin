@@ -33,6 +33,8 @@ struct PlayerResourceRecord {
     std::filesystem::path relative_path; // Data relative, INCLUDING Artifacts/ for Artifact.
     std::uint32_t format_version = 0;
     std::vector<std::string> dependencies;
+    std::string model_prefab_uuid;
+    std::string model_generation;
 };
 struct PlayerManifestScene {
     std::string asset_uuid;

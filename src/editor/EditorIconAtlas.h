@@ -9,18 +9,20 @@
 namespace sentwin::editor::icons {
 enum class EditorIcon {
     Play,
+    Stop,
     Pause,
     Step,
     Hand,
     Move,
     Rotate,
     Scale,
-    Grid
+    Grid,
+    SceneLighting
 };
 
 // Draw only: uses the caller's current ImGui ID scope and existing atlas.
 bool draw_icon_button(const char* id, EditorIcon icon, bool selected,
-    const char* tooltip, const ImVec2& requested_size = ImVec2(0.0f, 0.0f));
+    const char* tooltip, const ImVec2& requested_size = ImVec2(0.0f, 0.0f), bool enabled = true);
 
 struct Entry { std::string_view name; int x=0,y=0,w=0,h=0; };
 inline std::unique_ptr<ImTextureData> texture;

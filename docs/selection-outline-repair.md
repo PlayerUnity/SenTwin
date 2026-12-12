@@ -1,5 +1,17 @@
 # Selection outline repair — 2026-10-23
 
+## Occluded selection silhouettes — 2026-12-07
+
+The Scene view composites the exterior of the complete selected mask. Its
+coverage respects material alpha and includes selected surfaces behind scene
+geometry. The two-pixel kernel draws around real openings and keeps overlapping
+selected ranges as one silhouette. The mask and depth diagnostics still compare
+selected fragments with Scene depth.
+
+The Vulkan regression compares the full outline image with a blocker behind
+the selection, crossing its silhouette, and covering it completely. It also
+checks selection isolation and clears the outline on deselection.
+
 ## Occluder boundary follow-up — 2026-12-02
 
 Selecting a large surface such as Ground used to outline the holes cut into its

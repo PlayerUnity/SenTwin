@@ -35,7 +35,8 @@ EditorCommandResult InstantiatePrefabCommand::undo(EditorCommandContext& c) {
 }
 EditorCommandResult InstantiatePrefabCommand::redo(EditorCommandContext& c) { return restore(c); }
 std::size_t InstantiatePrefabCommand::estimated_memory_bytes() const noexcept {
-    std::size_t bytes = sizeof(*this) + sentwin::scene::estimate_memory_bytes(instance_.snapshot);
+    std::size_t bytes = sizeof(*this) + sentwin::scene::estimate_memory_bytes(instance_.snapshot) +
+        sentwin::scene::estimate_prefab_data_bytes(instance_.source_prefab);
     for (const auto& link : instance_.identity.nodes)
         bytes += link.prefab_node_id.value.capacity() + link.game_object_id.value().capacity();
     return bytes;

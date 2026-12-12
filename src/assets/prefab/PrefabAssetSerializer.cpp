@@ -1,4 +1,5 @@
 #include "PrefabAssetSerializer.h"
+#include "../../scene/EmbeddedModelMeshJson.h"
 #include "../../scene/ModelMaterialOverridesJson.h"
 #include "../../scene/UICanvasSerialization.h"
 #include "../../scene/UIInputFieldSerialization.h"
@@ -7,13 +8,18 @@
 #include <nlohmann/json.hpp>
 #include "../../scene/LocalLightSerialization.h"
 
+#include <algorithm>
 #include <chrono>
+#include <array>
 #include <fstream>
+#include <iterator>
 #include <type_traits>
+#include <utility>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#include <ktmw32.h>
 #endif
 
 namespace sentwin::assets {
@@ -116,6 +122,7 @@ Json component_json(const ComponentSnapshot& snapshot) {
             item["type"] = "MeshRenderer";
             item["mesh_uuid"] = value.mesh_ref.uuid;
             item["material_uuid"] = value.material_ref.uuid;
+            if (value.embedded_model) item["embedded_model"] = embedded_model_mesh_json(*value.embedded_model);
             item["material"] = {{"base_color", vec3(value.material.base_color)},
                 {"metallic", value.material.metallic},
                 {"roughness", value.material.roughness},
@@ -275,6 +282,7 @@ ComponentSnapshot read_component(const Json& source) {
         value.version = version;
         value.mesh_ref.uuid = source.at("mesh_uuid").get<std::string>();
         value.material_ref.uuid = source.at("material_uuid").get<std::string>();
+        if (source.contains("embedded_model")) value.embedded_model = read_embedded_model_mesh(source.at("embedded_model"));
         const auto& material = source.at("material");
         value.material.base_color = read_vec3(material.at("base_color"));
         value.material.metallic = material.at("metallic").get<float>();
@@ -506,20 +514,37 @@ Json document_json(const PrefabData& data) {
         root["object_references"].push_back({
             {"owner_node_id", reference.owner_node_id.value},
             {"component_type", reference.component_type == ComponentType::Behavior
-                ? "Behavior" : "Script"},
+                ? "Behavior" : reference.component_type == ComponentType::UIButton ? "UIButton" : "Script"},
             {"property_id", reference.property_id},
             {"target_node_id", reference.target_node_id.value}});
+    }
+    if (!data.nested_models.empty()) {
+        root["nested_models"] = Json::array();
+        for (const auto& model : data.nested_models) {
+            auto nodes = Json::array();
+            for (const auto& entry : model.nodes)
+                nodes.push_back({{"outer_node_id", entry.outer_node.value}, {"source_node_id", entry.source_node.value},
+                    {"orphan", entry.orphan}});
+            root["nested_models"].push_back({{"occurrence_id", model.occurrence.value},
+                {"source_prefab_uuid", model.source->asset_uuid.uuid}, {"source_baseline", document_json(*model.source)},
+                {"nodes", std::move(nodes)}, {"removed_nodes", model.overrides.removed_nodes},
+                {"removed_mesh_renderers", model.overrides.removed_mesh_renderers}});
+        }
     }
     return root;
 }
 
-PrefabData read_document(const Json& root) {
+PrefabData read_document(const Json& root, unsigned depth = 0) {
     if (!root.is_object() || (root.at("asset_type") != "Prefab" &&
             root.at("asset_type") != "SenTwin.Prefab" &&
             root.at("asset_type") != "\x4e\x65\x78\x75\x73.Prefab"))
         throw std::runtime_error("Not a Prefab document");
     PrefabData data;
     data.version = root.at("format_version").get<std::uint32_t>();
+    if (data.version != kPrefabDataVersion && (data.version != kNestedPrefabDataVersion || depth != 0))
+        throw std::runtime_error("Unsupported standalone Prefab version; a Variant requires its generated base");
+    if (root.contains("nested_models") != (data.version == kNestedPrefabDataVersion))
+        throw std::runtime_error("Invalid or unsupported nested Prefab document");
     data.asset_uuid.uuid = root.at("asset_uuid").get<std::string>();
     data.root_node_id.value = root.at("root_node_id").get<std::string>();
     for (const auto& source : root.at("nodes")) {
@@ -543,10 +568,34 @@ PrefabData read_document(const Json& root) {
         const std::string type = source.at("component_type").get<std::string>();
         if (type == "Behavior") reference.component_type = ComponentType::Behavior;
         else if (type == "Script") reference.component_type = ComponentType::Script;
+        else if (type == "UIButton") reference.component_type = ComponentType::UIButton;
         else throw std::runtime_error("Invalid Prefab reference component type");
         reference.property_id = source.at("property_id").get<std::string>();
         reference.target_node_id.value = source.at("target_node_id").get<std::string>();
         data.object_references.push_back(std::move(reference));
+    }
+    if (data.version == kNestedPrefabDataVersion) {
+        const auto& nested = root.at("nested_models");
+        if (!nested.is_array() || nested.empty() || nested.size() > data.nodes.size())
+            throw std::runtime_error("Invalid nested Prefab occurrence table");
+        for (const auto& source : nested) {
+            if (!source.is_object() || source.size() != 6 || !source.at("nodes").is_array())
+                throw std::runtime_error("Invalid nested Prefab occurrence");
+            NestedModelPrefab occurrence;
+            occurrence.occurrence.value = source.at("occurrence_id");
+            auto baseline = read_document(source.at("source_baseline"), depth + 1);
+            if (baseline.asset_uuid.uuid != source.at("source_prefab_uuid").get<std::string>())
+                throw std::runtime_error("Nested Prefab source UUID and baseline differ");
+            occurrence.source = std::make_shared<PrefabData>(std::move(baseline));
+            for (const auto& row : source.at("nodes")) {
+                if (!row.is_object() || row.size() != 3)
+                    throw std::runtime_error("Invalid nested Prefab mapping record");
+                occurrence.nodes.push_back({{row.at("outer_node_id")}, {row.at("source_node_id")}, row.at("orphan")});
+            }
+            source.at("removed_nodes").get_to(occurrence.overrides.removed_nodes);
+            source.at("removed_mesh_renderers").get_to(occurrence.overrides.removed_mesh_renderers);
+            data.nested_models.push_back(std::move(occurrence));
+        }
     }
     return data;
 }
@@ -583,6 +632,8 @@ bool PrefabAssetSerializer::save(const PrefabData& data,
             existing = existing_data.asset_uuid.uuid;
             if (existing != data.asset_uuid.uuid)
                 return fail(error, "Refusing to change an existing Prefab AssetUuid");
+            if (!existing_data.nested_models.empty() && data.nested_models.empty())
+                return fail(error, "Refusing to flatten an existing nested Prefab");
         }
         if (!path.parent_path().empty())
             std::filesystem::create_directories(path.parent_path());
@@ -623,32 +674,175 @@ bool PrefabAssetSerializer::save(const PrefabData& data,
     }
 }
 
-bool PrefabAssetSerializer::load(const std::filesystem::path& path,
-    PrefabData& data, std::string* error) {
+namespace {
+bool has_only_serialized_fields(const Json& input, const Json& serialized) {
+    if (input.is_object()) {
+        if (!serialized.is_object()) return false;
+        for (const auto& [key, value] : input.items()) {
+            const auto field = serialized.find(key);
+            if (field == serialized.end() || !has_only_serialized_fields(value, *field)) return false;
+        }
+    } else if (input.is_array()) {
+        if (!serialized.is_array() || serialized.size() != input.size()) return false;
+        for (std::size_t index = 0; index < input.size(); ++index)
+            if (!has_only_serialized_fields(input[index], serialized[index])) return false;
+    }
+    return true;
+}
+
+bool load_prefab_file(const std::filesystem::path& path, PrefabData& data,
+    std::string* error, bool for_apply_plan, std::string* source_bytes = nullptr) {
     try {
-        if (path.extension() != kFileExtension && path.extension() != kLegacyFileExtension)
+        if (for_apply_plan && path.extension() != PrefabAssetSerializer::kFileExtension)
+            return fail(error, "Apply requires a canonical .prefab source");
+        if (path.extension() != PrefabAssetSerializer::kFileExtension &&
+            path.extension() != PrefabAssetSerializer::kLegacyFileExtension)
             return fail(error, "Prefab path must end with .prefab (legacy .nprefab is also accepted)");
         if (std::filesystem::file_size(path) > 64ull * 1024 * 1024)
             return fail(error, "Prefab exceeds 64 MiB");
         std::ifstream input(path, std::ios::binary);
         if (!input) return fail(error, "Cannot open Prefab file");
         Json document;
-        input >> document;
+        std::string bytes;
+        if (source_bytes) {
+            bytes.assign(std::istreambuf_iterator<char>(input), {});
+            if (bytes.size() > 64ull * 1024 * 1024)
+                return fail(error, "Prefab exceeds 64 MiB");
+            document = Json::parse(bytes);
+        } else {
+            input >> document;
+        }
         PrefabData candidate = read_document(document);
         const auto valid = validate_prefab_data(candidate);
         if (!valid.success()) return fail(error, valid.diagnostic);
+        if (for_apply_plan && (document.at("asset_type") != "Prefab" ||
+                !has_only_serialized_fields(document, document_json(candidate))))
+            return fail(error, candidate.version == kPrefabDataVersion
+                ? "Apply requires a plain version-1 Prefab with only supported fields"
+                : "Apply requires a nested Prefab with only supported fields");
+        if (source_bytes) *source_bytes = std::move(bytes);
         data = std::move(candidate);
         return true;
     } catch (const std::exception& exception) {
         return fail(error, std::string("Invalid Prefab file: ") + exception.what());
     }
 }
+} // namespace
+
+bool PrefabAssetSerializer::load(const std::filesystem::path& path,
+    PrefabData& data, std::string* error) {
+    return load_prefab_file(path, data, error, false);
+}
+
+bool PrefabAssetSerializer::load_for_apply_plan(const std::filesystem::path& path,
+    PrefabData& data, std::string* error, std::string* source_bytes) {
+    return load_prefab_file(path, data, error, true, source_bytes);
+}
+
+#ifdef _WIN32
+namespace {
+struct TransactionApi {
+    HMODULE module = LoadLibraryExW(L"KtmW32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    decltype(&::CreateTransaction) create = module
+        ? reinterpret_cast<decltype(create)>(GetProcAddress(module, "CreateTransaction")) : nullptr;
+    decltype(&::CommitTransaction) commit = module
+        ? reinterpret_cast<decltype(commit)>(GetProcAddress(module, "CommitTransaction")) : nullptr;
+    ~TransactionApi() { if (module) FreeLibrary(module); }
+};
+
+const TransactionApi& transaction_api() {
+    static const TransactionApi api;
+    return api;
+}
+
+struct ScopedHandle {
+    HANDLE value;
+    ~ScopedHandle() { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    bool close() noexcept {
+        const auto handle = std::exchange(value, INVALID_HANDLE_VALUE);
+        return CloseHandle(handle) != FALSE;
+    }
+};
+} // namespace
+#endif
+
+bool PrefabAssetSerializer::supports_apply_transaction(const std::filesystem::path& path) {
+#ifdef _WIN32
+    const auto& api = transaction_api();
+    if (!api.create || !api.commit) return false;
+    ScopedHandle file{CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    DWORD flags = 0;
+    return file.value != INVALID_HANDLE_VALUE &&
+        GetVolumeInformationByHandleW(file.value, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0) &&
+        (flags & FILE_SUPPORTS_TRANSACTIONS) != 0;
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+bool PrefabAssetSerializer::replace_apply_source(const std::filesystem::path& path, std::string_view expected,
+    std::string_view replacement, std::string& error) {
+    if (path.extension() != kFileExtension || expected.empty() || replacement.empty() ||
+        expected.size() > 64ull * 1024 * 1024 || replacement.size() > 64ull * 1024 * 1024)
+        return fail(&error, "Invalid Prefab Apply source or file size");
+    if (!supports_apply_transaction(path))
+        return fail(&error, "The Prefab source volume does not support guarded transactional writes");
+#ifdef _WIN32
+    const auto system_error = [&](std::string message) {
+        const auto code = GetLastError();
+        return fail(&error, message + " (Windows error " + std::to_string(code) + ")");
+    };
+    const auto& api = transaction_api();
+    // A read/write open enlists the file before comparing bytes. The expected
+    // source stays protected from external writes and renames through commit.
+    // Closing an uncommitted transaction discards all staged writes.
+    ScopedHandle transaction{api.create(nullptr, nullptr, 0, 0, 0, 0, nullptr)};
+    if (transaction.value == INVALID_HANDLE_VALUE)
+        return system_error("Cannot begin Prefab source transaction");
+    ScopedHandle file{CreateFileTransactedW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr, transaction.value, nullptr, nullptr)};
+    if (file.value == INVALID_HANDLE_VALUE)
+        return system_error("Cannot open Prefab source for guarded writing");
+    BY_HANDLE_FILE_INFORMATION info{};
+    LARGE_INTEGER size{};
+    if (!GetFileInformationByHandle(file.value, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) ||
+        !GetFileSizeEx(file.value, &size))
+        return fail(&error, "The Prefab source is read-only or no longer a regular file");
+    if (size.QuadPart != static_cast<LONGLONG>(expected.size()))
+        return fail(&error, "The Prefab source changed before publication");
+    std::array<char, 64 * 1024> buffer;
+    while (!expected.empty()) {
+        const auto count = static_cast<DWORD>((std::min)(buffer.size(), expected.size()));
+        DWORD read = 0;
+        if (!ReadFile(file.value, buffer.data(), count, &read, nullptr) || read != count)
+            return system_error("Cannot verify the expected Prefab source");
+        if (std::string_view(buffer.data(), read) != expected.substr(0, read))
+            return fail(&error, "The Prefab source changed before publication");
+        expected.remove_prefix(read);
+    }
+    DWORD written = 0;
+    if (!SetFilePointerEx(file.value, LARGE_INTEGER{}, nullptr, FILE_BEGIN) ||
+        !WriteFile(file.value, replacement.data(), static_cast<DWORD>(replacement.size()), &written, nullptr) ||
+        written != replacement.size() || !SetEndOfFile(file.value) || !FlushFileBuffers(file.value) || !file.close())
+        return system_error("Cannot stage the Prefab source write");
+    if (!api.commit(transaction.value))
+        return system_error("Cannot commit the Prefab source write");
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool PrefabAssetSerializer::serialize_to_utf8(const PrefabData& data,
-    std::string& bytes, std::string* error) {
+    std::string& bytes, std::string* error, int indent) {
     const auto valid = validate_prefab_data(data);
     if (!valid.success()) return fail(error, valid.diagnostic);
-    try { bytes = document_json(data).dump(-1, ' ', false, Json::error_handler_t::strict); return true; }
+    try { bytes = document_json(data).dump(indent, ' ', false, Json::error_handler_t::strict); return true; }
     catch (const std::exception& e) { return fail(error, e.what()); }
 }
 
@@ -660,6 +854,56 @@ bool PrefabAssetSerializer::deserialize_from_utf8(std::string_view bytes,
         if (!valid.success()) return fail(error, valid.diagnostic);
         data = std::move(candidate); return true;
     } catch (const std::exception& e) { return fail(error, e.what()); }
+}
+
+bool PrefabAssetSerializer::load_variant(const std::filesystem::path& path,
+    ModelPrefabVariant& variant, std::string* error, std::string* source_bytes) {
+    try {
+        if (std::filesystem::file_size(path) > 64ull * 1024 * 1024)
+            return fail(error, "Prefab Variant exceeds 64 MiB");
+        std::ifstream input(path, std::ios::binary);
+        if (!input) return fail(error, "Cannot open Prefab Variant");
+        std::string bytes(std::istreambuf_iterator<char>(input), {});
+        if (bytes.size() > 64ull * 1024 * 1024) return fail(error, "Prefab Variant exceeds 64 MiB");
+        auto candidate = read_model_prefab_variant(Json::parse(bytes));
+        variant = std::move(candidate);
+        if (source_bytes) *source_bytes = std::move(bytes);
+        return true;
+    } catch (const std::exception& e) { return fail(error, e.what()); }
+}
+
+bool PrefabAssetSerializer::create_variant(const ModelPrefabVariant& variant,
+    const std::filesystem::path& path, std::string* error) {
+    if (path.extension() != kFileExtension) return fail(error, "Variant requires a canonical .prefab file");
+    std::filesystem::path temporary;
+    try {
+        if (std::filesystem::exists(path)) return fail(error, "Choose a new Prefab Variant file");
+        const auto document = model_prefab_variant_json(variant);
+        (void)read_model_prefab_variant(document);
+        temporary = path;
+        temporary += ".tmp." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        {
+            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+            out << document.dump(2) << '\n';
+            out.close();
+            if (!out) throw std::runtime_error("Cannot stage Prefab Variant");
+        }
+#ifdef _WIN32
+        if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("Cannot publish new Prefab Variant without replacing an existing file");
+#else
+        std::filesystem::create_hard_link(temporary, path);
+        std::error_code cleanup;
+        std::filesystem::remove(temporary, cleanup);
+#endif
+        return true;
+    } catch (const std::exception& e) {
+        if (!temporary.empty()) {
+            std::error_code cleanup;
+            std::filesystem::remove(temporary, cleanup);
+        }
+        return fail(error, e.what());
+    }
 }
 
 } // namespace sentwin::assets

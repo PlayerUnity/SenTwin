@@ -98,13 +98,17 @@ const SpotShadowDrawItem* ShadowGeometrySnapshot::resolve_entry(const scene::Sha
             } else {if(!gpu.indexed_binding_ready())return std::nullopt;g.vertex_buffer=gpu.vertex_buffer();g.index_buffer=gpu.index_buffer();
                 if(caster.kind!=scene::ShadowCasterKind::ModelChunkIndexed && caster.submesh_index<gpu.submeshes().size())g.vertex_offset_indices=gpu.submeshes()[caster.submesh_index].base_vertex;}
             if(fd::state.detailed)fd::count(fd::Counter::ShadowMaterialResolve);
-            item.material=model.runtime_instance->material(caster.node_index,caster.key.mesh_uuid,caster.submesh_index,caster.material_ref);
+            const auto* override = find_model_render_material_override(model.embedded_materials,
+                caster.key.mesh_uuid, caster.submesh_index);
+            item.material = override ? *override->surface :
+                model.runtime_instance->material(caster.node_index,caster.key.mesh_uuid,caster.submesh_index,caster.material_ref);
         }
         if(item.material.alpha_mode==assets::AlphaMode::Blend)return std::nullopt;
         return item;};cached.draw=build();
     }
     if(!cached.draw)return nullptr;
     auto& item=*cached.draw;
+    item.geometry.double_sided = item.material.double_sided;
     if(mode==ShadowGeometryMode::DirectionalOpaqueFastPath&&item.material.alpha_mode==assets::AlphaMode::Opaque)return &item;
     if(!cached.bound){
         VulkanMaterialTextureDemand demand;demand.texture_refs[0]=item.material.base_color_texture_ref;

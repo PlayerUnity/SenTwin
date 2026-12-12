@@ -1,5 +1,19 @@
 # Project 模型拖放（2026-10-17）
 
+## 模型 Prefab 拖放目标（2026-12-08）
+
+Project 中的模型主资产代表导入生成的模型 Prefab。拖到 Scene 或 Hierarchy 时，共用现有落点与插入规则，由 Prefab 实例化命令一次创建根和真实子对象。完成后选中实例根，可展开并编辑独立零件。一次拖放产生一条 Undo，Redo 恢复实例根与所有子对象的首次 ID。
+
+载荷保留项目和 Scene 作用域，携带稳定模型身份及预期资源代际。接收方在提交时解析模板，验证编辑权限、父级及完整资源状态。材质、导入设置和共享资源内容仍通过对应的 Project 或实例编辑入口处理。详细实施和默认切换条件见 [模型 Prefab 实施路线](model-prefab-implementation.md)。
+
+下文记录当前的 ModelComponent 拖放实现及兼容边界。
+
+## 静态模型 Prefab 测试入口
+
+按住 Alt 开始从 Project 拖动已生成模板的静态模型，再释放到 Scene 或 Hierarchy。拖动开始时固定模板所属资源代际。Scene 继续使用现有落点规则，Hierarchy 继续使用父级及同级插入位置。普通拖动继续走 ModelComponent。
+
+实例根承载摆放。源根和各级枢轴使用原局部变换，有几何的真实子对象使用内嵌网格 MeshRenderer。同一模型实例之间共享几何。Scene 保存实例树、绑定和基线，整棵实例占一条 Undo。模型源代际失效时，保留保存过的对象与绑定，按 Missing 显示。该入口用于 Editor 验证，重新导入的覆盖合并将在阶段三接入。
+
 ## 操作规则
 
 Project 模型源资产拖入 Scene 或 Hierarchy 都创建新的普通 Model GameObject，

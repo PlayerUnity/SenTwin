@@ -176,8 +176,8 @@ void main() {
         normal = sentwin_normal_from_derivatives(normal, position_dx, position_dy,
             uv_dx, uv_dy, tangent_normal);
     }
-    // Mirrored models deliberately use the existing no-cull safety pipeline.
-    // Transform parity must not be confused with a genuine authored back face.
+    // Restore authored face orientation after a mirrored world transform.
+    // Only explicitly double-sided materials flip their back-face normal.
     if (double_sided && canonical_face < 0.0) {
         normal = -normal;
         geometric_normal = -geometric_normal;
@@ -224,6 +224,13 @@ void main() {
     if ((canonical_face > 0.0 || double_sided) &&
         dot(triangle_normal, view_dir) > 0.0 && dot(geometric_normal, triangle_normal) > 0.0)
         normal = sentwin_view_hemisphere_normal(normal, view_dir);
+#ifndef SENTWIN_MATERIAL_PREVIEW
+    if (sentwin_neutral_scene_preview()) {
+        float fill = 0.4 + 0.45 * max(dot(normal, view_dir), 0.0);
+        out_color = vec4(sentwin_safe_radiance(base_color * fill + emissive), alpha_mode == 2 ? alpha : 1.0);
+        return;
+    }
+#endif
     vec3 light_dir = sentwin_safe_normalize(-SENTWIN_LIGHT_DIRECTION,vec3(0));
     float shadow = directional_shadow(v_world_position, geometric_normal,
         max(dot(geometric_normal,light_dir),0.0));

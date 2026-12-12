@@ -39,10 +39,9 @@ int main() {
         "An eligible component must remain enabled");
 
     const auto search = build_inspector_component_menu(existing, "light");
-    passed &= require(search.size() == 1 && search.front().descriptor &&
-        search.front().descriptor->component_type ==
-            ComponentType::DirectionalLight,
-        "Search must filter component display names");
+    passed &= require(search.size() == 3 && find_entry(search, ComponentType::DirectionalLight) &&
+        find_entry(search, ComponentType::PointLight) && find_entry(search, ComponentType::SpotLight),
+        "Light search must return directional, point and spot lights");
     const auto category = build_inspector_component_menu(existing, "rendering");
     passed &= require(category.size() == 3,
         "Search must include descriptor categories");

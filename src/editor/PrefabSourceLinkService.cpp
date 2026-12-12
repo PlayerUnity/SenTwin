@@ -29,7 +29,9 @@ PrefabSourceLinkResult PrefabSourceLinkService::link_existing_subtree(
     sentwin::scene::PrefabInstanceIdentity identity;
     identity.prefab_asset_uuid = creation.prefab_asset_uuid;
     identity.nodes.reserve(prefab.nodes.size());
+    const auto nested_owners = sentwin::scene::prefab_nested_owners(prefab);
     for (const auto& node : prefab.nodes) {
+        if (nested_owners.contains(node.id.value)) continue;
         GameObjectId object_id;
         for (const auto& [candidate, node_id] : creation.game_object_to_prefab_node) {
             if (node_id == node.id) { object_id = candidate; break; }
@@ -49,8 +51,11 @@ PrefabSourceLinkResult PrefabSourceLinkService::link_existing_subtree(
         return fail(PrefabSourceLinkStatus::InvalidIdentity, valid.diagnostic);
 
     auto baseline = std::make_shared<sentwin::scene::PrefabData>(prefab);
-    if (!scene.attach_prefab_instance(
-            identity, false, std::move(baseline), source_generation))
+    const bool attached = nested_owners.empty()
+        ? scene.attach_prefab_instance(identity, false, std::move(baseline), source_generation)
+        : scene.attach_nested_prefab_source(identity, std::move(baseline), source_generation,
+            creation.game_object_to_prefab_node);
+    if (!attached)
         return fail(PrefabSourceLinkStatus::AttachFailed,
             "Scene rejected the Prefab instance identity");
 

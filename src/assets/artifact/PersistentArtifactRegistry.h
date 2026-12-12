@@ -40,6 +40,22 @@ struct PersistentArtifactEntry {
     std::vector<std::string> dependencies;
     uint32_t format_version = 1;
     ArtifactLifecycleState state = ArtifactLifecycleState::Valid;
+    ModelPrefabSummary model_prefab;
+    std::string model_generation;
+};
+
+struct ModelContainerIndex;
+
+// The atomic sidecar replacement selects the candidate Registry rows. Until
+// that point a reader of the journal still gets the previous rows.
+struct ModelImportPublication {
+    std::string source_uuid;
+    std::string generation;
+    std::filesystem::path meta_path;
+    std::filesystem::path staged_meta;
+    std::vector<PersistentArtifactEntry> previous;
+    std::optional<ArtifactLifecycleState> previous_state;
+    std::function<bool()> can_publish_meta;
 };
 
 // Discovery/identity cache in the existing Registry, not proof of file validity.
@@ -48,6 +64,9 @@ struct RegistryFileFingerprint {
     int64_t modified = 0, meta_modified = 0;
     std::string uuid, source_uuid, content_hash;
     std::vector<std::string> owned_artifacts;
+    std::map<std::string, std::filesystem::path> model_artifact_paths;
+    ModelPrefabSummary model_prefab;
+    std::string model_generation;
     uint32_t format_version = 0;
     bool valid = true;
     auto operator<=>(const RegistryFileFingerprint&) const = default;
@@ -75,7 +94,8 @@ public:
 
     bool load(const std::filesystem::path& path, std::string* error = nullptr);
     bool save(const std::filesystem::path& path, std::string* error = nullptr,
-        const std::function<bool()>& can_publish = {}) const;
+        const std::function<bool()>& can_publish = {},
+        const ModelImportPublication* model_import = nullptr) const;
     bool startup_index_valid(const core::ProjectContext& context) const;
     const AssetRegistry& indexed_sources() const { return indexed_sources_; }
     const AssetRegistry& indexed_artifacts() const { return indexed_artifacts_; }
@@ -89,6 +109,9 @@ public:
         const ModelSourceMeta& meta,
         const ModelImportResult& result);
     const PersistentArtifactEntry* find(std::string_view uuid) const;
+    const PersistentArtifactEntry* find_model_prefab(std::string_view uuid) const;
+    bool read_model_prefab(std::string_view uuid, const std::filesystem::path& artifact_root,
+        ModelContainerIndex&, std::string* error = nullptr) const;
     std::vector<PersistentArtifactEntry> entries_for_source(
         std::string_view source_uuid) const;
     std::vector<std::string> dependencies(std::string_view uuid) const;
@@ -102,6 +125,8 @@ public:
     bool mark_source_deleted(std::string_view source_uuid);
     bool mark_source_missing(std::string_view source_uuid);
     bool apply_delete_result(const ModelAssetDeletionResult& result);
+    std::set<std::string> removable_artifacts_for_sources(
+        const std::set<std::string>& source_uuids) const;
     std::optional<ArtifactLifecycleState> source_state(
         std::string_view source_uuid) const;
     void remove(const std::set<std::string>& uuids);

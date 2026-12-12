@@ -71,6 +71,7 @@ public:
     std::shared_ptr<MaterialAsset> loaded_material_asset(const std::string& id) const;
     std::vector<std::string> take_material_updates(); // coalesced value publication, not Scene edits
     uint64_t material_content_generation(const std::string& uuid) const;
+    uint64_t material_status_generation() const { return material_status_generation_; }
     std::shared_ptr<MaterialAsset> default_material_asset();
     std::shared_ptr<MaterialAsset> missing_material_asset();
     sentwin::assets::MaterialResourceStatus material_status(const std::string& uuid) const;
@@ -139,6 +140,8 @@ private:
     void refresh_asset_registry(const std::filesystem::path& asset_root);
     void load_registered_material_assets(const std::filesystem::path& asset_root);
     void material_load_failed(const std::string& uuid,const std::string& diagnostic);
+    void clear_material_load_error(const std::string& uuid);
+    void advance_material_generation(const std::string& uuid);
     void registry_mutated();
 
 private:
@@ -149,6 +152,7 @@ private:
     std::set<std::string> material_missing_reports_;
     std::set<std::string> pending_material_updates_;
     std::map<std::string,uint64_t> material_content_generations_;
+    uint64_t material_status_generation_ = 0;
     sentwin::assets::AssetRegistry asset_registry_;
     sentwin::assets::AssetRegistry artifact_registry_;
     sentwin::assets::PersistentArtifactRegistry persistent_artifact_registry_;

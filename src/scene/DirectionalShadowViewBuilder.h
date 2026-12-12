@@ -18,6 +18,7 @@ struct DirectionalShadowViewBuildInput {
     std::uint32_t viewport_height = 0;
     float shadow_distance = 100.0f;
     std::uint32_t shadow_map_resolution = 2048;
+    float additional_camera_aspect = 0.0f;
 };
 
 struct DirectionalShadowView {

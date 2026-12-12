@@ -92,9 +92,8 @@ bool ModelAssetDeletionService::analyze(
         fail(error, "No Artifact ownership records exist for this Model");
         return false;
     }
-    std::set<std::string> owned_ids;
+    const auto removable = registry.removable_artifacts_for_sources({meta.source_uuid});
     for (const auto& entry : owned) {
-        owned_ids.insert(entry.uuid);
         preview.owned_artifact_uuids.push_back(entry.uuid);
         if (entry.type == AssetType::Mesh)
             preview.mesh_artifact_uuids.push_back(entry.uuid);
@@ -102,10 +101,7 @@ bool ModelAssetDeletionService::analyze(
             preview.texture_artifact_uuids.push_back(entry.uuid);
     }
     for (const auto& entry : owned) {
-        bool shared = false;
-        for (const std::string& dependent : registry.dependents(entry.uuid))
-            shared |= !owned_ids.contains(dependent);
-        if (shared) {
+        if (!removable.contains(entry.uuid)) {
             ++preview.shared_preserved;
             continue;
         }
@@ -150,24 +146,7 @@ bool ModelAssetDeletionService::remove(
         return false;
     }
 
-    std::set<std::string> deletable;
-    for (const PersistentArtifactEntry& entry : owned)
-        deletable.insert(entry.uuid);
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        std::vector<std::string> preserve;
-        for (const std::string& uuid : deletable) {
-            for (const std::string& dependent : registry.dependents(uuid)) {
-                if (!deletable.contains(dependent)) {
-                    preserve.push_back(uuid);
-                    break;
-                }
-            }
-        }
-        for (const std::string& uuid : preserve)
-            changed |= deletable.erase(uuid) > 0;
-    }
+    const auto deletable = registry.removable_artifacts_for_sources({meta.source_uuid});
 
     for (const PersistentArtifactEntry& entry : owned) {
         if (!deletable.contains(entry.uuid))

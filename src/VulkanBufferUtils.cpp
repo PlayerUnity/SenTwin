@@ -87,7 +87,8 @@ void create_vulkan_image(
     VkMemoryPropertyFlags properties,
     VkImage& image,
     VkDeviceMemory& image_memory,
-    uint32_t mip_levels, uint32_t array_layers, VkImageCreateFlags flags) {
+    uint32_t mip_levels, uint32_t array_layers, VkImageCreateFlags flags,
+    VkSampleCountFlagBits samples) {
     VkImageCreateInfo image_info{};
     image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     image_info.imageType = VK_IMAGE_TYPE_2D;
@@ -101,7 +102,7 @@ void create_vulkan_image(
     image_info.tiling = tiling;
     image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     image_info.usage = usage;
-    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.samples = samples;
     image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     check_vk(vkCreateImage(device, &image_info, nullptr, &image),

@@ -38,6 +38,12 @@ int main() {
     auto glyphs = build_ui_text_glyphs({&entry, 1}, {&visual, 1}, atlas);
     ok &= check(glyphs.size() >= 12 && glyphs.front().glyph.rendered_codepoint == U'H',
         "English/digit/punctuation glyph layout failed");
+    auto small = entry;
+    small.canvas_scale = 0.5f;
+    auto scaled = build_ui_text_glyphs({&small, 1}, {&visual, 1}, atlas);
+    ok &= check(!scaled.empty() && !glyphs.empty() &&
+        scaled.front().screen_rect.size.y < glyphs.front().screen_rect.size.y,
+        "Text did not shrink with the overlay canvas");
     for (float angle:{90.f,37.f}) {
         auto rotated=entry;rotated.transform=ui_rotation(angle,{75,40});
         const auto corners=ui_corners(rotated.screen_rect,rotated.transform);

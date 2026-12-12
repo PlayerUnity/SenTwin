@@ -124,12 +124,15 @@ CandidateSceneStateResult build_candidate_scene_state(
     CandidateSceneState built;
     built.snapshot_version = snapshot.version;
     built.configuration = snapshot.configuration;
+    built.prefab_links = snapshot.prefab_links;
 
     try {
         for (const SceneAuthoringGameObjectSnapshot& source :
              snapshot.game_objects) {
-            GameObject& object = built.game_objects.create(
-                source.name, source.id);
+            auto* restored = built.game_objects.restore(source.name, source.id);
+            if (!restored) return failed(CandidateSceneStateStatus::InvalidSnapshot,
+                "Candidate GameObject identity is not unique");
+            auto& object = *restored;
             object.set_active(source.active);
             if (!object.set_layer(source.layer))
                 return failed(CandidateSceneStateStatus::InvalidSnapshot,
@@ -154,6 +157,7 @@ CandidateSceneStateResult build_candidate_scene_state(
 
                 if (const auto* mesh =
                         std::get_if<MeshRendererSnapshot>(&component_snapshot)) {
+                    if (mesh->embedded_model) continue;
                     if (auto result = add_binding(built, resolver, source.id,
                             ComponentType::MeshRenderer,
                             CandidateAssetType::Mesh, mesh->mesh_ref.uuid);
@@ -189,6 +193,15 @@ CandidateSceneStateResult build_candidate_scene_state(
             return left->sibling_index < right->sibling_index;
         });
         for (const auto* source : ordered) {
+            if (source->parent_id.valid()) {
+                const auto* parent = built.game_objects.find(source->parent_id);
+                if (!parent || parent->children().size() != source->sibling_index ||
+                    !built.game_objects.attach_restored_child(source->id, source->parent_id, source->sibling_index)) {
+                    return failed(CandidateSceneStateStatus::HierarchyBuildFailed,
+                        "Candidate child hierarchy could not be restored for " + source->id.value());
+                }
+                continue;
+            }
             const auto before = built.game_objects.location_of(source->id);
             if (!before) {
                 return failed(

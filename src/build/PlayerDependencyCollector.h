@@ -30,6 +30,8 @@ struct PlayerDependency {
     std::uint64_t file_bytes = 0;
     std::uint32_t format_version = 0;
     std::vector<std::string> dependencies; // Sorted, unique UUIDs.
+    std::string model_prefab_uuid;
+    std::string model_generation;
 };
 struct PlayerDependencyRequest {
     // Owned registry snapshots: invoke collect on a build worker, not in UI drawing.

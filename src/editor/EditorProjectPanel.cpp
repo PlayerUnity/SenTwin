@@ -184,6 +184,7 @@ void EditorProjectPanel::set_project_context(
     create_script_requested_ = false; create_script_directory_.clear();
     context_item_path_.clear(); folder_rename_path_.clear(); cut_asset_path_.clear(); context_popup_requested_ = false;
     external_file_drops_.clear(); pending_external_imports_.clear();
+    last_import_error_.clear();
     create_folder_parent_.clear(); pending_folder_create_ = false;
     asset_event_queue_.clear();
     pending_prefab_creation_commits_.clear();
@@ -642,6 +643,22 @@ std::uint64_t EditorProjectPanel::resolve_asset_preview_texture(
     sentwin::editor::preview::AssetPreviewHandle handle) const {
     return asset_preview_texture_resolver_
         ? asset_preview_texture_resolver_(handle) : 0;
+}
+
+std::uint64_t EditorProjectPanel::query_material_slot_preview_texture(
+    std::string_view uuid, std::uint32_t extent) const {
+    using namespace sentwin::editor::preview;
+    if (project_closing_ || !asset_preview_query_ || !asset_preview_texture_resolver_) return 0;
+    auto request = build_material_preview_request(std::string(uuid), extent, extent, 1);
+    if (!request) return 0;
+    // Let compact thumbnails share the Project-visible queue and cache.
+    // Demand expires when the scene row leaves the viewport.
+    request->priority = extent == 64 ? AssetPreviewPriority::ProjectVisible : AssetPreviewPriority::Inspector;
+    constexpr std::uint64_t material_slot_consumer = 3;
+    request->consumer_id = material_slot_consumer;
+    const auto result = query_asset_preview(std::move(*request));
+    if (!result || result->state != AssetPreviewState::Ready || !result->handle.valid()) return 0;
+    return resolve_asset_preview_texture(result->handle);
 }
 
 std::optional<sentwin::editor::preview::AssetPreviewRequest>
@@ -1439,7 +1456,18 @@ void EditorProjectPanel::draw_model_import_settings() {
         ImGui::Checkbox("Generate LODs", &settings.generate_lods);
         int lods = static_cast<int>(settings.lod_count);
         if (ImGui::SliderInt("LOD count", &lods, 1, 8)) settings.lod_count = static_cast<uint32_t>(lods);
-        ImGui::TextWrapped("Source nodes remain model nodes, not independent scene objects. Existing business node paths are retained.");
+    }
+    const auto source_format = sentwin::assets::model_source_format_from_extension(
+        sentwin::core::path_to_utf8(model_settings_source_.extension()));
+    if ((source_format == sentwin::assets::ModelSourceFormat::Gltf ||
+         source_format == sentwin::assets::ModelSourceFormat::Glb) &&
+        ImGui::CollapsingHeader("Rig", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Checkbox("Enable skinning (preview)", &settings.enable_skinning);
+        ImGui::SetItemTooltip("After importing, hold Alt while dragging the Model into the Scene or Hierarchy to create a rigged instance.");
+        ImGui::BeginDisabled(!settings.enable_skinning);
+        ImGui::Checkbox("Import joint animation Clips (preview)", &settings.enable_model_animation);
+        ImGui::EndDisabled();
+        if (!settings.enable_skinning) settings.enable_model_animation = false;
     }
     if (ImGui::CollapsingHeader("Material display and UUID overrides", ImGuiTreeNodeFlags_DefaultOpen)) {
         int mode = settings.import_materials ? 1 : 0;
@@ -1854,6 +1882,12 @@ std::optional<std::filesystem::path> EditorProjectPanel::resolve_model_drag(
     auto drag=sentwin::editor::read_model_asset_drag(data,size,
         project_context_.project_uuid,model_drag_generation_,model_drag_scene_generation_);
     if(!drag) return {};
+    if (drag->generated_prefab) {
+        const auto* model = asset_manager_->persistent_artifact_registry().find(drag->source.data());
+        if (!model || model->model_prefab.uuid.empty() ||
+            (model_delete_job_.busy() && model->uuid == delete_ui_model_uuid_) ||
+            drag->artifact_generation != asset_manager_->artifact_registry_generation()) return {};
+    }
     const auto path=sentwin::editor::resolve_model_drop_source(drag->source.data(),
         asset_manager_->persistent_artifact_registry().entries(),project_context_.assets_root);
     return path && is_model_source(*path)?path:std::nullopt;
@@ -2397,6 +2431,7 @@ void EditorProjectPanel::import_model_asset_from_path(
     std::string start_error;
     if (!model_import_job_.start(std::move(request), &start_error,
             {sentwin::core::diagnostics::diagnostic_identity(project_context_.project_uuid.c_str()),0,preview_project_lifecycle_token_,project_file_generation_})) {
+        last_import_error_ = start_error.empty() ? "Cannot queue Model import" : start_error;
         SENTWIN_ERROR(
             "Cannot queue Model import '{}': {}",
             source.string(), start_error);
@@ -2409,6 +2444,7 @@ void EditorProjectPanel::import_model_asset_from_path(
         normalized.starts_with(asset_root + "/");
     import_started_at_ = std::chrono::steady_clock::now();
     last_import_status_.clear();
+    last_import_error_.clear();
     SENTWIN_INFO("Model import queued: '{}'", source.string());
 }
 
@@ -2565,6 +2601,10 @@ EditorProjectPanel::background_tasks() const {
             {},
             state != ModelImportJobState::Committing &&
                 state != ModelImportJobState::CancelRequested});
+    } else if (!last_import_error_.empty()) {
+        tasks.push_back({"project:model-import",
+            active_import_reimport_ ? EditorTaskType::ModelReimport : EditorTaskType::ModelImport,
+            {}, {}, EditorTaskState::Failed, 0.0f, 0.0, last_import_error_, false, false});
     }
     if (delete_ui_state_ != ModelDeleteUiState::Idle &&
         delete_ui_state_ != ModelDeleteUiState::Completed) {
@@ -2707,6 +2747,25 @@ void EditorProjectPanel::cancel_background_task(
         script_compilation_service_->request_cancel();
 }
 
+std::optional<sentwin::assets::ModelPrefabSummary> EditorProjectPanel::selected_model_prefab_summary() const {
+    using namespace sentwin::assets;
+    if (selected_asset_path_.empty() ||
+        model_source_format_from_extension(sentwin::core::path_to_utf8(selected_asset_path_.extension())) ==
+            ModelSourceFormat::Unknown) return std::nullopt;
+    if (asset_manager_) {
+        if (const auto uuid = asset_manager_->model_artifact_uuid_for_source(selected_asset_path_)) {
+            if (const auto* row = asset_manager_->persistent_artifact_registry().find(*uuid);
+                row && row->state == ArtifactLifecycleState::Valid)
+                return row->model_prefab;
+        }
+    }
+    return ModelPrefabSummary{};
+}
+
+std::string EditorProjectPanel::selected_model_import_diagnostic() const {
+    return selected_asset_path_ == active_import_source_ ? last_import_error_ : std::string{};
+}
+
 void EditorProjectPanel::locate_asset(const std::string& asset_uuid) {
     if (!asset_manager_ || asset_uuid.empty()) return;
     const sentwin::assets::AssetRegistryEntry* entry =
@@ -2764,13 +2823,12 @@ void EditorProjectPanel::finish_model_import(
     }
     if (!background_result.success) {
         last_import_status_ = "Failed";
+        last_import_error_ = background_result.error.empty() ? "Unknown import error" : background_result.error;
         directory_cache_.request_full_rebuild();
         SENTWIN_ERROR(
             "Model import failed: '{}': {}",
             sentwin::core::path_to_utf8(active_import_source_),
-            background_result.error.empty()
-                ? "Unknown import error"
-                : background_result.error);
+            last_import_error_);
         return;
     }
 
@@ -3537,21 +3595,22 @@ void EditorProjectPanel::draw_entry(
     using sentwin::core::EditorAssetIcon;
     cell.icon = entry.directory ? EditorAssetIcon::Folder :
         sentwin::core::editor_asset_icon_for_extension(sentwin::core::path_to_utf8(path.extension()));
-    cell.placeholder = sentwin::core::editor_asset_icon(cell.icon).placeholder;
     if (cell.icon == EditorAssetIcon::Shader) {
         const auto ext = sentwin::core::path_to_utf8(path.extension());
         if (ext == ".vert") cell.icon_image = "shader_vert";
         else if (ext == ".hlsl") cell.icon_image = "shader_hlsl";
         else if (ext == ".frag") cell.icon_image = "shader_frag";
     }
-    if (!entry.directory && sentwin::assets::asset_type_from_extension(path.extension().string()) == sentwin::assets::AssetType::Texture)
-        cell.placeholder = sentwin::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
     cell.state = entry.directory ? "Directory" :
         is_prefab ? "Prefab" : "Preview not requested";
+    bool asset_missing = false;
+    if (!entry.directory && asset_manager_) {
+        if (const auto* asset = asset_manager_->asset_registry().find_by_path(path.lexically_relative(root_path_)))
+            asset_missing = asset->missing;
+    }
     if (!entry.directory && !project_closing_ && asset_preview_query_) {
         const auto extent = asset_cell_preview_extent(layout.thumbnail_size);
         if (auto request = build_asset_preview_request(path,extent,extent,1)) {
-            if (request->key.preview_type == sentwin::editor::preview::AssetPreviewType::Texture) cell.placeholder = sentwin::core::editor_asset_icon(EditorAssetIcon::Texture).placeholder;
             // draw_entry is only called after virtual-range and rectangle clipping.
             request->consumer_id=sentwin::editor::preview::project_preview_consumer;
             request->priority=sentwin::editor::preview::AssetPreviewPriority::ProjectVisible;
@@ -3563,14 +3622,7 @@ void EditorProjectPanel::draw_entry(
             if (cached.handle.valid()) ++asset_preview_ui_stats_.preview_cache_hit;
             if (cached.state == sentwin::editor::preview::AssetPreviewState::Failed) ++asset_preview_ui_stats_.preview_failed;
             cell.state = sentwin::editor::preview::preview_status_text(cached);
-            cell.failed = cached.state == sentwin::editor::preview::AssetPreviewState::Failed;
-            using PreviewState = sentwin::editor::preview::AssetPreviewState;
-            if (cached.state == PreviewState::Queued || cached.state == PreviewState::Preparing ||
-                cached.state == PreviewState::ReadyForGpu || cached.state == PreviewState::Rendering || cached.state==PreviewState::Waiting)
-                cell.placeholder = sentwin::core::editor_asset_icon(EditorAssetIcon::Loading).placeholder;
-            else if (cached.state == PreviewState::Cancelled) cell.placeholder = "Cancelled";
-            else if (cached.state == PreviewState::Stale) cell.placeholder = "Stale";
-            if (cell.failed)cell.placeholder = sentwin::core::editor_asset_icon(EditorAssetIcon::Error).placeholder;
+            cell.badge = asset_cell_preview_badge(cached);
             if(cached.error.type!=sentwin::editor::preview::AssetPreviewErrorType::None) {
                 cell.state+="\n";cell.state+=sentwin::editor::preview::preview_reason_text(cached.error);
                 cell.state+="\n";cell.state+=sentwin::editor::preview::preview_recovery_text(cached.error.recovery);
@@ -3600,6 +3652,10 @@ void EditorProjectPanel::draw_entry(
         } else {
             cell.state = "No registered preview UUID; ordinary file placeholder.";
         }
+    }
+    if (asset_missing) {
+        cell.badge = AssetCellBadge::Missing;
+        cell.state = std::string(sentwin::editor::i18n::text("Missing Asset")) + "\n" + cell.state;
     }
     ImGui::PushID(static_cast<int>(entry.identity.kind));
     ImGui::PushID(entry.identity.value.c_str());
@@ -3711,7 +3767,9 @@ void EditorProjectPanel::draw_entry(
     if (!ImGui::IsPopupOpen("AssetContextMenu") && rename_candidate_path_.empty() &&
         drag_supported && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         const auto old_primary = state_.primary_asset;
-        asset_interactions_.context_target(state_,entries,entry.identity);
+        // These payloads have Inspector drop targets. Keep the current target
+        // visible while the source cell becomes the primary Project selection.
+        asset_interactions_.drag_target(state_,entries,entry.identity,is_material || is_model || is_texture);
         if (old_primary != state_.primary_asset) synchronize_asset_selection(entries);
     }
     const auto drag = permission(Operation::Drag,drag_supported);
@@ -3720,11 +3778,21 @@ void EditorProjectPanel::draw_entry(
             const auto uuid=asset_manager_->model_artifact_uuid_for_source(path);
             auto model_drag=uuid ? sentwin::editor::make_model_asset_drag(
                 project_context_.project_uuid,model_drag_generation_,*uuid) : std::nullopt;
-            if(model_drag) model_drag->scene_generation=model_drag_scene_generation_;
+            if (model_drag) {
+                model_drag->scene_generation = model_drag_scene_generation_;
+                model_drag->generated_prefab = ImGui::GetIO().KeyAlt;
+                model_drag->artifact_generation = asset_manager_->artifact_registry_generation();
+            }
             // Keep the drag-start identity. A later frame/project/Scene must
             // not stamp an old drag with the new scope and make it valid again.
             if(model_drag) ImGui::SetDragDropPayload(kModelDragPayload,&*model_drag,sizeof(*model_drag),ImGuiCond_Once);
             else ImGui::TextDisabled("Model import is not ready; no Model Artifact UUID");
+            if (const auto* payload = ImGui::GetDragDropPayload();
+                payload && payload->DataSize == sizeof(sentwin::editor::ModelAssetDrag)) {
+                sentwin::editor::ModelAssetDrag active;
+                std::memcpy(&active, payload->Data, sizeof active);
+                if (active.generated_prefab) ImGui::TextUnformatted("Test placement: Model Prefab");
+            }
         } else {
             const std::string path_text = sentwin::core::path_to_utf8(path);
             if(is_texture && (!ImGui::GetDragDropPayload() || !material_texture_drag_)) {
@@ -3809,6 +3877,61 @@ EditorProjectPanel::query_visible_texture_preview(
 }
 
 std::optional<sentwin::editor::preview::AssetPreviewRequest>
+EditorProjectPanel::build_material_preview_request(const std::string& uuid,
+    std::uint32_t width, std::uint32_t height, std::uint64_t settings) const {
+    using namespace sentwin::editor::preview;
+    using sentwin::assets::AssetType;
+    if (!asset_manager_ || project_context_.project_uuid.empty() || uuid.empty() ||
+        width == 0 || height == 0) return {};
+    const auto* entry = asset_manager_->asset_registry().find_by_uuid(uuid);
+    const auto* artifact = asset_manager_->artifact_registry().find_by_uuid(uuid);
+    const bool authored = entry && entry->type == AssetType::Material && !entry->missing;
+    const bool imported = artifact && artifact->type == AssetType::Material && !artifact->missing;
+    // The preview registry gives the authored file the same precedence.
+    if (!authored && !imported) return {};
+
+    AssetPreviewRequest request;
+    request.key.project_uuid = project_context_.project_uuid;
+    request.key.asset_uuid = uuid;
+    request.key.preview_type = AssetPreviewType::Material;
+    request.key.width = width;
+    request.key.height = height;
+    request.key.preview_settings_generation = settings ^ material_preview_profile_generation();
+    request.key.content_generation = asset_manager_->material_content_generation(uuid);
+    if (authored) {
+        request.key.artifact_generation = static_cast<std::uint64_t>(entry->last_write_time.time_since_epoch().count()) ^ entry->file_size;
+        request.resolved_input_path = root_path_ / entry->relative_path;
+    } else {
+        request.key.artifact_generation = asset_manager_->artifact_registry_generation();
+        request.resolved_input_path = project_context_.artifact_root() / artifact->relative_path;
+    }
+    if (const auto shared = asset_manager_->loaded_material_asset(uuid)) {
+        request.material_override = std::make_shared<const sentwin::assets::MaterialAsset>(material_surface_data(*shared));
+        const auto combine = [&](std::uint64_t part) {
+            auto& seed = request.key.dependency_generation;
+            seed ^= part + 0x9e3779b97f4a7c15ull + (seed << 6) + (seed >> 2);
+        };
+        for (const auto& binding : shared->textures) {
+            const auto& id = binding.texture_ref.uuid;
+            request.dependencies.push_back(id);
+            combine(static_cast<std::uint64_t>(binding.semantic));
+            combine(std::hash<std::string>{}(id));
+            if (const auto* dependency = asset_manager_->artifact_registry().find_by_uuid(id)) {
+                combine(static_cast<std::uint64_t>(dependency->last_write_time.time_since_epoch().count()));
+                combine(dependency->file_size);
+                combine(dependency->missing ? 1 : 0);
+            } else {
+                combine(0x123456789ull);
+            }
+        }
+    }
+    request.asset_type = AssetType::Material;
+    request.request_generation = 1;
+    request.project_lifecycle_operation_token = preview_project_lifecycle_token_;
+    return request;
+}
+
+std::optional<sentwin::editor::preview::AssetPreviewRequest>
 EditorProjectPanel::build_asset_preview_request(
     const std::filesystem::path& path,
     std::uint32_t width,
@@ -3827,6 +3950,8 @@ EditorProjectPanel::build_asset_preview_request(
     if (entry && !entry->missing &&
         (entry->type == sentwin::assets::AssetType::Texture ||
          entry->type == sentwin::assets::AssetType::Material)) {
+        if (entry->type == sentwin::assets::AssetType::Material)
+            return build_material_preview_request(entry->handle.uuid, width, height, preview_settings_generation);
         preview_asset_type = entry->type;
         preview_asset_uuid = entry->handle.uuid;
     } else if (is_model_source(path)) {
@@ -3848,31 +3973,12 @@ EditorProjectPanel::build_asset_preview_request(
     if(entry && entry->type==sentwin::assets::AssetType::Texture)
         request.key.dependency_generation=static_cast<uint64_t>(entry->last_write_time.time_since_epoch().count())^
             (entry->file_size+0x9e3779b97f4a7c15ull);
-    if(entry && entry->type==sentwin::assets::AssetType::Material) {
-        request.key.artifact_generation=static_cast<uint64_t>(entry->last_write_time.time_since_epoch().count())^entry->file_size;
-        request.key.content_generation=asset_manager_->material_content_generation(preview_asset_uuid);
-        if(const auto shared=asset_manager_->loaded_material_asset(preview_asset_uuid)) {
-            request.material_override=std::make_shared<const sentwin::assets::MaterialAsset>(material_surface_data(*shared));
-            const auto combine=[&](uint64_t part){auto& seed=request.key.dependency_generation;seed^=part+0x9e3779b97f4a7c15ull+(seed<<6)+(seed>>2);};
-            for(const auto& binding:shared->textures) {
-                const auto& id=binding.texture_ref.uuid;request.dependencies.push_back(id);
-                combine(static_cast<uint64_t>(binding.semantic));combine(std::hash<std::string>{}(id));
-                if(const auto* dependency=asset_manager_->artifact_registry().find_by_uuid(id))
-                    {combine(static_cast<uint64_t>(dependency->last_write_time.time_since_epoch().count()));combine(dependency->file_size);combine(dependency->missing?1:0);}
-                else combine(0x123456789ull);
-            }
-        }
-    }
-    request.key.preview_type = preview_asset_type ==
-            sentwin::assets::AssetType::Material
-        ? sentwin::editor::preview::AssetPreviewType::Material
-        : preview_asset_type == sentwin::assets::AssetType::Model
+    request.key.preview_type = preview_asset_type == sentwin::assets::AssetType::Model
             ? sentwin::editor::preview::AssetPreviewType::Model
             : sentwin::editor::preview::AssetPreviewType::Texture;
     request.key.width = width;
     request.key.height = height;
     request.key.preview_settings_generation = preview_settings_generation;
-    if(preview_asset_type==sentwin::assets::AssetType::Material)request.key.preview_settings_generation^=sentwin::editor::preview::material_preview_profile_generation();
     request.asset_type = preview_asset_type;
     request.request_generation = 1;
     request.project_lifecycle_operation_token =

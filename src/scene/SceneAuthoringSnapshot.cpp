@@ -64,6 +64,8 @@ SceneAuthoringSnapshotResult capture_authoring_snapshot(
             object->id(), location->parent_id, location->sibling_index,
             object->name(), object->active(), {}};
         captured.layer = object->layer();
+        if (const auto* link = scene.prefab_instance_link(object->id()))
+            candidate.prefab_links.emplace(object->id(), *link);
         for (ComponentType type : persistent_component_types) {
             const Component* component = object->component(type);
             if (!component) continue;
@@ -193,6 +195,84 @@ SceneAuthoringSnapshotResult validate_authoring_snapshot(
                 return failed(SceneAuthoringSnapshotStatus::InvalidHierarchy,
                     "Sibling indices must be unique and contiguous");
             }
+        }
+    }
+
+    const auto nesting_error = [](const char* message) {
+        return failed(SceneAuthoringSnapshotStatus::InvalidHierarchy, message);
+    };
+    std::unordered_map<GameObjectId, PrefabInstanceIdentity> outer_instances;
+    std::unordered_map<GameObjectId, std::set<std::string>> occurrences;
+    std::unordered_map<GameObjectId, std::unordered_map<std::string, GameObjectId>> inner_nodes;
+    for (const auto& [id, link] : snapshot.prefab_links) {
+        if (link.source_prefab && !link.source_prefab->nested_models.empty()) {
+            auto& identity = outer_instances[link.instance_root_id];
+            identity.instance_root_id = link.instance_root_id;
+            identity.prefab_asset_uuid = link.prefab_asset_uuid;
+            identity.nodes.push_back({link.prefab_node_id, id});
+        }
+        if (!link.outer_instance_root_id.valid()) continue;
+        const auto outer = snapshot.prefab_links.find(link.outer_instance_root_id);
+        const auto* inner = link.source_prefab ? model_prefab_binding(*link.source_prefab) : nullptr;
+        if (!inner || id != link.instance_root_id || !objects.contains(id) ||
+            outer == snapshot.prefab_links.end() || outer->first != outer->second.instance_root_id ||
+            !outer->second.source_prefab || outer->second.outer_instance_root_id.valid() ||
+            !occurrences[outer->first].insert(link.outer_occurrence.value).second)
+            return nesting_error("Invalid or repeated Scene Prefab occurrence");
+        const auto& source = *outer->second.source_prefab;
+        const auto row = std::ranges::find(source.nested_models, link.outer_occurrence, &NestedModelPrefab::occurrence);
+        if (row == source.nested_models.end() || !row->source || row->source->asset_uuid != link.prefab_asset_uuid ||
+            link.source_prefab->root_node_id != link.prefab_node_id)
+            return nesting_error("Scene occurrence source does not match the outer Prefab");
+        const auto* saved = model_prefab_binding(*row->source);
+        if (!saved || saved->prefab != inner->prefab || saved->model != inner->model)
+            return nesting_error("Scene occurrence base identity changed");
+        const auto node = std::ranges::find(source.nodes, row->occurrence, &PrefabNodeData::id);
+        const auto parent = snapshot.prefab_links.find(objects.at(id)->parent_id);
+        if (node == source.nodes.end() || parent == snapshot.prefab_links.end() ||
+            parent->second.instance_root_id != outer->first || parent->second.prefab_node_id != node->parent_id)
+            return nesting_error("Scene occurrence is outside its recorded outer parent");
+    }
+    for (const auto& [id, identity] : outer_instances) {
+        const auto root = snapshot.prefab_links.find(id);
+        if (root == snapshot.prefab_links.end() || !root->second.source_prefab ||
+            !validate_prefab_instance_identity(*root->second.source_prefab, identity).success() ||
+            occurrences[id].size() != root->second.source_prefab->nested_models.size())
+            return nesting_error("Incomplete outer Prefab mapping or occurrence table");
+    }
+    for (const auto& [id, link] : snapshot.prefab_links) {
+        const auto root = snapshot.prefab_links.find(link.instance_root_id);
+        if (root == snapshot.prefab_links.end() || !root->second.outer_instance_root_id.valid()) continue;
+        if (!objects.contains(id) || link.prefab_asset_uuid != root->second.prefab_asset_uuid ||
+            root->second.source_prefab != link.source_prefab ||
+            root->second.source_generation != link.source_generation ||
+            !inner_nodes[root->first].emplace(link.prefab_node_id.value, id).second)
+            return nesting_error("Missing nested Prefab member or inconsistent baseline");
+        if (id == root->first) continue;
+        auto parent = objects.at(id)->parent_id;
+        while (parent.valid() && parent != root->first) parent = objects.at(parent)->parent_id;
+        if (parent != root->first) return nesting_error("Nested Prefab member is outside its occurrence");
+    }
+    for (const auto& [root_id, mapping] : inner_nodes) {
+        const auto& root = snapshot.prefab_links.at(root_id);
+        const auto& source = *root.source_prefab;
+        std::unordered_map<std::string, const PrefabNodeData*> templates;
+        for (const auto& node : source.nodes) templates.emplace(node.id.value, &node);
+        if (!mapping.contains(source.root_node_id.value) || mapping.at(source.root_node_id.value) != root_id)
+            return nesting_error("Nested source root mapping is missing");
+        for (const auto& [source_id, id] : mapping)
+            if (templates.contains(source_id) == snapshot.prefab_links.at(id).orphan)
+                return nesting_error("Nested member has an invalid source node or orphan flag");
+        for (const auto& node : source.nodes) {
+            bool suppressed = false;
+            if (root.generated_overrides)
+                for (auto* current = &node; current; current = current->parent_id.valid()
+                    ? templates.at(current->parent_id.value) : nullptr)
+                    suppressed |= root.generated_overrides->removed_nodes.contains(current->id.value);
+            if (mapping.contains(node.id.value) == suppressed ||
+                (!suppressed && node.id != source.root_node_id && (!mapping.contains(node.parent_id.value) ||
+                    objects.at(mapping.at(node.id.value))->parent_id != mapping.at(node.parent_id.value))))
+                return nesting_error("Nested Scene mapping differs from its model baseline");
         }
     }
 

@@ -94,3 +94,16 @@ Component* GameObject::add_component(
     components_.push_back(std::move(component));
     return result;
 }
+
+void GameObject::take_unchanged_components(GameObject& previous, bool mesh_replaced) noexcept {
+    editor_hidden_ = previous.editor_hidden_;
+    runtime_only_ = previous.runtime_only_;
+    for (auto& component : components_) {
+        const auto type = component->type();
+        if (type == ComponentType::Transform || (mesh_replaced && type == ComponentType::MeshRenderer))
+            continue;
+        const auto old = std::ranges::find_if(previous.components_,
+            [type](const auto& value) { return value->type() == type; });
+        if (old != previous.components_.end()) component.swap(*old);
+    }
+}

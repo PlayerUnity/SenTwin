@@ -1,4 +1,5 @@
 #include "PrefabAssetIdentity.h"
+#include "ModelPrefabVariantJson.h"
 
 #include <nlohmann/json.hpp>
 
@@ -29,16 +30,23 @@ bool read_prefab_asset_identity(const std::filesystem::path& path,
         if (!file) return fail(error, "Cannot open Prefab file");
         nlohmann::json root;
         file >> root;
+        if (is_model_prefab_variant_document(root)) {
+            uuid = read_model_prefab_variant(root).asset.uuid;
+            return true;
+        }
         if (!root.is_object() ||
             (root.at("asset_type") != "Prefab" && root.at("asset_type") != "SenTwin.Prefab" &&
              root.at("asset_type") != "\x4e\x65\x78\x75\x73.Prefab") ||
             !root.at("format_version").is_number_unsigned() ||
-            root.at("format_version").get<std::uint32_t>() != 1 ||
+            (root.at("format_version") != 1 && root.at("format_version") != 3) ||
             !root.at("asset_uuid").is_string() ||
             !root.at("root_node_id").is_string() ||
             !root.at("nodes").is_array() ||
             !root.at("object_references").is_array())
             return fail(error, "Invalid or unsupported Prefab envelope");
+        if ((root.at("format_version") == 3) != root.contains("nested_models") ||
+            (root.contains("nested_models") && (!root["nested_models"].is_array() || root["nested_models"].empty())))
+            return fail(error, "Invalid nested Prefab envelope");
         const std::string candidate_uuid = root.at("asset_uuid").get<std::string>();
         const std::string root_id = root.at("root_node_id").get<std::string>();
         if (candidate_uuid.empty() || candidate_uuid.size() > 256 ||

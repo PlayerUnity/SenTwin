@@ -64,8 +64,15 @@ bool dependencies_for(const std::filesystem::path& path,const ArtifactIdentity& 
         for(const auto& ref:environment.dependencies())dependencies.push_back(ref.uuid);
     } else if(identity.header.asset_type==AssetType::Model) {
         if(identity.header.format_version==kModelContainerArtifactFormatVersion) {
-            ModelContainerIndex model;if(!ModelContainerIndexReader::read(path,model,&error))return false;
+            ModelContainerIndex model;
+            if(!ModelContainerIndexReader::read_metadata_only(path,model,kMaxModelContainerMetadataBytes,&error))return false;
+            if (owner && owner->model_prefab.uuid != model.prefab.uuid) {
+                error = "Model Prefab UUID differs from its source metadata";
+                return false;
+            }
             for(const auto& ref:model.material_refs)dependencies.push_back(ref.uuid);
+            if(model.skeleton_ref.valid())dependencies.push_back(model.skeleton_ref.uuid);
+            for (const auto& clip : model.animation_refs) dependencies.push_back(clip.uuid);
             for(const auto& [from,to]:model.material_remaps)if(!to.empty())dependencies.push_back(to);
         } else {
             ModelAsset model;if(!ModelArtifactReader::read(path,model,&error))return false;
@@ -150,6 +157,10 @@ bool PersistentArtifactRegistry::verify_index(const core::ProjectContext& contex
     const auto previous_sources=indexed_sources_, previous_artifacts=indexed_artifacts_;
     AssetRegistry sources,artifacts;std::map<std::string,RegistryFileFingerprint> files;
     std::map<std::string,std::pair<std::string,std::filesystem::path>> ownership;
+    std::map<std::string, std::filesystem::path> selected;
+    std::set<std::filesystem::path> selected_paths;
+    std::map<std::string, std::pair<ModelPrefabSummary, std::string>> model_prefabs;
+    std::set<std::string> model_sources, prefab_uuids;
     std::set<std::string> audit;
     if(!old_files.empty() && control->audit_limit) {
         auto it=old_files.upper_bound(control->audit_after);
@@ -229,21 +240,50 @@ bool PersistentArtifactRegistry::verify_index(const core::ProjectContext& contex
                     ModelSourceMeta meta;++report.meta_parsed;control->parsed.fetch_add(1);
                     if(load_model_source_meta(path,meta,nullptr)) {
                         f.source_uuid=meta.source_uuid;f.uuid=meta.model_artifact_uuid;f.owned_artifacts={meta.model_artifact_uuid};
+                        if (!meta.skeleton_artifact_uuid.empty()) f.owned_artifacts.push_back(meta.skeleton_artifact_uuid);
+                        if (const auto clips = meta.prefab_identities.find("animations"); clips != meta.prefab_identities.end())
+                            for (const auto& clip : clips->second) f.owned_artifacts.push_back(clip.id);
                         f.owned_artifacts.insert(f.owned_artifacts.end(),meta.mesh_artifact_uuids.begin(),meta.mesh_artifact_uuids.end());
                         f.owned_artifacts.insert(f.owned_artifacts.end(),meta.material_artifact_uuids.begin(),meta.material_artifact_uuids.end());
                         f.owned_artifacts.insert(f.owned_artifacts.end(),meta.texture_artifact_uuids.begin(),meta.texture_artifact_uuids.end());
-                    } else {f.valid=false;report.issues.push_back(name+": invalid model metadata (not overwritten)");if(old!=old_files.end()){f.source_uuid=old->second.source_uuid;f.owned_artifacts=old->second.owned_artifacts;}}
+                        f.model_artifact_paths = meta.artifact_paths;
+                        f.model_generation = meta.generation;
+                        f.model_prefab = meta.prefab_summary();
+                    } else {
+                        f.valid=false;report.issues.push_back(name+": invalid model metadata (not overwritten)");
+                        if(old!=old_files.end()){f=old->second;f.valid=false;}
+                    }
                 }
                 for(const auto& uuid:f.owned_artifacts)if(!uuid.empty())ownership[uuid]={f.source_uuid,source};
+                for (const auto& [uuid, relative] : f.model_artifact_paths) {
+                    ownership[uuid] = {f.source_uuid, source};
+                    if (!selected.emplace(uuid, relative).second)
+                        throw std::runtime_error("Multiple model sidecars own Artifact UUID " + uuid);
+                    selected_paths.insert(relative);
+                }
+                if (!f.uuid.empty()) {
+                    if (!model_sources.insert(f.source_uuid).second ||
+                        (!f.model_prefab.uuid.empty() && !prefab_uuids.insert(f.model_prefab.uuid).second) ||
+                        !model_prefabs.emplace(f.uuid, std::pair{f.model_prefab, f.model_generation}).second)
+                        throw std::runtime_error("Multiple sidecars own the same Model source, Artifact or Prefab UUID");
+                }
                 files.emplace(key,std::move(f));
             }
         })){report.phases=session.finish();return false;}
+        for (const auto& [uuid, entry] : entries_)
+            if (!selected.contains(uuid) && entry.type != AssetType::Model &&
+                source_state(entry.source_uuid) == ArtifactLifecycleState::Deleted &&
+                entry.state == ArtifactLifecycleState::Valid) {
+                selected.emplace(uuid, entry.relative_path);
+                selected_paths.insert(entry.relative_path);
+            }
         session.phase(diagnostics::Phase::Repair);
         std::set<std::string> discovered;
         if(!walk(context.artifact_root(),[&](const std::filesystem::path& path) {
             if(!artifact_candidate(path))return;
             diagnostics::count(diagnostics::Work::ArtifactFilesVisited);
             const auto relative=path.lexically_relative(context.artifact_root());const auto key="a/"+core::path_to_utf8(relative);
+            if (*relative.begin() == kModelGenerationDirectory && !selected_paths.contains(relative)) return;
             auto f=stamp(path,false);const auto old=old_files.find(key);PersistentArtifactEntry entry;
             AssetRegistryEntry identity_entry;bool reusable=!full && old!=old_files.end() && old->second.valid && same_stamp(f,old->second) && !audit.contains(key);
             if(reusable) {
@@ -263,7 +303,12 @@ bool PersistentArtifactRegistry::verify_index(const core::ProjectContext& contex
                     files.emplace(key,std::move(f));return;
                 }
                 if(const auto* previous=find(identity.uuid))entry=*previous;
+                if (auto path = selected.find(identity.uuid); path != selected.end() && path->second != relative) return;
                 entry.uuid=identity.uuid;entry.type=identity.header.asset_type;entry.relative_path=relative;entry.format_version=identity.header.format_version;
+                if (const auto model = model_prefabs.find(entry.uuid); model != model_prefabs.end()) {
+                    entry.model_prefab = model->second.first;
+                    entry.model_generation = model->second.second;
+                }
                 f.uuid=identity.uuid;f.content_hash=hash_text(identity.header.content_hash);f.format_version=entry.format_version;
                 // Legacy JSON material artifacts can have a zero header hash.
                 // Hash their small document too, so a same-stamp valid edit is
@@ -275,6 +320,10 @@ bool PersistentArtifactRegistry::verify_index(const core::ProjectContext& contex
                 if(!dependencies_for(path,identity,entry.dependencies,error,&entry)) {f.valid=false;report.issues.push_back(core::path_to_utf8(relative)+": "+error);}
                 if(!same_stamp(f,stamp(path,false)))throw std::runtime_error("Artifact changed during verification");
                 identity_entry={AssetHandle{identity.uuid},entry.type,relative,f.bytes,std::filesystem::file_time_type(std::filesystem::file_time_type::duration(f.modified)),!f.valid};
+            }
+            if (const auto model = model_prefabs.find(entry.uuid); model != model_prefabs.end()) {
+                entry.model_prefab = model->second.first;
+                entry.model_generation = model->second.second;
             }
             const auto previous=find(entry.uuid);
             const auto old_state=previous?previous->state:ArtifactLifecycleState::Deleted;

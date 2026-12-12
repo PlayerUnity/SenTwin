@@ -161,6 +161,14 @@ int main() {
     check(!interactions.context_target(state,entries,missing) && state.selected_assets==before_missing,
         "Stale context target changed selection");
     check(interactions.can_operate(state,c,Operation::Drag,true,false).allowed, "Single asset legacy drag rejected");
+    state.inspector_source = InspectorSelectionSource::GameObject;
+    interactions.drag_target(state, entries, b, true);
+    check(state.primary_asset == b && interactions.can_operate(state,b,Operation::Drag,true,false).allowed &&
+        state.inspector_source == InspectorSelectionSource::GameObject,
+        "a resource drag selects its Project source and keeps the scene Inspector available");
+    interactions.click(state, entries, b, false, false);
+    check(state.inspector_source == InspectorSelectionSource::ProjectAsset,
+        "a Project click still opens the asset Inspector");
     interactions.clear(state);
     check(!interactions.can_operate(state,c,Operation::Delete,true,false).allowed, "Cleared target permitted deletion");
     check(objects.primary_id()==object, "Context/drag interactions changed scene selection");

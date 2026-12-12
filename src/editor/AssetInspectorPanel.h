@@ -4,6 +4,7 @@
 #include "MaterialTextureReference.h"
 #include "EditorPicker.h"
 #include "../assets/MaterialResourceStatus.h"
+#include "../assets/model/ModelPrefabSummary.h"
 #include <array>
 
 namespace sentwin::editor::preview { class AssetPreviewService; }
@@ -24,12 +25,14 @@ struct AssetInspectorFrame {
     std::vector<MaterialTextureChoice> texture_choices;
     std::optional<MaterialTextureDrag> texture_drag;
     assets::MaterialResourceStatus material_status;
+    std::optional<assets::ModelPrefabSummary> model_prefab;
+    std::string model_import_diagnostic;
 };
 // Project Asset content inside the existing Inspector window/ID scope. No
 // Scene, selection, history, compiler or GPU resource ownership.
 class AssetInspectorPanel {
 public:
-    std::optional<AssetInspectorMaterialEdit> draw(const AssetInspectorFrame&);
+    std::optional<AssetInspectorMaterialEdit> draw(const AssetInspectorFrame&, std::string* variant_base = nullptr);
     void hide(preview::AssetPreviewService*); // call before service/project destruction
     void deactivate(preview::AssetPreviewService*);
     std::optional<AssetInspectorMaterialEdit> take_deactivation_edit();

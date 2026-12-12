@@ -7,8 +7,8 @@
 
 namespace sentwin::rhi::vulkan {
 struct alignas(16) EnvironmentUniform {
-    glm::vec4 state{0,1,0,0}; // enabled, gain, specular maximum LOD, background policy
-    glm::vec4 rotation{1,0,0,0}; // cosine, sine of inverse lookup yaw
+    glm::vec4 state{0,1,0,0}; // lighting mode, gain, specular maximum LOD, background policy
+    glm::vec4 rotation{1,0,0,0}; // cosine, sine of inverse lookup yaw, neutral Scene preview flag
 };
 static_assert(sizeof(EnvironmentUniform)==32);
 inline std::array<VkDescriptorSetLayoutBinding,5> environment_bindings() {
@@ -34,9 +34,11 @@ struct EnvironmentImages {
         return out;
     }
 };
-inline EnvironmentUniform environment_uniform(const scene::EnvironmentLightingSettings& settings,bool complete,uint32_t mips) {
+inline EnvironmentUniform environment_uniform(const scene::EnvironmentLightingSettings& settings,bool complete,uint32_t mips,
+    bool neutral_scene_preview = false) {
     EnvironmentUniform out;const float angle=glm::radians(settings.rotation_degrees);
-    out.state={complete?1.f:0.f,settings.intensity,float(mips-1),float(settings.background)};
-    out.rotation={std::cos(angle),std::sin(angle),0,0};return out;
+    const float lighting_mode = complete ? 1.f : (settings.procedural_sky_lighting ? 2.f : 0.f);
+    out.state={lighting_mode,settings.intensity,float(mips-1),float(settings.background)};
+    out.rotation={std::cos(angle),std::sin(angle),neutral_scene_preview ? 1.f : 0.f,0};return out;
 }
 } // namespace sentwin::rhi::vulkan

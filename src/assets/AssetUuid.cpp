@@ -5,9 +5,12 @@
 #include <sstream>
 
 std::string generate_asset_uuid() {
-    static std::random_device random_device;
-    static std::mt19937_64 generator(random_device());
-    static std::uniform_int_distribution<uint64_t> distribution;
+    thread_local auto generator = [] {
+        std::random_device source;
+        std::seed_seq seed{source(), source(), source(), source()};
+        return std::mt19937_64(seed);
+    }();
+    std::uniform_int_distribution<uint64_t> distribution;
 
     const uint64_t high = distribution(generator);
     const uint64_t low = distribution(generator);

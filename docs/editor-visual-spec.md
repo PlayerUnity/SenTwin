@@ -1,5 +1,30 @@
 # Editor visual surface hierarchy
 
+## Dark theme and editor controls — 2026-12-12
+
+| Role | sRGB |
+| --- | --- |
+| Dock gutters, inactive tabs and title bars | `#141518` |
+| Workspace and main menu | `#1E2024` |
+| Active tabs, buttons and component headers | `#282B30` |
+| Neutral hover | `#32363D` |
+| Recessed fields and input outlines | `#16181B` / `#2B2F36` |
+| Selection and accent hover | `#3A6EA5` / `#4882BF` |
+| Primary and secondary text | `#E2E5E9` / `#8A919E` |
+
+`EditorTheme` scales padding, corner radii and field outlines with DPI. Window
+and child panels use the dock gutters for separation. The main menu shares one
+row with centered playback controls and the right-aligned playback state.
+Narrow windows consolidate the menus under Menu. The Scene tab carries the
+unsaved indicator.
+
+The Scene tools float over the image in a fitted capsule with a 6 logical px
+radius, 86% workspace fill and a 1 logical px `#383D47` outline. Tools wrap in
+narrow viewports. Inspector component headers span the row, with Transform Reset
+next to its component menu. Transform fields reserve 36% for labels and use
+three decimal places and 3 logical px axis markers (`#A63A3A`, `#3A8E54`,
+`#3A6EA5`). The axes stack when the panel is too narrow for three readable fields.
+
 ## Editor window brand — 2026-10-19
 
 Visible native window title: `SenTwin`. Windows title-bar/taskbar/Explorer icon

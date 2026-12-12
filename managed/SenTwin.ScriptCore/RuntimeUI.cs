@@ -3,6 +3,21 @@ namespace SenTwin.ScriptCore;
 /// <summary>Play-session-only UI references. They contain stable GameObject IDs, never native pointers.</summary>
 public static class RuntimeUI
 {
+    /// <summary>Sets the Game view outline for one mesh object. Use zero alpha to clear it.</summary>
+    public static void SetWorldOutline(string gameObjectId, Color color)
+    {
+        var scope = ScriptRuntimeApi.Current;
+        ScriptRuntimeApi.ThrowIfFailed(ScriptRuntimeApi.Bridge.SubmitUiMutation(scope.GameObject,
+            gameObjectId, "outline", new[] { color.R, color.G, color.B, color.A }), "RuntimeUI.SetWorldOutline");
+    }
+    /// <summary>Restrict a silhouette to a world-space box within a combined mesh.</summary>
+    public static void SetWorldOutline(string gameObjectId, Color color, Vector3 center, Vector3 halfSize)
+    {
+        var scope = ScriptRuntimeApi.Current;
+        ScriptRuntimeApi.ThrowIfFailed(ScriptRuntimeApi.Bridge.SubmitUiMutation(scope.GameObject,
+            gameObjectId, "outline", new[] { color.R, color.G, color.B, color.A,
+                center.X, center.Y, center.Z, halfSize.X, halfSize.Y, halfSize.Z }), "RuntimeUI.SetWorldOutline");
+    }
     public static UIInputFieldRef InputField(string gameObjectId) {
         var scope=ScriptRuntimeApi.Current;
         ScriptRuntimeApi.ThrowIfFailed(ScriptRuntimeApi.Bridge.ReadInputField(scope.GameObject,gameObjectId,0,out ulong instance,out _),"InputField.Bind");
@@ -20,6 +35,17 @@ public static class RuntimeUI
 public enum InputFieldContentMode { Standard, Password }
 public readonly struct UIElementRef(string gameObjectId,ulong playSession)
 {
+    /// <summary>Moves this element in its parent canvas's logical UI coordinates.</summary>
+    public void SetAnchoredPosition(Vector2 position)
+    {
+        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y))
+            throw new ArgumentOutOfRangeException(nameof(position));
+        var scope = ScriptRuntimeApi.Current;
+        if (scope.GameObject.PlaySession != playSession)
+            throw new InvalidGameObjectHandleException("UI element belongs to an expired Play Session.");
+        ScriptRuntimeApi.ThrowIfFailed(ScriptRuntimeApi.Bridge.SubmitUiMutation(
+            scope.GameObject, gameObjectId, "anchoredPosition", new[] { position.X, position.Y }), "UIElement.SetAnchoredPosition");
+    }
     public void SetActive(bool active) {
         var scope=ScriptRuntimeApi.Current;
         if(scope.GameObject.PlaySession!=playSession)throw new InvalidGameObjectHandleException("Expired UI page.");

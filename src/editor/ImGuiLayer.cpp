@@ -456,20 +456,16 @@ float ImGuiLayer::scene_viewport_mouse_wheel_delta() const {
     return editor_layer_->scene_viewport_mouse_wheel_delta();
 }
 
-bool ImGuiLayer::scene_focus_requested() const {
-    return editor_layer_->scene_focus_requested();
-}
-
-std::optional<glm::vec3> ImGuiLayer::scene_focus_position() const {
-    return editor_layer_->scene_focus_position();
-}
-
-float ImGuiLayer::scene_focus_radius() const {
-    return editor_layer_->scene_focus_radius();
+std::optional<sentwin::editor::scene_view::FocusTarget> ImGuiLayer::scene_focus_target() const {
+    return editor_layer_->scene_focus_target();
 }
 
 bool ImGuiLayer::editor_grid_visible() const {
     return editor_layer_->editor_grid_visible();
+}
+
+bool ImGuiLayer::scene_lighting_enabled() const {
+    return editor_layer_->scene_lighting_enabled();
 }
 
 float ImGuiLayer::editor_grid_base_size() const {
@@ -483,14 +479,6 @@ std::optional<float> ImGuiLayer::scene_exposure_override() const {
 std::optional<std::filesystem::path>
 ImGuiLayer::take_pending_model_drop() {
     return editor_layer_->take_pending_model_drop();
-}
-
-void ImGuiLayer::set_asset_load_progress(
-    bool active,
-    float progress,
-    std::string label) {
-    editor_layer_->set_asset_load_progress(
-        active, progress, std::move(label));
 }
 
 void ImGuiLayer::set_runtime_background_tasks(

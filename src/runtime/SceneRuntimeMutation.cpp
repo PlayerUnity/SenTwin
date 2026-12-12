@@ -95,6 +95,12 @@ RuntimeBehaviorResult apply_scene_runtime_mutation(Scene& scene,
             ? RuntimeBehaviorResult::ok()
             : RuntimeBehaviorResult::failed("Runtime Active mutation failed");
     }
+    if (request.kind == RuntimeMutationRequest::Kind::SetOutline) {
+        const auto* value = std::get_if<RuntimeOutlineValue>(&request.value);
+        return callbacks_allowed && value && scene.set_runtime_outline(
+                request.target_id, value->color, value->center, value->half_size)
+            ? RuntimeBehaviorResult::ok() : RuntimeBehaviorResult::failed("Invalid Runtime outline target or color");
+    }
     if (request.kind == RuntimeMutationRequest::Kind::SetBehaviorEnabled) {
         const auto* enabled = std::get_if<bool>(&request.value);
         return enabled && scene.set_runtime_behavior_enabled(
@@ -125,6 +131,8 @@ RuntimeBehaviorResult apply_scene_runtime_mutation(Scene& scene,
         if (light && (!request.component_identity || !request.scene_scope))
             return RuntimeBehaviorResult::failed("Local light mutation requires a bound component identity",RuntimeBehaviorStatus::InvalidContext);
         const bool supported = light ||
+            (request.component_type == ComponentType::UIRect &&
+                property == sentwin::scene::ComponentPropertyId::UIRectAnchoredPosition) ||
             (request.component_type == ComponentType::UIText &&
                 property == sentwin::scene::ComponentPropertyId::UITextContent) ||
             (request.component_type == ComponentType::UIImage &&

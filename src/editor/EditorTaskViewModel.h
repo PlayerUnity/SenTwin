@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -59,6 +61,9 @@ struct EditorStatusMetrics {
 const char* editor_task_type_name(EditorTaskType type);
 const char* editor_task_state_name(EditorTaskState state);
 bool editor_task_active(EditorTaskState state);
+const EditorTaskViewModel* primary_status_task(std::span<const EditorTaskViewModel> tasks);
+const EditorTaskViewModel* primary_status_failure(std::span<const EditorTaskViewModel> tasks);
+std::optional<float> measured_status_progress(const EditorTaskViewModel& task);
 
 class EditorTaskHistory {
 public:

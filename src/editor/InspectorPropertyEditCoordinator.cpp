@@ -143,7 +143,8 @@ InspectorPropertyEditResult InspectorPropertyEditCoordinator::finish_before_begi
     InspectorPropertyEditResult result;
     if (!session.active()) return result;
     result.cancelled_ui_drag = session.descriptor().merge_key.starts_with("ui-rect-drag:");
-    result.command = result.cancelled_ui_drag || !session.changed()
+    result.command = result.cancelled_ui_drag || !session.changed() ||
+        session.descriptor().source == EditorEditSource::InspectorSelection
         ? session.cancel_edit(context) : session.commit_edit(stack, context);
     if (!result.command.success && session.active()) session.cancel_edit(context);
     return result;

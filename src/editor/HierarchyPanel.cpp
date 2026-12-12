@@ -31,6 +31,18 @@
 #include <cstring>
 
 namespace sentwin::editor {
+namespace {
+const ModelInstanceNode* model_root(const ModelInstance* instance) {
+    return instance && instance->root_node() < instance->nodes().size()
+        ? &instance->nodes()[hierarchy_model_display_root(instance->nodes(), instance->root_node())] : nullptr;
+}
+
+const ModelInstance* model_source(const GameObject& object) {
+    const auto* model = object.component<ModelComponent>();
+    return model ? model->runtime_instance() : nullptr;
+}
+}
+
 void HierarchyPanel::start_hierarchy_object_drag(HierarchyPanelFrame& frame, const GameObject& object) {
     if (!frame.scene || !frame.authoring || hierarchy_drag_cancelled_) return;
     if (hierarchy_drag_payload_.empty()) {
@@ -86,25 +98,25 @@ void HierarchyPanel::begin_rename_game_object(HierarchyPanelFrame& frame, const 
     begin_rename(object);
 }
 
-void HierarchyPanel::append_hierarchy_model_rows(HierarchyPanelFrame& frame,
+void HierarchyPanel::append_hierarchy_model_rows(
     const GameObjectId& object_id, const ModelInstance& instance,
     uint32_t node_index, int depth,
     std::vector<HierarchyFlatRow>& rows) {
     if (node_index >= instance.nodes().size()) return;
     const auto filtered = hierarchy_visible_model_nodes_.find(object_id);
     if (hierarchy_filter_active_ &&
-        filtered != hierarchy_visible_model_nodes_.end() &&
-        !filtered->second.contains(node_index)) return;
-    rows.push_back({object_id, node_index, depth, true});
+        (filtered == hierarchy_visible_model_nodes_.end() ||
+         !filtered->second.contains(node_index))) return;
     const auto& node = instance.nodes()[node_index];
-    const auto expanded = hierarchy_expanded_model_nodes_.find(object_id);
-    const bool open = hierarchy_filter_active_ ||
-        (expanded != hierarchy_expanded_model_nodes_.end() &&
-         expanded->second.contains(node_index));
-    if (!open) return;
+    if (!hierarchy_model_node_is_helper(instance.nodes(), node_index)) {
+        rows.push_back({object_id, node_index, depth, true});
+        const auto expanded = hierarchy_expanded_model_nodes_.find(object_id);
+        if (!hierarchy_filter_active_ && (expanded == hierarchy_expanded_model_nodes_.end() ||
+            !expanded->second.contains(node_index))) return;
+        ++depth;
+    }
     for (uint32_t child : node.children)
-        append_hierarchy_model_rows(frame,
-            object_id, instance, child, depth + 1, rows);
+        append_hierarchy_model_rows(object_id, instance, child, depth, rows);
 }
 
 void HierarchyPanel::append_hierarchy_object_rows(HierarchyPanelFrame& frame,
@@ -118,14 +130,14 @@ void HierarchyPanel::append_hierarchy_object_rows(HierarchyPanelFrame& frame,
         hierarchy_force_open_ids_.contains(id) ||
         hierarchy_expanded_ids_.contains(id);
     if (!open) return;
-    if (const auto* model = object->component<ModelComponent>()) {
-        const ModelInstance* instance = model->runtime_instance();
-        if (instance && instance->root_node() < instance->nodes().size())
-            append_hierarchy_model_rows(frame,
-                id, *instance, instance->root_node(), depth + 1, rows);
-    }
     for (const GameObjectId& child : object->children())
         append_hierarchy_object_rows(frame, child, depth + 1, rows);
+    const auto* instance = model_source(*object);
+    if (const auto* root = model_root(instance)) {
+        // The GameObject is the model's root row. Project its children at the next depth.
+        for (const auto child : root->children)
+            append_hierarchy_model_rows(id, *instance, child, depth + 1, rows);
+    }
 }
 
 void HierarchyPanel::draw_flat_model_node(HierarchyPanelFrame& frame, const HierarchyFlatRow& row) {
@@ -139,12 +151,10 @@ void HierarchyPanel::draw_flat_model_node(HierarchyPanelFrame& frame, const Hier
     const auto& selected_node = frame.selection.model_node();
     const bool previous_open = hierarchy_expanded_model_nodes_[row.object_id]
         .contains(row.model_node_index);
-    const bool root=row.model_node_index==instance->root_node();
     const auto result=sentwin::editor::draw_hierarchy_row({
-        root?sentwin::editor::i18n::text("Source Hierarchy"):
-            (node.name.empty()?sentwin::editor::i18n::text("Unnamed Model Node"):node.name.c_str()),
+        node.name.empty()?sentwin::editor::i18n::text("Unnamed Model Node"):node.name.c_str(),
         row.depth,sentwin::editor::HierarchyRowKind::SourceNode,sentwin::editor::HierarchyRowState::None,
-        !node.children.empty(),hierarchy_filter_active_||previous_open,
+        hierarchy_model_node_has_visible_children(instance->nodes(), node),hierarchy_filter_active_||previous_open,
         selected_node && selected_node->game_object_id==row.object_id && selected_node->node_index==row.model_node_index,
         frame.scene->game_object_active_in_hierarchy(row.object_id)});
     if (!hierarchy_filter_active_ && result.open) hierarchy_expanded_model_nodes_[row.object_id]
@@ -153,9 +163,10 @@ void HierarchyPanel::draw_flat_model_node(HierarchyPanelFrame& frame, const Hier
         .erase(row.model_node_index);
     if (result.name_clicked) {
         hierarchy_pending_selection_id_={};
-        frame.controller.clear_anchor();
-        frame.controller.select_source(*frame.scene, frame.selection, row.object_id, row.model_node_index);
-        frame.result.show_object_inspector = true;
+        if (frame.controller.select_source(*frame.scene, frame.selection, row.object_id, row.model_node_index)) {
+            frame.result.show_object_inspector = true;
+            if (result.double_clicked) request_scene_framing(frame);
+        }
     }
     if(result.arrow_clicked) {
         hierarchy_pending_selection_id_={};
@@ -174,10 +185,6 @@ void HierarchyPanel::draw_flat_model_node(HierarchyPanelFrame& frame, const Hier
         hierarchy_context_target_=sentwin::editor::hierarchy_create_target(frame.command_context.command_scope(),
             sentwin::editor::HierarchyCreateRegion::ObjectRow,row.object_id);
     }
-    if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s\n%s: %s\n%zu Mesh\n%s",
-        sentwin::editor::i18n::text("Imported source node; not a GameObject."),
-        node.name.c_str(),sentwin::editor::i18n::text("Owner"),object->name().c_str(),
-        node.meshes.size(),node.source_node_path.c_str());
     ImGui::PopID();
     ImGui::PopID();
 }
@@ -190,8 +197,9 @@ void HierarchyPanel::draw_game_object_node(HierarchyPanelFrame& frame, GameObjec
     ModelComponent* model = object.component<ModelComponent>();
     ModelInstance* model_instance =
         model ? model->runtime_instance() : nullptr;
-    const bool has_children =
-        !object.children().empty() || model_instance != nullptr;
+    const auto* source_root = model_root(model_instance);
+    const bool has_children = !object.children().empty() ||
+        (source_root && hierarchy_model_node_has_visible_children(model_instance->nodes(), *source_root));
     bool open = false;
     if (renaming_game_object_id_ == object.id()) {
         ImGui::SetNextItemWidth(
@@ -278,8 +286,6 @@ void HierarchyPanel::draw_game_object_node(HierarchyPanelFrame& frame, GameObjec
         hierarchy_force_open_ids_.erase(object.id());
         const ImVec2 hierarchy_item_min = ImGui::GetItemRectMin();
         const ImVec2 hierarchy_item_max = ImGui::GetItemRectMax();
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s",object.name().c_str(),
-            sentwin::editor::i18n::text(model?"Model Instance (GameObject)":"Scene GameObject"));
         if(row.arrow_clicked) hierarchy_pending_selection_id_={};
         if (row_left_clicked && !row_double_clicked) {
             hierarchy_pending_selection_id_ = object.id();
@@ -291,12 +297,7 @@ void HierarchyPanel::draw_game_object_node(HierarchyPanelFrame& frame, GameObjec
             frame.controller.click(*frame.scene, frame.selection, hierarchy_drawn_ids_, object.id(), false, false);
             frame.result.show_object_inspector = true;
             frame.controller.set_anchor(object.id());
-            if (hierarchy_last_focus_id_ == object.id())
-                hierarchy_close_focus_ = !hierarchy_close_focus_;
-            else
-                hierarchy_close_focus_ = false;
-            hierarchy_last_focus_id_ = object.id();
-            frame.result.focus_scene = true;
+            request_scene_framing(frame);
         }
 
         if (!hierarchy_drag_cancelled_ && frame.authoring &&
@@ -369,7 +370,6 @@ void HierarchyPanel::draw_game_object_node(HierarchyPanelFrame& frame, GameObjec
 
 void HierarchyPanel::rebuild_hierarchy_filter(HierarchyPanelFrame& frame) {
     hierarchy_visible_objects_.clear();
-    hierarchy_direct_matches_.clear();
     hierarchy_visible_model_nodes_.clear();
     std::string query = hierarchy_search_buffer_.data();
     std::transform(query.begin(), query.end(), query.begin(),
@@ -402,25 +402,19 @@ void HierarchyPanel::rebuild_hierarchy_filter(HierarchyPanelFrame& frame) {
 
     for (const std::unique_ptr<GameObject>& object : frame.scene->game_objects()) {
         if (!object) continue;
-        if (component_matches(*object) && name_matches(object->name())) {
+        if (component_matches(*object) && name_matches(object->name()))
             hierarchy_visible_objects_.insert(object->id());
-            hierarchy_direct_matches_.insert(object->id());
-        }
         const bool search_model_nodes = !query.empty() &&
             (hierarchy_component_filter_ == HierarchyComponentFilter::All ||
              hierarchy_component_filter_ == HierarchyComponentFilter::Model);
-        const ModelComponent* model = object->component<ModelComponent>();
-        const ModelInstance* instance =
-            model != nullptr ? model->runtime_instance() : nullptr;
-        if (!search_model_nodes || instance == nullptr) continue;
-        auto& visible_nodes = hierarchy_visible_model_nodes_[object->id()];
-        visible_nodes = sentwin::editor::hierarchy_model_node_paths(
-            instance->nodes(), query);
-        if (!visible_nodes.empty())
+        const auto* instance = search_model_nodes ? model_source(*object) : nullptr;
+        const auto* root = model_root(instance);
+        if (!root) continue;
+        auto visible_nodes = sentwin::editor::hierarchy_model_node_paths(instance->nodes(), query);
+        visible_nodes.erase(instance->root_node());
+        if (!visible_nodes.empty()) {
             hierarchy_visible_objects_.insert(object->id());
-        if (visible_nodes.empty() ||
-            hierarchy_direct_matches_.contains(object->id())) {
-            hierarchy_visible_model_nodes_.erase(object->id());
+            hierarchy_visible_model_nodes_.emplace(object->id(), std::move(visible_nodes));
         }
     }
 
@@ -444,8 +438,26 @@ bool HierarchyPanel::hierarchy_object_visible(
         hierarchy_visible_objects_.contains(id);
 }
 
+bool HierarchyPanel::matches_framed_selection(const EditorSelection& selection) const {
+    const auto& node = selection.model_node();
+    return framed_selection_ && selection.size() == 1 &&
+        selection.primary_id() == framed_selection_->object &&
+        (node ? std::optional{node->node_index} : std::nullopt) == framed_selection_->model_node;
+}
+
+void HierarchyPanel::request_scene_framing(HierarchyPanelFrame& frame) {
+    using sentwin::editor::scene_view::FocusDistance;
+    const auto distance = matches_framed_selection(frame.selection) &&
+        framed_selection_->distance == FocusDistance::Close ? FocusDistance::Wide : FocusDistance::Close;
+    const auto& node = frame.selection.model_node();
+    framed_selection_ = FramedSelection{frame.selection.primary_id(),
+        node ? std::optional{node->node_index} : std::nullopt, distance};
+    frame.result.focus_scene = distance;
+}
+
 void HierarchyPanel::draw(HierarchyPanelFrame& frame) {
     sentwin::core::diagnostics::Scope hierarchy_prepare(sentwin::core::diagnostics::Stage::HierarchyPrepare);
+    if (framed_selection_ && !matches_framed_selection(frame.selection)) framed_selection_.reset();
     const auto hierarchy_started=std::chrono::steady_clock::now();
     if (!frame.controller.owns_name_edit(frame.edit_session)) frame.controller.clear_name_edit();
     if (renaming_game_object_id_.valid() &&
@@ -574,8 +586,12 @@ void HierarchyPanel::draw(HierarchyPanelFrame& frame) {
             if(missing) it=hierarchy_restore_nodes_.erase(it); else ++it;
             continue;
         }
-        for(uint32_t node=0;node<instance->nodes().size();++node)
-            if(it->second.contains(instance->nodes()[node].source_node_path)) hierarchy_expanded_model_nodes_[it->first].insert(node);
+        const auto* root = model_root(instance);
+        for (uint32_t node = 0; node < instance->nodes().size(); ++node)
+            if (it->second.contains(instance->nodes()[node].source_node_path) &&
+                &instance->nodes()[node] != root && node != instance->root_node() &&
+                !hierarchy_model_node_is_helper(instance->nodes(), node))
+                hierarchy_expanded_model_nodes_[it->first].insert(node);
         it=hierarchy_restore_nodes_.erase(it);
     }
     const auto title=frame.scene_path.empty()?std::string(sentwin::editor::i18n::text("Untitled Scene")):
@@ -659,13 +675,15 @@ void HierarchyPanel::draw(HierarchyPanelFrame& frame) {
             for(std::size_t i=0;i<rows.size();++i) {
                 const auto& row=rows[i]; bool children=false,open=false;
                 const auto* object=frame.scene->game_object(row.object_id);
-                const auto* model=object?object->component<ModelComponent>():nullptr;
-                const auto* instance=model?model->runtime_instance():nullptr;
+                const auto* instance=object?model_source(*object):nullptr;
                 if(row.model_node && instance && row.model_node_index<instance->nodes().size()) {
-                    children=!instance->nodes()[row.model_node_index].children.empty();
+                    children=hierarchy_model_node_has_visible_children(instance->nodes(),
+                        instance->nodes()[row.model_node_index]);
                     open=hierarchy_filter_active_ || hierarchy_expanded_model_nodes_[row.object_id].contains(row.model_node_index);
                 } else if(object) {
-                    children=!object->children().empty() || (instance && instance->root_node()<instance->nodes().size());
+                    const auto* root = model_root(instance);
+                    children=!object->children().empty() ||
+                        (root && hierarchy_model_node_has_visible_children(instance->nodes(), *root));
                     open=hierarchy_filter_active_ || hierarchy_expanded_ids_.contains(row.object_id) || hierarchy_force_open_ids_.contains(row.object_id);
                 }
                 navigation.push_back({row.object_id,row.model_node_index,row.depth,row.model_node,children,open});
@@ -1155,9 +1173,6 @@ void HierarchyPanel::validate_observation(const Scene* scene) {
         hierarchy_reveal_id_ = {}; hierarchy_reveal_node_.reset();
     }
 }
-bool HierarchyPanel::close_focus(const GameObjectId& id) const {
-    return hierarchy_close_focus_ && hierarchy_last_focus_id_ == id;
-}
 void HierarchyPanel::reveal_selection(const Scene* scene, const EditorSelection& selection) {
     if (!scene || selection.empty()) return;
     hierarchy_reveal_id_ = selection.primary_id(); hierarchy_reveal_node_.reset();
@@ -1169,13 +1184,19 @@ void HierarchyPanel::reveal_selection(const Scene* scene, const EditorSelection&
     }
     if (const auto node=selection.model_node()) {
         const auto* owner=scene->game_object(node->game_object_id);
-        const auto* model=owner?owner->component<ModelComponent>():nullptr;
-        const auto* instance=model?model->runtime_instance():nullptr;
-        if (instance && node->node_index<instance->nodes().size()) {
+        const auto* instance=owner?model_source(*owner):nullptr;
+        const auto* root = model_root(instance);
+        if (root && node->node_index != instance->root_node() &&
+            node->node_index < instance->nodes().size() &&
+            &instance->nodes()[node->node_index] != root &&
+            !hierarchy_model_node_is_helper(instance->nodes(), node->node_index)) {
             hierarchy_reveal_node_=node->node_index; hierarchy_expanded_ids_.insert(node->game_object_id);
             auto parent=instance->nodes()[node->node_index].parent_index;
-            for(size_t depth=0;parent<instance->nodes().size() && depth<instance->nodes().size();++depth) {
-                hierarchy_expanded_model_nodes_[node->game_object_id].insert(parent);
+            for(size_t depth=0;parent != instance->root_node() &&
+                parent<instance->nodes().size() && depth<instance->nodes().size();++depth) {
+                if (&instance->nodes()[parent] == root) break;
+                if (!hierarchy_model_node_is_helper(instance->nodes(), parent))
+                    hierarchy_expanded_model_nodes_[node->game_object_id].insert(parent);
                 parent=instance->nodes()[parent].parent_index;
             }
         }

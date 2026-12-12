@@ -21,6 +21,7 @@ public:
         const LocateCallback& locate,
         const OpenLogCallback& open_log);
     void draw_status_bar(
+        std::span<const EditorTaskViewModel> live_tasks,
         const std::vector<EditorTaskViewModel>& tasks,
         const EditorStatusMetrics& metrics,
         const std::string& recent_error,
@@ -28,6 +29,11 @@ public:
         const ScriptCompilationFeedback& script,
         const OpenLogCallback& open_console,
         const OpenLogCallback& open_source);
+
+private:
+    enum class RequestedTab { None, Running, Failed };
+    RequestedTab requested_tab_ = RequestedTab::None;
+    std::string opened_error_key_;
 };
 
 } // namespace sentwin::editor

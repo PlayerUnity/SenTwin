@@ -16,10 +16,13 @@ bool equal(ImVec4 a, ImVec4 b) {
 float encode(float value) {
     return value <= 0.0031308f ? value * 12.92f : 1.055f * std::pow(value, 1.0f/2.4f) - 0.055f;
 }
-void expect_gray(EditorTheme::ColorToken token, int byte) {
+void expect_color(EditorTheme::ColorToken token, unsigned rgb) {
     const auto value = EditorTheme::color(token);
-    check(value.x == value.y && value.y == value.z && value.w == 1, "Surfaces must use opaque neutral gray");
-    check(std::abs(encode(value.x)*255.0f - byte) < 0.01f, "sRGB design value must survive swapchain encoding");
+    const auto match = [rgb](float channel, int shift) {
+        return std::abs(encode(channel) * 255.0f - static_cast<float>((rgb >> shift) & 255)) < 0.01f;
+    };
+    check(value.w == 1 && match(value.x, 16) && match(value.y, 8) && match(value.z, 0),
+        "sRGB design value must survive swapchain encoding");
 }
 void acknowledge_textures() {
     for (auto* texture : ImGui::GetPlatformIO().Textures) {
@@ -49,12 +52,22 @@ int main() {
     ImGui::GetPlatformIO().Renderer_TextureMaxWidth = 4096;
     ImGui::GetPlatformIO().Renderer_TextureMaxHeight = 4096;
     io.Fonts->AddFontDefault();
-    expect_gray(T::Background, 0x20);
-    expect_gray(T::Surface, 0x38);
-    expect_gray(T::Toolbar, 0x41);
-    expect_gray(T::Control, 0x2a);
-    expect_gray(T::TabBar, 0x2b);
-    expect_gray(T::Popup, 0x42);
+    expect_color(T::Background, 0x141518);
+    expect_color(T::Surface, 0x1e2024);
+    expect_color(T::Toolbar, 0x1e2024);
+    expect_color(T::Raised, 0x282b30);
+    expect_color(T::Hover, 0x32363d);
+    expect_color(T::Control, 0x16181b);
+    expect_color(T::TabBar, 0x141518);
+    expect_color(T::Border, 0x2b2f36);
+    expect_color(T::Accent, 0x3a6ea5);
+    expect_color(T::AccentHover, 0x4882bf);
+    expect_color(T::Text, 0xe2e5e9);
+    expect_color(T::TextMuted, 0x8a919e);
+    expect_color(T::OverlayBorder, 0x383d47);
+    expect_color(T::AxisX, 0xa63a3a);
+    expect_color(T::AxisY, 0x3a8e54);
+    expect_color(T::AxisZ, 0x3a6ea5);
     for (int index = 0; index < static_cast<int>(T::Count); ++index) {
         const auto value = EditorTheme::color(static_cast<T>(index));
         check(std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z) &&
@@ -68,8 +81,10 @@ int main() {
               equal(s.Colors[ImGuiCol_ChildBg], s.Colors[ImGuiCol_WindowBg]), "Nested panels must not change surface level");
         check(equal(s.Colors[ImGuiCol_DockingEmptyBg], EditorTheme::color(T::Background)), "Docking base must remain darkest");
         check(equal(s.Colors[ImGuiCol_MenuBarBg], EditorTheme::color(T::Toolbar)), "Toolbar mapping");
-        check(equal(s.Colors[ImGuiCol_TabSelected], s.Colors[ImGuiCol_WindowBg]) &&
-              equal(s.Colors[ImGuiCol_TabDimmedSelected], s.Colors[ImGuiCol_TabSelected]), "Selected tabs must join panel surface even unfocused");
+        check(equal(s.Colors[ImGuiCol_Tab], EditorTheme::color(T::Background)) &&
+              equal(s.Colors[ImGuiCol_TitleBgActive], s.Colors[ImGuiCol_Tab]) &&
+              equal(s.Colors[ImGuiCol_TabSelected], EditorTheme::color(T::Raised)) &&
+              equal(s.Colors[ImGuiCol_TabDimmedSelected], s.Colors[ImGuiCol_TabSelected]), "Title and tab surface mapping");
         check(equal(s.Colors[ImGuiCol_FrameBg], EditorTheme::color(T::Control)), "Recessed input mapping");
         check(!equal(s.Colors[ImGuiCol_Button], s.Colors[ImGuiCol_ButtonHovered]) &&
               !equal(s.Colors[ImGuiCol_ButtonHovered], s.Colors[ImGuiCol_ButtonActive]), "Normal, hover and pressed must differ");
@@ -86,11 +101,19 @@ int main() {
             "Compact list must retain visible-item clipping");
         check(equal(project.accent, EditorTheme::color(T::Accent)) &&
               equal(project.selection, s.Colors[ImGuiCol_Header]), "No separate Project selection palette");
-        check(s.WindowRounding == 0 && s.TabRounding == 0 && s.DockingSeparatorSize == dpi,
-            "Square compact panels and one-logical-pixel docking separators");
+        check(s.WindowBorderSize == 0 && s.ChildBorderSize == 0 &&
+              s.FrameBorderSize == dpi && s.DockingSeparatorSize == dpi,
+            "Borderless panels and one-logical-pixel field outlines and gutters");
         EditorTheme::apply(dpi);
-        check(s.FramePadding.y == 2*dpi && s.ItemSpacing.x == 5*dpi && s.FrameRounding == dpi,
-            "DPI application must be idempotent, not cumulative");
+        check(s.WindowPadding.x == 10*dpi && s.WindowPadding.y == 8*dpi &&
+              s.FramePadding.x == 8*dpi && s.FramePadding.y == 5*dpi &&
+              s.ItemSpacing.x == 8*dpi && s.ItemSpacing.y == 6*dpi &&
+              s.ItemInnerSpacing.x == 6*dpi && s.ItemInnerSpacing.y == 4*dpi,
+            "DPI-scaled spacing is idempotent");
+        check(s.WindowRounding == 2*dpi && s.ChildRounding == 2*dpi &&
+              s.FrameRounding == 4*dpi && s.PopupRounding == 4*dpi && s.TabRounding == 3*dpi &&
+              EditorTheme::metrics().scene_overlay_rounding == 6*dpi,
+            "DPI-scaled corner radii");
         io.DisplaySize = {1024*dpi, 768*dpi}; io.DeltaTime = 1.0f/60.0f;
         for (int frame = 0; frame < 3; ++frame) {
             acknowledge_textures();
@@ -105,7 +128,26 @@ int main() {
             if (ImGui::BeginTabBar("Panels")) {
                 if (ImGui::BeginTabItem("Inspector")) {
                     ImGui::BeginChild("Properties", {0,120*dpi}, ImGuiChildFlags_Borders);
-                    char text[32] = "Object"; ImGui::InputText("Name", text, sizeof(text));
+                    {
+                        const EditorTheme::InspectorRows rows;
+                        char text[32] = "Object";
+                        const auto name_id=ImGui::GetID("##ObjectName");
+                        ImGui::InputText(rows.field("Name", "##ObjectName").c_str(), text, sizeof(text));
+                        const auto name_min=ImGui::GetItemRectMin();
+                        const auto name_max=ImGui::GetItemRectMax();
+                        check(ImGui::GetItemID()==name_id, "Property row preserves the edited widget ID");
+                        float bias=0.5f;
+                        ImGui::DragFloat(rows.field("Shadow Normal Bias").c_str(), &bias);
+                        const auto bias_min=ImGui::GetItemRectMin();
+                        const auto bias_max=ImGui::GetItemRectMax();
+                        check(name_min.x==bias_min.x && name_max.x==bias_max.x && bias_min.y>name_max.y,
+                            "Inspector widgets share a value column and vertical gap");
+                        const float field_height = std::max(22*dpi, ImGui::GetFontSize() + 10*dpi);
+                        check(name_max.y-name_min.y==field_height && bias_max.y-bias_min.y==field_height,
+                            "Inspector controls scale to the theme height");
+                    }
+                    check(s.FramePadding.y==5*dpi && s.ItemSpacing.x==8*dpi,
+                        "Inspector row style restores shared ImGui metrics");
                     ImGui::Button("Normal"); ImGui::SameLine();
                     ImGui::BeginDisabled(); ImGui::Button("Disabled"); ImGui::EndDisabled();
                     ImGui::Selectable("Selected object", true);

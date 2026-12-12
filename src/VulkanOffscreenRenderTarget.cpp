@@ -6,11 +6,42 @@
 #include <algorithm>
 #include <array>
 
+namespace {
+constexpr VkImageUsageFlags msaa_color_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+constexpr VkImageUsageFlags msaa_depth_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+
+bool supports_four_samples(VulkanContext& context, VkFormat color, VkFormat depth) {
+    // The preferred depth-only format avoids requiring a separate stencil resolve mode.
+    if (depth != VK_FORMAT_D32_SFLOAT) return false;
+    const auto physical = context.physical_device();
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physical, &properties);
+    if (properties.apiVersion < VK_API_VERSION_1_2 ||
+        !vkGetDeviceProcAddr(context.device(), "vkCreateRenderPass2"))
+        return false;
+
+    VkPhysicalDeviceDepthStencilResolveProperties resolve{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    properties2.pNext = &resolve;
+    vkGetPhysicalDeviceProperties2(physical, &properties2);
+    if (!(resolve.supportedDepthResolveModes & VK_RESOLVE_MODE_MAX_BIT)) return false;
+
+    const auto supported = [physical](VkFormat format, VkImageUsageFlags usage) {
+        VkImageFormatProperties image{};
+        return vkGetPhysicalDeviceImageFormatProperties(physical, format, VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL, usage, 0, &image) == VK_SUCCESS &&
+            (image.sampleCounts & VK_SAMPLE_COUNT_4_BIT);
+    };
+    return supported(color, msaa_color_usage) && supported(depth, msaa_depth_usage);
+}
+} // namespace
+
 void VulkanOffscreenRenderTarget::init(
     VulkanContext* context,
     uint32_t width,
     uint32_t height, bool enable_readback, VkFormat color_format,
-    VulkanOffscreenRenderTarget* depth_owner) {
+    VulkanOffscreenRenderTarget* depth_owner, bool request_msaa) {
     context_ = context;
     color_format_ = color_format;
     depth_owner_ = depth_owner;
@@ -26,10 +57,13 @@ void VulkanOffscreenRenderTarget::init(
     if (depth_owner && (depth_owner->extent().width != extent_.width || depth_owner->extent().height != extent_.height))
         throw std::runtime_error("Display depth owner extent mismatch");
     depth_format_ = depth_owner ? depth_owner->depth_format() : find_depth_format();
+    samples_ = request_msaa && !depth_owner && supports_four_samples(*context_, color_format_, depth_format_)
+        ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
 
     create_render_pass();
     create_color_resources();
     create_depth_resources();
+    create_multisample_resources();
     create_sampler();
     create_framebuffer();
 
@@ -53,6 +87,13 @@ void VulkanOffscreenRenderTarget::cleanup() {
     if (sampler_ != VK_NULL_HANDLE) {
         vkDestroySampler(device, sampler_, nullptr);
         sampler_ = VK_NULL_HANDLE;
+    }
+
+    for (auto* attachment : {&msaa_color_, &msaa_depth_}) {
+        vkDestroyImageView(device, attachment->view, nullptr);
+        vkDestroyImage(device, attachment->image, nullptr);
+        vkFreeMemory(device, attachment->memory, nullptr);
+        *attachment = {};
     }
 
     if (!depth_owner_ && depth_image_view_ != VK_NULL_HANDLE) {
@@ -121,6 +162,7 @@ void VulkanOffscreenRenderTarget::recreate_after_gpu_completion(uint32_t width, 
     create_render_pass();
     create_color_resources();
     create_depth_resources();
+    create_multisample_resources();
     create_sampler();
     create_framebuffer();
 
@@ -165,7 +207,7 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
     subpass.pColorAttachments = &color_attachment_ref;
     subpass.pDepthStencilAttachment = &depth_attachment_ref;
 
-    std::array<VkSubpassDependency, 2> dependencies{};
+    VkSubpassDependency dependencies[2]{};
     dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     dependencies[0].dstSubpass = 0;
     dependencies[0].srcStageMask =
@@ -205,6 +247,11 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
+    if (samples_ != VK_SAMPLE_COUNT_1_BIT) {
+        create_multisample_render_passes(dependencies);
+        return;
+    }
+
     std::array<VkAttachmentDescription, 2> attachments = {
         color_attachment,
         depth_attachment
@@ -216,8 +263,8 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
     create_info.pAttachments = attachments.data();
     create_info.subpassCount = 1;
     create_info.pSubpasses = &subpass;
-    create_info.dependencyCount = static_cast<uint32_t>(dependencies.size());
-    create_info.pDependencies = dependencies.data();
+    create_info.dependencyCount = 2;
+    create_info.pDependencies = dependencies;
 
     check_vk(vkCreateRenderPass(
         context_->device(),
@@ -236,6 +283,75 @@ void VulkanOffscreenRenderTarget::create_render_pass() {
     check_vk(vkCreateRenderPass(
         context_->device(), &create_info, nullptr, &load_render_pass_),
         "Failed to create offscreen load render pass");
+}
+
+void VulkanOffscreenRenderTarget::create_multisample_render_passes(
+    const VkSubpassDependency (&dependencies)[2]) {
+    constexpr auto color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    constexpr auto depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    constexpr auto color_read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    constexpr auto depth_read = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    const auto attachment = [](VkFormat format, VkSampleCountFlagBits samples,
+                                VkAttachmentLoadOp load, VkImageLayout final_layout) {
+        return VkAttachmentDescription2{VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, nullptr, 0,
+            format, samples, load, VK_ATTACHMENT_STORE_OP_STORE,
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            VK_IMAGE_LAYOUT_UNDEFINED, final_layout};
+    };
+    std::array attachments{
+        attachment(color_format_, samples_, VK_ATTACHMENT_LOAD_OP_CLEAR, color_layout),
+        attachment(depth_format_, samples_, VK_ATTACHMENT_LOAD_OP_CLEAR, depth_layout),
+        attachment(color_format_, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE, color_read),
+        attachment(depth_format_, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE, depth_read)
+    };
+    const VkAttachmentReference2 color{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 0,
+        color_layout, VK_IMAGE_ASPECT_COLOR_BIT};
+    const VkAttachmentReference2 depth{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 1,
+        depth_layout, VK_IMAGE_ASPECT_DEPTH_BIT};
+    const VkAttachmentReference2 resolved_color{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 2,
+        color_layout, VK_IMAGE_ASPECT_COLOR_BIT};
+    const VkAttachmentReference2 resolved_depth{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 3,
+        depth_layout, VK_IMAGE_ASPECT_DEPTH_BIT};
+    // With LESS depth, an uncovered sample retains far depth. Keep it through
+    // resolve so Hi-Z cannot cull geometry behind a partly covered pixel.
+    const VkSubpassDescriptionDepthStencilResolve depth_resolve{
+        VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE, nullptr,
+        VK_RESOLVE_MODE_MAX_BIT, VK_RESOLVE_MODE_NONE, &resolved_depth};
+    VkSubpassDescription2 subpass{VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2};
+    subpass.pNext = &depth_resolve;
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &color;
+    subpass.pResolveAttachments = &resolved_color;
+    subpass.pDepthStencilAttachment = &depth;
+
+    std::array<VkSubpassDependency2, 2> dependencies2{};
+    for (size_t i = 0; i < dependencies2.size(); ++i) {
+        const auto& dep = dependencies[i];
+        dependencies2[i] = {VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, nullptr,
+            dep.srcSubpass, dep.dstSubpass, dep.srcStageMask, dep.dstStageMask,
+            dep.srcAccessMask, dep.dstAccessMask, dep.dependencyFlags, 0};
+    }
+    VkRenderPassCreateInfo2 info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2};
+    info.attachmentCount = static_cast<uint32_t>(attachments.size());
+    info.pAttachments = attachments.data();
+    info.subpassCount = 1;
+    info.pSubpasses = &subpass;
+    info.dependencyCount = static_cast<uint32_t>(dependencies2.size());
+    info.pDependencies = dependencies2.data();
+    const auto device = context_->device();
+    const auto create_render_pass = reinterpret_cast<PFN_vkCreateRenderPass2>(
+        vkGetDeviceProcAddr(device, "vkCreateRenderPass2"));
+    check_vk(create_render_pass(device, &info, nullptr, &render_pass_),
+        "Failed to create multisample offscreen render pass");
+
+    // A model pass can suspend for culling and then resume. Preserve the
+    // individual samples and resolve them again at the end of the LOAD pass.
+    for (auto& desc : attachments) desc.initialLayout = desc.finalLayout;
+    attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    check_vk(create_render_pass(device, &info, nullptr, &load_render_pass_),
+        "Failed to create multisample offscreen load render pass");
 }
 
 void VulkanOffscreenRenderTarget::create_color_resources() {
@@ -287,6 +403,19 @@ void VulkanOffscreenRenderTarget::create_depth_resources() {
         VK_IMAGE_ASPECT_DEPTH_BIT);
 }
 
+void VulkanOffscreenRenderTarget::create_multisample_resources() {
+    if (samples_ == VK_SAMPLE_COUNT_1_BIT) return;
+    const auto create = [&](MultisampleImage& attachment, VkFormat format,
+                             VkImageUsageFlags usage, VkImageAspectFlags aspect) {
+        create_vulkan_image(context_->physical_device(), context_->device(), extent_.width, extent_.height,
+            format, VK_IMAGE_TILING_OPTIMAL, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            attachment.image, attachment.memory, 1, 1, 0, samples_);
+        attachment.view = create_vulkan_image_view(context_->device(), attachment.image, format, aspect);
+    };
+    create(msaa_color_, color_format_, msaa_color_usage, VK_IMAGE_ASPECT_COLOR_BIT);
+    create(msaa_depth_, depth_format_, msaa_depth_usage, VK_IMAGE_ASPECT_DEPTH_BIT);
+}
+
 void VulkanOffscreenRenderTarget::create_sampler() {
     VkSamplerCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -315,6 +444,8 @@ void VulkanOffscreenRenderTarget::create_sampler() {
 
 void VulkanOffscreenRenderTarget::create_framebuffer() {
     VkImageView attachments[] = {
+        msaa_color_.view,
+        msaa_depth_.view,
         color_image_view_,
         depth_image_view_
     };
@@ -322,8 +453,9 @@ void VulkanOffscreenRenderTarget::create_framebuffer() {
     VkFramebufferCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     create_info.renderPass = render_pass_;
-    create_info.attachmentCount = 2;
-    create_info.pAttachments = attachments;
+    const bool multisampled = samples_ != VK_SAMPLE_COUNT_1_BIT;
+    create_info.attachmentCount = multisampled ? 4 : 2;
+    create_info.pAttachments = multisampled ? attachments : attachments + 2;
     create_info.width = extent_.width;
     create_info.height = extent_.height;
     create_info.layers = 1;

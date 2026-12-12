@@ -33,6 +33,8 @@
 #include "../runtime/ui/SceneUIButtonHitRouting.h"
 #include "../physics/PhysicsScriptAccess.h"
 #include "../assets/prefab/PrefabAssetSerializer.h"
+#include "../assets/prefab/ModelPrefabVariant.h"
+#include "../assets/AssetUuid.h"
 #include "../scene/PrefabInstanceSyncService.h"
 #include "../core/Utf8Path.h"
 #include "EditorProjectLifecycle.h"
@@ -42,6 +44,7 @@
 #include "ScenePickingPolicy.h"
 #include "EditorTheme.h"
 #include "EditorIconAtlas.h"
+#include "EditorPlaybackToolbar.h"
 #include "EditorI18n.h"
 #include "BuildSettingsPanel.h"
 #include "../player/PlayerRuntimeContext.h"
@@ -49,6 +52,7 @@
 #include "../platform/LinuxDesktop.h"
 #include "preview/ProjectAssetPreviewProviders.h"
 #include "preview/InspectorAssetPreviewPolicy.h"
+#include "InspectorSelectionEdit.h"
 
 #include "../core/Log.h"
 #include "../scene/Scene.h"
@@ -70,6 +74,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <unordered_set>
 #include <string_view>
 #include <thread>
 #include <glm/gtc/type_ptr.hpp>
@@ -87,6 +92,9 @@ namespace {
 using sentwin::editor::icons::EditorIcon;
 using sentwin::editor::icons::draw_icon_button;
 using EditorTheme::draw_missing_asset_warning;
+
+constexpr float scene_view_gizmo_radius = 42.0f;
+constexpr float scene_view_gizmo_padding = 18.0f;
 
 std::atomic<uint64_t> next_scene_document_identity{1};
 
@@ -245,35 +253,7 @@ glm::quat rotation_quat_from_matrix(const glm::mat4& matrix) {
     return glm::normalize(glm::quat_cast(rotation_matrix));
 }
 
-bool intersect_ray_aabb(
-    const glm::vec3& origin,
-    const glm::vec3& direction,
-    const Aabb& bounds,
-    float& distance) {
-    if (!bounds.valid()) return false;
-    float near_distance = 0.0f;
-    float far_distance = std::numeric_limits<float>::max();
-    for (int axis = 0; axis < 3; ++axis) {
-        if (std::abs(direction[axis]) < 1.0e-7f) {
-            if (origin[axis] < bounds.min[axis] ||
-                origin[axis] > bounds.max[axis]) {
-                return false;
-            }
-            continue;
-        }
-        const float inverse_direction = 1.0f / direction[axis];
-        float first =
-            (bounds.min[axis] - origin[axis]) * inverse_direction;
-        float second =
-            (bounds.max[axis] - origin[axis]) * inverse_direction;
-        if (first > second) std::swap(first, second);
-        near_distance = std::max(near_distance, first);
-        far_distance = std::min(far_distance, second);
-        if (near_distance > far_distance) return false;
-    }
-    distance = near_distance;
-    return far_distance >= 0.0f;
-}
+using sentwin::editor::scene_view::intersect_ray_aabb;
 
 sentwin::input::InputActionAsset runtime_compatibility_input_asset() {
     using namespace sentwin::input;
@@ -838,6 +818,15 @@ uint64_t EditorLayer::current_scene_revision_state_id() const {
     return scene_revision_.current_state_id();
 }
 
+std::optional<sentwin::editor::SceneRevisionState::Snapshot> EditorLayer::capture_scene_revision_checkpoint() const {
+    return scene_commands_allowed() ? std::optional{scene_revision_.snapshot()} : std::nullopt;
+}
+
+void EditorLayer::restore_scene_revision_checkpoint(
+    const sentwin::editor::SceneRevisionState::Snapshot& checkpoint) noexcept {
+    scene_revision_.restore_snapshot(checkpoint);
+}
+
 uint64_t EditorLayer::record_scene_command_mutation() {
     if (!authoring_edits_allowed()) {
         SENTWIN_TRACE("Runtime mutation rejected from Authoring Revision path");
@@ -868,6 +857,14 @@ void EditorLayer::reconcile_active_edit_session() {
     if (!edit_session_.active()) return;
     auto context = command_context();
     const auto& descriptor = edit_session_.descriptor();
+    if (sentwin::editor::InspectorSelectionEdit::active(edit_session_)) {
+        const auto result = sentwin::editor::InspectorSelectionEdit::reconcile(
+            scene_, selection_, command_stack_, edit_session_, context, authoring_edits_allowed() &&
+            project_panel_.inspector_source() != InspectorSelectionSource::ProjectAsset &&
+            !ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::GetIO().AppFocusLost);
+        if (!result.success) SENTWIN_WARN("Inspector selection cancellation: {}", result.error);
+        return;
+    }
     if (descriptor.merge_key == "scene-display") {
         if (!authoring_edits_allowed() || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::GetIO().AppFocusLost)
             edit_session_.cancel_edit(context);
@@ -1078,11 +1075,26 @@ sentwin::editor::EditorCommandResult EditorLayer::write_component_property(
     ComponentType component_type,
     sentwin::scene::ComponentPropertyId property_id,
     const sentwin::scene::ComponentPropertyValue& value) {
+    return write_component_property(object_id, component_type, property_id, value,
+        sentwin::scene::component_property_default_tolerance);
+}
+
+sentwin::editor::EditorCommandResult EditorLayer::write_component_property_exact(
+    const GameObjectId& object_id, ComponentType component_type,
+    sentwin::scene::ComponentPropertyId property_id,
+    const sentwin::scene::ComponentPropertyValue& value) {
+    return write_component_property(object_id, component_type, property_id, value, 0.0f);
+}
+
+sentwin::editor::EditorCommandResult EditorLayer::write_component_property(
+    const GameObjectId& object_id, ComponentType component_type,
+    sentwin::scene::ComponentPropertyId property_id,
+    const sentwin::scene::ComponentPropertyValue& value, float equality_tolerance) {
     if (scene_ == nullptr)
         return sentwin::editor::EditorCommandResult::failed(
             "Scene is unavailable", sentwin::editor::EditorCommandError::SceneMismatch);
     const auto result = sentwin::scene::write_property(
-        *scene_, object_id, component_type, property_id, value);
+        *scene_, object_id, component_type, property_id, value, equality_tolerance);
     if (result.success) return sentwin::editor::EditorCommandResult::ok();
     using AccessError = sentwin::scene::ComponentPropertyAccessError;
     using CommandError = sentwin::editor::EditorCommandError;
@@ -1143,6 +1155,11 @@ sentwin::editor::EditorCommandResult EditorLayer::add_component_for_command(
     if (!scene_)
         return EditorCommandResult::failed(
             "Scene is unavailable", EditorCommandStatus::SceneMismatch);
+    if (scene_->is_generated_model_prefab_member(object_id) &&
+        (component_type == ComponentType::Model ||
+            (component_type == ComponentType::MeshRenderer && scene_->generated_prefab_owns_mesh_renderer(object_id))))
+        return EditorCommandResult::failed("The Model Prefab owns the geometry on this node",
+            EditorCommandStatus::InvalidProperty);
     auto added = scene_->add_component(object_id, component_type);
     if (!added.success()) return component_mutation_command_result(added);
     GameObject* object = scene_->game_object(object_id);
@@ -1200,8 +1217,10 @@ sentwin::editor::EditorCommandResult EditorLayer::remove_component_for_command(
         return sentwin::editor::EditorCommandResult::failed(
             "Scene is unavailable",
             sentwin::editor::EditorCommandStatus::SceneMismatch);
-    return component_mutation_command_result(
-        scene_->remove_component(object_id, component_type));
+    const auto removed = scene_->remove_component(object_id, component_type);
+    if (removed.success() && component_type == ComponentType::MeshRenderer)
+        scene_->set_generated_prefab_mesh_removed(object_id, true);
+    return component_mutation_command_result(removed);
 }
 
 sentwin::editor::EditorCommandResult EditorLayer::restore_component_for_command(
@@ -1211,8 +1230,51 @@ sentwin::editor::EditorCommandResult EditorLayer::restore_component_for_command(
         return sentwin::editor::EditorCommandResult::failed(
             "Scene is unavailable",
             sentwin::editor::EditorCommandStatus::SceneMismatch);
-    return component_mutation_command_result(
-        scene_->restore_component(object_id, snapshot));
+    const auto type = sentwin::scene::component_type(snapshot);
+    if (scene_->is_generated_model_prefab_member(object_id) &&
+        (type == ComponentType::Model || (type == ComponentType::MeshRenderer &&
+            scene_->generated_prefab_owns_mesh_renderer(object_id) &&
+            !std::get<sentwin::scene::MeshRendererSnapshot>(snapshot).embedded_model)))
+        return sentwin::editor::EditorCommandResult::failed("The Model Prefab owns the geometry on this node",
+            sentwin::editor::EditorCommandStatus::InvalidProperty);
+    const auto restored = scene_->restore_component(object_id, snapshot);
+    if (restored.success() && type == ComponentType::MeshRenderer) {
+        scene_->set_generated_prefab_mesh_removed(object_id, false);
+        if (scene_->embedded_model_renderer(object_id)) scene_->resolve_embedded_material_bindings(object_id);
+    }
+    return component_mutation_command_result(restored);
+}
+
+Scene* EditorLayer::scene_for_component_batch() {
+    return scene_commands_allowed() ? scene_ : nullptr;
+}
+
+Scene* EditorLayer::prefab_apply_scene() {
+    return scene_commands_allowed() ? scene_ : nullptr;
+}
+
+Scene* EditorLayer::model_animation_scene() {
+    return scene_commands_allowed() ? scene_ : nullptr;
+}
+
+Scene* EditorLayer::legacy_model_conversion_scene() {
+    return scene_commands_allowed() ? scene_ : nullptr;
+}
+
+bool EditorLayer::legacy_model_conversion_selected(const GameObjectId& id) const {
+    return selection_.size() == 1 && !selection_.model_node() && selection_.primary_id() == id &&
+        project_panel_.inspector_source() != InspectorSelectionSource::ProjectAsset;
+}
+
+EditorSelection EditorLayer::prepare_legacy_model_owner_selection(const GameObjectId& id) const {
+    auto next = selection_;
+    if (!legacy_model_conversion_selected(id)) next.select(id);
+    return next;
+}
+
+void EditorLayer::publish_legacy_model_owner_selection(EditorSelection&& selection) noexcept {
+    selection_ = std::move(selection);
+    project_panel_.show_game_object_inspector();
 }
 
 sentwin::editor::EditorCommandResult EditorLayer::validate_material_reference(
@@ -1271,6 +1333,7 @@ sentwin::editor::EditorCommandResult EditorLayer::write_material_reference(
 
     bool missing = false;
     const auto refresh=[&](bool* status) {
+        if (!slot.embedded_generation.empty()) return scene_->resolve_embedded_material_bindings(object_id, status);
         return slot.component_type==ComponentType::Model ? scene_->resolve_model_material_bindings(object_id,status) :
             scene_->resolve_material_reference_binding(object_id,slot.slot_index,status);
     };
@@ -1508,7 +1571,9 @@ EditorLayer::capture_delete_subtree(
         if (error) *error = "Scene is unavailable";
         return std::nullopt;
     }
-    return sentwin::scene::capture_subtree(*scene_, root_id, error);
+    auto snapshot = sentwin::scene::capture_subtree(*scene_, root_id, error);
+    if (snapshot) scene_->capture_generated_prefab_links(*snapshot);
+    return snapshot;
 }
 
 sentwin::editor::EditorCommandResult EditorLayer::delete_scene_subtree(
@@ -1516,7 +1581,7 @@ sentwin::editor::EditorCommandResult EditorLayer::delete_scene_subtree(
     if (scene_ == nullptr)
         return sentwin::editor::EditorCommandResult::failed(
             "Scene is unavailable");
-    if (!scene_->remove_game_object_for_command(root_id))
+    if (!scene_->delete_generated_prefab_subtree(root_id))
         return sentwin::editor::EditorCommandResult::failed(
             "Cannot delete Scene GameObject subtree");
     return sentwin::editor::EditorCommandResult::ok();
@@ -1529,8 +1594,14 @@ sentwin::editor::EditorCommandResult EditorLayer::restore_delete_subtree(
     if (scene_ == nullptr)
         return sentwin::editor::EditorCommandResult::failed(
             "Scene is unavailable");
+    if (!scene_->generated_prefab_history_is_current(snapshot.generated_prefab_links))
+        return sentwin::editor::EditorCommandResult::failed("Model Prefab has a newer published generation");
     auto result = sentwin::scene::restore_subtree(
         *scene_, snapshot, parent_id, sibling_index);
+    if (result.success && !scene_->restore_generated_prefab_links(snapshot.generated_prefab_links)) {
+        scene_->remove_game_object_for_command(snapshot.root_id);
+        return sentwin::editor::EditorCommandResult::failed("Saved Model Prefab links are no longer valid");
+    }
     return result.success
         ? sentwin::editor::EditorCommandResult::ok()
         : sentwin::editor::EditorCommandResult::failed(std::move(result.error));
@@ -1650,17 +1721,54 @@ sentwin::editor::EditorCommandResult EditorLayer::delete_duplicate_subtree(
 sentwin::editor::EditorCommandResult EditorLayer::restore_prefab_instance(
     const sentwin::scene::PreparedPrefabInstance& instance) {
     if (!scene_) return sentwin::editor::EditorCommandResult::failed("Scene is unavailable");
-    auto restored = sentwin::scene::restore_subtree(*scene_, instance.snapshot,
-        instance.snapshot.original_parent_id, instance.snapshot.original_sibling_index);
-    if (!restored.success)
-        return sentwin::editor::EditorCommandResult::failed(restored.error,
-            sentwin::editor::EditorCommandStatus::InvalidSnapshot);
-    if (!scene_->attach_prefab_instance(instance.identity, false,
-            std::make_shared<sentwin::scene::PrefabData>(instance.source_prefab),
-            instance.source_generation)) {
-        scene_->remove_game_object_for_command(instance.identity.instance_root_id);
+    if (!instance.source_prefab.nested_models.empty()) {
+        const auto restored = scene_->restore_nested_prefab_instance(instance);
+        return restored.success ? sentwin::editor::EditorCommandResult::ok() :
+            sentwin::editor::EditorCommandResult::failed(restored.error);
+    }
+    if (scene_->is_generated_model_prefab_member(instance.snapshot.original_parent_id))
+        return sentwin::editor::EditorCommandResult::failed("Unpack the Model Prefab before adding child objects");
+    if (const auto* binding = sentwin::scene::model_prefab_binding(instance.source_prefab)) {
+        auto& assets = scene_->asset_manager();
+        const auto& registry = assets.persistent_artifact_registry();
+        const auto* row = registry.find_model_prefab(binding->prefab.uuid);
+        if (!row || row->uuid != binding->model.uuid || row->model_generation != binding->generation)
+            return sentwin::editor::EditorCommandResult::failed(
+                "The source Model Prefab generation is unavailable");
+        if (instance.source_prefab.asset_uuid != binding->prefab) {
+            using namespace sentwin::assets;
+            for (const auto* parent = scene_->game_object(instance.snapshot.original_parent_id);
+                parent; parent = scene_->game_object(parent->parent_id()))
+                if (scene_->prefab_instance_link(parent->id()))
+                    return sentwin::editor::EditorCommandResult::failed("Nested Prefab Variants are unsupported");
+            ModelPrefabVariant variant;
+            sentwin::scene::PrefabData current;
+            std::string error, expected, actual;
+            const auto path = model_variant_path(assets.asset_registry(), assets.project_context().assets_root,
+                instance.source_prefab.asset_uuid);
+            if (!PrefabAssetSerializer::load_variant(path, variant, &error) ||
+                !resolve_model_prefab_variant(variant, registry, assets.project_context().artifact_root(), current, &error) ||
+                !PrefabAssetSerializer::serialize_to_utf8(current, actual, &error) ||
+                !PrefabAssetSerializer::serialize_to_utf8(instance.source_prefab, expected, &error) ||
+                actual != expected)
+                return sentwin::editor::EditorCommandResult::failed("The Prefab Variant changed since placement. " + error);
+        }
+    }
+    try {
+        auto baseline = std::make_shared<sentwin::scene::PrefabData>(instance.source_prefab);
+        auto restored = sentwin::scene::restore_subtree(*scene_, instance.snapshot,
+            instance.snapshot.original_parent_id, instance.snapshot.original_sibling_index);
+        if (!restored.success)
+            return sentwin::editor::EditorCommandResult::failed(restored.error,
+                sentwin::editor::EditorCommandStatus::InvalidSnapshot);
+        if (!scene_->attach_prefab_instance(instance.identity, false,
+                std::move(baseline), instance.source_generation))
+            throw std::runtime_error("Cannot attach Prefab instance identity");
+    } catch (const std::exception& error) {
+        if (scene_->game_object(instance.identity.instance_root_id))
+            scene_->remove_game_object_for_command(instance.identity.instance_root_id);
         return sentwin::editor::EditorCommandResult::failed(
-            "Cannot attach Prefab instance identity", sentwin::editor::EditorCommandStatus::InvalidSnapshot);
+            error.what(), sentwin::editor::EditorCommandStatus::InvalidSnapshot);
     }
     return sentwin::editor::EditorCommandResult::ok();
 }
@@ -1672,6 +1780,8 @@ sentwin::editor::EditorCommandResult EditorLayer::remove_prefab_instance(
     if (!scene_->remove_game_object_for_command(root_id))
         return sentwin::editor::EditorCommandResult::failed("Prefab instance is missing",
             sentwin::editor::EditorCommandStatus::TargetMissing);
+    if (selection_.primary_id().valid() && !scene_->game_object(selection_.primary_id()))
+        selection_.clear();
     return sentwin::editor::EditorCommandResult::ok();
 }
 
@@ -1689,6 +1799,15 @@ sentwin::editor::EditorCommandResult EditorLayer::apply_prefab_instance_state(
     std::shared_ptr<const sentwin::scene::PrefabData> baseline,
     std::uint64_t generation, bool unpacked) {
     if (!scene_) return sentwin::editor::EditorCommandResult::failed("Scene unavailable");
+    if (baseline && !baseline->nested_models.empty())
+        return scene_->set_nested_prefab_unpacked(identity, snapshot.generated_prefab_links, unpacked)
+            ? sentwin::editor::EditorCommandResult::ok()
+            : sentwin::editor::EditorCommandResult::failed("The outer Prefab or one of its occurrences changed");
+    if (baseline && sentwin::scene::model_prefab_binding(*baseline))
+        return scene_->set_generated_model_prefab_unpacked(identity, std::move(baseline), generation, unpacked,
+            &snapshot.generated_prefab_links)
+            ? sentwin::editor::EditorCommandResult::ok()
+            : sentwin::editor::EditorCommandResult::failed("The Model Prefab association changed");
     if (unpacked) { scene_->detach_prefab_instance(identity.instance_root_id); return sentwin::editor::EditorCommandResult::ok(); }
     if (scene_->game_object(identity.instance_root_id)) {
         scene_->detach_prefab_instance(identity.instance_root_id);
@@ -2103,15 +2222,6 @@ void EditorLayer::set_scene_camera_matrices(
     scene_projection_matrix_ = projection;
 }
 
-void EditorLayer::set_asset_load_progress(
-    bool active,
-    float progress,
-    std::string label) {
-    asset_load_active_ = active;
-    asset_load_progress_ = std::clamp(progress, 0.0f, 1.0f);
-    asset_load_label_ = std::move(label);
-}
-
 void EditorLayer::set_runtime_background_tasks(
     std::vector<sentwin::editor::EditorTaskViewModel> tasks) {
     runtime_background_tasks_ = std::move(tasks);
@@ -2245,12 +2355,12 @@ void EditorLayer::draw() {
         auto context=command_context();const auto cancelled=edit_session_.cancel(context);
         if(!cancelled.success)SENTWIN_TRACE("Expired Script edit cancellation: {}",cancelled.error);
     }
-    draw_main_menu_bar();
+    const auto playback_action = draw_main_menu_bar();
     draw_new_scene_dialog();
     draw_unsaved_scene_dialog();
     if(project_panel_.draw_material_close_prompt()&&request_close())close_confirmed_=true;
     draw_dockspace();
-    draw_toolbar();
+    handle_playback_toolbar_action(playback_action);
     { sentwin::core::diagnostics::DetailScope scope(sentwin::core::diagnostics::Stage::UiEditor); draw_ui_editor(); }
     { sentwin::core::diagnostics::DetailScope scope(sentwin::core::diagnostics::Stage::Viewports); draw_viewport(); draw_game_view(); }
     refresh_input_routing();
@@ -2266,7 +2376,8 @@ void EditorLayer::draw() {
     { sentwin::core::diagnostics::DetailScope scope(sentwin::core::diagnostics::Stage::OtherPanels); draw_project_diagnostics(); }
     { sentwin::core::diagnostics::DetailScope scope(sentwin::core::diagnostics::Stage::OtherPanels); profiler_panel_.draw(); }
     sentwin::core::diagnostics::DetailScope task_scope(sentwin::core::diagnostics::Stage::BackgroundTasks);
-    task_history_.update(background_tasks());
+    const auto live_tasks = background_tasks();
+    task_history_.update(live_tasks);
     const auto& tasks = task_history_.tasks();
     background_tasks_panel_.draw(
         &background_tasks_open_, tasks,
@@ -2297,7 +2408,7 @@ void EditorLayer::draw() {
         if (diagnostic.severity != "Warning") break;
     }
     background_tasks_panel_.draw_status_bar(
-        tasks, status_metrics_, task_history_.recent_error(),
+        live_tasks, tasks, status_metrics_, task_history_.recent_error(),
         &background_tasks_open_, script_feedback,
         [this]() { console_.reveal_script_errors(); }, open_script);
 }
@@ -2488,6 +2599,7 @@ uint64_t EditorLayer::scene_state_fingerprint() const {
     combine(static_cast<std::uint32_t>(scene_->display_settings().tone_mapping));
     const auto& environment=scene_->display_settings().environment;
     combine(environment.environment_uuid);combine(environment.intensity);combine(environment.rotation_degrees);combine(static_cast<uint32_t>(environment.background));
+    combine(environment.procedural_sky_lighting);
     for (const std::unique_ptr<GameObject>& object : scene_->game_objects()) {
         if (!object) continue;
         combine(object->layer());
@@ -2842,9 +2954,12 @@ bool EditorLayer::start_player_build(bool run_after_build) {
             "runtime_ui_text.vert.spv", "runtime_ui_text.frag.spv",
             "runtime_ui_texture.vert.spv", "runtime_ui_texture.frag.spv",
             "shadow_depth.vert.spv", "spot_shadow_depth.vert.spv", "spot_shadow_depth.frag.spv", "hiz_build.comp.spv", "occlusion_cull.comp.spv",
-            "player_present.vert.spv", "player_present.frag.spv"})
+            "player_present.vert.spv", "player_present.frag.spv",
+            "selection_mask.vert.spv", "selection_mask.frag.spv", "selection_outline.frag.spv"})
         data.runtime_files.push_back({data_root / "Shaders" / name, fs::path("Shaders") / name});
     data.runtime_files.push_back({data_root / "Fonts" / "Inter-Regular.otf", "Fonts/Inter-Regular.otf"});
+    data.runtime_files.push_back({data_root / "Fonts" / "SourceHanSansSC-Medium.otf", "Fonts/SourceHanSansSC-Medium.otf"});
+    data.runtime_files.push_back({data_root / "Licenses" / "SourceHanSans-OFL.txt", "Licenses/SourceHanSans-OFL.txt"});
     for (const auto* name : {"Inter-OFL.txt", "dotnet-LICENSE.txt", "dotnet-ThirdPartyNotices.txt",
             "glfw3.txt", "spdlog.txt", "fmt.txt", "vulkan-loader.txt", "Jolt-MIT.txt"})
         data.runtime_files.push_back({data_root / "Licenses" / name, fs::path("Licenses") / name});
@@ -2975,9 +3090,12 @@ void EditorLayer::draw_build_settings() {
     }
 }
 
-void EditorLayer::draw_main_menu_bar() {
+sentwin::editor::PlaybackToolbarAction EditorLayer::draw_main_menu_bar() {
     namespace ui = sentwin::editor::i18n;
-    if (ImGui::BeginMainMenuBar()) {
+    using sentwin::editor::PlaybackToolbarAction;
+    if (!ImGui::BeginMainMenuBar()) return PlaybackToolbarAction::None;
+
+    const auto draw_menus = [&] {
         if (ImGui::BeginMenu(ui::text("File"))) {
             const bool authoring = authoring_edits_allowed();
             if (ImGui::MenuItem(ui::text("New Scene"), "Ctrl+N", false, authoring)) {
@@ -3086,8 +3204,23 @@ void EditorLayer::draw_main_menu_bar() {
             ImGui::EndMenu();
         }
 
-        ImGui::EndMainMenuBar();
+    };
+
+    const float center_space = ImGui::GetWindowWidth() * 0.5f -
+        (ImGui::GetCursorScreenPos().x - ImGui::GetWindowPos().x);
+    float menu_width = 0.0f;
+    for (const char* label : {"File", "Edit", "View", "Window", "Language"}) {
+        menu_width += ImGui::CalcTextSize(ui::text(label)).x + ImGui::GetStyle().ItemSpacing.x * 2.0f;
     }
+    if (menu_width + sentwin::editor::playback_menu_controls_width() * 0.5f <= center_space) {
+        draw_menus();
+    } else if (ImGui::BeginMenu(ui::text("Menu"))) {
+        draw_menus();
+        ImGui::EndMenu();
+    }
+    const auto action = sentwin::editor::draw_menu_bar_playback(play_mode_controller_.state(), scene_ != nullptr);
+    ImGui::EndMainMenuBar();
+    return action;
 }
 
 std::vector<sentwin::editor::EditorTaskViewModel>
@@ -3178,10 +3311,10 @@ void EditorLayer::setup_default_dock_layout(unsigned int dockspace_id) {
 
 void EditorLayer::draw_dockspace() {
     ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos + ImVec2(0.0f, EditorTheme::metrics().menu_toolbar_height));
+    ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(ImVec2(
         viewport->WorkSize.x,
-        std::max(1.0f, viewport->WorkSize.y - EditorTheme::metrics().menu_toolbar_height - EditorTheme::metrics().status_bar_height)));
+        std::max(1.0f, viewport->WorkSize.y - EditorTheme::metrics().status_bar_height)));
     ImGui::SetNextWindowViewport(viewport->ID);
 
     ImGuiWindowFlags window_flags =
@@ -3212,50 +3345,15 @@ void EditorLayer::draw_dockspace() {
     ImGui::End();
 }
 
-void EditorLayer::draw_toolbar() {
-    ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x, EditorTheme::metrics().menu_toolbar_height));
-    ImGui::SetNextWindowViewport(viewport->ID);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, EditorTheme::size(4.0f, 3.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::color(EditorTheme::ColorToken::Toolbar));
-    ImGui::Begin("Toolbar", nullptr,
-        ImGuiWindowFlags_NoTitleBar |
-        ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoScrollWithMouse |
-        ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoDocking |
-        ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoBringToFrontOnFocus);
-    ImGui::PopStyleVar(4);
-    ImGui::PopStyleColor();
-
-    std::string scene_label = scene_document_.path().empty()
-        ? sentwin::editor::i18n::text("Untitled")
-        : scene_document_.path().stem().string();
-    if (scene_modified()) scene_label += " *";
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(scene_label.c_str());
-    if (ImGui::IsItemHovered() && !scene_document_.path().empty()) {
-        ImGui::SetTooltip("%s", scene_document_.path().string().c_str());
-    }
-
-    const float playback_width = EditorTheme::px(20.0f) * 3.0f +
-        ImGui::GetStyle().ItemSpacing.x * 2.0f;
-    ImGui::SameLine();
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x - playback_width) * 0.5f);
-    if (draw_icon_button("##Play", EditorIcon::Play, play_mode_active_ && !play_mode_paused_, sentwin::editor::i18n::text("Play"))) {
+void EditorLayer::handle_playback_toolbar_action(sentwin::editor::PlaybackToolbarAction action) {
+    using sentwin::editor::PlaybackToolbarAction;
+    if (action == PlaybackToolbarAction::TogglePlay) {
         if (!play_mode_active_)
             (void)enter_play_mode();
         else
             (void)begin_stop_play_mode();
     }
-    ImGui::SameLine();
-    if (draw_icon_button("##Pause", EditorIcon::Pause, play_mode_paused_, sentwin::editor::i18n::text("Pause"))) {
+    if (action == PlaybackToolbarAction::TogglePause) {
         if (scene_ && play_mode_controller_.state() ==
                 sentwin::editor::EditorPlayState::Playing) {
             if (scene_->pause_runtime() &&
@@ -3282,8 +3380,7 @@ void EditorLayer::draw_toolbar() {
             }
         }
     }
-    ImGui::SameLine();
-    if (draw_icon_button("##Step", EditorIcon::Step, false, sentwin::editor::i18n::text("Step")) &&
+    if (action == PlaybackToolbarAction::Step &&
         scene_ && play_mode_controller_.state() ==
             sentwin::editor::EditorPlayState::Paused) {
         constexpr float kFixedStepSeconds = 1.0f / 60.0f;
@@ -3293,20 +3390,6 @@ void EditorLayer::draw_toolbar() {
         }
     }
 
-    if (asset_load_active_) {
-        const float width = 220.0f;
-        ImGui::SameLine(
-            std::max(
-                ImGui::GetCursorPosX() + ImGui::GetStyle().ItemSpacing.x,
-                ImGui::GetWindowSize().x - width - 8.0f));
-        ImGui::SetNextItemWidth(width);
-        ImGui::ProgressBar(
-            asset_load_progress_,
-            ImVec2(width, 0.0f),
-            asset_load_label_.c_str());
-    }
-
-    ImGui::End();
 }
 
 sentwin::editor::PlayEnterPreflightInput
@@ -3754,9 +3837,8 @@ EditorLayer::take_scene_restore_notification() {
 
 void EditorLayer::draw_viewport() {
     scene_viewport_mouse_wheel_delta_ = 0.0f;
-    scene_focus_requested_ = false;
+    scene_focus_distance_.reset();
     scene_frame_all_requested_ = false;
-    scene_focus_radius_ = 1.0f;
     scene_camera_input_blocked_ = false;
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -3764,7 +3846,8 @@ void EditorLayer::draw_viewport() {
     scene_viewport_focused_ = false;
     scene_viewport_size_ = ImVec2(0.0f, 0.0f);
     scene_viewport_requested_size_ = ImVec2(0.0f, 0.0f);
-    const bool scene_contents_visible = ImGui::Begin(sentwin::editor::i18n::window("Scene"));
+    const bool scene_contents_visible = ImGui::Begin(sentwin::editor::i18n::window("Scene"), nullptr,
+        scene_modified() ? ImGuiWindowFlags_UnsavedDocument : ImGuiWindowFlags_None);
     ImGui::PopStyleVar();
     if (!scene_contents_visible) {
         scene_camera_captured_ = false;
@@ -3899,9 +3982,9 @@ void EditorLayer::draw_viewport() {
         if (scene_viewport_hovered_)
             scene_viewport_mouse_wheel_delta_ = scene_input.scroll_delta().y;
         if (pressed(sentwin::input::SenTwinKey::F))
-            scene_focus_requested_ = true;
+            scene_focus_distance_ = sentwin::editor::scene_view::FocusDistance::Close;
         if (pressed(sentwin::input::SenTwinKey::Home)) {
-            scene_focus_requested_ = true;
+            scene_focus_distance_ = sentwin::editor::scene_view::FocusDistance::Close;
             scene_frame_all_requested_ = true;
         }
 
@@ -3975,80 +4058,108 @@ void EditorLayer::draw_viewport() {
 }
 
 void EditorLayer::draw_scene_transform_toolbar() {
-    ImGui::SetCursorScreenPos(scene_viewport_min_ + ImVec2(10.0f, 10.0f));
+    using Color = EditorTheme::ColorToken;
+    const ImVec2 margin = EditorTheme::size(10.0f, 10.0f);
+    const ImVec2 padding = EditorTheme::size(4.0f, 4.0f);
+    const float gap = EditorTheme::metrics().scene_tool_gap;
+    const float tool_size = std::max(EditorTheme::metrics().scene_tool_size,
+        ImGui::GetFontSize() + EditorTheme::px(6.0f));
+    const ImVec2 viewport_max = scene_viewport_min_ + scene_viewport_size_;
+    const ImVec2 first = scene_viewport_min_ + margin + padding;
+    const float gizmo_extent = scene_view_gizmo_radius * 2.0f + scene_view_gizmo_padding;
+    const float row_limit = viewport_max.x - margin.x - padding.x;
+    float row_end = first.x;
+    float row_y = first.y;
+    const auto next_tool = [&](float width) {
+        if (row_end > first.x) {
+            const float limit = row_y < scene_viewport_min_.y + gizmo_extent
+                ? row_limit - gizmo_extent : row_limit;
+            if (row_end + gap + width <= limit) {
+                ImGui::SameLine(0.0f, gap);
+                row_end += gap;
+            } else {
+                row_end = first.x;
+                row_y += tool_size + gap;
+            }
+        }
+        row_end += width;
+    };
+
+    ImGui::SetCursorScreenPos(first);
+    ImGui::PushClipRect(scene_viewport_min_, viewport_max, true);
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->ChannelsSplit(2);
+    draw->ChannelsSetCurrent(1);
     ImGui::PushStyleVar(
         ImGuiStyleVar_ItemSpacing,
-        ImVec2(EditorTheme::metrics().scene_tool_gap, 0.0f));
-    ImGui::PushStyleVar(
-        ImGuiStyleVar_FrameRounding,
-        EditorTheme::metrics().scene_overlay_rounding);
+        ImVec2(gap, gap));
     ImGui::BeginGroup();
 
+    next_tool(tool_size);
     if (draw_icon_button(
             "##SceneHand",
             EditorIcon::Hand,
             scene_hand_tool_active_,
             "Hand / Pan View (Q)",
-            ImVec2(EditorTheme::metrics().scene_tool_size, EditorTheme::metrics().scene_tool_size))) {
+            ImVec2(tool_size, tool_size))) {
         scene_hand_tool_active_ = true;
     }
-    ImGui::SameLine();
+    next_tool(tool_size);
     if (draw_icon_button(
             "##SceneMove",
             EditorIcon::Move,
             gizmo_operation_ == ImGuizmo::TRANSLATE,
             "Move (W)",
-            ImVec2(EditorTheme::metrics().scene_tool_size, EditorTheme::metrics().scene_tool_size))) {
+            ImVec2(tool_size, tool_size))) {
         scene_hand_tool_active_ = false;
         gizmo_operation_ = ImGuizmo::TRANSLATE;
     }
-    ImGui::SameLine();
+    next_tool(tool_size);
     if (draw_icon_button(
             "##SceneRotate",
             EditorIcon::Rotate,
             gizmo_operation_ == ImGuizmo::ROTATE,
             "Rotate (E)",
-            ImVec2(EditorTheme::metrics().scene_tool_size, EditorTheme::metrics().scene_tool_size))) {
+            ImVec2(tool_size, tool_size))) {
         scene_hand_tool_active_ = false;
         gizmo_operation_ = ImGuizmo::ROTATE;
     }
-    ImGui::SameLine();
+    next_tool(tool_size);
     if (draw_icon_button(
             "##SceneScale",
             EditorIcon::Scale,
             gizmo_operation_ == ImGuizmo::SCALE,
             "Scale (R)",
-            ImVec2(EditorTheme::metrics().scene_tool_size, EditorTheme::metrics().scene_tool_size))) {
+            ImVec2(tool_size, tool_size))) {
         scene_hand_tool_active_ = false;
         gizmo_operation_ = ImGuizmo::SCALE;
     }
-    ImGui::SameLine();
-    ImGui::Dummy(ImVec2(4.0f, 1.0f));
-    ImGui::SameLine();
-
-    if (ImGui::Selectable(
-            "Local",
-            gizmo_mode_ == ImGuizmo::LOCAL,
-            0,
-            ImVec2(44.0f, EditorTheme::metrics().scene_tool_size))) {
+    const auto text_button_width = [](const char* label) {
+        return ImGui::CalcTextSize(label).x + 2.0f * ImGui::GetStyle().FramePadding.x;
+    };
+    const auto toggle = [tool_size](const char* label, bool selected, float width) {
+        ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, {0.5f, 0.5f});
+        const bool pressed = ImGui::Selectable(label, selected, 0, {width, tool_size});
+        ImGui::PopStyleVar();
+        return pressed;
+    };
+    const float local_width = text_button_width("Local");
+    next_tool(local_width);
+    if (toggle("Local", gizmo_mode_ == ImGuizmo::LOCAL, local_width)) {
         gizmo_mode_ = ImGuizmo::LOCAL;
     }
-    ImGui::SameLine(0.0f, 1.0f);
-    if (ImGui::Selectable(
-            "World",
-            gizmo_mode_ == ImGuizmo::WORLD,
-            0,
-            ImVec2(46.0f, EditorTheme::metrics().scene_tool_size))) {
+    const float world_width = text_button_width("World");
+    next_tool(world_width);
+    if (toggle("World", gizmo_mode_ == ImGuizmo::WORLD, world_width)) {
         gizmo_mode_ = ImGuizmo::WORLD;
     }
-    ImGui::SameLine();
-
+    next_tool(tool_size);
     if (draw_icon_button(
             "##SceneGrid",
             EditorIcon::Grid,
             editor_grid_visible_,
             "Toggle Grid (right-click for Grid Size)",
-            ImVec2(EditorTheme::metrics().scene_tool_size, EditorTheme::metrics().scene_tool_size))) {
+            ImVec2(tool_size, tool_size))) {
         editor_grid_visible_ = !editor_grid_visible_;
     }
     if (ImGui::BeginPopupContextItem("SceneGridSettings")) {
@@ -4064,12 +4175,9 @@ void EditorLayer::draw_scene_transform_toolbar() {
             "%.2f");
         ImGui::EndPopup();
     }
-    ImGui::SameLine();
-    if (ImGui::Selectable(
-            "Snap",
-            editor_snap_enabled_,
-            0,
-            ImVec2(48.0f, EditorTheme::metrics().scene_tool_size))) {
+    const float snap_width = text_button_width("Snap");
+    next_tool(snap_width);
+    if (toggle("Snap", editor_snap_enabled_, snap_width)) {
         editor_snap_enabled_ = !editor_snap_enabled_;
     }
     if (ImGui::BeginPopupContextItem("SceneSnapSettings")) {
@@ -4086,18 +4194,28 @@ void EditorLayer::draw_scene_transform_toolbar() {
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Toggle Snap (right-click for settings)");
-    ImGui::SameLine();
+    const float frame_width = text_button_width("Frame All");
+    next_tool(frame_width);
     if (ImGui::Button(
             "Frame All",
-            ImVec2(72.0f, EditorTheme::metrics().scene_tool_size))) {
-        scene_focus_requested_ = true;
+            ImVec2(frame_width, tool_size))) {
+        scene_focus_distance_ = sentwin::editor::scene_view::FocusDistance::Close;
         scene_frame_all_requested_ = true;
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Frame All Active Objects (Home)");
 
-    ImGui::SameLine();
+    next_tool(tool_size);
+    if (draw_icon_button("##SceneLighting", EditorIcon::SceneLighting, scene_lighting_enabled_,
+            sentwin::editor::i18n::text(scene_lighting_enabled_
+                ? "Scene Lighting: On (scene lights and shadows)"
+                : "Scene Lighting: Off (neutral preview)"), ImVec2(tool_size, tool_size))) {
+        scene_lighting_enabled_ = !scene_lighting_enabled_;
+    }
+    const char* display_label = sentwin::editor::i18n::text("Display");
+    const float display_width = text_button_width(display_label);
+    next_tool(display_width);
     scene_display_popup_id_ = ImGui::GetID("SceneDisplaySettings");
-    if (ImGui::Button(sentwin::editor::i18n::text("Display"))) {
+    if (ImGui::Button(display_label, {display_width, tool_size})) {
         auto context=command_context();
         if(finish_active_edit_session_before_begin(context)) ImGui::OpenPopup("SceneDisplaySettings");
     }
@@ -4117,21 +4235,32 @@ void EditorLayer::draw_scene_transform_toolbar() {
         ImGui::EndPopup();
     }
     ImGui::EndGroup();
-    scene_toolbar_min_ = ImGui::GetItemRectMin() - ImVec2(4.0f, 4.0f);
-    scene_toolbar_max_ = ImGui::GetItemRectMax() + ImVec2(4.0f, 4.0f);
-    ImGui::PopStyleVar(2);
+    const ImVec2 capsule_min = ImGui::GetItemRectMin() - padding;
+    const ImVec2 capsule_max = ImGui::GetItemRectMax() + padding;
+    auto background = EditorTheme::color(Color::Surface);
+    background.w = 0.86f;
+    const float rounding = EditorTheme::metrics().scene_overlay_rounding;
+    draw->ChannelsSetCurrent(0);
+    draw->AddRectFilled(capsule_min, capsule_max, ImGui::GetColorU32(background), rounding);
+    draw->AddRect(capsule_min, capsule_max, ImGui::GetColorU32(EditorTheme::color(Color::OverlayBorder)),
+        rounding, EditorTheme::px(1.0f));
+    draw->ChannelsMerge();
+    ImGui::PopClipRect();
+    ImGui::PopStyleVar();
+
+    scene_toolbar_min_ = {std::max(capsule_min.x, scene_viewport_min_.x),
+        std::max(capsule_min.y, scene_viewport_min_.y)};
+    scene_toolbar_max_ = {std::min(capsule_max.x, viewport_max.x),
+        std::min(capsule_max.y, viewport_max.y)};
 }
 
-std::optional<glm::vec3> EditorLayer::scene_focus_position() const {
+std::optional<sentwin::editor::scene_view::FocusTarget> EditorLayer::scene_focus_target() const {
+    if (!scene_focus_distance_) return std::nullopt;
     const std::optional<Aabb> bounds = scene_frame_all_requested_
         ? active_scene_bounds()
         : selected_scene_bounds();
     if (!bounds || !bounds->valid()) return std::nullopt;
-    scene_focus_radius_ =
-        std::max(glm::length(bounds->extent()), 0.5f);
-    if (!scene_frame_all_requested_ && hierarchy_panel_.close_focus(selection_.primary_id()))
-        scene_focus_radius_ *= 0.4f;
-    return bounds->center();
+    return sentwin::editor::scene_view::FocusTarget{*bounds, *scene_focus_distance_};
 }
 
 sentwin::editor::EditorCommandResult EditorLayer::write_view_display(const sentwin::scene::ViewDisplaySettings& value) {
@@ -4148,24 +4277,40 @@ std::optional<Aabb> EditorLayer::selected_scene_bounds() const {
     if (selected == nullptr) return std::nullopt;
     const SceneRenderData& render_data = scene_->extract_render_data();
     const auto& node_selection = selection_.model_node();
-    for (const SceneModelRenderData& model : render_data.models) {
-        if (model.game_object_id != selected->id()) continue;
-        if (node_selection &&
-            node_selection->node_index < model.nodes.size()) {
-            const Aabb& node_bounds =
-                model.nodes[node_selection->node_index].hierarchy_world_bounds;
-            if (node_bounds.valid()) return node_bounds;
+    if (node_selection) {
+        for (const SceneModelRenderData& model : render_data.models) {
+            if (model.game_object_id != selected->id()) continue;
+            if (node_selection->game_object_id != model.game_object_id ||
+                node_selection->node_index >= model.nodes.size()) return std::nullopt;
+            const auto& node = model.nodes[node_selection->node_index];
+            if (node.hierarchy_world_bounds.valid()) return node.hierarchy_world_bounds;
+            const glm::vec3 pivot(node.transform[3]);
+            return sentwin::editor::finite_position(pivot)
+                ? std::optional<Aabb>(Aabb(pivot, pivot)) : std::nullopt;
         }
-        Aabb model_bounds = Aabb::invalid();
-        for (const RenderProxyNode& node : model.nodes)
-            model_bounds.expand(node.world_bounds);
-        if (model_bounds.valid()) return model_bounds;
-        break;
+        return std::nullopt;
+    }
+
+    // An authored child may be a transform-only group. Frame the renderable
+    // descendants rather than substituting a small box around its pivot.
+    std::unordered_set<GameObjectId> subtree;
+    std::vector<GameObjectId> pending{selected->id()};
+    while (!pending.empty()) {
+        auto id = std::move(pending.back());
+        pending.pop_back();
+        if (!subtree.insert(id).second) continue;
+        if (const auto* object = scene_->game_object(id))
+            pending.insert(pending.end(), object->children().begin(), object->children().end());
+    }
+    Aabb bounds = Aabb::invalid();
+    for (const SceneModelRenderData& model : render_data.models) {
+        if (!subtree.contains(model.game_object_id)) continue;
+        for (const RenderProxyNode& node : model.nodes) bounds.expand(node.world_bounds);
     }
     for (const SceneMeshRenderData& mesh : render_data.mesh_renderers) {
-        if (mesh.game_object_id == selected->id() && mesh.mesh_ready &&
-            mesh.world_bounds.valid()) return mesh.world_bounds;
+        if (mesh.mesh_ready && subtree.contains(mesh.game_object_id)) bounds.expand(mesh.world_bounds);
     }
+    if (bounds.valid()) return bounds;
     if (const TransformComponent* transform =
             selected->component<TransformComponent>()) {
         const glm::vec3 position(transform->world_transform()[3]);
@@ -4456,7 +4601,10 @@ void EditorLayer::draw_hierarchy() {
     hierarchy_panel_.draw(frame);
     if (result.cancel_ui_drag) { ui_editor_drag_object_ = {}; ui_editor_resize_handle_ = -1; }
     if (result.show_object_inspector) project_panel_.show_game_object_inspector();
-    scene_focus_requested_ |= result.focus_scene;
+    if (result.focus_scene) {
+        scene_focus_distance_ = result.focus_scene;
+        scene_frame_all_requested_ = false;
+    }
     // Value intents are consumed in this host frame, before Inspector/Project.
     for (const auto& request : result.assets) {
         if (!scene_ || !authoring_edits_allowed() || request.scope != current_command_scope()) continue;
@@ -4506,8 +4654,13 @@ void EditorLayer::draw_inspector() {
     asset.project_uuid=project_context_.project_uuid;asset.project_token=asset_preview_session_.token();
     asset.path=project_panel_.selected_asset_path().empty()?project_panel_.missing_selected_asset_path():project_panel_.selected_asset_path();
     if(project_panel_.inspector_source()==InspectorSelectionSource::ProjectAsset) {
-        if(const auto* material=project_panel_.selected_material_asset())asset.material=*material;
+        if (const auto* material = project_panel_.selected_material_asset()) {
+            asset.material = *material;
+            asset.texture_choices = project_panel_.material_texture_choices();
+        }
         asset.preview_request=project_panel_.selected_asset_preview_request(1,1,preview::InspectorPreviewSettingsGeneration);
+        asset.model_prefab = project_panel_.selected_model_prefab_summary();
+        asset.model_import_diagnostic = project_panel_.selected_model_import_diagnostic();
     }
     asset.previews=asset_preview_project_closing_?nullptr:asset_preview_session_.service();
     asset.texture_resolver=asset_preview_texture_resolver_;
@@ -4519,7 +4672,6 @@ void EditorLayer::draw_inspector() {
     asset.material_conflicted=project_panel_.selected_material_conflicted();
     asset.material_save_error=project_panel_.selected_material_save_error();
     asset.material_status=project_panel_.selected_material_status();
-    asset.texture_choices=project_panel_.material_texture_choices();
     asset.texture_drag=project_panel_.material_texture_drag();
     const auto clicks=ui_button_click_counts_.find(selection_.primary_id());
     InspectorPanelFrame frame{scene_, selection_, hierarchy_controller_, command_stack_,
@@ -4528,8 +4680,39 @@ void EditorLayer::draw_inspector() {
           project_panel_.selected_asset_path().empty() ? project_panel_.missing_selected_asset_path() : project_panel_.selected_asset_path(),
           project_panel_.model_drag_generation(),play_mode_active_?std::optional<uint64_t>{clicks==ui_button_click_counts_.end()?0:clicks->second}:std::nullopt,
           &script_inspector_,&scripts,project_context_.assets_root,&asset,&runtime_behavior_registry_,spot_shadow_query_,point_shadow_query_};
+    if (asset.previews && asset.texture_resolver) {
+        frame.material_slot_preview = [this](std::string_view uuid, std::uint32_t extent) {
+            return project_panel_.query_material_slot_preview_texture(uuid, extent);
+        };
+    }
     InspectorPanelResult result;
     inspector_panel_.draw(frame, result);
+    if (!result.create_model_variant_base.empty() && scene_ && authoring_edits_allowed()) {
+        using namespace sentwin::assets;
+        const auto base_id = result.create_model_variant_base;
+        const auto scope = current_command_scope();
+        const auto chosen = choose_prefab_file(asset.path.parent_path(),
+            sentwin::core::path_to_utf8(asset.path.stem()) + " Variant");
+        if (chosen && scene_ && current_command_scope() == scope && authoring_edits_allowed()) {
+            auto& manager = scene_->asset_manager();
+            const auto& registry = manager.persistent_artifact_registry();
+            const auto* base = registry.find_model_prefab(base_id);
+            if (!base || !variant_directory_in_assets(chosen->parent_path(), project_context_.assets_root)) {
+                SENTWIN_WARN("Create Prefab Variant requires a published base and a destination under Project Assets");
+            } else {
+                ModelPrefabVariant variant{{generate_asset_uuid()}, {base_id},
+                    sentwin::core::path_to_utf8(chosen->stem()), base->model_generation};
+                sentwin::scene::PrefabData effective;
+                std::string error;
+                if (!resolve_model_prefab_variant(variant, registry, project_context_.artifact_root(), effective, &error) ||
+                    !PrefabAssetSerializer::create_variant(variant, *chosen, &error)) {
+                    SENTWIN_WARN("Create Prefab Variant failed: {}", error);
+                } else {
+                    project_panel_.submit_asset_event({ProjectAssetEventType::Created, *chosen, {}, variant.asset.uuid});
+                }
+            }
+        }
+    }
     if(result.material_copy&&scene_&&authoring_edits_allowed()&&!selection_.model_node()&&
         result.material_copy->scope==current_command_scope()&&result.material_copy->object==selection_.primary_id()) {
         const auto* object=scene_->game_object(result.material_copy->object);
@@ -4568,6 +4751,40 @@ void EditorLayer::draw_inspector() {
         if(edited.cancelled_ui_drag){ui_editor_drag_object_={};ui_editor_resize_handle_=-1;}
         if(!edited.command.success&&!edited.command.reported)SENTWIN_WARN("Inspector component action: {}",edited.command.error);
     }
+    if (const auto& request = result.component_batch; request && scene_ &&
+        project_panel_.inspector_source() != InspectorSelectionSource::ProjectAsset) {
+        auto context = command_context();
+        const auto edited = InspectorObjectController::batch_component(*scene_, selection_, command_stack_,
+            edit_session_, context, *request, &runtime_behavior_registry_, &script_inspector_, scene_commands_allowed());
+        if (edited.cancelled_ui_drag) { ui_editor_drag_object_ = {}; ui_editor_resize_handle_ = -1; }
+        if (!edited.command.success && !edited.command.reported)
+            SENTWIN_WARN("Inspector component batch: {}", edited.command.error);
+    }
+    if (const auto& plan = result.prefab_apply) {
+        if (scene_commands_allowed() && selection_.size() == 1 &&
+            selection_.primary_id() == plan->initiating_instance_root_id && !selection_.model_node() &&
+            project_panel_.inspector_source() != InspectorSelectionSource::ProjectAsset) {
+            auto context = command_context();
+            const auto applied = submit_prefab_apply_plan(*plan, command_stack_, context);
+            if (!applied.success) {
+                inspector_panel_.report_prefab_apply_error(applied.error);
+                if (!applied.reported) SENTWIN_WARN("Prefab Apply: {}", applied.error);
+            }
+        } else {
+            inspector_panel_.report_prefab_apply_error(i18n::text(
+                "Select one editable Prefab instance root and preview again."));
+        }
+    }
+    if (auto& plan = result.legacy_model_conversion) {
+        auto context = command_context();
+        const auto converted = submit_legacy_model_conversion(command_stack_, context, frame.context.command_scope(),
+            std::move(*plan));
+        if (!converted.success) {
+            inspector_panel_.report_legacy_model_conversion_error(converted.error);
+            if (!converted.reported) SENTWIN_WARN("Legacy Model conversion: {}", converted.error);
+        }
+    }
+    if (result.retry_model_prefab_sync && scene_commands_allowed()) model_prefab_sync_requested_ = true;
 }
 
 
@@ -4752,16 +4969,10 @@ RenderProxySelectionId EditorLayer::scene_object_at(const ImVec2& mouse_position
 }
 
 void EditorLayer::select_scene_object_at(const ImVec2& mouse_position) {
-    const auto closest_selection=scene_object_at(mouse_position);
-    if (closest_selection.selects_model_node()) {
-        selection_.select_model_node(
-            closest_selection.game_object_id,
-            closest_selection.model_node_index);
-        project_panel_.show_game_object_inspector();
-    } else if (closest_selection.valid()) {
-        select_game_object(closest_selection.game_object_id);
-    }
-    if(closest_selection.valid()) hierarchy_panel_.reveal_selection(scene_, selection_);
+    const auto hit = scene_object_at(mouse_position);
+    if (!hit.valid()) return;
+    select_game_object(hit.game_object_id);
+    hierarchy_panel_.reveal_selection(scene_, selection_);
 }
 
 void EditorLayer::draw_physics_debug_overlay() {
@@ -4961,8 +5172,8 @@ void EditorLayer::draw_view_gizmo() {
     }
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    const float radius = 42.0f;
-    const float padding = 18.0f;
+    const float radius = scene_view_gizmo_radius;
+    const float padding = scene_view_gizmo_padding;
     const ImVec2 center{
         scene_viewport_min_.x + scene_viewport_size_.x - radius - padding,
         scene_viewport_min_.y + radius + padding
@@ -5087,6 +5298,8 @@ void EditorLayer::draw_project() {
     }
     if (refreshed) build_settings_model_.invalidate_assets();
     const auto processed_asset_events=project_panel_.take_processed_asset_events();
+    sync_published_model_prefabs(std::ranges::any_of(processed_asset_events,
+        [](const auto& event) { return event.type == ProjectAssetEventType::ImportCompleted; }));
     if((refreshed || !processed_asset_events.empty()) && scene_ && asset_preview_session_.service())
         asset_preview_session_.replace_registry(sentwin::editor::preview::create_project_preview_registry(scene_->asset_manager()));
     for (const ProjectAssetEvent& event :
@@ -5135,6 +5348,8 @@ void EditorLayer::draw_project() {
         }
         const auto prefab_path = event.type == ProjectAssetEventType::Moved
             ? event.destination : event.path;
+        if (prefab_path.extension() == ".prefab" || prefab_path.extension() == ".nprefab")
+            model_prefab_sync_requested_ = true;
         if (scene_ && authoring_edits_allowed() &&
             (prefab_path.extension() == ".prefab" || prefab_path.extension() == ".nprefab") &&
             event.type != ProjectAssetEventType::Deleted &&
@@ -5142,8 +5357,10 @@ void EditorLayer::draw_project() {
             sentwin::scene::PrefabData updated;
             std::string error;
             if (sentwin::assets::PrefabAssetSerializer::load(prefab_path, updated, &error)) {
+                const auto generation = sentwin::scene::PrefabInstanceSyncService::next_source_generation(
+                    *scene_, updated.asset_uuid);
                 const auto synced = sentwin::scene::PrefabInstanceSyncService::synchronize(
-                    *scene_, updated, event.sequence + 1);
+                    *scene_, updated, generation);
                 if (synced.status == sentwin::scene::PrefabSyncStatus::StructuralConflict)
                     SENTWIN_WARN("Prefab update kept instance data: {} conflict(s)", synced.conflicts.size());
             }
@@ -5241,6 +5458,32 @@ void EditorLayer::draw_project() {
         scene_->refresh_material_references();
         scene_->retry_missing_models();
     }
+}
+
+void EditorLayer::sync_published_model_prefabs(bool force) {
+    model_prefab_sync_requested_ |= force;
+    if (!scene_commands_allowed() || edit_session_.active() || scene_->asset_manager().project_context().runtime_read_only)
+        return;
+    const auto scene_scope = scene_->runtime_scene_scope();
+    const auto registry = scene_->asset_manager().artifact_registry_generation();
+    if (!model_prefab_sync_requested_ && model_prefab_sync_scene_ == scene_scope &&
+        model_prefab_sync_registry_ == registry) return;
+    model_prefab_sync_requested_ = false;
+    model_prefab_sync_scene_ = scene_scope;
+    model_prefab_sync_registry_ = registry;
+    const auto result = sentwin::scene::PrefabInstanceSyncService::synchronize_generated_models(*scene_);
+    if (result.instances_updated) {
+        // Commands contain pre-merge snapshots (including prefab and mesh
+        // generations). Keep current authored values and start a new history.
+        command_stack_.clear();
+        record_external_scene_mutation("Synchronize reimported Model Prefabs");
+        validate_selection();
+        SENTWIN_INFO("Model Prefab reimport merged {} Scene instance(s); Scene Undo history reset",
+            result.instances_updated);
+    }
+    for (const auto& conflict : result.conflicts)
+        SENTWIN_WARN("Model Prefab asset was published; Scene instance {}: {}",
+            conflict.instance_root_id.value(), conflict.diagnostic);
 }
 
 void EditorLayer::draw_project_diagnostics() {
@@ -5606,8 +5849,12 @@ void EditorLayer::commit_model_instance_drop() {
     if(!model_uuid) { SENTWIN_WARN("Cannot place Model '{}': no usable imported Artifact; finish import first",sentwin::core::path_to_utf8(*path)); return; }
     const auto parent_id = request->location.parent;
     auto context = command_context();
-    const auto result = hierarchy_controller_.place_model(*scene_, selection_, command_stack_, context,
-        *model_uuid, sentwin::core::path_to_utf8(path->stem()), request->location, request->world_position);
+    const auto name = sentwin::core::path_to_utf8(path->stem());
+    const auto result = request->asset.generated_prefab
+        ? hierarchy_controller_.place_model_prefab(*scene_, command_stack_, context, *model_uuid, name,
+            request->location, request->world_position, request->asset.artifact_generation)
+        : hierarchy_controller_.place_model(*scene_, selection_, command_stack_, context, *model_uuid, name,
+            request->location, request->world_position);
     if (!result.success) {
         if (!result.reported) SENTWIN_WARN("Cannot place Model: {}", result.error);
         return;
